@@ -1,0 +1,24 @@
+# Dependencies & Package Manager
+node_modules/
+.pnpm-store/
+
+# Build & TypeScript Outputs
+lib/
+dist/
+*.tsbuildinfo
+
+# Test & Coverage Artifacts
+coverage/
+.vitest/
+
+# Transient AI Scratchpad (preserve README.md only)
+agent-workspace/*
+!agent-workspace/README.md
+
+# Local Runtime & OS Files
+.DS_Store
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+.env
+.env.*
