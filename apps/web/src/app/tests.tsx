@@ -78,7 +78,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       formatFluentAttribute(zh, 'branch-switcher-status', 'aria-label', { current: 2, total: 5 }),
     ).toContain('2');
     expect(formatFluentMessage(zh, 'bundle-trust-dialog-title')).toContain('安全确认');
-    expect(formatFluentMessage(zh, 'library-title')).toContain('资产');
+    expect(formatFluentMessage(zh, 'library-title')).toContain('层包');
     expect(formatFluentMessage(zh, 'settings-title')).toContain('设置');
     expect(formatFluentMessage(zh, 'market-title')).toContain('市场');
     expect(formatFluentMessage(zh, 'canvas-title')).toContain('三泳道');
@@ -1079,7 +1079,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         const navButtons = within(nav).getAllByRole('button');
         expect(navButtons.map((btn) => btn.getAttribute('aria-label'))).toEqual([
           'Narrative Tavern',
-          'Asset Library',
+          'Layer Shelf',
           'Prompt Canvas',
           'Settings',
         ]);
@@ -1094,7 +1094,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         expect(screen.queryByRole('combobox')).toBeNull();
 
         // 3. Switch workspace chat -> library -> enter Settings -> NavRail disappears.
-        fireEvent.click(within(nav).getByRole('button', { name: 'Asset Library' }));
+        fireEvent.click(within(nav).getByRole('button', { name: 'Layer Shelf' }));
         await waitFor(() => {
           expect(navStore.getSnapshot().activePanel).toBe('library');
           expect(navStore.getSnapshot().previousWorkspacePanel).toBe('library');
@@ -1495,7 +1495,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
 
       await waitFor(() => {
         expect(screen.getByText('Three-Lane Layer Algebra Canvas')).toBeTruthy();
-        expect(screen.getByText('Linearized Layer Stack (2 layers)')).toBeTruthy();
+        expect(screen.getByText('Homogeneous Layer Stack (2 layers)')).toBeTruthy();
       });
 
       // Zero KV Cache Diagnostics tab inside CanvasPage (strict Prompt vs Conversation Observability split)
@@ -1559,9 +1559,9 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
                   step: 1,
                   provider: 'deepseek',
                   model: 'deepseek-chat',
-                  inputTokens: 1500,
+                  inputTokens: 300,
                   cacheReadTokens: 1200,
-                  cacheWriteTokens: 300,
+                  cacheWriteTokens: 0,
                   outputTokens: 180,
                   reasoningTokens: 0,
                   missAttribution: 'normal-incremental',
@@ -1791,18 +1791,23 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         expect(screen.getAllByText('Natural Markdown · 0 Tools').length).toBeGreaterThanOrEqual(1);
       });
 
-      // Stack the tweak layer first, then click Start Chat on the companion card
-      const tweakCard = container.querySelector('[data-layer-card="rainy-tweak"]');
-      expect(tweakCard).not.toBeNull();
-      if (tweakCard instanceof HTMLElement) {
-        fireEvent.click(within(tweakCard).getByRole('button', { name: 'Stack' }));
-      }
-      expect(container.querySelector('[data-library-extra-stack="true"]')).not.toBeNull();
-
+      // Add companion (#1) and tweak (#2) into the homogeneous composition stack, then launch from the stack tray
       const companionCard = container.querySelector('[data-layer-card="lin-wan-companion"]');
       expect(companionCard).not.toBeNull();
       if (companionCard instanceof HTMLElement) {
-        fireEvent.click(within(companionCard).getByRole('button', { name: 'Start Chat' }));
+        fireEvent.click(within(companionCard).getByRole('button', { name: 'Add to Stack' }));
+      }
+
+      const tweakCard = container.querySelector('[data-layer-card="rainy-tweak"]');
+      expect(tweakCard).not.toBeNull();
+      if (tweakCard instanceof HTMLElement) {
+        fireEvent.click(within(tweakCard).getByRole('button', { name: 'Add to Stack' }));
+      }
+
+      const stackTray = container.querySelector('[data-library-layer-stack="true"]');
+      expect(stackTray).not.toBeNull();
+      if (stackTray instanceof HTMLElement) {
+        fireEvent.click(within(stackTray).getByRole('button', { name: 'Start Chat from Stack' }));
       }
 
       await waitFor(() => {

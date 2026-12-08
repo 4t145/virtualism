@@ -14,13 +14,15 @@ import {
 import { CacheWaterlineChart } from './ui/waterline-chart.tsx';
 
 describe('widgets/cache-diagnostics', () => {
+  // Per @deepseek-ai/dsh-llm contract across DeepSeek & pi-ai (Google/Anthropic/OpenAI),
+  // `inputTokens` is the UNCACHED input count (`totalInput - cacheRead - cacheWrite`).
   const sampleDiagnostics: readonly TurnCacheDiagnostic[] = [
     {
       turn: 1,
       step: 1,
       provider: 'deepseek',
       model: 'deepseek-chat',
-      inputTokens: 2000,
+      inputTokens: 200,
       cacheReadTokens: 0,
       cacheWriteTokens: 1800,
       outputTokens: 320,
@@ -34,9 +36,9 @@ describe('widgets/cache-diagnostics', () => {
       step: 1,
       provider: 'deepseek',
       model: 'deepseek-chat',
-      inputTokens: 2400,
+      inputTokens: 300,
       cacheReadTokens: 2100,
-      cacheWriteTokens: 300,
+      cacheWriteTokens: 0,
       outputTokens: 280,
       reasoningTokens: 120,
       missAttribution: 'normal-incremental',
@@ -45,9 +47,13 @@ describe('widgets/cache-diagnostics', () => {
     },
   ];
 
-  it('computes waterline hit-rate percentages and loads diagnostics via /virtualism RPC', async () => {
+  it('computes waterline hit-rate percentages using dsh-llm uncached inputTokens algebra and loads diagnostics via /virtualism RPC', async () => {
     const summary = computeCacheWaterlineSummary(sampleDiagnostics);
     expect(summary.callCount).toBe(2);
+    expect(summary.rows[0]?.promptTotalTokens).toBe(2000);
+    expect(summary.rows[0]?.uncachedInputTokens).toBe(200);
+    expect(summary.rows[1]?.promptTotalTokens).toBe(2400);
+    expect(summary.rows[1]?.uncachedInputTokens).toBe(300);
     expect(summary.totalPromptTokens).toBe(4400);
     expect(summary.totalCacheReadTokens).toBe(2100);
     expect(summary.overallHitRatePct).toBe(48);
@@ -93,6 +99,77 @@ describe('widgets/cache-diagnostics', () => {
     }
   });
 
+  it('renders visible uncached bar segments and attributes Google Gemini below-floor vs unreported 0-cache incremental turns', () => {
+    const i18n = createTavernI18nService({ initialLocale: 'zh-CN' });
+    i18n.service.registerResources({
+      namespace: 'widgets.cache-diagnostics',
+      resources: { 'en-US': diagEnUs, 'zh-CN': diagZhCn },
+    });
+
+    const geminiShortDiagnostics: readonly TurnCacheDiagnostic[] = [
+      {
+        turn: 1,
+        step: 1,
+        provider: 'google',
+        model: 'gemini-4-neon',
+        inputTokens: 368,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        outputTokens: 978,
+        reasoningTokens: 0,
+        missAttribution: 'cold-start',
+        activatedLoreIds: [],
+        activatedRuleIds: [],
+        triggerHits: [],
+        budgetUsedTokens: 0,
+        budgetLimitTokens: 1600,
+      },
+      {
+        turn: 2,
+        step: 1,
+        provider: 'google',
+        model: 'gemini-4-neon',
+        inputTokens: 1344,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        outputTokens: 568,
+        reasoningTokens: 0,
+        missAttribution: 'normal-incremental',
+        activatedLoreIds: [],
+        activatedRuleIds: [],
+        triggerHits: [],
+        budgetUsedTokens: 0,
+        budgetLimitTokens: 1600,
+      },
+    ];
+
+    const summary = computeCacheWaterlineSummary(geminiShortDiagnostics);
+    expect(summary.rows[0]?.zeroCacheReason).toBeUndefined();
+    expect(summary.rows[1]?.zeroCacheReason).toEqual({
+      kind: 'below-provider-floor',
+      provider: 'google',
+      model: 'gemini-4-neon',
+      sharedPrefixTokens: 368,
+      floorTokens: 4096,
+    });
+
+    const { container } = render(
+      <LocalizationProvider l10n={i18n.service.getSnapshot().l10n}>
+        <CacheWaterlineChart summary={summary} compact />
+      </LocalizationProvider>,
+    );
+
+    // Uncached input segments render visibly rather than collapsing into an empty bar
+    expect(container.querySelectorAll('[data-bar-segment="uncached"]')).toHaveLength(2);
+    expect(
+      container.querySelector('[data-zero-cache-reason="below-provider-floor"]'),
+    ).not.toBeNull();
+    // Empty 0-hit trigger budget bars are omitted to avoid clutter
+    expect(container.querySelector('[data-trigger-telemetry="true"]')).toBeNull();
+
+    i18n.dispose();
+  });
+
   it('renders missAttribution badges, hit rates, and activated lore/rule chips via Fluent', () => {
     const i18n = createTavernI18nService({ initialLocale: 'en-US' });
     i18n.service.registerResources({
@@ -129,9 +206,9 @@ describe('widgets/cache-diagnostics', () => {
         step: 1,
         provider: 'deepseek',
         model: 'deepseek-chat',
-        inputTokens: 1600,
+        inputTokens: 400,
         cacheReadTokens: 1200,
-        cacheWriteTokens: 400,
+        cacheWriteTokens: 0,
         outputTokens: 210,
         reasoningTokens: 0,
         missAttribution: 'normal-incremental',
@@ -156,6 +233,7 @@ describe('widgets/cache-diagnostics', () => {
     const summary = computeCacheWaterlineSummary(phase5Diagnostics);
     expect(summary.totalTriggerHits).toBe(1);
     expect(summary.totalDroppedTriggers).toBe(1);
+    expect(summary.overallHitRatePct).toBe(75);
 
     render(
       <LocalizationProvider l10n={i18n.service.getSnapshot().l10n}>

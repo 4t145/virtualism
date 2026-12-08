@@ -7,8 +7,10 @@ interface AvatarAccentStyle extends CSSProperties {
   readonly '--vt-actor-hue'?: string;
 }
 
+export type AvatarActorLike = Pick<CharacterDef, 'name' | 'presentation'>;
+
 export interface CharacterAvatarBadgeProps {
-  readonly character: CharacterDef;
+  readonly character: AvatarActorLike;
   readonly emotion?: string;
   readonly alt: string;
   readonly size?: 'sm' | 'md' | 'lg';
@@ -16,7 +18,7 @@ export interface CharacterAvatarBadgeProps {
 }
 
 export function resolveCharacterSpriteUrl(
-  character: CharacterDef,
+  character: AvatarActorLike,
   emotion?: string,
 ): string | undefined {
   const spriteUri =

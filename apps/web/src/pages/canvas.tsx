@@ -1,11 +1,5 @@
 import { useLocalization } from '@fluent/react';
-import type {
-  CharacterDef,
-  OverlayPatchDef,
-  PromptLayerDef,
-  ScenarioDef,
-  WorldDef,
-} from '@virtualism/shared';
+import type { PromptLayerDef } from '@virtualism/shared';
 import { RefreshCw } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { formatFluentMessage } from '../shared/i18n.ts';
@@ -17,39 +11,28 @@ import {
 
 /**
  * Prompt Observability workspace: exclusively owns the Three-Lane Layer Algebra Canvas
- * (linearized load-order stack, folded section/trigger provenance, emergent tool contract,
+ * (homogeneous load-order stack, folded section/trigger provenance, emergent tool contract,
  * and live hybrid Trigger Probe). Conversation KV Cache observability lives exclusively
  * in `ChatPage`'s right inspector.
  */
 export function CanvasPage() {
   const { l10n } = useLocalization();
-  const { rpc, setActiveSessionId, setActivePanel } = useTavernShell();
+  const { rpc, setActiveSessionId, setActivePanel, canvasLayerStack } = useTavernShell();
   const [layers, setLayers] = useState<readonly PromptLayerDef[]>([]);
-  const [worlds, setWorlds] = useState<readonly WorldDef[]>([]);
-  const [characters, setCharacters] = useState<readonly CharacterDef[]>([]);
-  const [scenarios, setScenarios] = useState<readonly ScenarioDef[]>([]);
-  const [overlays, setOverlays] = useState<readonly OverlayPatchDef[]>([]);
   const [loading, setLoading] = useState(false);
 
   const loadLayers = useCallback(
     async (signal?: AbortSignal): Promise<void> => {
       setLoading(true);
       try {
-        const [layersRes, assetsRes] = await Promise.all([
-          rpc.call('layers/list', {}, signal),
-          rpc.call('assets/list', {}, signal),
-        ]);
-
-        if (assetsRes.ok) {
-          setWorlds(assetsRes.value.worlds);
-          setCharacters(assetsRes.value.characters);
-          setScenarios(assetsRes.value.scenarios);
-          setOverlays(assetsRes.value.overlays);
-        }
-
+        const layersRes = await rpc.call('layers/list', {}, signal);
         if (layersRes.ok && layersRes.value.layers.length > 0) {
           setLayers(layersRes.value.layers);
-        } else if (assetsRes.ok) {
+          return;
+        }
+
+        const assetsRes = await rpc.call('assets/list', {}, signal);
+        if (assetsRes.ok) {
           if (assetsRes.value.layers !== undefined && assetsRes.value.layers.length > 0) {
             setLayers(assetsRes.value.layers);
           } else {
@@ -108,10 +91,7 @@ export function CanvasPage() {
 
         <PromptLanesBoardWidget
           layers={layers}
-          worlds={worlds}
-          characters={characters}
-          scenarios={scenarios}
-          overlays={overlays}
+          {...(canvasLayerStack !== undefined ? { initialEntryStack: canvasLayerStack } : {})}
           onSavedLayer={() => {
             void loadLayers();
           }}

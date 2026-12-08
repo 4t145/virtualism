@@ -1,6 +1,6 @@
 import { useLocalization } from '@fluent/react';
 import { assertNever, type CacheMissAttribution } from '@virtualism/shared';
-import { Sparkles } from 'lucide-react';
+import { Info, Sparkles } from 'lucide-react';
 import { formatFluentMessage } from '../../../shared/i18n.ts';
 import {
   Badge,
@@ -50,6 +50,16 @@ function attributionBadgeVariant(
   }
 }
 
+function hitRateToneClass(pct: number): string {
+  if (pct >= 50) {
+    return 'text-status-success';
+  }
+  if (pct > 0) {
+    return 'text-accent-primary';
+  }
+  return 'text-fg-muted';
+}
+
 export function CacheWaterlineChart({ summary, compact = false }: CacheWaterlineChartProps) {
   const { l10n } = useLocalization();
 
@@ -71,7 +81,12 @@ export function CacheWaterlineChart({ summary, compact = false }: CacheWaterline
             </CardTitle>
           </CardHeader>
           <CardContent className="px-2.5 pb-2.5">
-            <span className="font-mono text-lg font-semibold text-status-success">
+            <span
+              className={cn(
+                'font-mono text-lg font-semibold',
+                hitRateToneClass(summary.overallHitRatePct),
+              )}
+            >
               {summary.overallHitRatePct}%
             </span>
           </CardContent>
@@ -127,7 +142,7 @@ export function CacheWaterlineChart({ summary, compact = false }: CacheWaterline
           <span>{formatFluentMessage(l10n, 'cache-diag-legend-write')}</span>
         </span>
         <span className="inline-flex items-center gap-1.5">
-          <span className="inline-block h-2.5 w-2.5 rounded-xs border border-border-strong bg-surface-elevated" />
+          <span className="inline-block h-2.5 w-2.5 rounded-xs border border-border-strong bg-fg-muted/30" />
           <span>{formatFluentMessage(l10n, 'cache-diag-legend-uncached')}</span>
         </span>
       </div>
@@ -138,11 +153,13 @@ export function CacheWaterlineChart({ summary, compact = false }: CacheWaterline
           const rowKey = `${diagnostic.turn}-${diagnostic.step}-${diagnostic.model}`;
           const triggerHits = diagnostic.triggerHits;
           const hasStructuredHits = triggerHits !== undefined && triggerHits.length > 0;
-          const hasBudget =
-            diagnostic.budgetUsedTokens !== undefined &&
+          const budgetUsed = diagnostic.budgetUsedTokens ?? 0;
+          const hasActiveBudget =
+            budgetUsed > 0 &&
             diagnostic.budgetLimitTokens !== undefined &&
             diagnostic.budgetLimitTokens > 0;
           const droppedIds = diagnostic.droppedByBudgetIds ?? [];
+          const showTriggerSection = hasStructuredHits || hasActiveBudget || droppedIds.length > 0;
 
           return (
             <div
@@ -162,22 +179,31 @@ export function CacheWaterlineChart({ summary, compact = false }: CacheWaterline
                     {formatFluentMessage(l10n, attributionMessageId(diagnostic.missAttribution))}
                   </Badge>
                 </div>
-                <span className="font-mono font-semibold text-status-success">
+                <span className={cn('font-mono font-semibold', hitRateToneClass(row.hitRatePct))}>
                   {row.hitRatePct}%
                 </span>
               </div>
 
-              <div className="flex h-2.5 w-full overflow-hidden rounded-full border border-border-subtle bg-surface-elevated">
+              <div className="flex h-2.5 w-full overflow-hidden rounded-full border border-border-subtle bg-surface-panel">
                 {row.cachedWidthPct > 0 && (
                   <div
+                    data-bar-segment="cached"
                     className="h-full bg-lane-pinned transition-all"
                     style={{ width: `${row.cachedWidthPct}%` }}
                   />
                 )}
                 {row.writeWidthPct > 0 && (
                   <div
+                    data-bar-segment="write"
                     className="h-full bg-lane-ephemeral transition-all"
                     style={{ width: `${row.writeWidthPct}%` }}
+                  />
+                )}
+                {row.uncachedWidthPct > 0 && (
+                  <div
+                    data-bar-segment="uncached"
+                    className="h-full bg-fg-muted/30 transition-all"
+                    style={{ width: `${row.uncachedWidthPct}%` }}
                   />
                 )}
               </div>
@@ -187,6 +213,7 @@ export function CacheWaterlineChart({ summary, compact = false }: CacheWaterline
                   {formatFluentMessage(l10n, 'cache-diag-tokens-detail', {
                     cached: diagnostic.cacheReadTokens,
                     write: diagnostic.cacheWriteTokens,
+                    uncached: row.uncachedInputTokens,
                     total: row.promptTotalTokens,
                     output: diagnostic.outputTokens,
                   })}
@@ -194,7 +221,30 @@ export function CacheWaterlineChart({ summary, compact = false }: CacheWaterline
                 <span className="font-mono">{diagnostic.model}</span>
               </div>
 
-              {(hasStructuredHits || hasBudget || droppedIds.length > 0) && (
+              {row.zeroCacheReason !== undefined && (
+                <div
+                  data-zero-cache-reason={row.zeroCacheReason.kind}
+                  className="flex items-start gap-1.5 rounded-md border border-border-subtle bg-surface-panel/80 px-2.5 py-1.5 text-[11px] leading-relaxed text-fg-secondary"
+                >
+                  <Info
+                    className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent-primary"
+                    aria-hidden="true"
+                  />
+                  <span>
+                    {row.zeroCacheReason.kind === 'below-provider-floor'
+                      ? formatFluentMessage(l10n, 'cache-diag-zero-below-floor', {
+                          prefix: row.zeroCacheReason.sharedPrefixTokens,
+                          floor: row.zeroCacheReason.floorTokens,
+                          model: row.zeroCacheReason.model,
+                        })
+                      : formatFluentMessage(l10n, 'cache-diag-zero-unreported', {
+                          model: row.zeroCacheReason.model,
+                        })}
+                  </span>
+                </div>
+              )}
+
+              {showTriggerSection && (
                 <div
                   data-trigger-telemetry="true"
                   className="space-y-1.5 border-t border-border-subtle pt-2"
@@ -208,22 +258,21 @@ export function CacheWaterlineChart({ summary, compact = false }: CacheWaterline
                         })}
                       </span>
                     </span>
-                    {hasBudget && (
-                      <span className="font-mono text-[11px] text-fg-muted">
-                        {formatFluentMessage(l10n, 'cache-diag-trigger-budget', {
-                          used: diagnostic.budgetUsedTokens ?? 0,
-                          limit: diagnostic.budgetLimitTokens ?? 0,
-                        })}
-                      </span>
-                    )}
+                    {diagnostic.budgetLimitTokens !== undefined &&
+                      diagnostic.budgetLimitTokens > 0 && (
+                        <span className="font-mono text-[11px] text-fg-muted">
+                          {formatFluentMessage(l10n, 'cache-diag-trigger-budget', {
+                            used: budgetUsed,
+                            limit: diagnostic.budgetLimitTokens,
+                          })}
+                        </span>
+                      )}
                   </div>
 
-                  {hasBudget && (
-                    <Progress
-                      value={diagnostic.budgetUsedTokens ?? 0}
-                      max={diagnostic.budgetLimitTokens ?? 1}
-                    />
-                  )}
+                  {diagnostic.budgetLimitTokens !== undefined &&
+                    diagnostic.budgetLimitTokens > 0 && (
+                      <Progress value={budgetUsed} max={diagnostic.budgetLimitTokens} />
+                    )}
 
                   {hasStructuredHits && (
                     <ul className="space-y-1">

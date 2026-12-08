@@ -1,14 +1,10 @@
 import { useLocalization } from '@fluent/react';
 import {
   BUILTIN_CAPABILITY_IDS,
-  type CharacterDef,
   type LayerId,
-  type OverlayPatchDef,
   type PromptLayerDef,
   parseLayerId,
-  type ScenarioDef,
   type SessionId,
-  type WorldDef,
 } from '@virtualism/shared';
 import {
   Anchor,
@@ -32,15 +28,10 @@ import {
   Textarea,
   useTavernShell,
 } from '../shared/ui.ts';
-import type {
-  LedgerPreviewSummary,
-  PromptLanesBoardStore,
-} from './prompt-lanes-board/model/board-store.ts';
 import {
   createLayerAlgebraStore,
   DRAFT_TWEAK_LAYER_ID,
   type LayerAlgebraWorkbenchStore,
-  synthesizeLayersFromLegacyAssets,
 } from './prompt-lanes-board/model/layer-algebra-store.ts';
 import { LaneColumn } from './prompt-lanes-board/ui/lane-column.tsx';
 import { LayerStackBar } from './prompt-lanes-board/ui/layer-stack-bar.tsx';
@@ -49,16 +40,6 @@ import { SectionCard } from './prompt-lanes-board/ui/section-card.tsx';
 import { TriggerCard } from './prompt-lanes-board/ui/trigger-card.tsx';
 import { TriggerProbePanel } from './prompt-lanes-board/ui/trigger-probe-panel.tsx';
 
-export {
-  createPromptLanesBoardStore,
-  type LedgerPreviewSummary,
-  type PromptLanesBoardState,
-  type PromptLanesBoardStore,
-  TIER0_DYNAMIC_MACRO_REGEX,
-  type Tier0GateResult,
-  type Tier0GateViolation,
-  validateTier0Eligibility,
-} from './prompt-lanes-board/model/board-store.ts';
 export {
   createLayerAlgebraStore,
   DRAFT_TWEAK_LAYER_ID,
@@ -70,20 +51,17 @@ export {
   type LegacyAssetsLiftingInput,
   type SaveTweakLayerInput,
   synthesizeLayersFromLegacyAssets,
+  TIER0_DYNAMIC_MACRO_REGEX,
+  type Tier0GateResult,
+  type Tier0GateViolation,
+  validateTier0Eligibility,
 } from './prompt-lanes-board/model/layer-algebra-store.ts';
 
 export interface PromptLanesBoardWidgetProps {
-  readonly layers?: readonly PromptLayerDef[];
-  readonly worlds?: readonly WorldDef[];
-  readonly characters?: readonly CharacterDef[];
-  readonly scenarios?: readonly ScenarioDef[];
-  readonly overlays?: readonly OverlayPatchDef[];
-  readonly initialBaseLayerId?: LayerId;
-  readonly ledger?: Readonly<LedgerPreviewSummary>;
-  readonly store?: PromptLanesBoardStore;
+  readonly layers: readonly PromptLayerDef[];
+  readonly initialEntryStack?: readonly LayerId[];
   readonly algebraStore?: LayerAlgebraWorkbenchStore;
   readonly onSavedLayer?: (layer: PromptLayerDef) => void;
-  readonly onSavedOverlay?: () => void;
   readonly onLaunchSession?: (sessionId: SessionId) => void;
 }
 
@@ -111,15 +89,10 @@ const CAPABILITY_CONTROLS = [
 ] as const;
 
 export function PromptLanesBoardWidget({
-  layers = [],
-  worlds = [],
-  characters = [],
-  scenarios = [],
-  overlays = [],
-  initialBaseLayerId,
+  layers,
+  initialEntryStack,
   algebraStore: externalAlgebraStore,
   onSavedLayer,
-  onSavedOverlay,
   onLaunchSession,
 }: PromptLanesBoardWidgetProps) {
   const { l10n } = useLocalization();
@@ -129,13 +102,6 @@ export function PromptLanesBoardWidget({
     [externalAlgebraStore],
   );
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
-
-  const effectiveCatalog = useMemo<readonly PromptLayerDef[]>(() => {
-    if (layers.length > 0) {
-      return layers;
-    }
-    return synthesizeLayersFromLegacyAssets({ worlds, characters, scenarios, overlays });
-  }, [layers, worlds, characters, scenarios, overlays]);
 
   const [savingTweak, setSavingTweak] = useState(false);
   const [launchingSession, setLaunchingSession] = useState(false);
@@ -155,15 +121,16 @@ export function PromptLanesBoardWidget({
   const [newTriggerContent, setNewTriggerContent] = useState('');
 
   useEffect(() => {
-    store.loadCatalog(effectiveCatalog, initialBaseLayerId);
-  }, [effectiveCatalog, initialBaseLayerId, store]);
+    store.loadCatalog(layers, initialEntryStack);
+  }, [layers, initialEntryStack, store]);
 
   // Asynchronously reconcile host-computed Tier 0 token count via `layers/previewStack` when available.
   const entryKey = state.entryLayerIds.join('|');
   const draftSignature = useMemo(() => JSON.stringify(state.draftTweak), [state.draftTweak]);
 
   useEffect(() => {
-    if (state.entryLayerIds.length === 0) {
+    if (state.entryLayerIds.length === 0 && !state.hasDraftChanges) {
+      store.applyHostPreview(0, '');
       return;
     }
     const controller = new AbortController();
@@ -219,12 +186,11 @@ export function PromptLanesBoardWidget({
       if (res.ok) {
         const saved = res.value.layer;
         const nextCatalog = [...state.catalog.filter((item) => item.id !== saved.id), saved];
-        store.loadCatalog(nextCatalog, state.baseLayerId);
+        const nextStack = [...state.entryLayerIds.filter((id) => id !== saved.id), saved.id];
+        store.loadCatalog(nextCatalog, nextStack);
         store.resetDraftTweaks();
-        store.addExtraLayer(saved.id);
         setSavedNotice(saved.title);
         onSavedLayer?.(saved);
-        onSavedOverlay?.();
       } else {
         setActionError(res.error.message);
       }
@@ -234,9 +200,6 @@ export function PromptLanesBoardWidget({
   };
 
   const handleStartSessionFromStack = async (): Promise<void> => {
-    if (state.entryLayerIds.length === 0) {
-      return;
-    }
     setActionError(null);
     setLaunchingSession(true);
     try {
@@ -260,7 +223,7 @@ export function PromptLanesBoardWidget({
     }
   };
 
-  if (effectiveCatalog.length === 0) {
+  if (layers.length === 0) {
     return (
       <div className="rounded-xl border border-border-subtle bg-surface-panel p-6 text-center text-sm text-fg-muted">
         {formatFluentMessage(l10n, 'lanes-board-no-layers')}
@@ -276,16 +239,16 @@ export function PromptLanesBoardWidget({
     <div className="flex flex-col gap-4" data-layer-algebra-workbench="true">
       <LayerStackBar
         catalog={state.catalog}
-        {...(state.baseLayerId !== undefined ? { baseLayerId: state.baseLayerId } : {})}
-        extraLayerIds={state.extraLayerIds}
+        entryLayerIds={state.entryLayerIds}
+        includedBy={state.includedBy}
         linearizedLayers={state.linearizedLayers}
         hasDraftChanges={state.hasDraftChanges}
         savingTweak={savingTweak}
         launchingSession={launchingSession}
-        onSelectBaseLayer={(layerId) => store.selectBaseLayer(layerId)}
-        onAddExtraLayer={(layerId) => store.addExtraLayer(layerId)}
-        onRemoveExtraLayer={(layerId) => store.removeExtraLayer(layerId)}
-        onMoveExtraLayer={(layerId, direction) => store.moveExtraLayer(layerId, direction)}
+        onPushLayer={(layerId) => store.pushLayer(layerId)}
+        onRemoveLayer={(layerId) => store.removeLayer(layerId)}
+        onMoveLayer={(layerId, direction) => store.moveLayer(layerId, direction)}
+        onClearStack={() => store.clearStack()}
         onSaveTweakLayer={handleSaveTweakLayer}
         onResetDraftTweaks={() => store.resetDraftTweaks()}
         onStartSession={handleStartSessionFromStack}

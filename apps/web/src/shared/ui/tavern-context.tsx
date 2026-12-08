@@ -5,7 +5,7 @@ import type {
   SessionAreaProps,
   SessionProviderComponent,
 } from '@deepseek-ai/dsh-client-ui-slots/client';
-import type { SessionId } from '@virtualism/shared';
+import type { LayerId, SessionId } from '@virtualism/shared';
 import { createContext, type ReactNode, useContext, useSyncExternalStore } from 'react';
 import type { TavernA2UIService } from '../a2ui.ts';
 import type { TavernI18nService, TavernI18nSnapshot } from '../i18n.ts';
@@ -35,6 +35,8 @@ export interface TavernShellContextValue {
   readonly activeSessionId: SessionId | undefined;
   readonly activeSessionScopeTarget?: TavernSessionScopeTarget;
   readonly setActiveSessionId: (sessionId: SessionId | undefined) => void;
+  readonly canvasLayerStack?: readonly LayerId[];
+  readonly openCanvasWithStack?: (layerIds: readonly LayerId[]) => void;
   readonly renderSlot: TavernRenderSlotFn;
   readonly SessionProvider: SessionProviderComponent;
 }

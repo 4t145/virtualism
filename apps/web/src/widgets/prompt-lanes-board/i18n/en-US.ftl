@@ -1,51 +1,46 @@
 # Three-lane Layer Algebra prompt canvas localization (en-US)
-lanes-board-select-world = Select World to Arrange
-lanes-board-no-world = No worlds imported yet. Import a bundle from the Library first.
-lanes-board-no-layers = No prompt layers available yet. Import a bundle from the Library first.
-lanes-board-overlay-id-input =
-    .placeholder = Overlay ID (e.g. custom-headcanon)
-    .aria-label = Overlay identifier
-lanes-board-overlay-title-input =
-    .placeholder = Overlay title (e.g. Personal Headcanon)
-    .aria-label = Overlay title
-lanes-board-save-overlay = Save as Overlay
-lanes-board-saved-overlay = Saved board changes cleanly as overlay "{ $title }"
+lanes-board-no-layers = No prompt layers available yet. Import a bundle from the Layer Shelf first.
 lanes-board-save-error = Action failed: { $message }
 
-lanes-stack-select-base = Base Entry Layer
-lanes-stack-add-extra-label = Stack Extra Layer
-lanes-stack-add-extra-placeholder = Pick a layer to stack on top…
-lanes-stack-add-extra-btn = Stack
+lanes-stack-push-label = Push Layer onto Stack Top
+lanes-stack-push-placeholder = Pick any layer to push onto the stack…
+lanes-stack-push-btn = Push Layer
+lanes-stack-clear-identity = Clear to Identity (0 Layers)
 lanes-stack-start-session = Start Session from Stack
+lanes-stack-start-identity = Start Identity Session (0 Layers)
 lanes-stack-launching = Starting session…
 lanes-stack-heading =
     { $count ->
-        [one] Linearized Layer Stack (1 layer)
-       *[other] Linearized Layer Stack ({ $count } layers)
+        [0] Homogeneous Layer Stack (Identity · 0 layers)
+        [one] Homogeneous Layer Stack (1 layer)
+       *[other] Homogeneous Layer Stack ({ $count } layers)
     }
-lanes-stack-lww-hint = Top wins (Last-Write-Wins) · Bottom dependencies load first
+lanes-stack-lww-hint = Homogeneous Layer Monoid · Top wins (Last-Write-Wins) · Bottom dependencies expand first
+lanes-stack-identity-badge = Id
+lanes-stack-identity-title = Monoid Identity Element (0-Layer Pure Mode)
+lanes-stack-identity-desc = 0 sections · 0 triggers · 0 tools · Chat directly with the native model, or author a brand-new layer from scratch below.
 lanes-stack-draft-label = Unsaved Canvas Tweak Draft (Top Preview)
 lanes-stack-top-wins = Top · Wins
 lanes-stack-reset-draft = Discard Draft
-lanes-stack-role-base = Base Entry
-lanes-stack-role-extra = Stacked
+lanes-stack-role-explicit = Explicit Stack
 lanes-stack-role-included = Included Dep
+lanes-stack-role-included-by = Included by { $parents }
 lanes-stack-move-higher =
     .aria-label = Raise stack precedence (move higher)
     .title = Move higher (overrides lower layers)
 lanes-stack-move-lower =
     .aria-label = Lower stack precedence (move lower)
     .title = Move lower
-lanes-stack-remove-extra =
+lanes-stack-remove-layer =
     .aria-label = Remove layer from stack
-lanes-stack-save-tweak = Save Local Tweak Layer
+lanes-stack-save-tweak = Save as New Layer
 lanes-tweak-id-input =
-    .placeholder = Tweak layer ID (e.g. late-night-tweak)
-    .aria-label = Tweak layer identifier
+    .placeholder = Layer ID (e.g. late-night-tweak)
+    .aria-label = New layer identifier
 lanes-tweak-title-input =
-    .placeholder = Tweak title (e.g. Personal Headcanon)
-    .aria-label = Tweak layer title
-lanes-tweak-saved = Saved local tweak layer "{ $title }" and stacked it on top
+    .placeholder = Layer title (e.g. Personal Headcanon)
+    .aria-label = New layer title
+lanes-tweak-saved = Saved layer "{ $title }" and pushed it onto the stack top
 
 lanes-archetype-persona = Persona
 lanes-archetype-lore = Lore
@@ -75,7 +70,6 @@ lanes-tier0-section-count =
     }
 lanes-prefix-tokens-badge = Est. Prefix ~{ $tokens } tok
 lanes-tier0-empty = No static prefix sections in this stack (Identity Layer: pure native model chat).
-lanes-tier0-characters-heading = Character Core Personas ({ $count })
 lanes-tier0-add-block = Add Static Section
 lanes-tier0-block-id =
     .placeholder = Section ID (e.g. persona:tone)
@@ -97,26 +91,17 @@ lanes-removed-sections-heading =
     }
 lanes-action-restore = Restore
 
-lanes-tier1-heading = Tier 1 · Append-Only Ledger
-lanes-tier1-hint = Read-only turn history and 5-part literary compaction checkpoints
-lanes-tier1-turns =
-    { $count ->
-        [one] 1 recorded turn
-       *[other] { $count } recorded turns
-    }
-lanes-tier1-checkpoints-empty = No literary compaction checkpoints yet.
-
 lanes-lane1-heading = Lane 1 · Capabilities & Tool Contract
-lanes-lane1-hint = Toggle structured drama XML, mechanics, A2UI & multi-actor; zero ceremony when unused
+lanes-lane1-hint = Toggle drama XML protocol, mechanics, A2UI, and multi-actor rooms with emergent zero-tool scoping
 lanes-cap-section-title = Cordis Runtime Capabilities
-lanes-cap-active-count = { $count } active
+lanes-cap-active-count = { $count } enabled
 lanes-cap-drama-xml-label = Structured Drama XML (drama-xml)
-lanes-cap-drama-xml-desc = Off = natural Markdown chat; On = <narration>/<speech> theatrical protocol
-lanes-cap-mechanics-label = Narrative Mechanics (mechanics)
-lanes-cap-mechanics-desc = Exposes resolve_mechanic dice & clue tools to the model
-lanes-cap-a2ui-label = Generative A2UI Surfaces (a2ui)
-lanes-cap-a2ui-desc = Allows interactive UI surfaces via commit_turn_effects
-lanes-cap-multi-actor-label = Multi-Actor Theater (multi-actor)
+lanes-cap-drama-xml-desc = Off uses natural Markdown replies; On activates <narration>/<speech> scene protocol
+lanes-cap-mechanics-label = Narrative Mechanics & Dice (mechanics)
+lanes-cap-mechanics-desc = Exposes the resolve_mechanic tool to the model
+lanes-cap-a2ui-label = Generative UI Surfaces (a2ui)
+lanes-cap-a2ui-desc = Allows the model to render interactive A2UI surfaces via commit_turn_effects
+lanes-cap-multi-actor-label = Multi-Actor Room (multi-actor)
 lanes-cap-multi-actor-desc = Runs isolated per-actor child sessions for group roleplay
 lanes-tools-heading = Emergent Tool Contract
 lanes-tools-zero-badge = 0 Tools (Pure Conversation)
@@ -132,10 +117,6 @@ lanes-actors-heading = Mounted Actors ({ $count })
 
 lanes-tier2-heading = Lane 2 · Triggers, State & Live Probe
 lanes-tier2-hint = Hybrid anchor + BM25 + vector triggers, homomorphic state contract, and real-time probe
-lanes-tier2-lore-section = Lore Entries ({ $count })
-lanes-tier2-rules-section = Rule Blocks ({ $count })
-lanes-tier2-add-lore = Add Lore
-lanes-tier2-add-rule = Add Rule
 lanes-tier2-when-badge = guard: { $when }
 lanes-tier2-keywords-badge = anchors: { $keywords }
 lanes-tier2-sticky-badge = sticky { $sticky }t
@@ -207,12 +188,3 @@ lanes-state-zero-badge = Zero-State
 lanes-state-zero-desc = No state fields declared — runs in zero-state pure conversation mode without <current_state>.
 lanes-state-visibility-public = Public
 lanes-state-visibility-secret = Secret
-
-lanes-action-move-up =
-    .aria-label = Move block up
-lanes-action-move-down =
-    .aria-label = Move block down
-lanes-action-promote-tier0 = Promote to Tier 0
-lanes-action-demote-tier2 = Demote to Tier 2
-lanes-action-drag-handle =
-    .aria-label = Drag block across lanes

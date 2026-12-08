@@ -1,37 +1,48 @@
 # Library page localization (en-US)
-library-title = Layer & Asset Library
-library-subtitle = Launch 1v1 companion personas or composite stories in one click, stack extra lore/tweak layers, and import/export .vtavern or Polyglot PNG cards
-library-tab-layers = Layers & Presets ({ $count })
-library-tab-scenarios = Scenarios ({ $count })
-library-tab-characters = Characters ({ $count })
-library-tab-worlds = Worlds ({ $count })
-library-tab-overlays = Overlays ({ $count })
+library-title = Prompt Layer Shelf
+library-subtitle = Homogeneous Layer Monoid: launch any layer in one click, compose arbitrary multi-layer stacks, or start a 0-layer Identity chat
+library-action-identity-chat = 0-Layer Pure Chat (Id)
+library-open-canvas = Open Layer Canvas
 library-filter-all = All ({ $count })
 library-filter-persona = Companion & Persona ({ $count })
 library-filter-story = Story Modules ({ $count })
 library-filter-lore-rules = Lore & Rules ({ $count })
-library-filter-tweak = Local Tweaks ({ $count })
-library-open-canvas = Compose in Canvas
-library-extra-stack-label =
+library-filter-tweak = Tweaks ({ $count })
+
+library-stack-tray-title =
     { $count ->
-        [one] 1 extra layer queued on top:
-       *[other] { $count } extra layers queued on top:
+        [one] Active Composition Stack (1 layer · Top wins)
+       *[other] Active Composition Stack ({ $count } layers · Top wins)
     }
-library-extra-stack-clear = Clear Stack
-library-archetype-persona = Companion / Persona
-library-archetype-story = Story Module
-library-archetype-lore = Lore / Memory
+library-stack-tray-summary = Folded: { $sections } sections · { $triggers } triggers · { $tools } tools
+library-stack-move-earlier =
+    .aria-label = Move toward stack bottom (lower precedence)
+    .title = Move lower
+library-stack-move-later =
+    .aria-label = Move toward stack top (higher precedence)
+    .title = Move higher (overrides earlier layers)
+library-stack-open-canvas = Inspect in Canvas
+library-stack-launch-btn = Start Chat from Stack
+library-stack-clear-btn = Clear Stack
+
+library-archetype-persona = Persona
+library-archetype-story = Story
+library-archetype-lore = Lore
 library-archetype-rules = Rules
 library-archetype-preset = Preset
-library-archetype-tweak = Local Tweak
+library-archetype-tweak = Tweak
+
 library-layer-pure-chat = Natural Markdown · 0 Tools
 library-layer-drama-tools = Drama XML · { $tools } Tools
 library-layer-markdown-tools = Natural Markdown · { $tools } Tools
+library-layer-multi-actor = Multi-Actor Room
 library-layer-stats = Sections: { $sections } · Triggers: { $triggers } · Deps: { $includes }
-library-layer-stack = Stack
-library-layer-unstack = Stacked
+library-layer-includes-list = Includes: { $deps }
+library-layer-stack-add = Add to Stack
+library-layer-stack-pos = In Stack #{ $order }
+library-layer-inspect-canvas = Canvas
 library-layer-start-chat = Start Chat
-library-empty-layers = No prompt layers match this filter yet. Drop a bundle above to import.
+library-empty-layers = No prompt layers match this filter yet. Drop a .vtavern or Polyglot PNG bundle above to import.
 library-pending-trust-banner =
     { $count ->
         [one] 1 executable plugin package awaiting security approval
@@ -39,19 +50,7 @@ library-pending-trust-banner =
     }
 library-pending-trust-review = Review Trust
 library-opening-select-label = Opening Scene
-library-start-session = Start Session
-library-export-vtavern = Export .vtavern
-library-export-poster = Export Polyglot PNG
-library-empty-scenarios = No scenarios imported yet. Drop a bundle above to get started.
-library-empty-characters = No character cards imported yet.
-library-empty-worlds = No worlds imported yet.
-library-empty-overlays = No local overlays saved yet.
-library-world-stats = Tier 0: { $tier0 } · Lore: { $lore } · Rules: { $rules }
-library-character-sprites =
-    { $count ->
-        [one] 1 emotion sprite
-       *[other] { $count } emotion sprites
-    }
-library-overlay-meta = Priority { $priority } · { $patches } patches
+library-export-vtavern = .vtavern
+library-export-poster = Poster PNG
 library-item-version = { $id } · v{ $version }
 library-error-banner = Action failed: { $message }

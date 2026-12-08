@@ -7,11 +7,20 @@ import {
   type LocalActionPayload,
   PLUGIN_RECORD_TYPES,
   type PromptLayerDef,
-  type ScenarioDef,
   type ScenarioLockPayload,
+  scenarioToLayer,
   type TurnEffectsPayload,
 } from '@virtualism/shared';
-import { Cpu, Heart, PanelLeft, PanelRight, Play, Plus, RefreshCw } from 'lucide-react';
+import {
+  CircleSlash,
+  Cpu,
+  Heart,
+  PanelLeft,
+  PanelRight,
+  Play,
+  Plus,
+  RefreshCw,
+} from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { z } from 'zod';
 import { createTurnStreamStore } from '../entities/narrative-turn.ts';
@@ -95,7 +104,6 @@ export function ChatPage() {
   const [launchingId, setLaunchingId] = useState<string | null>(null);
   const [starterCompanionLayer, setStarterCompanionLayer] = useState<PromptLayerDef | null>(null);
   const [starterStoryLayer, setStarterStoryLayer] = useState<PromptLayerDef | null>(null);
-  const [starterScenario, setStarterScenario] = useState<ScenarioDef | null>(null);
   const [modelCatalog, setModelCatalog] = useState<ChatModelCatalogSnapshot | null>(null);
   const [showSessions, setShowSessions] = useState(true);
   const [showInspector, setShowInspector] = useState(true);
@@ -195,9 +203,13 @@ export function ChatPage() {
       const availableLayers =
         layersRes.ok && layersRes.value.layers.length > 0
           ? layersRes.value.layers
-          : assetsRes.ok && assetsRes.value.layers !== undefined
+          : assetsRes.ok &&
+              assetsRes.value.layers !== undefined &&
+              assetsRes.value.layers.length > 0
             ? assetsRes.value.layers
-            : [];
+            : assetsRes.ok
+              ? assetsRes.value.scenarios.map((s) => scenarioToLayer(s))
+              : [];
 
       const companion =
         availableLayers.find((layer) => layer.id === DEFAULT_STARTER_COMPANION_ID) ??
@@ -209,14 +221,6 @@ export function ChatPage() {
         null;
       setStarterCompanionLayer(companion);
       setStarterStoryLayer(story);
-
-      if (assetsRes.ok) {
-        const preferred =
-          assetsRes.value.scenarios.find((s) => s.id === DEFAULT_STARTER_SCENARIO_ID) ??
-          assetsRes.value.scenarios[0] ??
-          null;
-        setStarterScenario(preferred);
-      }
     },
     [remote, rpc],
   );
@@ -465,17 +469,11 @@ export function ChatPage() {
     }
   };
 
-  const handleQuickStartStarterScenario = async (): Promise<void> => {
-    if (starterScenario === null) {
-      setActivePanel('library');
-      return;
-    }
-    setLaunchingId(starterScenario.id);
+  const handleQuickStartIdentity = async (): Promise<void> => {
+    setLaunchingId('identity');
     try {
-      const openingId = starterScenario.openings[0]?.id;
-      const res = await rpc.call('sessions/createFromScenario', {
-        scenarioId: starterScenario.id,
-        ...(openingId !== undefined ? { openingId } : {}),
+      const res = await rpc.call('sessions/createFromLayers', {
+        entryLayerIds: [],
       });
       if (res.ok) {
         setActiveSessionId(res.value.sessionId);
@@ -631,7 +629,7 @@ export function ChatPage() {
                     </span>
                   </Button>
                 )}
-                {starterStoryLayer !== null ? (
+                {starterStoryLayer !== null && (
                   <Button
                     variant={starterCompanionLayer !== null ? 'secondary' : 'default'}
                     size="sm"
@@ -650,36 +648,25 @@ export function ChatPage() {
                           })}
                     </span>
                   </Button>
-                ) : (
-                  starterScenario !== null && (
-                    <Button
-                      variant={starterCompanionLayer !== null ? 'secondary' : 'default'}
-                      size="sm"
-                      className="w-full"
-                      disabled={launchingId !== null}
-                      onClick={() => {
-                        void handleQuickStartStarterScenario();
-                      }}
-                    >
-                      <Play className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                      <span className="truncate">
-                        {launchingId === starterScenario.id
-                          ? formatFluentMessage(l10n, 'chat-page-launching-scenario')
-                          : formatFluentMessage(l10n, 'chat-page-launch-default-scenario', {
-                              title: starterScenario.title,
-                            })}
-                      </span>
-                    </Button>
-                  )
                 )}
                 <Button
-                  variant={
-                    starterCompanionLayer !== null ||
-                    starterStoryLayer !== null ||
-                    starterScenario !== null
-                      ? 'outline'
-                      : 'default'
-                  }
+                  variant="secondary"
+                  size="sm"
+                  className="w-full"
+                  disabled={launchingId !== null}
+                  onClick={() => {
+                    void handleQuickStartIdentity();
+                  }}
+                >
+                  <CircleSlash className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span className="truncate">
+                    {launchingId === 'identity'
+                      ? formatFluentMessage(l10n, 'chat-page-launching-scenario')
+                      : formatFluentMessage(l10n, 'chat-page-launch-identity')}
+                  </span>
+                </Button>
+                <Button
+                  variant="outline"
                   size="sm"
                   className="w-full"
                   onClick={() => setActivePanel('library')}

@@ -858,6 +858,15 @@ describe('branches DAG, nested swipes, local actions, and turn cache diagnostics
       expect(fromLayers.mode).toBe('dm');
       expect(fromLayers.activeToolNames).toEqual(['commit_turn_effects', 'resolve_mechanic']);
 
+      // Monoid identity `Id` (`entryLayerIds: []`): zero layers -> 0 tools, empty Tier 0, pure native LLM chat
+      const identitySession = await orchestrator.createFromLayers(
+        { entryLayerIds: [] },
+        new AbortController().signal,
+      );
+      expect(identitySession.primaryLayerId).toBe(parseLayerId('identity'));
+      expect(identitySession.layerOrder).toEqual([]);
+      expect(identitySession.activeToolNames).toEqual([]);
+
       const signal = new AbortController().signal;
       const defaultModelRes = await rpcRegistry.dispatch(
         'models/setDefault',

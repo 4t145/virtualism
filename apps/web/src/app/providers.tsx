@@ -90,6 +90,10 @@ export function TavernRootProviders({
         ? { activeSessionScopeTarget: navSnap.activeSessionScopeTarget }
         : {}),
       setActiveSessionId: fallbackNavStore.setActiveSessionId,
+      ...(navSnap.canvasLayerStack !== undefined
+        ? { canvasLayerStack: navSnap.canvasLayerStack }
+        : {}),
+      openCanvasWithStack: fallbackNavStore.openCanvasWithStack,
       renderSlot,
       SessionProvider,
     }),

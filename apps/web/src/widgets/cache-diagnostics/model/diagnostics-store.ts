@@ -2,6 +2,23 @@ import type { SessionId, TurnCacheDiagnostic } from '@virtualism/shared';
 import type { TavernRpcClient } from '../../../shared/rpc-client.ts';
 import { createObservableStore, type ObservableSnapshot } from '../../../shared/store.ts';
 
+/** Google Gemini Pro / Frontier implicit context caching minimum shared prefix floor (tokens). */
+export const GEMINI_IMPLICIT_CACHE_FLOOR_TOKENS = 4096;
+
+export type ZeroCacheReason =
+  | {
+      readonly kind: 'below-provider-floor';
+      readonly provider: string;
+      readonly model: string;
+      readonly sharedPrefixTokens: number;
+      readonly floorTokens: number;
+    }
+  | {
+      readonly kind: 'provider-unreported';
+      readonly provider: string;
+      readonly model: string;
+    };
+
 export interface CacheWaterlineRow {
   readonly diagnostic: TurnCacheDiagnostic;
   readonly promptTotalTokens: number;
@@ -10,6 +27,7 @@ export interface CacheWaterlineRow {
   readonly cachedWidthPct: number;
   readonly writeWidthPct: number;
   readonly uncachedWidthPct: number;
+  readonly zeroCacheReason?: ZeroCacheReason;
 }
 
 export interface CacheWaterlineSummary {
@@ -40,9 +58,19 @@ export interface CacheDiagnosticsStore extends ObservableSnapshot<CacheDiagnosti
   reset(): void;
 }
 
+function isGeminiOrGoogleRoute(provider: string, model: string): boolean {
+  const p = provider.toLowerCase();
+  const m = model.toLowerCase();
+  return p.includes('google') || p.includes('gemini') || m.includes('gemini');
+}
+
 /**
  * Computes per-turn and aggregate Prefix KV Cache waterline metrics and trigger telemetry
- * from `diagnostics/turnCache` records without risking division by zero.
+ * from `diagnostics/turnCache` records.
+ *
+ * Per `@deepseek-ai/dsh-llm` (`dsh-llm-deepseek` and `dsh-llm-pi-ai` across Google, Anthropic,
+ * and OpenAI), `diagnostic.inputTokens` is the **uncached** input token count
+ * (`totalInput - cacheRead - cacheWrite`), so total prompt tokens is the sum of all three segments.
  */
 export function computeCacheWaterlineSummary(
   diagnostics: readonly TurnCacheDiagnostic[],
@@ -55,15 +83,18 @@ export function computeCacheWaterlineSummary(
   let totalTriggerHits = 0;
   let totalDroppedTriggers = 0;
 
-  const rows: CacheWaterlineRow[] = diagnostics.map((diagnostic) => {
-    const promptTotalTokens = Math.max(
-      diagnostic.inputTokens,
-      diagnostic.cacheReadTokens + diagnostic.cacheWriteTokens,
-    );
-    const uncachedInputTokens = Math.max(
-      0,
-      promptTotalTokens - diagnostic.cacheReadTokens - diagnostic.cacheWriteTokens,
-    );
+  const rows: CacheWaterlineRow[] = [];
+
+  for (let idx = 0; idx < diagnostics.length; idx += 1) {
+    const diagnostic = diagnostics[idx];
+    if (diagnostic === undefined) {
+      continue;
+    }
+
+    const uncachedInputTokens = Math.max(0, diagnostic.inputTokens);
+    const promptTotalTokens =
+      uncachedInputTokens + diagnostic.cacheReadTokens + diagnostic.cacheWriteTokens;
+
     const hitRatePct =
       promptTotalTokens > 0
         ? Math.round((diagnostic.cacheReadTokens / promptTotalTokens) * 100)
@@ -72,7 +103,39 @@ export function computeCacheWaterlineSummary(
       promptTotalTokens > 0 ? (diagnostic.cacheReadTokens / promptTotalTokens) * 100 : 0;
     const writeWidthPct =
       promptTotalTokens > 0 ? (diagnostic.cacheWriteTokens / promptTotalTokens) * 100 : 0;
-    const uncachedWidthPct = Math.max(0, 100 - cachedWidthPct - writeWidthPct);
+    const uncachedWidthPct =
+      promptTotalTokens > 0 ? Math.max(0, 100 - cachedWidthPct - writeWidthPct) : 0;
+
+    let zeroCacheReason: ZeroCacheReason | undefined;
+    if (
+      diagnostic.missAttribution === 'normal-incremental' &&
+      diagnostic.cacheReadTokens === 0 &&
+      diagnostic.cacheWriteTokens === 0 &&
+      promptTotalTokens > 0
+    ) {
+      const prevRow = idx > 0 ? rows[idx - 1] : undefined;
+      const sharedPrefixTokens =
+        prevRow !== undefined ? prevRow.promptTotalTokens : promptTotalTokens;
+
+      if (
+        isGeminiOrGoogleRoute(diagnostic.provider, diagnostic.model) &&
+        sharedPrefixTokens < GEMINI_IMPLICIT_CACHE_FLOOR_TOKENS
+      ) {
+        zeroCacheReason = {
+          kind: 'below-provider-floor',
+          provider: diagnostic.provider,
+          model: diagnostic.model,
+          sharedPrefixTokens,
+          floorTokens: GEMINI_IMPLICIT_CACHE_FLOOR_TOKENS,
+        };
+      } else {
+        zeroCacheReason = {
+          kind: 'provider-unreported',
+          provider: diagnostic.provider,
+          model: diagnostic.model,
+        };
+      }
+    }
 
     totalPromptTokens += promptTotalTokens;
     totalCacheReadTokens += diagnostic.cacheReadTokens;
@@ -85,7 +148,7 @@ export function computeCacheWaterlineSummary(
         : diagnostic.activatedLoreIds.length + diagnostic.activatedRuleIds.length;
     totalDroppedTriggers += diagnostic.droppedByBudgetIds?.length ?? 0;
 
-    return {
+    rows.push({
       diagnostic,
       promptTotalTokens,
       uncachedInputTokens,
@@ -93,14 +156,15 @@ export function computeCacheWaterlineSummary(
       cachedWidthPct,
       writeWidthPct,
       uncachedWidthPct,
-    };
-  });
+      ...(zeroCacheReason !== undefined ? { zeroCacheReason } : {}),
+    });
+  }
 
   const overallHitRatePct =
     totalPromptTokens > 0 ? Math.round((totalCacheReadTokens / totalPromptTokens) * 100) : 0;
 
   return {
-    callCount: diagnostics.length,
+    callCount: rows.length,
     totalPromptTokens,
     totalCacheReadTokens,
     totalCacheWriteTokens,

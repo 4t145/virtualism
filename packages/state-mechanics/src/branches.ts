@@ -47,6 +47,7 @@ import {
   overlayToLayer,
   PLUGIN_RECORD_TYPES,
   type PromptLayerDef,
+  parseLayerId,
   parseScenarioId,
   projectPublicStateView,
   type ResolvedLayerTrigger,
@@ -758,10 +759,8 @@ export class VirtualismBranchOrchestrator {
   ): Promise<VirtualismRpcResponse<'sessions/createFromLayers'>> {
     signal.throwIfAborted();
 
-    const primaryLayerId = request.entryLayerIds[0];
-    if (primaryLayerId === undefined) {
-      throw new DomainError('INVALID_LAYER_STACK', 'At least one entryLayerId is required');
-    }
+    // Empty `entryLayerIds: []` folds to the Layer Monoid unit `Id` (0 sections, 0 triggers, 0 tools, pure LLM chat).
+    const primaryLayerId = request.entryLayerIds[0] ?? parseLayerId('identity');
 
     const linearized = linearizeLayerIncludes(request.entryLayerIds, (id) =>
       this.resolveLayerById(id),

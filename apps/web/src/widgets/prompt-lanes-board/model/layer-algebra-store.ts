@@ -22,9 +22,58 @@ import {
   worldToLayer,
 } from '@virtualism/shared';
 import { createObservableStore, type ObservableSnapshot } from '../../../shared/store.ts';
-import { type Tier0GateViolation, validateTier0Eligibility } from './board-store.ts';
 
 export const DRAFT_TWEAK_LAYER_ID: LayerId = parseLayerId('canvas-draft-tweak');
+
+export const TIER0_DYNAMIC_MACRO_REGEX = /\{\{\s*(time|date|random|dice|roll|state\b)[^}]*\}\}/i;
+
+export type Tier0GateViolation =
+  | {
+      readonly kind: 'has-when-predicate';
+      readonly blockId: string;
+      readonly when: string;
+    }
+  | {
+      readonly kind: 'has-dynamic-macro';
+      readonly blockId: string;
+      readonly matchedMacro: string;
+    };
+
+export type Tier0GateResult =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly violation: Tier0GateViolation };
+
+/**
+ * Pure static macro and predicate gate protecting Tier 0 from KV cache busting.
+ */
+export function validateTier0Eligibility(
+  blockId: string,
+  content: string,
+  when?: string,
+): Tier0GateResult {
+  if (when !== undefined && when.trim().length > 0) {
+    return {
+      ok: false,
+      violation: {
+        kind: 'has-when-predicate',
+        blockId,
+        when: when.trim(),
+      },
+    };
+  }
+  const macroMatch = TIER0_DYNAMIC_MACRO_REGEX.exec(content);
+  if (macroMatch !== null) {
+    return {
+      ok: false,
+      violation: {
+        kind: 'has-dynamic-macro',
+        blockId,
+        matchedMacro: macroMatch[0],
+      },
+    };
+  }
+  return { ok: true };
+}
 
 export interface LayerFoldError {
   readonly code: string;
@@ -53,9 +102,13 @@ export interface SaveTweakLayerInput {
 
 export interface LayerAlgebraWorkbenchState {
   readonly catalog: readonly PromptLayerDef[];
-  readonly baseLayerId?: LayerId;
-  readonly extraLayerIds: readonly LayerId[];
+  /**
+   * Homogeneous explicit Layer Stack in bottom-to-top Override Order (`[]` = Monoid Identity `Id`).
+   * Every explicit layer is an equal peer with zero "base vs overlay" privilege.
+   */
   readonly entryLayerIds: readonly LayerId[];
+  /** Maps each `includes`-expanded layer ID to the parent layer IDs in the active DAG that reference it. */
+  readonly includedBy: Readonly<Record<LayerId, readonly LayerId[]>>;
   readonly linearizedLayers: readonly PromptLayerDef[];
   readonly draftTweak: DraftTweakState;
   readonly hasDraftChanges: boolean;
@@ -70,16 +123,18 @@ export interface LayerAlgebraWorkbenchState {
 }
 
 export interface LayerAlgebraWorkbenchStore extends ObservableSnapshot<LayerAlgebraWorkbenchState> {
-  loadCatalog(layers: readonly PromptLayerDef[], preferredBaseLayerId?: LayerId): void;
-  selectBaseLayer(layerId: LayerId): void;
-  addExtraLayer(layerId: LayerId): void;
-  removeExtraLayer(layerId: LayerId): void;
+  loadCatalog(layers: readonly PromptLayerDef[], initialEntryStack?: readonly LayerId[]): void;
+  setEntryStack(layerIds: readonly LayerId[]): void;
+  pushLayer(layerId: LayerId): void;
+  removeLayer(layerId: LayerId): void;
   /**
-   * Moves an extra layer in stack precedence order:
-   * `'up'` raises precedence (moves later in `extraLayerIds`, closer to stack top -> wins);
-   * `'down'` lowers precedence (moves earlier in `extraLayerIds`, closer to base).
+   * Reorders any explicit layer in `entryLayerIds`:
+   * `'up'` raises precedence (moves later in `entryLayerIds`, closer to stack top -> wins);
+   * `'down'` lowers precedence (moves earlier in `entryLayerIds`, closer to stack bottom).
    */
-  moveExtraLayer(layerId: LayerId, direction: 'up' | 'down'): void;
+  moveLayer(layerId: LayerId, direction: 'up' | 'down'): void;
+  /** Empties `entryLayerIds` to `[]` (the Layer Monoid unit `Id`: 0 sections, 0 tools, pure native chat). */
+  clearStack(): void;
   upsertSectionPatch(
     sectionId: string,
     patch: Readonly<{
@@ -186,23 +241,52 @@ function materializeDraftLayer(
   };
 }
 
-function pickDefaultBaseLayerId(
-  catalog: readonly PromptLayerDef[],
-  preferred?: LayerId,
-): LayerId | undefined {
-  if (preferred !== undefined && catalog.some((layer) => layer.id === preferred)) {
-    return preferred;
-  }
-  const preferredStoryOrPersona = catalog.find(
+function pickInitialEntryStack(catalog: readonly PromptLayerDef[]): readonly LayerId[] {
+  const preferred = catalog.find(
     (layer) => layer.archetype === 'story' || layer.archetype === 'persona',
   );
-  return preferredStoryOrPersona?.id ?? catalog[0]?.id;
+  const chosen = preferred ?? catalog[0];
+  return chosen !== undefined ? [chosen.id] : [];
+}
+
+function normalizeEntryStack(
+  candidateIds: readonly LayerId[],
+  byId: ReadonlyMap<LayerId, PromptLayerDef>,
+): readonly LayerId[] {
+  const seen = new Set<LayerId>();
+  const result: LayerId[] = [];
+  for (const id of candidateIds) {
+    if (byId.has(id) && !seen.has(id)) {
+      seen.add(id);
+      result.push(id);
+    }
+  }
+  return result;
+}
+
+function computeIncludedByMap(
+  linearizedLayers: readonly PromptLayerDef[],
+): Readonly<Record<LayerId, readonly LayerId[]>> {
+  const activeIds = new Set<LayerId>(linearizedLayers.map((l) => l.id));
+  const map: Record<LayerId, LayerId[]> = {};
+  for (const parent of linearizedLayers) {
+    for (const depId of parent.includes ?? []) {
+      if (!activeIds.has(depId)) {
+        continue;
+      }
+      const list = map[depId] ?? [];
+      if (!list.includes(parent.id)) {
+        list.push(parent.id);
+      }
+      map[depId] = list;
+    }
+  }
+  return map;
 }
 
 function computeWorkbenchSnapshot(
   catalog: readonly PromptLayerDef[],
-  baseLayerId: LayerId | undefined,
-  extraLayerIds: readonly LayerId[],
+  rawEntryIds: readonly LayerId[],
   draftTweak: DraftTweakState,
   revision: number,
   gateRejection?: Tier0GateViolation,
@@ -212,11 +296,7 @@ function computeWorkbenchSnapshot(
     byId.set(layer.id, layer);
   }
 
-  const validBaseId = baseLayerId !== undefined && byId.has(baseLayerId) ? baseLayerId : undefined;
-  const validExtras = extraLayerIds.filter((id) => id !== validBaseId && byId.has(id));
-  const entryLayerIds: readonly LayerId[] =
-    validBaseId !== undefined ? [validBaseId, ...validExtras] : validExtras;
-
+  const entryLayerIds = normalizeEntryStack(rawEntryIds, byId);
   let linearizedLayers: readonly PromptLayerDef[] = [];
   let foldError: LayerFoldError | undefined;
 
@@ -238,6 +318,7 @@ function computeWorkbenchSnapshot(
     }
   }
 
+  const includedBy = computeIncludedByMap(linearizedLayers);
   const draftDirty = hasAnyDraftChanges(draftTweak);
   const layersToFold = draftDirty
     ? [...linearizedLayers, materializeDraftLayer(draftTweak, DRAFT_TWEAK_LAYER_ID, 'Canvas Draft')]
@@ -253,9 +334,8 @@ function computeWorkbenchSnapshot(
 
   return {
     catalog,
-    ...(validBaseId !== undefined ? { baseLayerId: validBaseId } : {}),
-    extraLayerIds: validExtras,
     entryLayerIds,
+    includedBy,
     linearizedLayers,
     draftTweak,
     hasDraftChanges: draftDirty,
@@ -270,15 +350,15 @@ function computeWorkbenchSnapshot(
 }
 
 /**
- * React-free Layer Algebra workbench store powering `PromptLanesBoardWidget`.
- * Computes topological `includes` linearization and provenance-preserving Monoid folds
- * synchronously with zero UI latency while guarding Tier 0 against dynamic macros.
+ * React-free homogeneous Layer Algebra workbench store powering `PromptLanesBoardWidget`.
+ * Every explicitly stacked layer in `entryLayerIds` is an equal peer; `[]` represents the
+ * Monoid unit `Id` (0 sections, 0 triggers, 0 tools -> pure native LLM conversation).
  */
 export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
   const initial: LayerAlgebraWorkbenchState = {
     catalog: [],
-    extraLayerIds: [],
     entryLayerIds: [],
+    includedBy: {},
     linearizedLayers: [],
     draftTweak: EMPTY_DRAFT_TWEAK,
     hasDraftChanges: false,
@@ -290,28 +370,26 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
   };
 
   const store = createObservableStore<LayerAlgebraWorkbenchState>(initial);
+  let hasInitializedStack = false;
 
   const recompute = (
     next: Readonly<{
       catalog?: readonly PromptLayerDef[];
-      baseLayerId?: LayerId | undefined;
-      extraLayerIds?: readonly LayerId[];
+      entryLayerIds?: readonly LayerId[];
       draftTweak?: DraftTweakState;
       gateRejection?: Tier0GateViolation | undefined;
     }>,
   ): void => {
     const prev = store.getSnapshot();
     const catalog = next.catalog ?? prev.catalog;
-    const baseLayerId = Object.hasOwn(next, 'baseLayerId') ? next.baseLayerId : prev.baseLayerId;
-    const extraLayerIds = next.extraLayerIds ?? prev.extraLayerIds;
+    const entryLayerIds = next.entryLayerIds ?? prev.entryLayerIds;
     const draftTweak = next.draftTweak ?? prev.draftTweak;
     const gateRejection = Object.hasOwn(next, 'gateRejection') ? next.gateRejection : undefined;
 
     store.set(
       computeWorkbenchSnapshot(
         catalog,
-        baseLayerId,
-        extraLayerIds,
+        entryLayerIds,
         draftTweak,
         prev.revision + 1,
         gateRejection,
@@ -328,80 +406,98 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
       return store.subscribe(listener);
     },
 
-    loadCatalog(layers: readonly PromptLayerDef[], preferredBaseLayerId?: LayerId): void {
+    loadCatalog(layers: readonly PromptLayerDef[], initialEntryStack?: readonly LayerId[]): void {
       const prev = store.getSnapshot();
-      const nextBase = pickDefaultBaseLayerId(layers, preferredBaseLayerId ?? prev.baseLayerId);
-      const layerIds = new Set(layers.map((layer) => layer.id));
-      const keptExtras = prev.extraLayerIds.filter((id) => id !== nextBase && layerIds.has(id));
+      const byId = new Map<LayerId, PromptLayerDef>();
+      for (const layer of layers) {
+        byId.set(layer.id, layer);
+      }
+
+      let nextStack: readonly LayerId[];
+      if (initialEntryStack !== undefined) {
+        nextStack = normalizeEntryStack(initialEntryStack, byId);
+        hasInitializedStack = true;
+      } else if (hasInitializedStack) {
+        nextStack = normalizeEntryStack(prev.entryLayerIds, byId);
+      } else if (layers.length > 0) {
+        nextStack = pickInitialEntryStack(layers);
+        hasInitializedStack = true;
+      } else {
+        nextStack = [];
+      }
+
       recompute({
         catalog: [...layers],
-        baseLayerId: nextBase,
-        extraLayerIds: keptExtras,
-        draftTweak: prev.baseLayerId === nextBase ? prev.draftTweak : EMPTY_DRAFT_TWEAK,
+        entryLayerIds: nextStack,
+        draftTweak: prev.draftTweak,
         gateRejection: undefined,
       });
     },
 
-    selectBaseLayer(layerId: LayerId): void {
-      const prev = store.getSnapshot();
-      if (!prev.catalog.some((layer) => layer.id === layerId)) {
-        return;
-      }
+    setEntryStack(layerIds: readonly LayerId[]): void {
+      hasInitializedStack = true;
       recompute({
-        baseLayerId: layerId,
-        extraLayerIds: prev.extraLayerIds.filter((id) => id !== layerId),
+        entryLayerIds: layerIds,
         draftTweak: EMPTY_DRAFT_TWEAK,
         gateRejection: undefined,
       });
     },
 
-    addExtraLayer(layerId: LayerId): void {
+    pushLayer(layerId: LayerId): void {
       const prev = store.getSnapshot();
-      if (
-        layerId === prev.baseLayerId ||
-        prev.extraLayerIds.includes(layerId) ||
-        !prev.catalog.some((layer) => layer.id === layerId)
-      ) {
+      if (!prev.catalog.some((layer) => layer.id === layerId)) {
         return;
       }
+      hasInitializedStack = true;
+      const withoutTarget = prev.entryLayerIds.filter((id) => id !== layerId);
       recompute({
-        extraLayerIds: [...prev.extraLayerIds, layerId],
+        entryLayerIds: [...withoutTarget, layerId],
         gateRejection: undefined,
       });
     },
 
-    removeExtraLayer(layerId: LayerId): void {
+    removeLayer(layerId: LayerId): void {
       const prev = store.getSnapshot();
-      if (!prev.extraLayerIds.includes(layerId)) {
+      if (!prev.entryLayerIds.includes(layerId)) {
         return;
       }
+      hasInitializedStack = true;
       recompute({
-        extraLayerIds: prev.extraLayerIds.filter((id) => id !== layerId),
+        entryLayerIds: prev.entryLayerIds.filter((id) => id !== layerId),
         gateRejection: undefined,
       });
     },
 
-    moveExtraLayer(layerId: LayerId, direction: 'up' | 'down'): void {
+    moveLayer(layerId: LayerId, direction: 'up' | 'down'): void {
       const prev = store.getSnapshot();
-      const idx = prev.extraLayerIds.indexOf(layerId);
+      const idx = prev.entryLayerIds.indexOf(layerId);
       if (idx === -1) {
         return;
       }
-      // Higher index in `extraLayerIds` = later in Load Order = visually higher in stack (Last-Write-Wins).
+      // Higher index in `entryLayerIds` = later in Load Order = visually higher in stack (Last-Write-Wins).
       const targetIdx = direction === 'up' ? idx + 1 : idx - 1;
-      if (targetIdx < 0 || targetIdx >= prev.extraLayerIds.length) {
+      if (targetIdx < 0 || targetIdx >= prev.entryLayerIds.length) {
         return;
       }
-      const nextExtras = [...prev.extraLayerIds];
-      const current = nextExtras[idx];
-      const swap = nextExtras[targetIdx];
+      const nextIds = [...prev.entryLayerIds];
+      const current = nextIds[idx];
+      const swap = nextIds[targetIdx];
       if (current === undefined || swap === undefined) {
         return;
       }
-      nextExtras[idx] = swap;
-      nextExtras[targetIdx] = current;
+      nextIds[idx] = swap;
+      nextIds[targetIdx] = current;
       recompute({
-        extraLayerIds: nextExtras,
+        entryLayerIds: nextIds,
+        gateRejection: undefined,
+      });
+    },
+
+    clearStack(): void {
+      hasInitializedStack = true;
+      recompute({
+        entryLayerIds: [],
+        draftTweak: EMPTY_DRAFT_TWEAK,
         gateRejection: undefined,
       });
     },

@@ -1,4 +1,4 @@
-import type { SessionId } from '@virtualism/shared';
+import type { LayerId, SessionId } from '@virtualism/shared';
 import type { TavernMainPanelId, TavernSettingsSectionId } from '../shared/slots.ts';
 import { createObservableStore, type ObservableSnapshot } from '../shared/store.ts';
 import type { TavernSessionScopeTarget } from '../shared/ui.ts';
@@ -14,10 +14,12 @@ export interface ShellNavigationSnapshot {
   readonly activeSettingsSection: TavernSettingsSectionId;
   readonly activeSessionId: SessionId | undefined;
   readonly activeSessionScopeTarget?: TavernSessionScopeTarget;
+  readonly canvasLayerStack?: readonly LayerId[];
 }
 
 export interface ShellNavigationStore extends ObservableSnapshot<ShellNavigationSnapshot> {
   setActivePanel(panel: TavernMainPanelId): void;
+  openCanvasWithStack(layerIds: readonly LayerId[]): void;
   openSettings(section?: TavernSettingsSectionId): void;
   setSettingsSection(section: TavernSettingsSectionId): void;
   exitSettings(): void;
@@ -92,6 +94,19 @@ export function createShellNavigationStore(
       });
     },
 
+    openCanvasWithStack(layerIds: readonly LayerId[]): void {
+      if (disposed) {
+        return;
+      }
+      const prev = store.getSnapshot();
+      store.set({
+        ...prev,
+        activePanel: 'canvas',
+        previousWorkspacePanel: 'canvas',
+        canvasLayerStack: [...layerIds],
+      });
+    },
+
     openSettings(section?: TavernSettingsSectionId): void {
       if (disposed) {
         return;
@@ -158,6 +173,7 @@ export function createShellNavigationStore(
         activeSettingsSection: prev.activeSettingsSection,
         activeSessionId: sessionId,
         ...(target !== undefined ? { activeSessionScopeTarget: target } : {}),
+        ...(prev.canvasLayerStack !== undefined ? { canvasLayerStack: prev.canvasLayerStack } : {}),
       });
     },
 

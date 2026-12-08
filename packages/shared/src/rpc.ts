@@ -601,7 +601,7 @@ export const VIRTUALISM_RPC_SCHEMAS = {
   'sessions/createFromLayers': {
     request: z
       .object({
-        entryLayerIds: z.array(layerIdSchema).min(1),
+        entryLayerIds: z.array(layerIdSchema),
         openingId: z.string().min(1).optional(),
       })
       .transform((raw) => ({
