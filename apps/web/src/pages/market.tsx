@@ -1,100 +1,28 @@
-import type {
-  BundleInfo,
-  MarketIndexSummary,
-  MarketListingEntry,
-} from '@deepseek-ai/dsh-api-remotes/client';
 import { useLocalization } from '@fluent/react';
-import { Download, Globe, Package, Plus, RefreshCw, Search, Store, Trash2, X } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { useMemo, useState, useSyncExternalStore } from 'react';
 import {
   CodeTrustDialog,
   createBundleImportApi,
   createBundleImportFlowStore,
 } from '../features/bundle-import.ts';
-import { formatFluentAttribute, formatFluentMessage } from '../shared/i18n.ts';
-import {
-  Badge,
-  Button,
-  Card,
-  CardContent,
-  CardDescription,
-  CardFooter,
-  CardHeader,
-  CardTitle,
-  Input,
-  Switch,
-  Tabs,
-  TabsContent,
-  TabsList,
-  TabsTrigger,
-  useTavernShell,
-} from '../shared/ui.ts';
-import {
-  fetchRemoteBundleAsImportInput,
-  fetchStaticMarketFeed,
-  loadStoredStaticFeedUrls,
-  parseHttpFeedUrl,
-  type StaticMarketBundleItem,
-  type StaticMarketFeed,
-  saveStoredStaticFeedUrls,
-} from './market/model/static-feed.ts';
-
-function resolveLocalizedValue(
-  text: string | Readonly<Record<string, string>> | undefined,
-  locale: string,
-): string | undefined {
-  if (text === undefined) {
-    return undefined;
-  }
-  if (typeof text === 'string') {
-    return text;
-  }
-  const shortCode = locale.toLowerCase().startsWith('zh') ? 'zh' : 'en';
-  return text[shortCode] ?? text['en'] ?? Object.values(text)[0];
-}
-
-function staticKindLabelKey(kind: StaticMarketBundleItem['kind']): string {
-  switch (kind) {
-    case 'code-plugin':
-      return 'market-static-kind-code-plugin';
-    case 'poster':
-      return 'market-static-kind-poster';
-    default:
-      return 'market-static-kind-data-pack';
-  }
-}
+import { type DownloadedBundlePayload, PluginMarketWorkspace } from '../features/plugin-market.ts';
+import { formatFluentMessage } from '../shared/i18n.ts';
+import { Badge, useTavernShell } from '../shared/ui.ts';
 
 export function MarketPage() {
   const { l10n } = useLocalization();
-  const { remote, rpc, i18n } = useTavernShell();
-  const activeLocale = i18n.getSnapshot().locale;
+  const { rpc } = useTavernShell();
 
-  const [indexes, setIndexes] = useState<readonly MarketIndexSummary[]>([]);
-  const [selectedIndexUrl, setSelectedIndexUrl] = useState<string>('');
-  const [newIndexUrl, setNewIndexUrl] = useState('');
-  const [searchQuery, setSearchQuery] = useState('');
-  const [entries, setEntries] = useState<readonly MarketListingEntry[]>([]);
-  const [bundles, setBundles] = useState<readonly BundleInfo[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [busyKey, setBusyKey] = useState<string | null>(null);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
-
-  // Decentralized static community JSON feeds
-  const [staticFeedUrls, setStaticFeedUrls] = useState<readonly string[]>(() =>
-    loadStoredStaticFeedUrls(),
-  );
-  const [selectedStaticFeedUrl, setSelectedStaticFeedUrl] = useState<string>(
-    () => loadStoredStaticFeedUrls()[0] ?? '',
-  );
-  const [newStaticFeedUrl, setNewStaticFeedUrl] = useState('');
-  const [activeStaticFeed, setActiveStaticFeed] = useState<StaticMarketFeed | null>(null);
-  const [staticFeedLoading, setStaticFeedLoading] = useState(false);
   const [lastImportedItemName, setLastImportedItemName] = useState<string | null>(null);
+  const [refreshVersion, setRefreshVersion] = useState(0);
 
   const importStore = useMemo(
     () =>
       createBundleImportFlowStore({
         api: createBundleImportApi(rpc),
+        onImported: () => {
+          setRefreshVersion((prev) => prev + 1);
+        },
       }),
     [rpc],
   );
@@ -104,219 +32,34 @@ export function MarketPage() {
     importStore.getSnapshot,
   );
 
-  const loadStaticFeed = useCallback(async (url: string, signal?: AbortSignal): Promise<void> => {
-    if (url.length === 0) {
-      setActiveStaticFeed(null);
-      return;
-    }
-    setStaticFeedLoading(true);
-    setErrorMessage(null);
-    try {
-      const res = await fetchStaticMarketFeed(url, globalThis.fetch, signal);
-      if (res.ok) {
-        setActiveStaticFeed(res.value);
-      } else {
-        setActiveStaticFeed(null);
-        setErrorMessage(res.error.message);
-      }
-    } finally {
-      setStaticFeedLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (selectedStaticFeedUrl.length === 0) {
-      setActiveStaticFeed(null);
-      return;
-    }
-    const controller = new AbortController();
-    void loadStaticFeed(selectedStaticFeedUrl, controller.signal);
-    return () => {
-      controller.abort();
-    };
-  }, [selectedStaticFeedUrl, loadStaticFeed]);
-
-  const handleAddStaticFeed = async (): Promise<void> => {
-    const safeUrl = parseHttpFeedUrl(newStaticFeedUrl);
-    if (safeUrl === undefined) {
-      setErrorMessage('INVALID_FEED_URL');
-      return;
-    }
-    const nextUrls = [...new Set([...staticFeedUrls, safeUrl])];
-    setStaticFeedUrls(nextUrls);
-    saveStoredStaticFeedUrls(nextUrls);
-    setNewStaticFeedUrl('');
-    setSelectedStaticFeedUrl(safeUrl);
-    await loadStaticFeed(safeUrl);
+  const handleImportDownloadedBundle = async (
+    payload: Readonly<DownloadedBundlePayload>,
+    itemName: string,
+  ): Promise<void> => {
+    setLastImportedItemName(itemName);
+    await importStore.importFile(payload);
   };
 
-  const handleRemoveStaticFeed = (url: string): void => {
-    const nextUrls = staticFeedUrls.filter((entry) => entry !== url);
-    setStaticFeedUrls(nextUrls);
-    saveStoredStaticFeedUrls(nextUrls);
-    if (selectedStaticFeedUrl === url) {
-      setSelectedStaticFeedUrl(nextUrls[0] ?? '');
-    }
-  };
-
-  const handleImportStaticBundle = async (item: StaticMarketBundleItem): Promise<void> => {
-    setBusyKey(item.id);
-    setErrorMessage(null);
-    setLastImportedItemName(item.name);
-    try {
-      const downloaded = await fetchRemoteBundleAsImportInput(item);
-      if (!downloaded.ok) {
-        setErrorMessage(downloaded.error.message);
-        return;
-      }
-      await importStore.importFile(downloaded.value);
-    } finally {
-      setBusyKey(null);
-    }
-  };
-
-  const loadAll = useCallback(async (): Promise<void> => {
-    setLoading(true);
-    setErrorMessage(null);
-    try {
-      const [bundlesRes, indexesRes] = await Promise.all([
-        remote.pluginManager.listBundles(),
-        remote.pluginMarket.listIndexes(),
-      ]);
-      if (bundlesRes.ok) {
-        setBundles(bundlesRes.value);
-      } else {
-        setErrorMessage(bundlesRes.error.message);
-      }
-
-      if (indexesRes.ok) {
-        setIndexes(indexesRes.value);
-        const firstUrl = indexesRes.value[0]?.url;
-        if (firstUrl !== undefined) {
-          setSelectedIndexUrl((prev) => (prev.length === 0 ? firstUrl : prev));
-        }
-      }
-    } finally {
-      setLoading(false);
-    }
-  }, [remote]);
-
-  const runSearch = useCallback(
-    async (url: string, queryText: string): Promise<void> => {
-      if (url.length === 0) {
-        setEntries([]);
-        return;
-      }
-      setLoading(true);
-      setErrorMessage(null);
-      try {
-        const res = await remote.pluginMarket.search(url, {
-          ...(queryText.trim().length > 0 ? { text: queryText.trim() } : {}),
-          sort: queryText.trim().length > 0 ? { kind: 'relevance' } : { kind: 'index' },
-          offset: 0,
-          limit: 30,
-        });
-        if (res.ok) {
-          setEntries(res.value.entries);
-        } else {
-          setErrorMessage(res.error.message);
-        }
-      } finally {
-        setLoading(false);
-      }
-    },
-    [remote],
-  );
-
-  useEffect(() => {
-    void loadAll();
-  }, [loadAll]);
-
-  useEffect(() => {
-    if (selectedIndexUrl.length > 0) {
-      void runSearch(selectedIndexUrl, '');
-    }
-  }, [selectedIndexUrl, runSearch]);
-
-  const handleAddIndex = async (): Promise<void> => {
-    const trimmed = newIndexUrl.trim();
-    if (trimmed.length === 0) {
-      return;
-    }
-    setBusyKey('add-index');
-    setErrorMessage(null);
-    try {
-      const nextUrls = [...new Set([...indexes.map((idx) => idx.url), trimmed])];
-      const res = await remote.pluginMarket.setIndexes(nextUrls);
-      if (res.ok) {
-        setNewIndexUrl('');
-        setSelectedIndexUrl(trimmed);
-        await loadAll();
-      } else {
-        setErrorMessage(res.error.message);
-      }
-    } finally {
-      setBusyKey(null);
-    }
-  };
-
-  const handleInstallEntry = async (entry: MarketListingEntry): Promise<void> => {
-    const targetVersion =
-      entry.versions.find((v) => v.version === entry.defaultVersion) ?? entry.versions[0];
-    if (targetVersion === undefined) {
-      return;
-    }
-    setBusyKey(entry.name);
-    setErrorMessage(null);
-    try {
-      const res = await remote.pluginManager.installBundle(targetVersion.install.spec);
-      if (res.ok) {
-        await loadAll();
-        if (selectedIndexUrl.length > 0) {
-          await runSearch(selectedIndexUrl, searchQuery);
-        }
-      } else {
-        setErrorMessage(res.error.message);
-      }
-    } finally {
-      setBusyKey(null);
-    }
-  };
-
-  const handleToggleBundle = async (bundle: BundleInfo, enabled: boolean): Promise<void> => {
-    setBusyKey(bundle.name);
-    setErrorMessage(null);
-    try {
-      const res = await remote.pluginManager.setBundleEnabled(bundle.name, enabled);
-      if (res.ok) {
-        await loadAll();
-      } else {
-        setErrorMessage(res.error.message);
-      }
-    } finally {
-      setBusyKey(null);
-    }
-  };
-
-  const handleRemoveBundle = async (bundle: BundleInfo): Promise<void> => {
-    setBusyKey(bundle.name);
-    setErrorMessage(null);
-    try {
-      const res = await remote.pluginManager.removeBundle(bundle.name);
-      if (res.ok) {
-        await loadAll();
-      } else {
-        setErrorMessage(res.error.message);
-      }
-    } finally {
-      setBusyKey(null);
-    }
-  };
+  const importFeedback =
+    importState.kind === 'rejected' ? (
+      <Badge variant="danger">
+        {formatFluentMessage(l10n, 'market-error-banner', { message: importState.message })}
+      </Badge>
+    ) : importState.kind === 'imported' && lastImportedItemName !== null ? (
+      <Badge variant="success">
+        {formatFluentMessage(l10n, 'market-static-import-success', {
+          name: lastImportedItemName,
+          worlds: importState.counts.worlds,
+          characters: importState.counts.characters,
+          scenarios: importState.counts.scenarios,
+        })}
+      </Badge>
+    ) : null;
 
   return (
     <div className="flex h-full min-h-0 flex-col overflow-y-auto bg-surface-canvas p-6 text-fg-primary">
       <div className="mx-auto flex w-full max-w-6xl flex-col gap-6">
-        <header className="flex flex-wrap items-start justify-between gap-4">
+        <header className="flex flex-wrap items-start justify-between gap-4 border-b border-border-subtle pb-4">
           <div className="space-y-1">
             <h1 className="text-xl font-semibold tracking-tight text-fg-primary">
               {formatFluentMessage(l10n, 'market-title')}
@@ -325,394 +68,14 @@ export function MarketPage() {
               {formatFluentMessage(l10n, 'market-subtitle')}
             </p>
           </div>
-          <Button
-            variant="secondary"
-            size="sm"
-            disabled={loading}
-            onClick={() => {
-              void loadAll();
-            }}
-          >
-            <RefreshCw
-              className={loading ? 'h-3.5 w-3.5 animate-spin' : 'h-3.5 w-3.5'}
-              aria-hidden="true"
-            />
-            <span>{formatFluentMessage(l10n, 'common-action-refresh')}</span>
-          </Button>
         </header>
 
-        {errorMessage !== null && (
-          <Badge variant="danger">
-            {formatFluentMessage(l10n, 'market-error-banner', { message: errorMessage })}
-          </Badge>
-        )}
-
-        {importState.kind === 'rejected' && (
-          <Badge variant="danger">
-            {formatFluentMessage(l10n, 'market-error-banner', { message: importState.message })}
-          </Badge>
-        )}
-
-        {importState.kind === 'imported' && lastImportedItemName !== null && (
-          <Badge variant="success">
-            {formatFluentMessage(l10n, 'market-static-import-success', {
-              name: lastImportedItemName,
-              worlds: importState.counts.worlds,
-              characters: importState.counts.characters,
-              scenarios: importState.counts.scenarios,
-            })}
-          </Badge>
-        )}
-
-        <Tabs defaultValue="feeds">
-          <TabsList>
-            <TabsTrigger value="feeds">
-              <Globe className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{formatFluentMessage(l10n, 'market-tab-feeds')}</span>
-            </TabsTrigger>
-            <TabsTrigger value="discover">
-              <Store className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{formatFluentMessage(l10n, 'market-tab-discover')}</span>
-            </TabsTrigger>
-            <TabsTrigger value="installed">
-              <Package className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>
-                {formatFluentMessage(l10n, 'market-tab-installed', { count: bundles.length })}
-              </span>
-            </TabsTrigger>
-          </TabsList>
-
-          <TabsContent value="feeds" className="space-y-4">
-            <Card>
-              <CardHeader>
-                <CardTitle>{formatFluentMessage(l10n, 'market-static-heading')}</CardTitle>
-                <CardDescription>
-                  {formatFluentMessage(l10n, 'market-static-description')}
-                </CardDescription>
-              </CardHeader>
-              <CardContent className="space-y-3">
-                <div className="flex gap-2">
-                  <Input
-                    value={newStaticFeedUrl}
-                    onChange={(event) => setNewStaticFeedUrl(event.target.value)}
-                    placeholder={formatFluentAttribute(l10n, 'market-static-input', 'placeholder')}
-                    aria-label={formatFluentAttribute(l10n, 'market-static-input', 'aria-label')}
-                  />
-                  <Button
-                    variant="secondary"
-                    disabled={staticFeedLoading || newStaticFeedUrl.trim().length === 0}
-                    onClick={() => {
-                      void handleAddStaticFeed();
-                    }}
-                  >
-                    <Plus className="h-4 w-4" aria-hidden="true" />
-                    <span>{formatFluentMessage(l10n, 'market-static-add')}</span>
-                  </Button>
-                </div>
-
-                {staticFeedUrls.length === 0 ? (
-                  <p className="text-xs text-fg-muted">
-                    {formatFluentMessage(l10n, 'market-static-empty')}
-                  </p>
-                ) : (
-                  <div className="flex flex-wrap gap-1.5">
-                    {staticFeedUrls.map((url) => (
-                      <div key={url} className="inline-flex items-center gap-1">
-                        <Button
-                          variant={selectedStaticFeedUrl === url ? 'default' : 'outline'}
-                          size="sm"
-                          onClick={() => setSelectedStaticFeedUrl(url)}
-                        >
-                          {url}
-                        </Button>
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          aria-label={formatFluentAttribute(
-                            l10n,
-                            'market-static-remove-feed',
-                            'aria-label',
-                            { url },
-                          )}
-                          onClick={() => handleRemoveStaticFeed(url)}
-                        >
-                          <X className="h-3.5 w-3.5 text-fg-muted" aria-hidden="true" />
-                        </Button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </CardContent>
-            </Card>
-
-            {staticFeedLoading && (
-              <p className="text-xs text-fg-muted">
-                {formatFluentMessage(l10n, 'common-action-loading')}
-              </p>
-            )}
-
-            {activeStaticFeed !== null && (
-              <div className="space-y-3">
-                <div className="space-y-0.5">
-                  <h2 className="text-sm font-semibold text-fg-primary">
-                    {activeStaticFeed.title}
-                  </h2>
-                  {activeStaticFeed.description !== undefined && (
-                    <p className="text-xs text-fg-secondary">{activeStaticFeed.description}</p>
-                  )}
-                </div>
-
-                {activeStaticFeed.bundles.length === 0 ? (
-                  <p className="rounded-xl border border-border-subtle bg-surface-panel p-6 text-center text-sm text-fg-muted">
-                    {formatFluentMessage(l10n, 'market-static-bundles-empty')}
-                  </p>
-                ) : (
-                  <div className="grid gap-4 md:grid-cols-2">
-                    {activeStaticFeed.bundles.map((item) => {
-                      const isImportingThis = busyKey === item.id;
-                      return (
-                        <Card key={item.id} className="flex flex-col justify-between">
-                          <CardHeader>
-                            <div className="flex items-start justify-between gap-2">
-                              <CardTitle>{item.name}</CardTitle>
-                              <Badge variant={item.kind === 'code-plugin' ? 'warning' : 'accent'}>
-                                {formatFluentMessage(l10n, staticKindLabelKey(item.kind))}
-                              </Badge>
-                            </div>
-                            <CardDescription>
-                              {item.version}
-                              {item.author !== undefined
-                                ? ` · ${formatFluentMessage(l10n, 'market-static-author', { author: item.author })}`
-                                : ''}
-                            </CardDescription>
-                          </CardHeader>
-                          {item.description !== undefined && (
-                            <CardContent>
-                              <p className="text-xs text-fg-secondary">{item.description}</p>
-                            </CardContent>
-                          )}
-                          <CardFooter>
-                            <Button
-                              variant="default"
-                              size="sm"
-                              disabled={busyKey !== null}
-                              onClick={() => {
-                                void handleImportStaticBundle(item);
-                              }}
-                            >
-                              <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                              <span>
-                                {formatFluentMessage(
-                                  l10n,
-                                  isImportingThis
-                                    ? 'market-static-importing'
-                                    : 'market-static-import-action',
-                                )}
-                              </span>
-                            </Button>
-                          </CardFooter>
-                        </Card>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            )}
-          </TabsContent>
-
-          <TabsContent value="discover" className="space-y-4">
-            <Card>
-              <CardHeader>
-                <CardTitle>{formatFluentMessage(l10n, 'market-sources-heading')}</CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-3">
-                <div className="flex gap-2">
-                  <Input
-                    value={newIndexUrl}
-                    onChange={(event) => setNewIndexUrl(event.target.value)}
-                    placeholder={formatFluentAttribute(l10n, 'market-source-input', 'placeholder')}
-                    aria-label={formatFluentAttribute(l10n, 'market-source-input', 'aria-label')}
-                  />
-                  <Button
-                    variant="secondary"
-                    disabled={busyKey !== null || newIndexUrl.trim().length === 0}
-                    onClick={() => {
-                      void handleAddIndex();
-                    }}
-                  >
-                    <Plus className="h-4 w-4" aria-hidden="true" />
-                    <span>{formatFluentMessage(l10n, 'market-source-add')}</span>
-                  </Button>
-                </div>
-
-                {indexes.length === 0 ? (
-                  <p className="text-xs text-fg-muted">
-                    {formatFluentMessage(l10n, 'market-sources-empty')}
-                  </p>
-                ) : (
-                  <div className="flex flex-wrap gap-1.5">
-                    {indexes.map((idx) => (
-                      <Button
-                        key={idx.url}
-                        variant={selectedIndexUrl === idx.url ? 'default' : 'outline'}
-                        size="sm"
-                        onClick={() => setSelectedIndexUrl(idx.url)}
-                      >
-                        {resolveLocalizedValue(idx.title, activeLocale) ?? idx.url}
-                      </Button>
-                    ))}
-                  </div>
-                )}
-              </CardContent>
-            </Card>
-
-            {selectedIndexUrl.length > 0 && (
-              <div className="flex gap-2">
-                <Input
-                  value={searchQuery}
-                  onChange={(event) => setSearchQuery(event.target.value)}
-                  placeholder={formatFluentAttribute(l10n, 'market-search-input', 'placeholder')}
-                  aria-label={formatFluentAttribute(l10n, 'market-search-input', 'aria-label')}
-                />
-                <Button
-                  variant="default"
-                  disabled={loading}
-                  onClick={() => {
-                    void runSearch(selectedIndexUrl, searchQuery);
-                  }}
-                >
-                  <Search className="h-4 w-4" aria-hidden="true" />
-                  <span>{formatFluentMessage(l10n, 'market-search-action')}</span>
-                </Button>
-              </div>
-            )}
-
-            {entries.length === 0 ? (
-              <p className="rounded-xl border border-border-subtle bg-surface-panel p-6 text-center text-sm text-fg-muted">
-                {formatFluentMessage(l10n, 'market-results-empty')}
-              </p>
-            ) : (
-              <div className="grid gap-4 md:grid-cols-2">
-                {entries.map((entry) => {
-                  const title = resolveLocalizedValue(entry.title, activeLocale) ?? entry.name;
-                  const description = resolveLocalizedValue(entry.description, activeLocale);
-                  const status = entry.installation.status;
-                  return (
-                    <Card key={entry.name} className="flex flex-col justify-between">
-                      <CardHeader>
-                        <div className="flex items-start justify-between gap-2">
-                          <CardTitle>{title}</CardTitle>
-                          {status === 'installed' && (
-                            <Badge variant="success">
-                              {formatFluentMessage(l10n, 'market-status-installed')}
-                            </Badge>
-                          )}
-                          {status === 'provided' && (
-                            <Badge variant="muted">
-                              {formatFluentMessage(l10n, 'market-status-provided')}
-                            </Badge>
-                          )}
-                          {status === 'update-available' && (
-                            <Badge variant="accent">
-                              {formatFluentMessage(l10n, 'market-status-update')}
-                            </Badge>
-                          )}
-                        </div>
-                        <CardDescription>
-                          {entry.name}
-                          {entry.defaultVersion !== undefined ? ` · v${entry.defaultVersion}` : ''}
-                        </CardDescription>
-                      </CardHeader>
-                      {description !== undefined && (
-                        <CardContent>
-                          <p className="text-xs text-fg-secondary">{description}</p>
-                        </CardContent>
-                      )}
-                      <CardFooter>
-                        <Button
-                          variant="default"
-                          size="sm"
-                          disabled={
-                            busyKey !== null || status === 'installed' || status === 'provided'
-                          }
-                          onClick={() => {
-                            void handleInstallEntry(entry);
-                          }}
-                        >
-                          <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>{formatFluentMessage(l10n, 'common-action-install')}</span>
-                        </Button>
-                      </CardFooter>
-                    </Card>
-                  );
-                })}
-              </div>
-            )}
-          </TabsContent>
-
-          <TabsContent value="installed">
-            {bundles.length === 0 ? (
-              <p className="rounded-xl border border-border-subtle bg-surface-panel p-6 text-center text-sm text-fg-muted">
-                {formatFluentMessage(l10n, 'market-bundles-empty')}
-              </p>
-            ) : (
-              <div className="space-y-3">
-                {bundles.map((bundle) => (
-                  <Card key={bundle.name}>
-                    <CardHeader className="flex-row items-center justify-between gap-4">
-                      <div className="min-w-0 space-y-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <CardTitle className="truncate">{bundle.name}</CardTitle>
-                          {bundle.version !== undefined && (
-                            <Badge variant="muted">{bundle.version}</Badge>
-                          )}
-                          {bundle.official && (
-                            <Badge variant="accent">
-                              {formatFluentMessage(l10n, 'market-bundle-official')}
-                            </Badge>
-                          )}
-                          <Badge variant={bundle.enabled ? 'success' : 'muted'}>
-                            {formatFluentMessage(
-                              l10n,
-                              bundle.enabled ? 'market-bundle-enabled' : 'market-bundle-disabled',
-                            )}
-                          </Badge>
-                        </div>
-                        {bundle.description !== undefined && (
-                          <CardDescription>{bundle.description}</CardDescription>
-                        )}
-                      </div>
-
-                      <div className="flex shrink-0 items-center gap-3">
-                        <Switch
-                          checked={bundle.enabled}
-                          disabled={busyKey !== null || bundle.readOnlyReason !== undefined}
-                          aria-label={bundle.name}
-                          onCheckedChange={(checked) => {
-                            void handleToggleBundle(bundle, checked);
-                          }}
-                        />
-                        {bundle.removable && (
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            disabled={busyKey !== null}
-                            aria-label={formatFluentMessage(l10n, 'common-action-remove')}
-                            onClick={() => {
-                              void handleRemoveBundle(bundle);
-                            }}
-                          >
-                            <Trash2 className="h-4 w-4 text-status-danger" aria-hidden="true" />
-                          </Button>
-                        )}
-                      </div>
-                    </CardHeader>
-                  </Card>
-                ))}
-              </div>
-            )}
-          </TabsContent>
-        </Tabs>
+        <PluginMarketWorkspace
+          defaultTab="feeds"
+          refreshVersion={refreshVersion}
+          importFeedback={importFeedback}
+          onImportDownloadedBundle={handleImportDownloadedBundle}
+        />
       </div>
 
       <CodeTrustDialog store={importStore} />

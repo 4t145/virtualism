@@ -25,6 +25,7 @@ export {
   PARCHMENT_THEME_ID,
   type ResolvedColorScheme,
   THEME_SEMANTIC_TOKEN_CSS_VARS,
+  THEME_SEMANTIC_TOKEN_ENTRIES,
   type ThemePresetDefinition,
   type ThemeSemanticTokens,
 } from './theme/registry.ts';

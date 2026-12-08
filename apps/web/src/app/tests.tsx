@@ -13,7 +13,7 @@ import * as UiSlotsNamespace from '@deepseek-ai/dsh-client-ui-slots/src/client/i
 import { SlotCore as RawSlotCore } from '@deepseek-ai/dsh-client-ui-slots/src/client/index.ts';
 import { LocalizationProvider } from '@fluent/react';
 import * as ReactVirtualNamespace from '@tanstack/react-virtual';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import {
   formatCasAssetUri,
   parseCasSha256,
@@ -31,6 +31,10 @@ import { createTavernA2UIService, registerBuiltInA2UICatalog } from '../entities
 import { MechanicRollCard } from '../entities/mechanic-roll.ts';
 import { SpeechBubble } from '../entities/narrative-turn.ts';
 import { CodeTrustDialog, createBundleImportFlowStore } from '../features/bundle-import.ts';
+import { CanvasPage } from '../pages/canvas.tsx';
+import { ChatPage } from '../pages/chat.tsx';
+import { LibraryPage } from '../pages/library.tsx';
+import { SettingsPage } from '../pages/settings.tsx';
 import {
   createTavernI18nService,
   formatFluentAttribute,
@@ -49,6 +53,8 @@ import { type TavernShellContextValue, TavernShellProvider } from '../shared/ui.
 import { A2UISurfaceHost } from '../widgets/a2ui-surface-host.tsx';
 import { TurnRow } from '../widgets/chat-thread.tsx';
 import { registerBuiltInSliceI18nResources } from './i18n-bootstrap.ts';
+import { createShellNavigationStore } from './navigation-store.ts';
+import { TavernRootProviders } from './providers.tsx';
 import * as shellPlugin from './shell-plugin.ts';
 
 describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI & UI)', () => {
@@ -562,7 +568,12 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       rpc,
       remote: {} as TavernShellContextValue['remote'],
       activePanel: 'chat',
+      previousWorkspacePanel: 'chat',
+      activeSettingsSection: 'appearance',
       setActivePanel: () => undefined,
+      openSettings: () => undefined,
+      setSettingsSection: () => undefined,
+      exitSettings: () => undefined,
       activeSessionId: sid,
       setActiveSessionId: () => undefined,
       renderSlot: () => null,
@@ -908,6 +919,436 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       expect(releasedScopes).toContain(bootSessionId);
       await baseFork.dispose();
       await rootCtx.fiber.dispose();
+    }
+  });
+
+  it('declutters NavRail and ChatPage header, hides NavRail in full-view Settings, and exits back to previous workspace panel', async () => {
+    const themeCtrl = createTavernThemeService({
+      initialThemeId: OBSIDIAN_THEME_ID,
+      initialPreference: 'dark',
+      targetDocument: document,
+    });
+    const i18nCtrl = createTavernI18nService({ initialLocale: 'en-US' });
+    const disposeSlices = registerBuiltInSliceI18nResources(i18nCtrl.service);
+    const a2ui = createTavernA2UIService();
+    const liveSession = createTavernLiveSessionBridge();
+    const navStore = createShellNavigationStore({ initialPanel: 'chat' });
+
+    const rpc = createTavernRpcClient({
+      async call(_channel, endpoint) {
+        if (endpoint === 'assets/list') {
+          return {
+            ok: true,
+            value: {
+              worlds: [],
+              characters: [],
+              scenarios: [],
+              overlays: [],
+              pendingCodeTrust: [],
+            },
+          };
+        }
+        return { ok: true, value: {} };
+      },
+    });
+
+    const remote = {
+      session: {
+        list: async () => ({ ok: true, value: { items: [], hasMore: false } }),
+        follow: () => ({
+          async *[Symbol.asyncIterator]() {
+            // Empty stream for static UI shell test.
+          },
+        }),
+      },
+      models: {
+        catalog: async () => ({
+          ok: true,
+          value: {
+            default: { provider: 'deepseek', model: 'deepseek-chat' },
+            routableProviders: ['deepseek'],
+            groups: [
+              {
+                id: 'deepseek',
+                name: 'DeepSeek',
+                models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat' }],
+              },
+            ],
+            failures: [],
+          },
+        }),
+      },
+      account: {
+        getState: async () => ({
+          ok: true,
+          value: {
+            status: 'signed-out',
+            links: { usageUrl: 'https://platform.deepseek.com/usage' },
+          },
+        }),
+      },
+      settings: {
+        describe: async () => ({
+          ok: true,
+          value: { writable: true, hasDocument: true, namespaces: [] },
+        }),
+      },
+      llm: {
+        listProviders: async () => ({ ok: true, value: [{ id: 'deepseek', name: 'DeepSeek' }] }),
+        listConfigurableProviders: async () => ({
+          ok: true,
+          value: [
+            {
+              provider: 'deepseek',
+              displayName: 'DeepSeek',
+              settingsNs: 'llm-deepseek',
+              settingsPath: [],
+              declared: false,
+              nativeAuth: { env: ['DEEPSEEK_API_KEY'], oauth: false },
+            },
+            {
+              provider: 'google',
+              displayName: 'Google',
+              settingsNs: 'llm-pi-ai',
+              settingsPath: ['providers', 'google'],
+              declared: false,
+              nativeAuth: { env: ['GEMINI_API_KEY'], oauth: false },
+            },
+            {
+              provider: 'openai',
+              displayName: 'OpenAI',
+              settingsNs: 'llm-pi-ai',
+              settingsPath: ['providers', 'openai'],
+              declared: false,
+              nativeAuth: { env: ['OPENAI_API_KEY'], oauth: false },
+            },
+          ],
+        }),
+      },
+      credentials: {
+        describe: async () => ({
+          ok: true,
+          value: {
+            DEEPSEEK_API_KEY: { configured: true, writable: true, masked: 'sk-...88' },
+            GEMINI_API_KEY: { configured: false, writable: true },
+          },
+        }),
+      },
+      pluginManager: {
+        listBundles: async () => ({ ok: true, value: [] }),
+      },
+      pluginMarket: {
+        listIndexes: async () => ({ ok: true, value: [] }),
+      },
+    } as unknown as TavernShellContextValue['remote'];
+
+    const renderSlot: TavernShellContextValue['renderSlot'] = (slotName, _props, options) => {
+      if (slotName === 'tavern.main.panel') {
+        const key = options?.entryKey;
+        if (key === 'chat') return <ChatPage />;
+        if (key === 'library') return <LibraryPage />;
+        if (key === 'canvas') return <CanvasPage />;
+        if (key === 'settings') return <SettingsPage />;
+      }
+      return null;
+    };
+
+    try {
+      const view = render(
+        <TavernRootProviders
+          theme={themeCtrl.service}
+          i18n={i18nCtrl.service}
+          a2ui={a2ui}
+          liveSession={liveSession}
+          rpc={rpc}
+          remote={remote}
+          navigationStore={navStore}
+          renderSlot={renderSlot}
+          SessionProvider={({ children }) => <>{children}</>}
+        />,
+      );
+
+      try {
+        // 1. NavRail holds strictly the 3 creative workspaces + bottom-left Settings entry (no market, no theme/locale toggles).
+        const nav = screen.getByRole('navigation', { name: 'Primary navigation' });
+        const navButtons = within(nav).getAllByRole('button');
+        expect(navButtons.map((btn) => btn.getAttribute('aria-label'))).toEqual([
+          'Narrative Tavern',
+          'Asset Library',
+          'Prompt Canvas',
+          'Settings',
+        ]);
+        expect(within(nav).queryByRole('button', { name: /Market/i })).toBeNull();
+        expect(within(nav).queryByRole('button', { name: /color scheme/i })).toBeNull();
+        expect(within(nav).queryByRole('button', { name: /interface language/i })).toBeNull();
+
+        // 2. ChatPage header has no model combobox dropdown or settings gear icon.
+        await waitFor(() => {
+          expect(screen.getByText('DeepSeek Chat')).toBeTruthy();
+        });
+        expect(screen.queryByRole('combobox')).toBeNull();
+
+        // 3. Switch workspace chat -> library -> enter Settings -> NavRail disappears.
+        fireEvent.click(within(nav).getByRole('button', { name: 'Asset Library' }));
+        await waitFor(() => {
+          expect(navStore.getSnapshot().activePanel).toBe('library');
+          expect(navStore.getSnapshot().previousWorkspacePanel).toBe('library');
+        });
+
+        fireEvent.click(within(nav).getByRole('button', { name: 'Settings' }));
+        await waitFor(() => {
+          expect(navStore.getSnapshot().activePanel).toBe('settings');
+        });
+        expect(screen.queryByRole('navigation', { name: 'Primary navigation' })).toBeNull();
+
+        // 4. Clicking top-left Back returns cleanly to 'library' (previous workspace panel) and restores NavRail.
+        const backBtn = screen.getByRole('button', { name: 'Back to Workspace' });
+        fireEvent.click(backBtn);
+        await waitFor(() => {
+          expect(navStore.getSnapshot().activePanel).toBe('library');
+        });
+        expect(screen.getByRole('navigation', { name: 'Primary navigation' })).toBeTruthy();
+
+        // 5. Re-enter Settings and verify Escape exits when not focused inside an input.
+        fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+        await waitFor(() => {
+          expect(navStore.getSnapshot().activePanel).toBe('settings');
+        });
+
+        fireEvent.keyDown(window, { key: 'Escape' });
+        await waitFor(() => {
+          expect(navStore.getSnapshot().activePanel).toBe('library');
+        });
+      } finally {
+        view.unmount();
+      }
+    } finally {
+      navStore.dispose();
+      disposeSlices();
+      i18nCtrl.dispose();
+      themeCtrl.dispose();
+    }
+  });
+
+  it('switches Theme, Color Scheme, and Language via radio selection cards and navigates all 4 Settings sections neutrally', async () => {
+    const themeCtrl = createTavernThemeService({
+      initialThemeId: OBSIDIAN_THEME_ID,
+      initialPreference: 'dark',
+      targetDocument: document,
+    });
+    const i18nCtrl = createTavernI18nService({ initialLocale: 'en-US' });
+    const disposeSlices = registerBuiltInSliceI18nResources(i18nCtrl.service);
+    const a2ui = createTavernA2UIService();
+    const liveSession = createTavernLiveSessionBridge();
+    const navStore = createShellNavigationStore({
+      initialPanel: 'settings',
+      initialSettingsSection: 'appearance',
+    });
+
+    const rpc = createTavernRpcClient({
+      async call(_channel, endpoint) {
+        if (endpoint === 'assets/list') {
+          return {
+            ok: true,
+            value: {
+              worlds: [],
+              characters: [],
+              scenarios: [],
+              overlays: [],
+              pendingCodeTrust: [],
+            },
+          };
+        }
+        return { ok: true, value: {} };
+      },
+    });
+
+    const remote = {
+      session: {
+        list: async () => ({ ok: true, value: { items: [], hasMore: false } }),
+      },
+      models: {
+        catalog: async () => ({
+          ok: true,
+          value: {
+            default: { provider: 'deepseek', model: 'deepseek-chat' },
+            routableProviders: ['deepseek'],
+            groups: [
+              {
+                id: 'deepseek',
+                name: 'DeepSeek',
+                models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat' }],
+              },
+            ],
+            failures: [],
+          },
+        }),
+      },
+      account: {
+        getState: async () => ({
+          ok: true,
+          value: {
+            status: 'signed-out',
+            links: { usageUrl: 'https://platform.deepseek.com/usage' },
+          },
+        }),
+      },
+      settings: {
+        describe: async () => ({
+          ok: true,
+          value: { writable: true, hasDocument: true, namespaces: [] },
+        }),
+      },
+      llm: {
+        listProviders: async () => ({ ok: true, value: [{ id: 'deepseek', name: 'DeepSeek' }] }),
+        listConfigurableProviders: async () => ({
+          ok: true,
+          value: [
+            {
+              provider: 'deepseek',
+              displayName: 'DeepSeek',
+              settingsNs: 'llm-deepseek',
+              settingsPath: [],
+              declared: false,
+              nativeAuth: { env: ['DEEPSEEK_API_KEY'], oauth: false },
+            },
+            {
+              provider: 'google',
+              displayName: 'Google',
+              settingsNs: 'llm-pi-ai',
+              settingsPath: ['providers', 'google'],
+              declared: false,
+              nativeAuth: { env: ['GEMINI_API_KEY'], oauth: false },
+            },
+            {
+              provider: 'anthropic',
+              displayName: 'Anthropic',
+              settingsNs: 'llm-pi-ai',
+              settingsPath: ['providers', 'anthropic'],
+              declared: false,
+              nativeAuth: { env: ['ANTHROPIC_API_KEY'], oauth: false },
+            },
+          ],
+        }),
+      },
+      credentials: {
+        describe: async () => ({
+          ok: true,
+          value: {
+            DEEPSEEK_API_KEY: { configured: true, writable: true, masked: 'sk-...99' },
+            GEMINI_API_KEY: { configured: false, writable: true },
+          },
+        }),
+      },
+      pluginManager: {
+        listBundles: async () => ({
+          ok: true,
+          value: [
+            {
+              name: '@community/dice-kit',
+              version: '1.0.0',
+              enabled: true,
+              official: false,
+              removable: true,
+            },
+          ],
+        }),
+      },
+      pluginMarket: {
+        listIndexes: async () => ({ ok: true, value: [] }),
+      },
+    } as unknown as TavernShellContextValue['remote'];
+
+    const renderSlot: TavernShellContextValue['renderSlot'] = (slotName, _props, options) => {
+      if (slotName === 'tavern.main.panel' && options?.entryKey === 'settings') {
+        return <SettingsPage />;
+      }
+      return null;
+    };
+
+    try {
+      const view = render(
+        <TavernRootProviders
+          theme={themeCtrl.service}
+          i18n={i18nCtrl.service}
+          a2ui={a2ui}
+          liveSession={liveSession}
+          rpc={rpc}
+          remote={remote}
+          navigationStore={navStore}
+          renderSlot={renderSlot}
+          SessionProvider={({ children }) => <>{children}</>}
+        />,
+      );
+
+      try {
+        // 1. Appearance section uses strictly radio selection cards (no select dropdowns).
+        expect(screen.queryByRole('combobox')).toBeNull();
+        const themeGroup = screen.getByRole('radiogroup', { name: 'Theme Presets' });
+        const schemeGroup = screen.getByRole('radiogroup', { name: 'Color Scheme' });
+        const localeGroup = screen.getByRole('radiogroup', { name: 'Interface Language' });
+
+        const parchmentCard = within(themeGroup).getByRole('radio', { name: /Parchment/i });
+        expect(parchmentCard.matches(':checked')).toBe(false);
+        fireEvent.click(parchmentCard);
+        expect(themeCtrl.service.getSnapshot().activeThemeId).toBe(PARCHMENT_THEME_ID);
+        expect(parchmentCard.matches(':checked')).toBe(true);
+
+        const lightCard = within(schemeGroup).getByRole('radio', { name: /Light/i });
+        fireEvent.click(lightCard);
+        expect(themeCtrl.service.getSnapshot().preference).toBe('light');
+        expect(themeCtrl.service.getSnapshot().resolvedScheme).toBe('light');
+        expect(lightCard.matches(':checked')).toBe(true);
+
+        const zhCard = within(localeGroup).getByRole('radio', { name: /简体中文/i });
+        fireEvent.click(zhCard);
+        expect(i18nCtrl.service.getSnapshot().locale).toBe('zh-CN');
+        expect(screen.getByRole('button', { name: '返回工作区' })).toBeTruthy();
+
+        // Switch back to en-US to verify bidirectional live localization.
+        const updatedLocaleGroup = screen.getByRole('radiogroup', { name: '界面语言' });
+        fireEvent.click(within(updatedLocaleGroup).getByRole('radio', { name: /English/i }));
+        expect(i18nCtrl.service.getSnapshot().locale).toBe('en-US');
+
+        // 2. Switch to Models & Providers section: zero standalone Gemini hero quick-connect card.
+        const settingsNav = screen.getByRole('navigation', { name: 'Settings sections' });
+        fireEvent.click(within(settingsNav).getByRole('button', { name: /Models & Providers/i }));
+        await waitFor(() => {
+          expect(screen.getByText('Active Model Catalog & Default Route')).toBeTruthy();
+        });
+        expect(screen.queryByText(/Quick Connect/i)).toBeNull();
+        expect(screen.queryByText(/Connect & Enable Google AI Studio/i)).toBeNull();
+        // Unified provider directory still surfaces Google neutrally alongside peers.
+        expect(screen.getByText('GEMINI_API_KEY')).toBeTruthy();
+        expect(screen.getByText('ANTHROPIC_API_KEY')).toBeTruthy();
+
+        // Pressing Escape while focused inside provider search input does NOT exit Settings.
+        const searchInput = screen.getByRole('textbox', { name: 'Search model providers' });
+        searchInput.focus();
+        fireEvent.keyDown(searchInput, { key: 'Escape' });
+        expect(navStore.getSnapshot().activePanel).toBe('settings');
+
+        // 3. Switch to Plugins & Extensions section: shows local dropzone + installed bundles.
+        fireEvent.click(within(settingsNav).getByRole('button', { name: /Plugins & Extensions/i }));
+        await waitFor(() => {
+          expect(screen.getByText('Local Package Import')).toBeTruthy();
+          expect(screen.getByText('@community/dice-kit')).toBeTruthy();
+        });
+
+        // 4. Switch to Credential Vault section: shows credential status table.
+        fireEvent.click(within(settingsNav).getByRole('button', { name: /Credential Vault/i }));
+        await waitFor(() => {
+          expect(screen.getByText('Write or Update Credential')).toBeTruthy();
+          expect(screen.getByText('sk-...99')).toBeTruthy();
+        });
+      } finally {
+        view.unmount();
+      }
+    } finally {
+      navStore.dispose();
+      disposeSlices();
+      i18nCtrl.dispose();
+      themeCtrl.dispose();
     }
   });
 });

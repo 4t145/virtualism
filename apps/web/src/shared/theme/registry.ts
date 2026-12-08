@@ -51,7 +51,7 @@ export const BUILT_IN_THEME_IDS: ReadonlySet<ThemeId> = new Set([
 ]);
 
 export const THEME_SEMANTIC_TOKEN_ENTRIES: ReadonlyArray<
-  readonly [keyof ThemeSemanticTokens, string]
+  readonly [keyof ThemeSemanticTokens, `--vt-${string}`]
 > = [
   ['surfaceCanvas', '--vt-surface-canvas'],
   ['surfacePanel', '--vt-surface-panel'],

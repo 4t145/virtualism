@@ -12,30 +12,35 @@ import { isPlainObject } from '@virtualism/shared';
 type SettingsJsonValue = Extract<SettingsPathOpView, { op: 'set' }>['value'];
 
 export const GOOGLE_AI_STUDIO_PROVIDER_ID = 'google';
-export const GOOGLE_AI_STUDIO_DISPLAY_NAME = 'Google AI Studio (Gemini)';
-export const GOOGLE_AI_STUDIO_SETTINGS_NS = 'llm-pi-ai';
-export const GOOGLE_AI_STUDIO_SETTINGS_PATH = ['providers', GOOGLE_AI_STUDIO_PROVIDER_ID] as const;
 export const GOOGLE_AI_STUDIO_CREDENTIAL_REF = 'GEMINI_API_KEY';
-export const GOOGLE_AI_STUDIO_DEFAULT_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta';
-export const GOOGLE_AI_STUDIO_KEY_CONSOLE_URL = 'https://aistudio.google.com/apikey';
 
 export const PI_AI_SETTINGS_NS = 'llm-pi-ai';
 
 export const SUPPORTED_CUSTOM_PROTOCOLS = [
-  'google-generative-ai',
   'openai-completions',
   'openai-responses',
   'anthropic-messages',
+  'google-generative-ai',
 ] as const;
 
 export type CustomWireProtocol = (typeof SUPPORTED_CUSTOM_PROTOCOLS)[number];
 
+export const COMMON_CREDENTIAL_REFS = [
+  'DEEPSEEK_API_KEY',
+  'ANTHROPIC_API_KEY',
+  'OPENAI_API_KEY',
+  GOOGLE_AI_STUDIO_CREDENTIAL_REF,
+  'OPENROUTER_API_KEY',
+  'GROQ_API_KEY',
+  'XAI_API_KEY',
+] as const;
+
 export const FEATURED_PROVIDER_ORDER = [
-  'google',
   'deepseek',
   'deepseek-official',
   'anthropic',
   'openai',
+  'google',
   'openrouter',
   'xai',
   'groq',
@@ -117,12 +122,22 @@ export function isCustomWireProtocol(value: string): value is CustomWireProtocol
   return (SUPPORTED_CUSTOM_PROTOCOLS as readonly string[]).includes(value);
 }
 
+export function defaultProtocolForProvider(provider: string): CustomWireProtocol {
+  if (provider === GOOGLE_AI_STUDIO_PROVIDER_ID) {
+    return 'google-generative-ai';
+  }
+  if (provider === 'anthropic') {
+    return 'anthropic-messages';
+  }
+  return 'openai-completions';
+}
+
 /**
  * Picks the canonical credential reference for a provider route:
  * 1. Explicit `profile.apiKeyEnv` when configured and valid
  * 2. An `*_API_KEY` entry in `nativeAuth.env` (e.g. `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`)
  * 3. First valid entry in `nativeAuth.env`
- * 4. Upper-snake fallback derived from `provider` (e.g. `my-gateway` -> `MY_GATEWAY_API_KEY`)
+ * 4. Canonical `GEMINI_API_KEY` fallback for `google` or upper-snake fallback derived from `provider`
  */
 export function deriveDefaultCredentialRef(
   provider: string,
@@ -132,9 +147,6 @@ export function deriveDefaultCredentialRef(
   if (configuredApiKeyEnv !== undefined && isValidCredentialRef(configuredApiKeyEnv)) {
     return configuredApiKeyEnv.trim();
   }
-  if (provider === GOOGLE_AI_STUDIO_PROVIDER_ID) {
-    return GOOGLE_AI_STUDIO_CREDENTIAL_REF;
-  }
   const envList = nativeAuth?.env ?? [];
   const apiKeyMatch = envList.find((ref) => ref.endsWith('_API_KEY') && isValidCredentialRef(ref));
   if (apiKeyMatch !== undefined) {
@@ -143,6 +155,9 @@ export function deriveDefaultCredentialRef(
   const firstValid = envList.find((ref) => isValidCredentialRef(ref));
   if (firstValid !== undefined) {
     return firstValid;
+  }
+  if (provider === GOOGLE_AI_STUDIO_PROVIDER_ID) {
+    return GOOGLE_AI_STUDIO_CREDENTIAL_REF;
   }
   const normalized = provider
     .trim()
@@ -374,7 +389,7 @@ export interface AssembleProviderDirectoryInput {
 /**
  * Joins `remote.llm.listProviders()`, `remote.llm.listConfigurableProviders()`,
  * `remote.settings.describe()`, and `remote.credentials.describe()` into a
- * deterministic, sorted directory with Google AI Studio pinned first.
+ * deterministic, neutral directory sorted by live status, featured rank, and name.
  */
 export function assembleProviderDirectory(
   input: Readonly<AssembleProviderDirectoryInput>,
@@ -392,23 +407,6 @@ export function assembleProviderDirectory(
   const entries = new Map<string, LlmConfigurableProvider>();
   for (const item of input.configurableProviders) {
     entries.set(item.provider, item);
-  }
-
-  // Guarantee Google AI Studio (`google` on `llm-pi-ai`) is always addressable
-  // even before `listConfigurableProviders` populates or in minimal test harnesses.
-  if (!entries.has(GOOGLE_AI_STUDIO_PROVIDER_ID)) {
-    entries.set(GOOGLE_AI_STUDIO_PROVIDER_ID, {
-      provider: GOOGLE_AI_STUDIO_PROVIDER_ID,
-      displayName: GOOGLE_AI_STUDIO_DISPLAY_NAME,
-      settingsNs: GOOGLE_AI_STUDIO_SETTINGS_NS,
-      settingsPath: [...GOOGLE_AI_STUDIO_SETTINGS_PATH],
-      declared: false,
-      defaultBaseURL: GOOGLE_AI_STUDIO_DEFAULT_BASE_URL,
-      nativeAuth: {
-        env: [GOOGLE_AI_STUDIO_CREDENTIAL_REF],
-        oauth: false,
-      },
-    });
   }
 
   // Also surface user-declared custom routes stored under `llm-pi-ai.providers.*`
@@ -446,10 +444,7 @@ export function assembleProviderDirectory(
     );
     const credInfo = input.credentials[credentialRef];
     const activeInfo = activeById.get(entry.provider);
-    const displayName =
-      entry.provider === GOOGLE_AI_STUDIO_PROVIDER_ID
-        ? GOOGLE_AI_STUDIO_DISPLAY_NAME
-        : (profile.displayName ?? activeInfo?.name ?? entry.displayName);
+    const displayName = profile.displayName ?? activeInfo?.name ?? entry.displayName;
 
     rows.push({
       provider: entry.provider,
@@ -472,33 +467,19 @@ export function assembleProviderDirectory(
   }
 
   rows.sort((left, right) => {
-    // 1. Google AI Studio is always pinned #1 for instant discovery.
-    if (
-      left.provider === GOOGLE_AI_STUDIO_PROVIDER_ID &&
-      right.provider !== GOOGLE_AI_STUDIO_PROVIDER_ID
-    ) {
-      return -1;
-    }
-    if (
-      right.provider === GOOGLE_AI_STUDIO_PROVIDER_ID &&
-      left.provider !== GOOGLE_AI_STUDIO_PROVIDER_ID
-    ) {
-      return 1;
-    }
-
-    // 2. Active or user-configured routes sort ahead of dormant routes.
+    // 1. Active or user-configured routes sort ahead of dormant routes.
     const leftLive = left.active || left.configuredInSettings;
     const rightLive = right.active || right.configuredInSettings;
     if (leftLive !== rightLive) {
       return leftLive ? -1 : 1;
     }
 
-    // 3. Featured ecosystem providers sort by curated rank.
+    // 2. Featured ecosystem providers sort by curated rank.
     if (left.featuredRank !== right.featuredRank) {
       return left.featuredRank - right.featuredRank;
     }
 
-    // 4. Deterministic alphabetical tie-breaker.
+    // 3. Deterministic alphabetical tie-breaker.
     return left.displayName.localeCompare(right.displayName);
   });
 

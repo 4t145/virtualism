@@ -10,7 +10,7 @@ import {
   type ScenarioLockPayload,
   type TurnEffectsPayload,
 } from '@virtualism/shared';
-import { Cpu, PanelLeft, PanelRight, Play, Plus, RefreshCw, SlidersHorizontal } from 'lucide-react';
+import { Cpu, PanelLeft, PanelRight, Play, Plus, RefreshCw } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { z } from 'zod';
 import { createTurnStreamStore } from '../entities/narrative-turn.ts';
@@ -21,25 +21,12 @@ import {
 } from '../features/branch-navigation.ts';
 import { createSendTurnController } from '../features/send-turn.ts';
 import { formatFluentAttribute, formatFluentMessage } from '../shared/i18n.ts';
-import {
-  Badge,
-  Button,
-  cn,
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectLabel,
-  SelectTrigger,
-  SelectValue,
-  useTavernShell,
-} from '../shared/ui.ts';
+import { Badge, Button, cn, useTavernShell } from '../shared/ui.ts';
 import { ChatComposerWidget } from '../widgets/chat-composer.tsx';
 import { ChatThreadWidget } from '../widgets/chat-thread.tsx';
 import { StateInspectorWidget } from '../widgets/state-inspector.tsx';
 
 const DEFAULT_STARTER_SCENARIO_ID = 'mistport-dm-chronicle';
-const MODEL_ROUTE_DELIMITER = '::';
 
 const a2uiSurfacesMapSchema = z.record(z.string(), a2uiSurfaceSnapshotSchema);
 
@@ -51,23 +38,6 @@ interface ChatModelCatalogSnapshot {
     readonly name: string;
     readonly models: ReadonlyArray<{ readonly id: string; readonly name: string }>;
   }>;
-}
-
-function encodeModelRouteKey(provider: string, model: string): string {
-  return `${provider}${MODEL_ROUTE_DELIMITER}${model}`;
-}
-
-function decodeModelRouteKey(
-  encoded: string,
-): { readonly provider: string; readonly model: string } | undefined {
-  const idx = encoded.indexOf(MODEL_ROUTE_DELIMITER);
-  if (idx <= 0 || idx + MODEL_ROUTE_DELIMITER.length >= encoded.length) {
-    return undefined;
-  }
-  return {
-    provider: encoded.slice(0, idx),
-    model: encoded.slice(idx + MODEL_ROUTE_DELIMITER.length),
-  };
 }
 
 function parseA2UISurfaces(raw: unknown): Readonly<Record<string, A2UISurfaceSnapshot>> {
@@ -113,6 +83,7 @@ export function ChatPage() {
     activeSessionScopeTarget,
     setActiveSessionId,
     setActivePanel,
+    openSettings,
     SessionProvider,
   } = useTavernShell();
 
@@ -121,7 +92,6 @@ export function ChatPage() {
   const [launchingScenario, setLaunchingScenario] = useState(false);
   const [starterScenario, setStarterScenario] = useState<ScenarioDef | null>(null);
   const [modelCatalog, setModelCatalog] = useState<ChatModelCatalogSnapshot | null>(null);
-  const [switchingModel, setSwitchingModel] = useState(false);
   const [showSessions, setShowSessions] = useState(true);
   const [showInspector, setShowInspector] = useState(true);
   const [isStreaming, setIsStreaming] = useState(false);
@@ -420,72 +390,34 @@ export function ChatPage() {
     };
   }, [activeSessionId, remote, turnStore, worldStateStore, branchStore, liveSession]);
 
-  const availableRouteKeys = useMemo(() => {
-    const keys = new Set<string>();
-    for (const group of modelCatalog?.groups ?? []) {
-      for (const model of group.models) {
-        keys.add(encodeModelRouteKey(group.id, model.id));
-      }
+  const hasRoutableModels = useMemo(() => {
+    if (modelCatalog === null) {
+      return false;
     }
-    return keys;
+    return modelCatalog.groups.some((group) => group.models.length > 0);
   }, [modelCatalog]);
 
-  const effectiveRouteKey = useMemo(() => {
+  const activeModelLabel = useMemo(() => {
+    if (modelCatalog === null) {
+      return null;
+    }
+    const findLabel = (providerId: string, modelId: string): string | undefined => {
+      const group = modelCatalog.groups.find((g) => g.id === providerId);
+      const model = group?.models.find((m) => m.id === modelId);
+      return model?.name;
+    };
     if (timeline.selectedModel !== undefined) {
-      const sessionKey = encodeModelRouteKey(
-        timeline.selectedModel.provider,
-        timeline.selectedModel.model,
-      );
-      if (availableRouteKeys.has(sessionKey)) {
-        return sessionKey;
+      const matched = findLabel(timeline.selectedModel.provider, timeline.selectedModel.model);
+      if (matched !== undefined) {
+        return matched;
       }
     }
-    if (modelCatalog !== null) {
-      const defaultKey = encodeModelRouteKey(
-        modelCatalog.defaultProvider,
-        modelCatalog.defaultModel,
-      );
-      if (availableRouteKeys.has(defaultKey)) {
-        return defaultKey;
-      }
-      const firstGroup = modelCatalog.groups[0];
-      const firstModel = firstGroup?.models[0];
-      if (firstGroup !== undefined && firstModel !== undefined) {
-        return encodeModelRouteKey(firstGroup.id, firstModel.id);
-      }
+    const defaultMatched = findLabel(modelCatalog.defaultProvider, modelCatalog.defaultModel);
+    if (defaultMatched !== undefined) {
+      return defaultMatched;
     }
-    return '';
-  }, [timeline.selectedModel, modelCatalog, availableRouteKeys]);
-
-  const handleSwitchModel = async (encodedRoute: string): Promise<void> => {
-    const decoded = decodeModelRouteKey(encodedRoute);
-    if (decoded === undefined) {
-      return;
-    }
-    setSwitchingModel(true);
-    try {
-      if (activeSessionId !== undefined) {
-        const res = await remote.session.selectModel({
-          sessionId: activeSessionId,
-          provider: decoded.provider,
-          model: decoded.model,
-        });
-        if (res.ok) {
-          await refreshAuxiliaryCatalogs();
-        }
-      } else {
-        const res = await rpc.call('models/setDefault', {
-          provider: decoded.provider,
-          model: decoded.model,
-        });
-        if (res.ok) {
-          await refreshAuxiliaryCatalogs();
-        }
-      }
-    } finally {
-      setSwitchingModel(false);
-    }
-  };
+    return modelCatalog.groups[0]?.models[0]?.name ?? null;
+  }, [timeline.selectedModel, modelCatalog]);
 
   const handleQuickStartStarterScenario = async (): Promise<void> => {
     if (starterScenario === null) {
@@ -508,8 +440,6 @@ export function ChatPage() {
     }
   };
 
-  const hasRoutableModels = availableRouteKeys.size > 0;
-
   const stageContent = (
     <div className="flex min-h-0 flex-1 overflow-hidden">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -527,78 +457,37 @@ export function ChatPage() {
           isStreaming={isStreaming}
           headerActions={
             <div className="flex items-center gap-1.5">
-              {hasRoutableModels && modelCatalog !== null ? (
-                <div className="flex items-center gap-1">
-                  <Select
-                    value={effectiveRouteKey}
-                    disabled={switchingModel || isStreaming}
-                    onValueChange={(val) => {
-                      void handleSwitchModel(val);
-                    }}
-                  >
-                    <SelectTrigger
-                      aria-label={formatFluentAttribute(
-                        l10n,
-                        'chat-page-model-switcher',
-                        'aria-label',
-                      )}
-                      className="h-8 w-auto min-w-40 max-w-60 px-2.5 py-1 text-xs"
-                    >
-                      <Cpu
-                        className="h-3.5 w-3.5 shrink-0 text-accent-primary"
-                        aria-hidden="true"
-                      />
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {modelCatalog.groups.map((group) => (
-                        <SelectGroup key={group.id}>
-                          <SelectLabel>{group.name}</SelectLabel>
-                          {group.models.map((model) => (
-                            <SelectItem
-                              key={encodeModelRouteKey(group.id, model.id)}
-                              value={encodeModelRouteKey(group.id, model.id)}
-                            >
-                              {`${group.name} · ${model.name}`}
-                            </SelectItem>
-                          ))}
-                        </SelectGroup>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    aria-label={formatFluentAttribute(
-                      l10n,
-                      'chat-page-open-model-settings',
-                      'aria-label',
-                    )}
-                    title={formatFluentAttribute(l10n, 'chat-page-open-model-settings', 'title')}
-                    onClick={() => setActivePanel('settings')}
-                  >
-                    <SlidersHorizontal className="h-4 w-4" aria-hidden="true" />
-                  </Button>
-                </div>
-              ) : (
-                <Button variant="outline" size="sm" onClick={() => setActivePanel('settings')}>
+              {hasRoutableModels && activeModelLabel !== null && (
+                <Badge
+                  variant="muted"
+                  className="hidden max-w-44 truncate font-normal text-fg-muted sm:inline-flex"
+                >
+                  {activeModelLabel}
+                </Badge>
+              )}
+              {modelCatalog !== null && !hasRoutableModels && (
+                <Button variant="outline" size="sm" onClick={() => openSettings('models')}>
                   <Cpu className="h-3.5 w-3.5 text-accent-primary" aria-hidden="true" />
                   <span>{formatFluentMessage(l10n, 'chat-page-configure-models')}</span>
                 </Button>
               )}
 
               <Button
-                variant="ghost"
+                variant={showSessions ? 'secondary' : 'ghost'}
                 size="icon"
+                aria-pressed={showSessions}
                 aria-label={formatFluentAttribute(l10n, 'chat-page-toggle-sessions', 'aria-label')}
+                title={formatFluentAttribute(l10n, 'chat-page-toggle-sessions', 'title')}
                 onClick={() => setShowSessions((prev) => !prev)}
               >
                 <PanelLeft className="h-4 w-4" aria-hidden="true" />
               </Button>
               <Button
-                variant="ghost"
+                variant={showInspector ? 'secondary' : 'ghost'}
                 size="icon"
+                aria-pressed={showInspector}
                 aria-label={formatFluentAttribute(l10n, 'chat-page-toggle-inspector', 'aria-label')}
+                title={formatFluentAttribute(l10n, 'chat-page-toggle-inspector', 'title')}
                 onClick={() => setShowInspector((prev) => !prev)}
               >
                 <PanelRight className="h-4 w-4" aria-hidden="true" />
@@ -629,7 +518,7 @@ export function ChatPage() {
     <div className="flex h-full min-h-0 w-full overflow-hidden bg-surface-canvas text-fg-primary">
       {showSessions && (
         <aside className="flex h-full w-64 shrink-0 flex-col border-r border-border-subtle bg-surface-panel">
-          <div className="flex items-center justify-between gap-2 border-b border-border-subtle px-3 py-3">
+          <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border-subtle px-3">
             <h2 className="text-sm font-semibold text-fg-primary">
               {formatFluentMessage(l10n, 'chat-page-sessions-title')}
             </h2>

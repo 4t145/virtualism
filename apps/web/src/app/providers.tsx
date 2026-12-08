@@ -79,7 +79,12 @@ export function TavernRootProviders({
       remote,
       ...(localeRuntime !== undefined ? { localeRuntime } : {}),
       activePanel: navSnap.activePanel,
+      previousWorkspacePanel: navSnap.previousWorkspacePanel,
+      activeSettingsSection: navSnap.activeSettingsSection,
       setActivePanel: fallbackNavStore.setActivePanel,
+      openSettings: fallbackNavStore.openSettings,
+      setSettingsSection: fallbackNavStore.setSettingsSection,
+      exitSettings: fallbackNavStore.exitSettings,
       activeSessionId: navSnap.activeSessionId,
       ...(navSnap.activeSessionScopeTarget !== undefined
         ? { activeSessionScopeTarget: navSnap.activeSessionScopeTarget }
@@ -103,6 +108,8 @@ export function TavernRootProviders({
     ],
   );
 
+  const isFullViewportSettings = navSnap.activePanel === 'settings';
+
   return (
     <LocalizationProvider l10n={i18nSnap.l10n}>
       <TavernShellProvider value={shellValue}>
@@ -111,7 +118,7 @@ export function TavernRootProviders({
           data-vt-scheme={themeSnap.resolvedScheme}
           className="relative flex h-screen w-screen overflow-hidden bg-surface-canvas text-fg-primary antialiased"
         >
-          <NavRail />
+          {!isFullViewportSettings && <NavRail />}
           <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden [&>*]:min-h-0 [&>*]:flex-1">
             {renderSlot('tavern.main.panel', {}, { entryKey: navSnap.activePanel })}
           </main>

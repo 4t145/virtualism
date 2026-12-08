@@ -32,6 +32,7 @@ export {
   type TavernBubbleAddonOwnerProps,
   type TavernChildSlotKey,
   type TavernMainPanelId,
+  type TavernSettingsSectionId,
   type TavernTurnOwnerProps,
 } from './shared/slots.ts';
 export {

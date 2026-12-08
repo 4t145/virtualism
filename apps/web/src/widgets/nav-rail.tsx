@@ -1,6 +1,5 @@
 import { useLocalization } from '@fluent/react';
-import { Flame, LayoutGrid, Library, MessageSquareText, Settings, Store } from 'lucide-react';
-import { AppearanceControls } from '../features/preferences-switch.ts';
+import { Flame, LayoutGrid, Library, MessageSquareText, Settings } from 'lucide-react';
 import { formatFluentAttribute, formatFluentMessage } from '../shared/i18n.ts';
 import type { TavernMainPanelId } from '../shared/slots.ts';
 import { Button, cn, Separator, useTavernShell } from '../shared/ui.ts';
@@ -11,12 +10,10 @@ interface NavDestination {
   readonly icon: typeof MessageSquareText;
 }
 
-const CORE_NAV_ITEMS: readonly NavDestination[] = [
+const WORKSPACE_NAV_ITEMS: readonly NavDestination[] = [
   { id: 'chat', labelId: 'nav-item-chat', icon: MessageSquareText },
   { id: 'library', labelId: 'nav-item-library', icon: Library },
   { id: 'canvas', labelId: 'nav-item-canvas', icon: LayoutGrid },
-  { id: 'market', labelId: 'nav-item-market', icon: Store },
-  { id: 'settings', labelId: 'nav-item-settings', icon: Settings },
 ];
 
 export interface NavRailProps {
@@ -25,7 +22,8 @@ export interface NavRailProps {
 
 export function NavRail({ className }: NavRailProps) {
   const { l10n } = useLocalization();
-  const { activePanel, setActivePanel, renderSlot } = useTavernShell();
+  const { activePanel, setActivePanel, openSettings, renderSlot } = useTavernShell();
+  const settingsLabel = formatFluentMessage(l10n, 'nav-item-settings');
 
   return (
     <nav
@@ -46,7 +44,7 @@ export function NavRail({ className }: NavRailProps) {
         <Separator className="my-1 w-8" />
 
         <div className="flex flex-col items-center gap-1.5">
-          {CORE_NAV_ITEMS.map((item) => {
+          {WORKSPACE_NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = activePanel === item.id;
             const label = formatFluentMessage(l10n, item.labelId);
@@ -74,7 +72,17 @@ export function NavRail({ className }: NavRailProps) {
 
       <div className="flex flex-col items-center gap-2">
         <Separator className="w-8" />
-        <AppearanceControls layout="compact" />
+        <Button
+          variant={activePanel === 'settings' ? 'default' : 'ghost'}
+          size="icon"
+          aria-label={settingsLabel}
+          aria-current={activePanel === 'settings' ? 'page' : undefined}
+          title={settingsLabel}
+          onClick={() => openSettings()}
+          className="h-10 w-10 rounded-xl"
+        >
+          <Settings className="h-5 w-5" aria-hidden="true" />
+        </Button>
       </div>
     </nav>
   );

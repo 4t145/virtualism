@@ -266,7 +266,7 @@ export function StateInspectorWidget({
         className,
       )}
     >
-      <div className="flex items-center justify-between gap-2 border-b border-border-subtle px-4 py-3">
+      <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border-subtle px-4">
         <div className="flex items-center gap-2">
           <Activity className="h-4 w-4 text-accent-primary" aria-hidden="true" />
           <h2 className="text-sm font-semibold text-fg-primary">

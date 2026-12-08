@@ -9,6 +9,8 @@ export type TavernMainPanelId =
   | 'settings'
   | (string & {});
 
+export type TavernSettingsSectionId = 'appearance' | 'models' | 'plugins' | 'credentials';
+
 export interface TavernBubbleAddonOwnerProps {
   readonly turn: number;
   readonly segment: NarrativeSegment;

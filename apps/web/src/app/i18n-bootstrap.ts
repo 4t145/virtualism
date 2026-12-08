@@ -8,6 +8,8 @@ import branchNavEnUs from '../features/branch-navigation/i18n/en-US.ftl';
 import branchNavZhCn from '../features/branch-navigation/i18n/zh-CN.ftl';
 import bundleImportEnUs from '../features/bundle-import/i18n/en-US.ftl';
 import bundleImportZhCn from '../features/bundle-import/i18n/zh-CN.ftl';
+import pluginMarketEnUs from '../features/plugin-market/i18n/en-US.ftl';
+import pluginMarketZhCn from '../features/plugin-market/i18n/zh-CN.ftl';
 import prefsSwitchEnUs from '../features/preferences-switch/i18n/en-US.ftl';
 import prefsSwitchZhCn from '../features/preferences-switch/i18n/zh-CN.ftl';
 import canvasPageEnUs from '../pages/canvas/i18n/en-US.ftl';
@@ -54,6 +56,10 @@ export const BUILT_IN_SLICE_I18N_CONTRIBUTIONS: readonly FluentResourceContribut
   {
     namespace: 'features.bundle-import',
     resources: { 'zh-CN': bundleImportZhCn, 'en-US': bundleImportEnUs },
+  },
+  {
+    namespace: 'features.plugin-market',
+    resources: { 'zh-CN': pluginMarketZhCn, 'en-US': pluginMarketEnUs },
   },
   {
     namespace: 'features.preferences-switch',

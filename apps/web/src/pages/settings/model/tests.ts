@@ -4,6 +4,7 @@ import {
   buildDisableProviderMutation,
   buildEnableProviderMutation,
   chunkCredentialRefs,
+  defaultProtocolForProvider,
   deriveDefaultCredentialRef,
   GOOGLE_AI_STUDIO_CREDENTIAL_REF,
   GOOGLE_AI_STUDIO_PROVIDER_ID,
@@ -106,7 +107,7 @@ describe('settings/model/provider-directory', () => {
     ]);
   });
 
-  it('assembles directory with Google AI Studio pinned first and active routes prioritized', () => {
+  it('assembles directory neutrally with active routes prioritized ahead of dormant featured peers', () => {
     const rows = assembleProviderDirectory({
       activeProviders: [{ id: 'groq', name: 'Groq' }],
       configurableProviders: [
@@ -166,10 +167,13 @@ describe('settings/model/provider-directory', () => {
       },
     });
 
-    expect(rows[0]?.provider).toBe(GOOGLE_AI_STUDIO_PROVIDER_ID);
-    expect(rows[0]?.credentialInfo?.configured).toBe(true);
-    expect(rows[1]?.provider).toBe('groq');
-    expect(rows[1]?.active).toBe(true);
-    expect(rows[2]?.provider).toBe('openai');
+    // Active route sorts first; dormant featured providers follow in curated neutral order.
+    expect(rows[0]?.provider).toBe('groq');
+    expect(rows[0]?.active).toBe(true);
+    expect(rows[1]?.provider).toBe('openai');
+    expect(rows[2]?.provider).toBe(GOOGLE_AI_STUDIO_PROVIDER_ID);
+    expect(rows[2]?.credentialRef).toBe(GOOGLE_AI_STUDIO_CREDENTIAL_REF);
+    expect(rows[2]?.credentialInfo?.configured).toBe(true);
+    expect(defaultProtocolForProvider(GOOGLE_AI_STUDIO_PROVIDER_ID)).toBe('google-generative-ai');
   });
 });

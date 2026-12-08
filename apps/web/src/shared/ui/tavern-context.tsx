@@ -11,7 +11,7 @@ import type { TavernA2UIService } from '../a2ui.ts';
 import type { TavernI18nService, TavernI18nSnapshot } from '../i18n.ts';
 import type { TavernLiveSessionBridge, TavernLiveSessionSnapshot } from '../live-session.ts';
 import type { TavernRpcClient } from '../rpc-client.ts';
-import type { TavernChildSlotKey, TavernMainPanelId } from '../slots.ts';
+import type { TavernChildSlotKey, TavernMainPanelId, TavernSettingsSectionId } from '../slots.ts';
 import type { TavernThemeService, TavernThemeSnapshot } from '../theme.ts';
 
 export type TavernRenderSlotFn = PropsRenderSlots<TavernChildSlotKey>['renderSlot'];
@@ -26,7 +26,12 @@ export interface TavernShellContextValue {
   readonly remote: ClientRemote;
   readonly localeRuntime?: LocaleRuntime;
   readonly activePanel: TavernMainPanelId;
+  readonly previousWorkspacePanel: TavernMainPanelId;
+  readonly activeSettingsSection: TavernSettingsSectionId;
   readonly setActivePanel: (panel: TavernMainPanelId) => void;
+  readonly openSettings: (section?: TavernSettingsSectionId) => void;
+  readonly setSettingsSection: (section: TavernSettingsSectionId) => void;
+  readonly exitSettings: () => void;
   readonly activeSessionId: SessionId | undefined;
   readonly activeSessionScopeTarget?: TavernSessionScopeTarget;
   readonly setActiveSessionId: (sessionId: SessionId | undefined) => void;

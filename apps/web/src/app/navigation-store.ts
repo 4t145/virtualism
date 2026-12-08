@@ -1,5 +1,5 @@
 import type { SessionId } from '@virtualism/shared';
-import type { TavernMainPanelId } from '../shared/slots.ts';
+import type { TavernMainPanelId, TavernSettingsSectionId } from '../shared/slots.ts';
 import { createObservableStore, type ObservableSnapshot } from '../shared/store.ts';
 import type { TavernSessionScopeTarget } from '../shared/ui.ts';
 
@@ -10,18 +10,24 @@ export interface RetainedSessionScopeHandle {
 
 export interface ShellNavigationSnapshot {
   readonly activePanel: TavernMainPanelId;
+  readonly previousWorkspacePanel: TavernMainPanelId;
+  readonly activeSettingsSection: TavernSettingsSectionId;
   readonly activeSessionId: SessionId | undefined;
   readonly activeSessionScopeTarget?: TavernSessionScopeTarget;
 }
 
 export interface ShellNavigationStore extends ObservableSnapshot<ShellNavigationSnapshot> {
   setActivePanel(panel: TavernMainPanelId): void;
+  openSettings(section?: TavernSettingsSectionId): void;
+  setSettingsSection(section: TavernSettingsSectionId): void;
+  exitSettings(): void;
   setActiveSessionId(sessionId: SessionId | undefined): void;
   dispose(): void;
 }
 
 export interface CreateShellNavigationStoreOptions {
   readonly initialPanel?: TavernMainPanelId;
+  readonly initialSettingsSection?: TavernSettingsSectionId;
   readonly retainSessionScope?: (sessionId: SessionId) => RetainedSessionScopeHandle;
 }
 
@@ -35,12 +41,18 @@ export function createShellNavigationStore(
   options?: Readonly<CreateShellNavigationStoreOptions>,
 ): ShellNavigationStore {
   const initialPanel: TavernMainPanelId = options?.initialPanel ?? 'chat';
+  const initialPreviousWorkspacePanel: TavernMainPanelId =
+    initialPanel === 'settings' ? 'chat' : initialPanel;
+  const initialSettingsSection: TavernSettingsSectionId =
+    options?.initialSettingsSection ?? 'appearance';
   const retainSessionScope = options?.retainSessionScope;
   let heldScope: RetainedSessionScopeHandle | undefined;
   let disposed = false;
 
   const store = createObservableStore<ShellNavigationSnapshot>({
     activePanel: initialPanel,
+    previousWorkspacePanel: initialPreviousWorkspacePanel,
+    activeSettingsSection: initialSettingsSection,
     activeSessionId: undefined,
   });
 
@@ -67,9 +79,63 @@ export function createShellNavigationStore(
       if (prev.activePanel === panel) {
         return;
       }
+      const nextPreviousWorkspacePanel =
+        panel !== 'settings'
+          ? panel
+          : prev.activePanel !== 'settings'
+            ? prev.activePanel
+            : prev.previousWorkspacePanel;
       store.set({
         ...prev,
         activePanel: panel,
+        previousWorkspacePanel: nextPreviousWorkspacePanel,
+      });
+    },
+
+    openSettings(section?: TavernSettingsSectionId): void {
+      if (disposed) {
+        return;
+      }
+      const prev = store.getSnapshot();
+      const nextSection = section ?? prev.activeSettingsSection;
+      const nextPreviousWorkspacePanel =
+        prev.activePanel !== 'settings' ? prev.activePanel : prev.previousWorkspacePanel;
+      if (prev.activePanel === 'settings' && prev.activeSettingsSection === nextSection) {
+        return;
+      }
+      store.set({
+        ...prev,
+        activePanel: 'settings',
+        previousWorkspacePanel: nextPreviousWorkspacePanel,
+        activeSettingsSection: nextSection,
+      });
+    },
+
+    setSettingsSection(section: TavernSettingsSectionId): void {
+      if (disposed) {
+        return;
+      }
+      const prev = store.getSnapshot();
+      if (prev.activeSettingsSection === section) {
+        return;
+      }
+      store.set({
+        ...prev,
+        activeSettingsSection: section,
+      });
+    },
+
+    exitSettings(): void {
+      if (disposed) {
+        return;
+      }
+      const prev = store.getSnapshot();
+      if (prev.activePanel !== 'settings') {
+        return;
+      }
+      store.set({
+        ...prev,
+        activePanel: prev.previousWorkspacePanel,
       });
     },
 
@@ -88,6 +154,8 @@ export function createShellNavigationStore(
       const target = heldScope?.target;
       store.set({
         activePanel: prev.activePanel,
+        previousWorkspacePanel: prev.previousWorkspacePanel,
+        activeSettingsSection: prev.activeSettingsSection,
         activeSessionId: sessionId,
         ...(target !== undefined ? { activeSessionScopeTarget: target } : {}),
       });
@@ -101,6 +169,8 @@ export function createShellNavigationStore(
       releaseHeldScope();
       store.set({
         activePanel: initialPanel,
+        previousWorkspacePanel: initialPreviousWorkspacePanel,
+        activeSettingsSection: initialSettingsSection,
         activeSessionId: undefined,
       });
     },

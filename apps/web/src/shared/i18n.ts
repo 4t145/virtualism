@@ -21,6 +21,7 @@ const LOCALE_STORAGE_KEY = 'virtualism.locale';
 
 export interface TavernI18nSnapshot {
   readonly locale: SupportedLocale;
+  readonly availableLocales: readonly SupportedLocale[];
   readonly l10n: ReactLocalization;
 }
 
@@ -130,8 +131,24 @@ export function createTavernI18nService(
   let currentLocale: SupportedLocale = resolveInitialLocale();
   let isSyncingDsh = false;
 
+  const listOrderedLocales = (): readonly SupportedLocale[] => {
+    const raw = registry.listAvailableLocales();
+    const priority = ['zh-CN', 'en-US'];
+    return [...raw].sort((left, right) => {
+      const leftRank = priority.indexOf(left);
+      const rightRank = priority.indexOf(right);
+      if (leftRank !== -1 || rightRank !== -1) {
+        if (leftRank === -1) return 1;
+        if (rightRank === -1) return -1;
+        return leftRank - rightRank;
+      }
+      return left.localeCompare(right);
+    });
+  };
+
   const store = createObservableStore<TavernI18nSnapshot>({
     locale: currentLocale,
+    availableLocales: listOrderedLocales(),
     l10n: registry.buildLocalization(currentLocale),
   });
 
@@ -139,6 +156,7 @@ export function createTavernI18nService(
     currentLocale = nextLocale;
     store.set({
       locale: currentLocale,
+      availableLocales: listOrderedLocales(),
       l10n: registry.buildLocalization(currentLocale),
     });
   };
