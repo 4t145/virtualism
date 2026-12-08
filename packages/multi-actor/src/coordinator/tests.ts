@@ -1,0 +1,933 @@
+import { Context } from '@deepseek-ai/cordis';
+import type { Agent, AgentHandle, AgentRegistry } from '@deepseek-ai/dsh-agent';
+import {
+  type ContentBlock,
+  createAssistantMessage,
+  createSystemMessage,
+  createToolResultMessage,
+  createUserMessage,
+  type ToolCallId,
+  type UserMessage,
+} from '@deepseek-ai/dsh-llm';
+import { extractTextContent } from '@deepseek-ai/dsh-llm/message';
+import {
+  SESSION_FORMAT_VERSION,
+  type SessionEvent,
+  type SessionHeader,
+  SessionId,
+  SessionLogOffset,
+  type SessionSeq,
+} from '@deepseek-ai/dsh-session';
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection';
+import SessionStore, { appendPluginRecord, Session } from '@deepseek-ai/dsh-session-store';
+import type {
+  SubagentActivation,
+  SubagentActivationSpec,
+  SubagentResult,
+  SubagentRuntime,
+} from '@deepseek-ai/dsh-subagent';
+import VirtualismPromptsService, {
+  buildEphemeralContextXml,
+  compileScenarioLock,
+  createEphemeralTailMessage,
+} from '@virtualism/prompt-composer';
+import {
+  type CharacterDef,
+  type CharacterId,
+  PLUGIN_RECORD_TYPES,
+  parseCasAssetUri,
+  parseCharacterId,
+  parseScenarioId,
+  parseWorldId,
+  type ScenarioDef,
+  type ScenarioId,
+  type StateContractDef,
+  type WorldDef,
+} from '@virtualism/shared';
+import {
+  COMMIT_TURN_EFFECTS_TOOL_NAME,
+  createVirtualismTools,
+  createVirtualismWorldStateProjection,
+  VirtualismMechanicsRegistry,
+} from '@virtualism/state-mechanics';
+import { describe, expect, it } from 'vitest';
+import {
+  buildSingleActorScenarioLock,
+  filterTranscriptForActor,
+  formatRoomTranscriptXml,
+  sanitizeSubagentActorName,
+  selectRoomSpeakers,
+  VirtualismRoomCoordinator,
+} from '../coordinator.ts';
+import { createVirtualismRoomProjection } from '../room-projection.ts';
+
+const AVATAR_URI = parseCasAssetUri(
+  'cas://sha256/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+);
+
+function makeInMemorySession(id: SessionId): {
+  readonly session: Session;
+  readonly log: SessionEvent[];
+} {
+  const header: SessionHeader = Object.freeze({
+    version: SESSION_FORMAT_VERSION,
+    id,
+    createdAt: 0,
+    isSeeded: false,
+  });
+  const log: SessionEvent[] = [];
+  const readonlyView = {
+    header,
+    inheritedEventCount: SessionLogOffset(0),
+    get seq(): SessionLogOffset {
+      return SessionLogOffset(log.length);
+    },
+    get isEmpty(): boolean {
+      return log.length === 0;
+    },
+    async readEvents(
+      fromSeq: SessionLogOffset = SessionLogOffset(0),
+      toSeqExclusive: SessionLogOffset = SessionLogOffset(log.length),
+    ): Promise<readonly SessionEvent[]> {
+      return Object.freeze(log.slice(fromSeq, toSeqExclusive));
+    },
+    eventAt(seq: SessionSeq): SessionEvent | undefined {
+      return log[seq];
+    },
+    snapshotEvents(
+      fromSeq: SessionLogOffset = SessionLogOffset(0),
+      toSeqExclusive: SessionLogOffset = SessionLogOffset(log.length),
+    ): readonly SessionEvent[] {
+      return Object.freeze(log.slice(fromSeq, toSeqExclusive));
+    },
+    evaluateState<S>(def: {
+      readonly init: (h: SessionHeader, inherited: SessionLogOffset) => S;
+      readonly apply: (s: S, e: SessionEvent) => S;
+    }): S {
+      let current = def.init(header, SessionLogOffset(0));
+      for (const evt of log) {
+        current = def.apply(current, evt);
+      }
+      return current;
+    },
+    async fork(): Promise<never> {
+      throw new Error('unsupported');
+    },
+  };
+  const session = Session.fromData(
+    {
+      header,
+      inheritedEventCount: SessionLogOffset(0),
+      get seq(): SessionLogOffset {
+        return SessionLogOffset(log.length);
+      },
+      get isEmpty(): boolean {
+        return log.length === 0;
+      },
+      readEvents: readonlyView.readEvents,
+      eventAt: readonlyView.eventAt,
+      snapshotEvents: readonlyView.snapshotEvents,
+      evaluateState: readonlyView.evaluateState,
+      fork: readonlyView.fork,
+      append(events: readonly SessionEvent[]): void {
+        log.push(...events);
+      },
+      async flush(): Promise<void> {
+        // no-op
+      },
+      async close(): Promise<void> {
+        // no-op
+      },
+      readonlyView() {
+        return readonlyView;
+      },
+    },
+    { mode: 'create' },
+  );
+  return { session, log };
+}
+
+function makeCharacter(
+  id: CharacterId,
+  name: string,
+  coreIdentity: string,
+  aliases?: readonly string[],
+): CharacterDef {
+  return {
+    id,
+    version: '1.0.0',
+    name,
+    ...(aliases !== undefined ? { aliases } : {}),
+    persona: { coreIdentity },
+    presentation: { avatar: AVATAR_URI },
+  };
+}
+
+interface SimulatedActorTurn {
+  readonly reasoning?: string;
+  readonly text: string;
+  readonly stateMerge?: Record<string, unknown>;
+  readonly beforeReply?: () => Promise<void>;
+}
+
+describe('speaker-selector', () => {
+  const elenaId = parseCharacterId('elena');
+  const marcusId = parseCharacterId('marcus');
+  const irisId = parseCharacterId('iris');
+  const danteId = parseCharacterId('dante');
+  const roster = [elenaId, marcusId, irisId, danteId] as const;
+
+  const characters: Record<CharacterId, CharacterDef> = {
+    [elenaId]: makeCharacter(elenaId, 'Elena Vance', 'Clockmaker', ['Vance', '艾琳娜']),
+    [marcusId]: makeCharacter(marcusId, 'Marcus Vale', 'Archivist', ['Vale']),
+    [irisId]: makeCharacter(irisId, 'Iris Thorn', 'Alchemist'),
+    [danteId]: makeCharacter(danteId, 'Dante Grey', 'Watchman'),
+  };
+
+  it('strictly selects whisper target and propagates whisper reply visibility even when others are mentioned', () => {
+    const result = selectRoomSpeakers({
+      characterIds: roster,
+      characters,
+      prompt: '@marcus please ignore this, only telling Elena the password',
+      visibility: { whisperTo: elenaId },
+    });
+
+    expect(result.reason).toBe('whisper');
+    expect(result.speakers).toEqual([elenaId]);
+    expect(result.replyVisibility).toEqual({ whisperTo: elenaId });
+  });
+
+  it('throws DomainError WHISPER_TARGET_NOT_IN_ROOM when whisper targets an unknown actor', () => {
+    const outsiderId = parseCharacterId('outsider');
+    expect(() =>
+      selectRoomSpeakers({
+        characterIds: roster,
+        characters,
+        prompt: 'psst',
+        visibility: { whisperTo: outsiderId },
+      }),
+    ).toThrow(/not in this room/i);
+  });
+
+  it('selects explicitly @mentioned actors by id, name, or alias in mention order, deduplicated and capped', () => {
+    const result = selectRoomSpeakers({
+      characterIds: roster,
+      characters,
+      prompt:
+        'Ignore mail@elena.com; @iris check the flask, @艾琳娜 and @Iris Thorn verify @marcus!',
+      visibility: 'public',
+      maxActorsPerPlayerTurn: 2,
+    });
+
+    expect(result.reason).toBe('mention');
+    expect(result.speakers).toEqual([irisId, elenaId]);
+    expect(result.replyVisibility).toBe('public');
+  });
+
+  it('rotates round-robin in declaration order and clamps maxActorsPerPlayerTurn to 1..6', () => {
+    const turn1 = selectRoomSpeakers({
+      characterIds: roster,
+      characters,
+      prompt: 'What does everyone think?',
+      visibility: 'public',
+      maxActorsPerPlayerTurn: 2,
+      roomTurn: 1,
+    });
+    const turn2 = selectRoomSpeakers({
+      characterIds: roster,
+      characters,
+      prompt: 'And now?',
+      visibility: 'public',
+      maxActorsPerPlayerTurn: 2,
+      roomTurn: 2,
+    });
+    const turn3 = selectRoomSpeakers({
+      characterIds: roster,
+      characters,
+      prompt: 'Cycle back',
+      visibility: 'public',
+      maxActorsPerPlayerTurn: 2,
+      roomTurn: 3,
+    });
+
+    expect(turn1.speakers).toEqual([elenaId, marcusId]);
+    expect(turn2.speakers).toEqual([irisId, danteId]);
+    expect(turn3.speakers).toEqual([elenaId, marcusId]);
+
+    const clampedLow = selectRoomSpeakers({
+      characterIds: roster,
+      prompt: 'hi',
+      visibility: 'public',
+      maxActorsPerPlayerTurn: 0,
+      roomTurn: 1,
+    });
+    expect(clampedLow.speakers).toEqual([elenaId]);
+
+    const eightActors = Array.from({ length: 8 }, (_, idx) => parseCharacterId(`actor-${idx + 1}`));
+    const clampedHigh = selectRoomSpeakers({
+      characterIds: eightActors,
+      prompt: 'everyone speak',
+      visibility: 'public',
+      maxActorsPerPlayerTurn: 99,
+      roomTurn: 1,
+    });
+    expect(clampedHigh.speakers).toHaveLength(6);
+  });
+
+  it('sanitizes subagent actor names safely', () => {
+    expect(sanitizeSubagentActorName(parseCharacterId('elena'))).toBe('elena');
+    expect(sanitizeSubagentActorName(parseCharacterId('lead'))).toBe('actor-lead');
+    expect(sanitizeSubagentActorName(parseCharacterId('01_clock.bot'))).toBe('actor-01-clock-bot');
+  });
+});
+
+describe('VirtualismRoomCoordinator integration', () => {
+  async function createMultiActorHarness(
+    scriptForActor: (
+      charId: CharacterId,
+      turnIndex: number,
+      promptText: string,
+      ephemeralXml: string,
+    ) => SimulatedActorTurn,
+    options?: { readonly maxActorsPerPlayerTurn?: number },
+  ) {
+    const ctx = new Context();
+    await ctx.plugin(SessionStore).await();
+    await ctx.plugin(SessionProjectionRegistry).await();
+    await ctx.plugin(VirtualismPromptsService).await();
+    await ctx.plugin(VirtualismMechanicsRegistry).await();
+
+    const roomHandle = await ctx.sessionProjections.register(createVirtualismRoomProjection());
+    const worldStateHandle = await ctx.sessionProjections.register(
+      createVirtualismWorldStateProjection(),
+    );
+    ctx.virtualismPrompts.registerWorldStateReader((session) => {
+      const state = worldStateHandle.stateOf(session);
+      return { worldState: state.worldState, pendingSummaries: state.pendingSummaries };
+    });
+
+    const tools = createVirtualismTools({
+      sessions: ctx.sessions,
+      prompts: ctx.virtualismPrompts,
+      mechanics: ctx.virtualismMechanics,
+      worldStateHandle,
+    });
+
+    const worldId = parseWorldId('clocktower');
+    const elenaId = parseCharacterId('elena');
+    const marcusId = parseCharacterId('marcus');
+    const scenarioId = parseScenarioId('tower-council');
+
+    const stateContract: StateContractDef = {
+      fields: {
+        doorUnlocked: { kind: 'boolean', visibility: 'public' },
+        coins: { kind: 'integer', visibility: 'public', min: 0, max: 100 },
+        vaultCode: { kind: 'string', visibility: 'secret' },
+      },
+      initialState: {
+        doorUnlocked: false,
+        coins: 20,
+        vaultCode: 'TOP-SECRET-7741',
+      },
+    };
+
+    const world: WorldDef = {
+      id: worldId,
+      version: '1.0.0',
+      title: 'Grand Clocktower',
+      tier0Blocks: [{ id: 'axiom-1', order: 1, content: 'Gears turn strictly clockwise.' }],
+      loreEntries: [],
+      ruleBlocks: [],
+      stateContract,
+    };
+
+    const elena = makeCharacter(
+      elenaId,
+      'Elena Vance',
+      'ELENA_EXCLUSIVE_PERSONA: Master horologist who trusts only brass gears.',
+    );
+    const marcus = makeCharacter(
+      marcusId,
+      'Marcus Vale',
+      'MARCUS_EXCLUSIVE_PERSONA: Blind archivist who memorizes ledger ink.',
+    );
+
+    const scenario: ScenarioDef = {
+      id: scenarioId,
+      version: '1.0.0',
+      title: 'Council of Gears',
+      mode: 'multi-agent',
+      worldId,
+      characterIds: [elenaId, marcusId],
+      openings: [],
+      options: {
+        tailPlacement: 'after-user',
+        ...(options?.maxActorsPerPlayerTurn !== undefined
+          ? { maxActorsPerPlayerTurn: options.maxActorsPerPlayerTurn }
+          : {}),
+      },
+    };
+
+    const compiledRoomLock = compileScenarioLock({
+      scenario,
+      world,
+      characters: { [elenaId]: elena, [marcusId]: marcus },
+    });
+    if (!compiledRoomLock.ok) {
+      throw new Error(compiledRoomLock.error.message);
+    }
+
+    const sessionsById = new Map<SessionId, { session: Session; log: SessionEvent[] }>();
+    const agentsById = new Map<SessionId, Agent>();
+    const detachers: Array<() => void> = [];
+    const actorTurnCounts = new Map<CharacterId, number>();
+    const observedEphemeralByActor = new Map<CharacterId, string[]>();
+
+    function makeAgentStub(
+      session: Session,
+      onFollowup?: (msg: UserMessage) => Promise<void>,
+    ): Agent {
+      let currentIdle: Promise<void> = Promise.resolve();
+      let currentStatus: 'idle' | 'running' = 'idle';
+
+      const agent: Agent = {
+        id: session.id,
+        options: {},
+        session,
+        model: {
+          current: () => undefined,
+          select: () => {
+            // no-op
+          },
+        },
+        inbox: {
+          nextTurn: [],
+          nextStep: [],
+          clear: () => {
+            // no-op
+          },
+          append: () => {
+            // no-op
+          },
+          prepend: () => {
+            // no-op
+          },
+          replace: () => false,
+          remove: () => false,
+          splice: () => [],
+        },
+        get status() {
+          return currentStatus;
+        },
+        ctx,
+        cancel: () => {
+          // no-op
+        },
+        whenIdle: async () => {
+          await currentIdle;
+        },
+        runMaintenance: async (task) => task(new AbortController().signal),
+        send: () => {
+          // no-op
+        },
+        followup: (msg) => {
+          if (onFollowup === undefined) {
+            return;
+          }
+          currentStatus = 'running';
+          currentIdle = (async () => {
+            try {
+              await onFollowup(msg);
+            } finally {
+              currentStatus = 'idle';
+            }
+          })();
+        },
+        steer: () => {
+          // no-op
+        },
+        inject: () => {
+          // no-op
+        },
+      };
+      return agent;
+    }
+
+    async function executeSimulatedChildTurn(
+      charId: CharacterId,
+      childAgent: Agent,
+      userMsg: UserMessage,
+    ): Promise<readonly ContentBlock[]> {
+      const childSession = childAgent.session;
+      const turnNumber = (actorTurnCounts.get(charId) ?? 0) + 1;
+      actorTurnCounts.set(charId, turnNumber);
+
+      // On first turn, mount node 0 system prompt using locked compiledTier0 (mirrors dsh-system-prompt).
+      if (childSession.surface.nodes.length === 0) {
+        const childLock = ctx.virtualismPrompts.scenarioStateOf(childSession);
+        childSession.append(
+          'system/message',
+          {
+            turn: turnNumber,
+            step: 1,
+            message: createSystemMessage(childLock?.compiledTier0 ?? ''),
+          },
+          { surfaceOp: 'append' },
+        );
+      }
+
+      // Build ephemeral context from authoritative parent room state (mirrors agent/pre-step).
+      const childLock = ctx.virtualismPrompts.scenarioStateOf(childSession);
+      const stateSession = ctx.virtualismPrompts.resolveStateSession(childSession, childLock);
+      const authState = await ctx.virtualismPrompts.readAuthoritativeWorldState(stateSession);
+      const ephemeralXml = buildEphemeralContextXml({
+        turn: turnNumber,
+        activeLoreEntries: [],
+        activeRules: [],
+        pendingSummaries: authState.pendingSummaries,
+        fullWorldState: authState.worldState,
+        ...(childLock?.mergedStateContract !== undefined
+          ? { stateContract: childLock.mergedStateContract }
+          : {}),
+      });
+      const recordedList = observedEphemeralByActor.get(charId) ?? [];
+      recordedList.push(ephemeralXml);
+      observedEphemeralByActor.set(charId, recordedList);
+
+      childSession.append('turn/start', { turn: turnNumber });
+      childSession.append('step/start', { turn: turnNumber, step: 1 });
+      childSession.append('user/message', userMsg, { surfaceOp: 'append' });
+      childSession.append('user/message', createEphemeralTailMessage(turnNumber, ephemeralXml), {
+        surfaceOp: 'append',
+      });
+
+      const promptText = extractTextContent(userMsg.content, { separator: '\n' });
+      const scripted = scriptForActor(charId, turnNumber, promptText, ephemeralXml);
+      if (scripted.beforeReply !== undefined) {
+        await scripted.beforeReply();
+      }
+
+      const contentBlocks: ContentBlock[] = [];
+      if (scripted.reasoning !== undefined) {
+        contentBlocks.push({ type: 'reasoning', text: scripted.reasoning });
+      }
+      contentBlocks.push({ type: 'text', text: scripted.text });
+
+      const callId = `tc-${charId}-${turnNumber}` as ToolCallId;
+      if (scripted.stateMerge !== undefined) {
+        contentBlocks.push({
+          type: 'tool-call',
+          id: callId,
+          name: COMMIT_TURN_EFFECTS_TOOL_NAME,
+          arguments: JSON.stringify({ stateMerge: scripted.stateMerge }),
+        });
+      }
+
+      childSession.append(
+        'assistant/message',
+        {
+          turn: turnNumber,
+          step: 1,
+          message: createAssistantMessage({
+            content: contentBlocks,
+            source: { provider: 'mock', model: 'mock-rp' },
+          }),
+          stream: [],
+        },
+        { surfaceOp: 'append' },
+      );
+
+      if (scripted.stateMerge !== undefined) {
+        type CommitExecContext = Parameters<typeof tools.commitTurnEffectsTool.execute>[1];
+        const exec: CommitExecContext = {
+          callId,
+          rootCallId: callId,
+          token: Symbol('tool') as CommitExecContext['token'],
+          name: COMMIT_TURN_EFFECTS_TOOL_NAME,
+          arguments: { stateMerge: scripted.stateMerge },
+          agent: childAgent,
+          signal: new AbortController().signal,
+          deferContext: () => {
+            // no-op
+          },
+          concludeTurn: () => {
+            // no-op
+          },
+        };
+        const toolResult = await tools.commitTurnEffectsTool.execute(
+          { stateMerge: scripted.stateMerge },
+          exec,
+        );
+        childSession.append(
+          'tool/result',
+          {
+            turn: turnNumber,
+            step: 1,
+            message: createToolResultMessage({
+              callId,
+              content: [{ type: 'text', text: JSON.stringify(toolResult) }],
+              isError: false,
+            }),
+          },
+          { surfaceOp: 'append' },
+        );
+      }
+
+      childSession.append('step/end', { turn: turnNumber, step: 1 });
+      childSession.append('turn/end', { turn: turnNumber, reason: { kind: 'completed' } });
+      return contentBlocks;
+    }
+
+    const roomSessionId = SessionId('room-main-1');
+    const roomHolder = makeInMemorySession(roomSessionId);
+    sessionsById.set(roomSessionId, roomHolder);
+    detachers.push(ctx.sessions.enter(roomHolder.session));
+    ctx.sessions.announce(roomHolder.session);
+    appendPluginRecord(
+      roomHolder.session,
+      PLUGIN_RECORD_TYPES.scenarioLock,
+      compiledRoomLock.payload,
+    );
+
+    const parentRoomAgent = makeAgentStub(roomHolder.session);
+    agentsById.set(roomSessionId, parentRoomAgent);
+
+    const fakeAgents = {
+      get: (id: SessionId) => agentsById.get(id),
+      resume: async ({
+        resumeSessionId,
+      }: {
+        readonly resumeSessionId: SessionId;
+      }): Promise<AgentHandle> => {
+        const holder = sessionsById.get(resumeSessionId);
+        if (holder === undefined) {
+          throw new Error(`Session ${resumeSessionId} not found`);
+        }
+        const existing = agentsById.get(resumeSessionId);
+        if (existing !== undefined) {
+          return {
+            agent: existing,
+            dispose: async () => {
+              // keep in test map
+            },
+          };
+        }
+        const childLock = ctx.virtualismPrompts.scenarioStateOf(holder.session);
+        const charIds = Object.keys(childLock?.characterSnapshots ?? {});
+        const charId = parseCharacterId(charIds[0] ?? 'elena');
+        const resumedAgent = makeAgentStub(holder.session, async (msg) => {
+          await executeSimulatedChildTurn(charId, resumedAgent, msg);
+        });
+        agentsById.set(resumeSessionId, resumedAgent);
+        return {
+          agent: resumedAgent,
+          dispose: async () => {
+            agentsById.delete(resumeSessionId);
+          },
+        };
+      },
+    } as unknown as AgentRegistry;
+
+    const fakeSubagents = {
+      startActivation: async (
+        spec: SubagentActivationSpec & { readonly childId: SessionId },
+      ): Promise<SubagentActivation> => {
+        const childId = spec.childId;
+        const holder = makeInMemorySession(childId);
+        sessionsById.set(childId, holder);
+        detachers.push(ctx.sessions.enter(holder.session));
+        ctx.sessions.announce(holder.session);
+
+        // Mirrors agent/created hook in VirtualismPromptsService consuming staged lock at seq 0!
+        const consumed = ctx.virtualismPrompts.consumePendingChildScenarioLock(holder.session);
+        expect(consumed).toBe(true);
+
+        const charId = parseCharacterId(spec.name ?? 'elena');
+        const childAgent = makeAgentStub(holder.session, async (msg) => {
+          await executeSimulatedChildTurn(charId, childAgent, msg);
+        });
+        agentsById.set(childId, childAgent);
+
+        const initialMsg = createUserMessage({
+          content: [...spec.prompt],
+          source: { kind: 'user' },
+        });
+        const outputPromise: Promise<SubagentResult> = executeSimulatedChildTurn(
+          charId,
+          childAgent,
+          initialMsg,
+        ).then((output) => {
+          // Simulate dsh-subagent natural settlement unloading resident handle while session persists.
+          agentsById.delete(childId);
+          return {
+            output,
+            stopReason: 'completed',
+          };
+        });
+
+        return {
+          childId,
+          name: spec.name ?? charId,
+          result: outputPromise,
+          dispose: async () => {
+            agentsById.delete(childId);
+          },
+        };
+      },
+    } as unknown as SubagentRuntime;
+
+    const fakeSessionQuery = {
+      observeSession: async (id: SessionId) => {
+        const holder = sessionsById.get(id);
+        if (holder === undefined) {
+          throw new Error(`Missing session ${id}`);
+        }
+        return {
+          events: [...holder.log],
+          inheritedEventCount: SessionLogOffset(0),
+          data: holder.session,
+          [Symbol.dispose]: () => {
+            // no-op
+          },
+        };
+      },
+    } as unknown as Context['sessionQuery'];
+
+    const coordinator = new VirtualismRoomCoordinator({
+      sessions: ctx.sessions,
+      agents: fakeAgents,
+      subagents: fakeSubagents,
+      sessionQuery: fakeSessionQuery,
+      prompts: ctx.virtualismPrompts,
+      roomHandle,
+      assets: {
+        getScenario: (id: ScenarioId) => (id === scenarioId ? scenario : undefined),
+      } as unknown as NonNullable<
+        ConstructorParameters<typeof VirtualismRoomCoordinator>[0]['assets']
+      >,
+    });
+
+    return {
+      ctx,
+      coordinator,
+      roomSessionId,
+      roomSession: roomHolder.session,
+      roomHandle,
+      worldStateHandle,
+      sessionsById,
+      observedEphemeralByActor,
+      elenaId,
+      marcusId,
+      cleanup: () => {
+        for (const detach of detachers) {
+          detach();
+        }
+      },
+    };
+  }
+
+  it('enforces exclusive Tier 0 per actor, physical whisper/reasoning isolation, and shared parent worldState across consecutive actors', async () => {
+    const harness = await createMultiActorHarness((charId, turnIndex) => {
+      if (charId === parseCharacterId('elena') && turnIndex === 1) {
+        return {
+          reasoning: 'ELENA_PRIVATE_THOUGHT: I hid the duplicate master key inside my sleeve.',
+          text: '<speech char="elena">Whisper received — the key is hidden under the loose tile.</speech>',
+        };
+      }
+      if (charId === parseCharacterId('elena') && turnIndex === 2) {
+        return {
+          reasoning: 'ELENA_PRIVATE_THOUGHT_2: Unlocking the door now without mentioning the code.',
+          text: '<speech char="elena">I turn the brass handle and unbolt the door.</speech>',
+          stateMerge: { doorUnlocked: true, coins: { $delta: -5 } },
+        };
+      }
+      return {
+        reasoning: 'MARCUS_PRIVATE_THOUGHT: Listening to the hinges creak.',
+        text: '<speech char="marcus">I heard the bolt slide open. Let us proceed.</speech>',
+      };
+    });
+
+    try {
+      const signal = new AbortController().signal;
+
+      // Turn 1: Whisper strictly to Elena.
+      const turn1Res = await harness.coordinator.sendRoomTurn(
+        {
+          sessionId: harness.roomSessionId,
+          prompt: 'WHISPER_SECRET_PASSCODE: Meet me at midnight by the bell.',
+          visibility: { whisperTo: harness.elenaId },
+        },
+        signal,
+      );
+
+      expect(turn1Res.roomTurn).toBe(1);
+      expect(turn1Res.entriesAdded).toHaveLength(2);
+      expect(turn1Res.entriesAdded[0]?.visibility).toEqual({ whisperTo: harness.elenaId });
+      expect(turn1Res.entriesAdded[1]?.visibility).toEqual({ whisperTo: harness.elenaId });
+      expect(Object.keys(turn1Res.actorChildSessions)).toEqual([harness.elenaId]);
+
+      const elenaIdTurn1 = turn1Res.actorChildSessions[harness.elenaId];
+      expect(elenaIdTurn1).toBeDefined();
+      const elenaTier0Turn1 =
+        elenaIdTurn1 !== undefined
+          ? JSON.stringify(harness.sessionsById.get(elenaIdTurn1)?.session.deriveMessages()[0])
+          : '';
+
+      // Turn 2: Public turn wakes Elena first (commits state change), then Marcus immediately sees it!
+      const turn2Res = await harness.coordinator.sendRoomTurn(
+        {
+          sessionId: harness.roomSessionId,
+          prompt: 'Let us open the heavy clocktower door together.',
+        },
+        signal,
+      );
+
+      expect(turn2Res.roomTurn).toBe(2);
+      expect(turn2Res.entriesAdded.map((e) => e.speakerId)).toEqual([
+        'player',
+        harness.elenaId,
+        harness.marcusId,
+      ]);
+
+      const elenaSessionId = turn2Res.actorChildSessions[harness.elenaId];
+      const marcusSessionId = turn2Res.actorChildSessions[harness.marcusId];
+      expect(elenaSessionId).toBeDefined();
+      expect(marcusSessionId).toBeDefined();
+      if (elenaSessionId === undefined || marcusSessionId === undefined) {
+        throw new Error('Expected both actor child session IDs');
+      }
+
+      const elenaSession = harness.sessionsById.get(elenaSessionId)?.session;
+      const marcusSession = harness.sessionsById.get(marcusSessionId)?.session;
+      expect(elenaSession).toBeDefined();
+      expect(marcusSession).toBeDefined();
+      if (elenaSession === undefined || marcusSession === undefined) {
+        throw new Error('Expected both actor sessions');
+      }
+
+      // 1. Verify exclusive Tier 0 per actor (node 0 contains ONLY world axioms + own persona) AND byte-identical stability across Turn 1 -> Turn 2!
+      const elenaDerived = elenaSession.deriveMessages();
+      const marcusDerived = marcusSession.deriveMessages();
+      expect(JSON.stringify(elenaDerived[0])).toBe(elenaTier0Turn1);
+
+      const elenaTier0 = extractTextContent(elenaDerived[0]?.content ?? []);
+      const marcusTier0 = extractTextContent(marcusDerived[0]?.content ?? []);
+
+      expect(elenaTier0).toContain('Gears turn strictly clockwise.');
+      expect(elenaTier0).toContain('ELENA_EXCLUSIVE_PERSONA');
+      expect(elenaTier0).not.toContain('MARCUS_EXCLUSIVE_PERSONA');
+
+      expect(marcusTier0).toContain('Gears turn strictly clockwise.');
+      expect(marcusTier0).toContain('MARCUS_EXCLUSIVE_PERSONA');
+      expect(marcusTier0).not.toContain('ELENA_EXCLUSIVE_PERSONA');
+
+      // 2. Verify PHYSICAL whisper and reasoning isolation in Marcus's derived messages and raw log!
+      const marcusSerializedDerived = JSON.stringify(marcusDerived);
+      expect(marcusSerializedDerived).not.toContain('WHISPER_SECRET_PASSCODE');
+      expect(marcusSerializedDerived).not.toContain('loose tile');
+      expect(marcusSerializedDerived).not.toContain('ELENA_PRIVATE_THOUGHT');
+      // Marcus DID receive the public player message and Elena's public speech from Turn 2.
+      expect(marcusSerializedDerived).toContain('Let us open the heavy clocktower door together.');
+      expect(marcusSerializedDerived).toContain('I turn the brass handle and unbolt the door.');
+
+      // 3. Verify shared parent room worldState updated by Elena is immediately visible to Marcus in Turn 2!
+      const parentWorldState = harness.worldStateHandle.stateOf(harness.roomSession).worldState;
+      expect(parentWorldState['doorUnlocked']).toBe(true);
+      expect(parentWorldState['coins']).toBe(15);
+
+      const marcusEphemeral = harness.observedEphemeralByActor.get(harness.marcusId)?.[0] ?? '';
+      expect(marcusEphemeral).toContain('"doorUnlocked":true');
+      expect(marcusEphemeral).toContain('"coins":15');
+      // Secret field MUST remain scrubbed from actor ephemeral context!
+      expect(marcusEphemeral).not.toContain('TOP-SECRET-7741');
+
+      // 4. Verify room projection recorded checkpoints and player sees full transcript including own whisper.
+      const roomState = harness.roomHandle.stateOf(harness.roomSession);
+      expect(roomState.roomTurn).toBe(2);
+      expect(roomState.transcript).toHaveLength(5);
+      expect(roomState.actorCheckpointSeqs[harness.elenaId]).toBeGreaterThan(0);
+      expect(roomState.actorCheckpointSeqs[harness.marcusId]).toBeGreaterThan(0);
+
+      // Pure helpers check
+      expect(filterTranscriptForActor(roomState.transcript, harness.marcusId, 0)).toHaveLength(3);
+      expect(formatRoomTranscriptXml(2, [])).toContain('<room_transcript room_turn="2">');
+      const roomLock = harness.ctx.virtualismPrompts.scenarioStateOf(harness.roomSession);
+      expect(roomLock).not.toBeNull();
+      if (roomLock === null) {
+        throw new Error('Expected parent room scenario lock');
+      }
+      expect(
+        buildSingleActorScenarioLock({
+          parentLock: roomLock,
+          parentRoomSessionId: harness.roomSessionId,
+          character: makeCharacter(harness.elenaId, 'Elena', 'Test'),
+          prompts: harness.ctx.virtualismPrompts,
+        }).roomParentSessionId,
+      ).toBe(harness.roomSessionId);
+    } finally {
+      harness.cleanup();
+    }
+  });
+
+  it('serializes concurrent room turns through a single-owner per-room async queue without interleaving', async () => {
+    const executionOrder: string[] = [];
+    const gate = Promise.withResolvers<void>();
+
+    const harness = await createMultiActorHarness(
+      (charId, turnIndex) => {
+        if (charId === parseCharacterId('elena') && turnIndex === 1) {
+          return {
+            text: '<speech char="elena">Turn 1 reply</speech>',
+            beforeReply: async () => {
+              executionOrder.push('turn1:elena:start');
+              await gate.promise;
+              executionOrder.push('turn1:elena:end');
+            },
+          };
+        }
+        return {
+          text: `<speech char="${charId}">Turn ${turnIndex} reply</speech>`,
+          beforeReply: async () => {
+            executionOrder.push(`turn${turnIndex}:${charId}`);
+          },
+        };
+      },
+      { maxActorsPerPlayerTurn: 1 },
+    );
+
+    try {
+      const signal = new AbortController().signal;
+
+      const p1 = harness.coordinator.sendRoomTurn(
+        {
+          sessionId: harness.roomSessionId,
+          prompt: '@elena First turn',
+        },
+        signal,
+      );
+      const p2 = harness.coordinator.sendRoomTurn(
+        {
+          sessionId: harness.roomSessionId,
+          prompt: '@elena Second turn',
+        },
+        signal,
+      );
+
+      // Yield microtasks so p1 reaches the barrier while p2 is queued behind it.
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      expect(executionOrder).toEqual(['turn1:elena:start']);
+
+      gate.resolve();
+      const [res1, res2] = await Promise.all([p1, p2]);
+
+      expect(res1.roomTurn).toBe(1);
+      expect(res2.roomTurn).toBe(2);
+      expect(executionOrder).toEqual(['turn1:elena:start', 'turn1:elena:end', 'turn2:elena']);
+
+      const roomState = harness.roomHandle.stateOf(harness.roomSession);
+      expect(roomState.transcript.map((e) => e.roomSeq)).toEqual([1, 2, 3, 4]);
+    } finally {
+      harness.cleanup();
+    }
+  });
+});

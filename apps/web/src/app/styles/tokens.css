@@ -1,0 +1,64 @@
+@import "tailwindcss";
+
+@theme inline {
+  /* shadcn/ui standard semantic token bridge */
+  --color-background: var(--vt-surface-canvas);
+  --color-foreground: var(--vt-fg-primary);
+  --color-card: var(--vt-surface-panel);
+  --color-card-foreground: var(--vt-fg-primary);
+  --color-popover: var(--vt-surface-elevated);
+  --color-popover-foreground: var(--vt-fg-primary);
+  --color-primary: var(--vt-accent-primary);
+  --color-primary-foreground: var(--vt-accent-foreground);
+  --color-secondary: var(--vt-surface-elevated);
+  --color-secondary-foreground: var(--vt-fg-secondary);
+  --color-muted: var(--vt-surface-elevated);
+  --color-muted-foreground: var(--vt-fg-muted);
+  --color-border: var(--vt-border-subtle);
+  --color-input: var(--vt-border-strong);
+  --color-ring: var(--vt-accent-primary);
+  --color-destructive: var(--vt-status-danger);
+
+  /* Virtualism all 22 semantic color utilities + dynamic actor accent */
+  --color-surface-canvas: var(--vt-surface-canvas);
+  --color-surface-panel: var(--vt-surface-panel);
+  --color-surface-elevated: var(--vt-surface-elevated);
+  --color-fg-primary: var(--vt-fg-primary);
+  --color-fg-secondary: var(--vt-fg-secondary);
+  --color-fg-muted: var(--vt-fg-muted);
+  --color-border-subtle: var(--vt-border-subtle);
+  --color-border-strong: var(--vt-border-strong);
+  --color-accent-primary: var(--vt-accent-primary);
+  --color-accent-foreground: var(--vt-accent-foreground);
+  --color-actor-accent: var(--vt-actor-accent);
+  --color-bubble-user: var(--vt-bubble-user-bg);
+  --color-bubble-user-fg: var(--vt-bubble-user-fg);
+  --color-bubble-actor: var(--vt-bubble-actor-bg);
+  --color-bubble-actor-fg: var(--vt-bubble-actor-fg);
+  --color-narration: var(--vt-narration-bg);
+  --color-narration-fg: var(--vt-narration-fg);
+  --color-lane-pinned: var(--vt-lane-pinned-accent);
+  --color-lane-ledger: var(--vt-lane-ledger-accent);
+  --color-lane-ephemeral: var(--vt-lane-ephemeral-accent);
+  --color-status-success: var(--vt-status-success);
+  --color-status-warning: var(--vt-status-warning);
+  --color-status-danger: var(--vt-status-danger);
+  --radius-lg: var(--vt-radius-base);
+}
+
+/* Align with dsh-client-ui-theme design-platform.css alias tokens above base body specificity */
+body[data-vt-theme],
+body[data-ds-dark-theme][data-vt-theme] {
+  --dsw-alias-bg-base: var(--vt-surface-canvas);
+  --dsw-alias-bg-layer-1: var(--vt-surface-panel);
+  --dsw-alias-bg-layer-2: var(--vt-surface-elevated);
+  --dsw-alias-bg-overlay: var(--vt-surface-elevated);
+  --dsw-alias-label-primary: var(--vt-fg-primary);
+  --dsw-alias-label-secondary: var(--vt-fg-secondary);
+  --dsw-alias-label-tertiary: var(--vt-fg-muted);
+  --dsw-alias-border-l1: var(--vt-border-subtle);
+  --dsw-alias-border-l2: var(--vt-border-strong);
+  --dsw-alias-brand-primary: var(--vt-accent-primary);
+  background-color: var(--vt-surface-canvas);
+  color: var(--vt-fg-primary);
+}

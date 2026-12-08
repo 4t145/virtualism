@@ -1,0 +1,121 @@
+import a2uiSurfaceEnUs from '../entities/a2ui-surface/i18n/en-US.ftl';
+import a2uiSurfaceZhCn from '../entities/a2ui-surface/i18n/zh-CN.ftl';
+import mechanicRollEnUs from '../entities/mechanic-roll/i18n/en-US.ftl';
+import mechanicRollZhCn from '../entities/mechanic-roll/i18n/zh-CN.ftl';
+import narrativeTurnEnUs from '../entities/narrative-turn/i18n/en-US.ftl';
+import narrativeTurnZhCn from '../entities/narrative-turn/i18n/zh-CN.ftl';
+import branchNavEnUs from '../features/branch-navigation/i18n/en-US.ftl';
+import branchNavZhCn from '../features/branch-navigation/i18n/zh-CN.ftl';
+import bundleImportEnUs from '../features/bundle-import/i18n/en-US.ftl';
+import bundleImportZhCn from '../features/bundle-import/i18n/zh-CN.ftl';
+import prefsSwitchEnUs from '../features/preferences-switch/i18n/en-US.ftl';
+import prefsSwitchZhCn from '../features/preferences-switch/i18n/zh-CN.ftl';
+import canvasPageEnUs from '../pages/canvas/i18n/en-US.ftl';
+import canvasPageZhCn from '../pages/canvas/i18n/zh-CN.ftl';
+import chatPageEnUs from '../pages/chat/i18n/en-US.ftl';
+import chatPageZhCn from '../pages/chat/i18n/zh-CN.ftl';
+import libraryPageEnUs from '../pages/library/i18n/en-US.ftl';
+import libraryPageZhCn from '../pages/library/i18n/zh-CN.ftl';
+import marketPageEnUs from '../pages/market/i18n/en-US.ftl';
+import marketPageZhCn from '../pages/market/i18n/zh-CN.ftl';
+import settingsPageEnUs from '../pages/settings/i18n/en-US.ftl';
+import settingsPageZhCn from '../pages/settings/i18n/zh-CN.ftl';
+import type { FluentResourceContribution, TavernI18nService } from '../shared/i18n.ts';
+import cacheDiagnosticsEnUs from '../widgets/cache-diagnostics/i18n/en-US.ftl';
+import cacheDiagnosticsZhCn from '../widgets/cache-diagnostics/i18n/zh-CN.ftl';
+import chatComposerEnUs from '../widgets/chat-composer/i18n/en-US.ftl';
+import chatComposerZhCn from '../widgets/chat-composer/i18n/zh-CN.ftl';
+import chatThreadEnUs from '../widgets/chat-thread/i18n/en-US.ftl';
+import chatThreadZhCn from '../widgets/chat-thread/i18n/zh-CN.ftl';
+import navRailEnUs from '../widgets/nav-rail/i18n/en-US.ftl';
+import navRailZhCn from '../widgets/nav-rail/i18n/zh-CN.ftl';
+import promptLanesEnUs from '../widgets/prompt-lanes-board/i18n/en-US.ftl';
+import promptLanesZhCn from '../widgets/prompt-lanes-board/i18n/zh-CN.ftl';
+import stateInspectorEnUs from '../widgets/state-inspector/i18n/en-US.ftl';
+import stateInspectorZhCn from '../widgets/state-inspector/i18n/zh-CN.ftl';
+
+export const BUILT_IN_SLICE_I18N_CONTRIBUTIONS: readonly FluentResourceContribution[] = [
+  {
+    namespace: 'entities.a2ui-surface',
+    resources: { 'zh-CN': a2uiSurfaceZhCn, 'en-US': a2uiSurfaceEnUs },
+  },
+  {
+    namespace: 'entities.narrative-turn',
+    resources: { 'zh-CN': narrativeTurnZhCn, 'en-US': narrativeTurnEnUs },
+  },
+  {
+    namespace: 'entities.mechanic-roll',
+    resources: { 'zh-CN': mechanicRollZhCn, 'en-US': mechanicRollEnUs },
+  },
+  {
+    namespace: 'features.branch-navigation',
+    resources: { 'zh-CN': branchNavZhCn, 'en-US': branchNavEnUs },
+  },
+  {
+    namespace: 'features.bundle-import',
+    resources: { 'zh-CN': bundleImportZhCn, 'en-US': bundleImportEnUs },
+  },
+  {
+    namespace: 'features.preferences-switch',
+    resources: { 'zh-CN': prefsSwitchZhCn, 'en-US': prefsSwitchEnUs },
+  },
+  {
+    namespace: 'widgets.nav-rail',
+    resources: { 'zh-CN': navRailZhCn, 'en-US': navRailEnUs },
+  },
+  {
+    namespace: 'widgets.chat-thread',
+    resources: { 'zh-CN': chatThreadZhCn, 'en-US': chatThreadEnUs },
+  },
+  {
+    namespace: 'widgets.chat-composer',
+    resources: { 'zh-CN': chatComposerZhCn, 'en-US': chatComposerEnUs },
+  },
+  {
+    namespace: 'widgets.state-inspector',
+    resources: { 'zh-CN': stateInspectorZhCn, 'en-US': stateInspectorEnUs },
+  },
+  {
+    namespace: 'widgets.prompt-lanes-board',
+    resources: { 'zh-CN': promptLanesZhCn, 'en-US': promptLanesEnUs },
+  },
+  {
+    namespace: 'widgets.cache-diagnostics',
+    resources: { 'zh-CN': cacheDiagnosticsZhCn, 'en-US': cacheDiagnosticsEnUs },
+  },
+  {
+    namespace: 'pages.chat',
+    resources: { 'zh-CN': chatPageZhCn, 'en-US': chatPageEnUs },
+  },
+  {
+    namespace: 'pages.library',
+    resources: { 'zh-CN': libraryPageZhCn, 'en-US': libraryPageEnUs },
+  },
+  {
+    namespace: 'pages.canvas',
+    resources: { 'zh-CN': canvasPageZhCn, 'en-US': canvasPageEnUs },
+  },
+  {
+    namespace: 'pages.market',
+    resources: { 'zh-CN': marketPageZhCn, 'en-US': marketPageEnUs },
+  },
+  {
+    namespace: 'pages.settings',
+    resources: { 'zh-CN': settingsPageZhCn, 'en-US': settingsPageEnUs },
+  },
+];
+
+/**
+ * Top-layer FSD aggregator: registers every slice's `.ftl` resources into
+ * `TavernI18nService` while keeping `shared/i18n` strictly free of upper-layer imports.
+ */
+export function registerBuiltInSliceI18nResources(i18n: TavernI18nService): () => void {
+  const disposers = BUILT_IN_SLICE_I18N_CONTRIBUTIONS.map((contribution) =>
+    i18n.registerResources(contribution),
+  );
+  return () => {
+    for (let i = disposers.length - 1; i >= 0; i -= 1) {
+      disposers[i]?.();
+    }
+  };
+}

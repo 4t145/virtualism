@@ -269,18 +269,29 @@ describe('dsh.client bundle builder (scripts/build-client-bundle.mjs)', () => {
   });
 });
 
-describe('Phase 1 baseline host profile (profiles/virtualism)', () => {
-  it('declares required bundles, keeps working-directory & ui-settings enabled, and disables coding presets & IDE UI', () => {
+describe('Phase 1–4 full host & web profile (profiles/virtualism)', () => {
+  it('declares required bundles, toolOrder, workspace packages, keeps working-directory & ui-settings enabled, and disables coding presets, compaction-basic & IDE UI', () => {
     const repoRoot = path.resolve(import.meta.dirname, '..');
     const pkgRaw = JSON.parse(
       fs.readFileSync(path.join(repoRoot, 'profiles/virtualism/package.json'), 'utf8'),
     ) as {
       readonly dsh?: { readonly profile?: { readonly bundles?: readonly string[] } };
+      readonly dependencies?: Readonly<Record<string, string>>;
     };
     expect(pkgRaw.dsh?.profile?.bundles).toEqual([
       '@deepseek-ai/dsh-base',
       '@deepseek-ai/dsh-web-app',
     ]);
+    for (const workspacePkg of [
+      '@virtualism/assets',
+      '@virtualism/prompt-composer',
+      '@virtualism/state-mechanics',
+      '@virtualism/multi-actor',
+      '@virtualism/compaction-rp',
+      '@virtualism/web',
+    ]) {
+      expect(pkgRaw.dependencies?.[workspacePkg]).toBe('workspace:*');
+    }
 
     const patchYml = fs.readFileSync(
       path.join(repoRoot, 'profiles/virtualism/cordis.patch.yml'),
@@ -299,6 +310,7 @@ describe('Phase 1 baseline host profile (profiles/virtualism)', () => {
     // Must be disabled
     for (const requiredDisabled of [
       'session-persistence-jsonl',
+      'compaction-basic',
       'agent-preset-registry',
       'preset-standard',
       'preset-ptc',
@@ -315,7 +327,23 @@ describe('Phase 1 baseline host profile (profiles/virtualism)', () => {
       expect(disabledIds.has(requiredDisabled)).toBe(true);
     }
 
-    expect(patchYml).toContain("name: '@deepseek-ai/dsh-session-persistence-sqlite'");
-    expect(patchYml).toContain("name: '@virtualism/assets'");
+    // Phase 2 static toolOrder lock for KV cache stability
+    expect(patchYml).toContain('toolOrder:');
+    expect(patchYml).toContain('- commit_turn_effects');
+    expect(patchYml).toContain('- resolve_mechanic');
+    expect(patchYml).toContain("- '<unlisted-tools>'");
+
+    // Full Phase 1–4 plugin inserts
+    for (const insertedName of [
+      '@deepseek-ai/dsh-session-persistence-sqlite',
+      '@virtualism/assets',
+      '@virtualism/prompt-composer',
+      '@virtualism/state-mechanics',
+      '@virtualism/multi-actor',
+      '@virtualism/compaction-rp',
+      '@virtualism/web',
+    ]) {
+      expect(patchYml).toContain(`name: '${insertedName}'`);
+    }
   });
 });

@@ -1,5 +1,8 @@
-# profiles/virtualism/cordis.patch.yml (Phase 1 baseline; Phase 2+ appends orchestration plugins & toolOrder)
+# profiles/virtualism/cordis.patch.yml (Complete Phase 1–4 Virtualism host & web profile)
 - id: session-persistence-jsonl
+  disabled: true
+
+- id: compaction-basic
   disabled: true
 
 - id: system-prompt
@@ -8,6 +11,10 @@
     includeRuntimeContext: false
     personaPrefix: ''
     personaSuffix: ''
+    toolOrder:
+      - commit_turn_effects
+      - resolve_mechanic
+      - '<unlisted-tools>'
 
 # Disable built-in coding preset registry and all four coding presets to block isolated bash/fs/cordis tools
 - id: agent-preset-registry
@@ -217,3 +224,18 @@
 
     - id: virtualism-assets
       name: '@virtualism/assets'
+
+    - id: virtualism-prompt-composer
+      name: '@virtualism/prompt-composer'
+
+    - id: virtualism-state-mechanics
+      name: '@virtualism/state-mechanics'
+
+    - id: virtualism-multi-actor
+      name: '@virtualism/multi-actor'
+
+    - id: virtualism-compaction-rp
+      name: '@virtualism/compaction-rp'
+
+    - id: virtualism-web
+      name: '@virtualism/web'

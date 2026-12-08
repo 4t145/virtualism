@@ -1,0 +1,1078 @@
+import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import type { Context } from '@deepseek-ai/cordis';
+import type { AgentRegistry } from '@deepseek-ai/dsh-agent';
+import type AgentDefaultModelConfig from '@deepseek-ai/dsh-agent-default-model';
+import { dshHomePath } from '@deepseek-ai/dsh-home-paths';
+import { createUserMessage } from '@deepseek-ai/dsh-llm';
+import { extractTextContent } from '@deepseek-ai/dsh-llm/message';
+import {
+  type Session,
+  type SessionEvent,
+  SessionId,
+  SessionSeq,
+  type SessionStore,
+} from '@deepseek-ai/dsh-session';
+import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection';
+import '@deepseek-ai/dsh-session-query-sqlite';
+import { appendPluginRecord, pluginRecordOf } from '@deepseek-ai/dsh-session-store';
+import {
+  parseLoreTickPayload,
+  parseScenarioLockPayload,
+  type VirtualismPromptsService,
+} from '@virtualism/prompt-composer';
+import {
+  type BranchSiblingInfo,
+  type CacheMissAttribution,
+  type CharacterDef,
+  type CharacterId,
+  characterIdSchema,
+  DomainError,
+  isPlainObject,
+  mergeWorldState,
+  type OverlayPatchDef,
+  PLUGIN_RECORD_TYPES,
+  projectPublicStateView,
+  type RoomVisibility,
+  sessionIdSchema,
+  sessionSeqSchema,
+  type TurnCacheDiagnostic,
+  type VirtualismAssetsServiceFace,
+  type VirtualismDbServiceFace,
+  type VirtualismRpcRequest,
+  type VirtualismRpcResponse,
+} from '@virtualism/shared';
+import { z } from 'zod';
+import type { WorldStateProjectionState } from './projection.ts';
+
+export const BRANCH_MIGRATION_MODULE_ID = 'virtualism-state-mechanics' as const;
+export const BRANCH_MIGRATION_VERSION = 1 as const;
+
+export const BRANCH_NODES_MIGRATION_SQL = `
+CREATE TABLE IF NOT EXISTS branch_nodes (
+  session_id TEXT PRIMARY KEY,
+  lineage_root_id TEXT NOT NULL,
+  parent_session_id TEXT,
+  fork_turn INTEGER NOT NULL,
+  fork_anchor_seq INTEGER NOT NULL,
+  created_at_ms INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_branch_siblings
+  ON branch_nodes(lineage_root_id, fork_turn, fork_anchor_seq);
+
+CREATE TABLE IF NOT EXISTS branch_fork_anchors (
+  lineage_root_id TEXT NOT NULL,
+  fork_turn INTEGER NOT NULL,
+  fork_anchor_seq INTEGER NOT NULL,
+  session_id TEXT NOT NULL,
+  created_at_ms INTEGER NOT NULL,
+  PRIMARY KEY (lineage_root_id, fork_turn, fork_anchor_seq, session_id)
+);
+`;
+
+export interface MultiActorRoomForkContext {
+  readonly sourceRoomSessionId: SessionId;
+  readonly forkedRoomSession: Session;
+  readonly forkTurn: number;
+  readonly prompt: string;
+  readonly visibility?: RoomVisibility;
+  /** True when the room session records `plugin:virtualism/room-turn` turns and dispatches via `rooms/sendTurn`. */
+  readonly isRoomTurnDispatch: boolean;
+  readonly signal: AbortSignal;
+}
+
+export type MultiActorRoomForkHook = (
+  context: Readonly<MultiActorRoomForkContext>,
+) => Promise<void> | void;
+
+export interface BranchOrchestratorDeps {
+  readonly db: VirtualismDbServiceFace;
+  readonly assets: VirtualismAssetsServiceFace;
+  readonly agents: AgentRegistry;
+  readonly sessions: SessionStore;
+  readonly sessionQuery: Context['sessionQuery'];
+  readonly agentDefaultModel?: AgentDefaultModelConfig;
+  readonly getAgentDefaultModel?: () => AgentDefaultModelConfig | undefined;
+  readonly prompts: VirtualismPromptsService;
+  readonly worldStateHandle: ProjectionHandle<WorldStateProjectionState>;
+  /** Override `<sessionsRoot>` holding `.segments/sessions.sqlite`; defaults to `dshHomePath('sessions')`. */
+  readonly sessionsRoot?: string;
+}
+
+const branchNodeRowSchema = z.object({
+  session_id: sessionIdSchema,
+  lineage_root_id: sessionIdSchema,
+  parent_session_id: sessionIdSchema.nullable(),
+  fork_turn: z.number().int().nonnegative(),
+  fork_anchor_seq: sessionSeqSchema,
+  created_at_ms: z.number().int().nonnegative(),
+});
+
+type BranchNodeRow = z.infer<typeof branchNodeRowSchema>;
+
+const branchAnchorRowSchema = z.object({
+  session_id: sessionIdSchema,
+  parent_session_id: sessionIdSchema.nullable(),
+  fork_turn: z.number().int().nonnegative(),
+  fork_anchor_seq: sessionSeqSchema,
+  created_at_ms: z.number().int().nonnegative(),
+});
+
+const anchorSeqOnlyRowSchema = z.object({
+  fork_anchor_seq: sessionSeqSchema,
+});
+
+const sessionSummaryRowSchema = z.object({
+  inherited_count: z.number().int().nonnegative(),
+});
+
+const llmCallRowSchema = z.object({
+  seq: z.number().int().nonnegative(),
+  turn: z.number().int().nonnegative(),
+  step: z.number().int().nonnegative(),
+  provider: z.string(),
+  model: z.string(),
+  input_tokens: z.number().int().nonnegative(),
+  cache_read_tokens: z.number().int().nonnegative(),
+  cache_write_tokens: z.number().int().nonnegative(),
+  output_tokens: z.number().int().nonnegative(),
+  reasoning_tokens: z.number().int().nonnegative(),
+});
+
+type LlmCallRow = z.infer<typeof llmCallRowSchema>;
+
+const compactionSeqRowSchema = z.object({
+  seq: z.number().int().nonnegative(),
+});
+
+const roomVisibilityFieldSchema: z.ZodType<RoomVisibility> = z.union([
+  z.literal('public'),
+  z.object({ whisperTo: characterIdSchema }),
+]);
+
+const roomTurnEntrySummarySchema = z.object({
+  speakerKind: z.enum(['player', 'actor', 'narrator']),
+  markdown: z.string(),
+  visibility: roomVisibilityFieldSchema,
+});
+
+interface CanonicalRoomTurnRecord {
+  readonly seq: SessionSeq;
+  readonly roomTurn: number;
+  readonly playerMarkdown: string;
+  readonly playerVisibility: RoomVisibility;
+}
+
+function findLatestScenarioMode(events: readonly SessionEvent[]): 'dm' | 'multi-agent' | undefined {
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const evt = events[i];
+    if (evt === undefined) {
+      continue;
+    }
+    const record = pluginRecordOf(evt);
+    if (record === undefined || record.type !== PLUGIN_RECORD_TYPES.scenarioLock) {
+      continue;
+    }
+    const parsed = parseScenarioLockPayload(record.data);
+    if (parsed !== undefined) {
+      return parsed.mode;
+    }
+  }
+  return undefined;
+}
+
+function parseCanonicalRoomTurnEvent(event: SessionEvent): CanonicalRoomTurnRecord | undefined {
+  const record = pluginRecordOf(event);
+  if (record === undefined || record.type !== PLUGIN_RECORD_TYPES.roomTurn) {
+    return undefined;
+  }
+  if (!isPlainObject(record.data)) {
+    return undefined;
+  }
+  const roomTurn = record.data['roomTurn'];
+  const rawEntries = record.data['entriesAdded'];
+  if (
+    typeof roomTurn !== 'number' ||
+    !Number.isSafeInteger(roomTurn) ||
+    roomTurn < 1 ||
+    !Array.isArray(rawEntries) ||
+    rawEntries.length === 0
+  ) {
+    return undefined;
+  }
+  for (const rawEntry of rawEntries) {
+    const parsed = roomTurnEntrySummarySchema.safeParse(rawEntry);
+    if (parsed.success && parsed.data.speakerKind === 'player') {
+      return {
+        seq: event.seq,
+        roomTurn,
+        playerMarkdown: parsed.data.markdown,
+        playerVisibility: parsed.data.visibility,
+      };
+    }
+  }
+  return undefined;
+}
+
+function findCanonicalRoomTurnRecord(
+  events: readonly SessionEvent[],
+  targetRoomTurn: number,
+): CanonicalRoomTurnRecord | undefined {
+  for (const event of events) {
+    const parsed = parseCanonicalRoomTurnEvent(event);
+    if (parsed !== undefined && parsed.roomTurn === targetRoomTurn) {
+      return parsed;
+    }
+  }
+  return undefined;
+}
+
+function resolveRoomTurnForkAnchorSeq(
+  events: readonly SessionEvent[],
+  targetRoomTurn: number,
+): SessionSeq | undefined {
+  const target = findCanonicalRoomTurnRecord(events, targetRoomTurn);
+  if (target === undefined) {
+    return undefined;
+  }
+  if (targetRoomTurn <= 1) {
+    return SessionSeq(0);
+  }
+  // Anchor on the canonical non-empty `room-turn` record for `targetRoomTurn - 1` so nested
+  // room swipes resolve the exact same prefix anchor and roll back turn T's `turn-effects`.
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const evt = events[i];
+    if (evt === undefined || evt.seq >= target.seq) {
+      continue;
+    }
+    const parsed = parseCanonicalRoomTurnEvent(evt);
+    if (parsed !== undefined && parsed.roomTurn === targetRoomTurn - 1) {
+      return parsed.seq;
+    }
+  }
+  return SessionSeq(0);
+}
+
+function mintSessionId(): SessionId {
+  return SessionId(`vt-${randomUUID()}`);
+}
+
+function findTurnStartSeq(events: readonly SessionEvent[], turn: number): SessionSeq | undefined {
+  for (const event of events) {
+    if (event.type === 'turn/start' && event.data.turn === turn) {
+      return event.seq;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Walks backwards past any synthetic `session/end-seed` boundary markers and unclaimed
+ * `agent/inbox/spliced` enqueue events directly preceding `turn/start { turn }` so:
+ * 1. A forked branch never inherits the parent's unclaimed pre-turn inbox item (which
+ *    `dsh-agent-loop`'s `restoreInterrupted()` would otherwise replay alongside the edited/swiped prompt);
+ * 2. Nested swipes and edit-forks resolve the exact same canonical content anchor (`forkAnchorSeq`).
+ */
+function resolveCanonicalForkAnchorSeq(
+  events: readonly SessionEvent[],
+  turnStartSeq: SessionSeq,
+): SessionSeq {
+  let cursor = turnStartSeq - 1;
+  while (cursor > 0) {
+    const evtType: string | undefined = events[cursor]?.type;
+    if (evtType === 'session/end-seed' || evtType === 'agent/inbox/spliced') {
+      cursor -= 1;
+      continue;
+    }
+    break;
+  }
+  return SessionSeq(cursor);
+}
+
+function findTurnOriginalUserEvent(
+  events: readonly SessionEvent[],
+  turn: number,
+): Extract<SessionEvent, { type: 'user/message' }> | undefined {
+  let inTargetTurn = false;
+  for (const event of events) {
+    if (event.type === 'turn/start') {
+      if (event.data.turn === turn) {
+        inTargetTurn = true;
+        continue;
+      }
+      if (inTargetTurn) {
+        break;
+      }
+      continue;
+    }
+    if (!inTargetTurn) {
+      continue;
+    }
+    if (event.type === 'turn/end' && event.data.turn === turn) {
+      break;
+    }
+    if (event.type === 'user/message' && event.data.source.kind !== 'virtualism:ephemeral-tail') {
+      return event;
+    }
+  }
+  return undefined;
+}
+
+interface ObservedDiagnosticsSupplement {
+  readonly inheritedCount: number;
+  readonly loreTicksByTurn: ReadonlyMap<
+    number,
+    { readonly activeLoreIds: readonly string[]; readonly activeRuleIds: readonly string[] }
+  >;
+  readonly compactionSeqs: readonly number[];
+  readonly fallbackCalls: readonly LlmCallRow[];
+}
+
+function collectDiagnosticsSupplement(
+  events: readonly SessionEvent[],
+  inheritedCount: number,
+): ObservedDiagnosticsSupplement {
+  const loreTicksByTurn = new Map<
+    number,
+    { readonly activeLoreIds: readonly string[]; readonly activeRuleIds: readonly string[] }
+  >();
+  const compactionSeqs: number[] = [];
+  const fallbackCalls: LlmCallRow[] = [];
+
+  for (const event of events) {
+    const eventType: string = event.type;
+    if (eventType === 'compaction/summary' || eventType === 'compaction/prune') {
+      compactionSeqs.push(event.seq);
+    }
+
+    if (event.type === 'assistant/message' && event.data.usage !== undefined) {
+      const usage = event.data.usage;
+      fallbackCalls.push({
+        seq: event.seq,
+        turn: event.data.turn,
+        step: event.data.step,
+        provider: event.data.message.source.provider,
+        model: event.data.message.source.model,
+        input_tokens: usage.inputTokens,
+        cache_read_tokens: usage.cacheReadTokens ?? 0,
+        cache_write_tokens: usage.cacheWriteTokens ?? 0,
+        output_tokens: usage.outputTokens,
+        reasoning_tokens: usage.reasoningTokens ?? 0,
+      });
+    }
+
+    const record = pluginRecordOf(event);
+    if (record !== undefined && record.type === PLUGIN_RECORD_TYPES.loreTick) {
+      const parsed = parseLoreTickPayload(record.data);
+      if (parsed !== undefined) {
+        loreTicksByTurn.set(parsed.turn, {
+          activeLoreIds: parsed.activeLoreIds,
+          activeRuleIds: parsed.activeRuleIds,
+        });
+      }
+    }
+  }
+
+  return {
+    inheritedCount,
+    loreTicksByTurn,
+    compactionSeqs,
+    fallbackCalls,
+  };
+}
+
+/**
+ * Deterministic `missAttribution` priority per `phase-4-canvas-and-advanced.md` §1.3:
+ * 1. `cold-start`: `inherited_count === 0` and first call (`turn === 1 && step === 1`)
+ * 2. `branch-fork`: `inherited_count > 0` and first call owned by this forked session (`seq >= inherited_count`)
+ * 3. `compaction-rebaseline`: a `compaction/*` event lies strictly between previous call seq and current call seq
+ * 4. `normal-incremental`: all other incremental turns or multi-step tool continuations
+ */
+export function computeTurnCacheDiagnostics(
+  calls: readonly LlmCallRow[],
+  inheritedCount: number,
+  compactionSeqs: readonly number[],
+  loreTicksByTurn: ReadonlyMap<
+    number,
+    { readonly activeLoreIds: readonly string[]; readonly activeRuleIds: readonly string[] }
+  >,
+): readonly TurnCacheDiagnostic[] {
+  const sortedCalls = [...calls].sort((a, b) => a.seq - b.seq);
+  const firstOwnCallSeq =
+    inheritedCount > 0 ? sortedCalls.find((call) => call.seq >= inheritedCount)?.seq : undefined;
+
+  const diagnostics: TurnCacheDiagnostic[] = [];
+  for (let i = 0; i < sortedCalls.length; i += 1) {
+    const call = sortedCalls[i];
+    if (call === undefined) {
+      continue;
+    }
+    const prevSeq = i > 0 ? (sortedCalls[i - 1]?.seq ?? -1) : -1;
+
+    let missAttribution: CacheMissAttribution;
+    if (inheritedCount === 0 && i === 0 && call.turn === 1 && call.step === 1) {
+      missAttribution = 'cold-start';
+    } else if (
+      inheritedCount > 0 &&
+      firstOwnCallSeq !== undefined &&
+      call.seq === firstOwnCallSeq
+    ) {
+      missAttribution = 'branch-fork';
+    } else if (
+      prevSeq >= 0 &&
+      compactionSeqs.some((compSeq) => compSeq > prevSeq && compSeq < call.seq)
+    ) {
+      missAttribution = 'compaction-rebaseline';
+    } else {
+      missAttribution = 'normal-incremental';
+    }
+
+    const loreTick = loreTicksByTurn.get(call.turn);
+    diagnostics.push({
+      turn: call.turn,
+      step: call.step,
+      provider: call.provider,
+      model: call.model,
+      inputTokens: call.input_tokens,
+      cacheReadTokens: call.cache_read_tokens,
+      cacheWriteTokens: call.cache_write_tokens,
+      outputTokens: call.output_tokens,
+      reasoningTokens: call.reasoning_tokens,
+      missAttribution,
+      activatedLoreIds: loreTick?.activeLoreIds ?? [],
+      activatedRuleIds: loreTick?.activeRuleIds ?? [],
+    });
+  }
+
+  return diagnostics;
+}
+
+/**
+ * Orchestrates scenario session creation, local A2UI actions, zero-copy segmented
+ * branching (`branch_nodes` + `branch_fork_anchors`), and read-only SQLite KV-cache diagnostics.
+ */
+export class VirtualismBranchOrchestrator {
+  private readonly deps: Readonly<BranchOrchestratorDeps>;
+  private multiActorRoomForkHook: MultiActorRoomForkHook | undefined;
+
+  constructor(deps: Readonly<BranchOrchestratorDeps>) {
+    this.deps = deps;
+    this.deps.db.migrate(
+      BRANCH_MIGRATION_MODULE_ID,
+      BRANCH_MIGRATION_VERSION,
+      BRANCH_NODES_MIGRATION_SQL,
+    );
+  }
+
+  /**
+   * Reversible seam allowing `@virtualism/multi-actor` to fork actor child sessions and
+   * dispatch room turns whenever `swipeTurn` or `editAndForkTurn` forks a `multi-agent` room.
+   */
+  registerMultiActorRoomForkHook(hook: MultiActorRoomForkHook): () => void {
+    this.multiActorRoomForkHook = hook;
+    return () => {
+      if (this.multiActorRoomForkHook === hook) {
+        this.multiActorRoomForkHook = undefined;
+      }
+    };
+  }
+
+  private currentModelSelection():
+    | ReturnType<AgentDefaultModelConfig['currentSelection']>
+    | undefined {
+    const modelConfig = this.deps.getAgentDefaultModel?.() ?? this.deps.agentDefaultModel;
+    return modelConfig?.currentSelection();
+  }
+
+  private getBranchNode(sessionId: SessionId): BranchNodeRow | undefined {
+    const raw = this.deps.db.db
+      .prepare(
+        `SELECT session_id, lineage_root_id, parent_session_id, fork_turn, fork_anchor_seq, created_at_ms
+         FROM branch_nodes
+         WHERE session_id = ?`,
+      )
+      .get(sessionId);
+    if (raw === undefined) {
+      return undefined;
+    }
+    return branchNodeRowSchema.parse(raw);
+  }
+
+  private resolveSessionsSqlitePath(): string {
+    const root = this.deps.sessionsRoot ?? dshHomePath('sessions');
+    return join(root, '.segments', 'sessions.sqlite');
+  }
+
+  private resolveAuthoritativeStateSession(session: Session): Session {
+    const lock = this.deps.prompts.scenarioStateOf(session);
+    const parentId = lock?.roomParentSessionId;
+    if (parentId === undefined) {
+      return session;
+    }
+    return this.deps.sessions.get(parentId) ?? session;
+  }
+
+  async createFromScenario(
+    request: VirtualismRpcRequest<'sessions/createFromScenario'>,
+    signal: AbortSignal,
+  ): Promise<VirtualismRpcResponse<'sessions/createFromScenario'>> {
+    signal.throwIfAborted();
+
+    const scenario = this.deps.assets.getScenario(request.scenarioId);
+    if (scenario === undefined) {
+      throw new DomainError('SCENARIO_NOT_FOUND', `Scenario "${request.scenarioId}" was not found`);
+    }
+
+    const overlays: OverlayPatchDef[] = [];
+    if (request.overlayIds !== undefined) {
+      for (const overlayId of request.overlayIds) {
+        const overlay = this.deps.assets.getOverlay(overlayId);
+        if (overlay === undefined) {
+          throw new DomainError('OVERLAY_NOT_FOUND', `Overlay "${overlayId}" was not found`);
+        }
+        overlays.push(overlay);
+      }
+    }
+
+    const world =
+      scenario.worldId !== undefined ? this.deps.assets.getWorld(scenario.worldId) : undefined;
+    if (scenario.worldId !== undefined && world === undefined) {
+      throw new DomainError('WORLD_NOT_FOUND', `World "${scenario.worldId}" was not found`);
+    }
+
+    const candidateCharIds = new Set<CharacterId>(scenario.characterIds);
+    for (const overlay of overlays) {
+      for (const patch of overlay.patches) {
+        if (
+          patch.targetKind === 'scenario' &&
+          patch.targetId === scenario.id &&
+          patch.characterIds !== undefined
+        ) {
+          for (const charId of patch.characterIds) {
+            candidateCharIds.add(charId);
+          }
+        }
+      }
+    }
+
+    const characters: Record<CharacterId, CharacterDef> = {};
+    for (const charId of candidateCharIds) {
+      const charDef = this.deps.assets.getCharacter(charId);
+      if (charDef !== undefined) {
+        characters[charId] = charDef;
+      }
+    }
+
+    const compiled = this.deps.prompts.compileScenarioLock({
+      scenario,
+      ...(world !== undefined ? { world } : {}),
+      characters,
+      ...(overlays.length > 0 ? { overlays } : {}),
+      ...(request.openingId !== undefined ? { openingId: request.openingId } : {}),
+    });
+
+    if (!compiled.ok) {
+      throw new DomainError(compiled.error.code, compiled.error.message);
+    }
+
+    const sessionId = mintSessionId();
+    const agentOptions = this.currentModelSelection();
+
+    await this.deps.agents.create({
+      sessionId,
+      ...(agentOptions !== undefined ? { agentOptions } : {}),
+      signal,
+      setup: (_agentCtx, agent) => {
+        appendPluginRecord(agent.session, PLUGIN_RECORD_TYPES.scenarioLock, compiled.payload);
+      },
+    });
+
+    const nowMs = Date.now();
+    this.deps.db.withTransaction((db) => {
+      db.prepare(
+        `INSERT INTO branch_nodes (session_id, lineage_root_id, parent_session_id, fork_turn, fork_anchor_seq, created_at_ms)
+         VALUES (?, ?, NULL, 0, 0, ?)`,
+      ).run(sessionId, sessionId, nowMs);
+    });
+
+    return {
+      sessionId,
+      scenarioId: compiled.payload.scenarioId,
+      mode: compiled.payload.mode,
+    };
+  }
+
+  async submitLocalAction(
+    request: VirtualismRpcRequest<'sessions/submitLocalAction'>,
+    signal: AbortSignal,
+  ): Promise<VirtualismRpcResponse<'sessions/submitLocalAction'>> {
+    signal.throwIfAborted();
+
+    let session = this.deps.sessions.get(request.sessionId);
+    if (session === undefined) {
+      const agentOptions = this.currentModelSelection();
+      const resumed = await this.deps.agents.resume({
+        resumeSessionId: request.sessionId,
+        ...(agentOptions !== undefined ? { agentOptions } : {}),
+        signal,
+      });
+      session = resumed.agent.session;
+    }
+
+    const stateSession = this.resolveAuthoritativeStateSession(session);
+    const current = this.deps.worldStateHandle.stateOf(stateSession);
+    const contract =
+      current.contract ?? this.deps.prompts.scenarioStateOf(stateSession)?.mergedStateContract;
+
+    let nextWorldState = current.worldState;
+    let reconciledNotes: readonly string[] = [];
+    if (request.stateMerge !== undefined) {
+      const merged = mergeWorldState(current.worldState, request.stateMerge, contract, {
+        allowSecretWrites: false,
+      });
+      nextWorldState = merged.nextState;
+      reconciledNotes = merged.reconciledNotes;
+    }
+
+    const nextPendingSummaries = [...current.pendingSummaries, request.summaryForNextTurn];
+    appendPluginRecord(stateSession, PLUGIN_RECORD_TYPES.localAction, {
+      actionId: request.actionId,
+      summaryForNextTurn: request.summaryForNextTurn,
+      worldState: nextWorldState,
+      a2uiSurfaces: current.a2uiSurfaces,
+      pendingSummaries: nextPendingSummaries,
+    });
+
+    const publicWorldState = projectPublicStateView(nextWorldState, contract);
+    return {
+      ok: true,
+      publicWorldState,
+      reconciledNotes: [...reconciledNotes],
+      pendingSummaries: nextPendingSummaries,
+    };
+  }
+
+  private async forkAndDispatchTurn(
+    sessionId: SessionId,
+    turn: number,
+    editedPrompt: string | undefined,
+    signal: AbortSignal,
+  ): Promise<VirtualismRpcResponse<'branches/swipeTurn'>> {
+    signal.throwIfAborted();
+
+    // Runtime safety barrier: gracefully cancel active run before forking.
+    const activeAgent = this.deps.agents.get(sessionId);
+    if (activeAgent !== undefined && activeAgent.status !== 'idle') {
+      activeAgent.cancel({ kind: 'user' });
+      await activeAgent.whenIdle();
+    }
+    signal.throwIfAborted();
+
+    // Ensure any buffered live events are persisted before zero-copy SQLite segment fork.
+    const liveSourceSession = this.deps.sessions.get(sessionId);
+    if (liveSourceSession !== undefined) {
+      await this.deps.sessions.flush(liveSourceSession);
+    }
+    signal.throwIfAborted();
+
+    const observed = await this.deps.sessionQuery.observeSession(sessionId, { signal });
+    let childSessionId: SessionId;
+    let forkAnchorSeq: SessionSeq;
+    let promptMessage: ReturnType<typeof createUserMessage> | undefined;
+    let childData: Awaited<ReturnType<typeof observed.data.fork>>;
+    let scenarioMode: 'dm' | 'multi-agent' | undefined;
+    let isRoomTurnDispatch = false;
+    let roomPromptText = '';
+    let roomVisibility: RoomVisibility | undefined;
+
+    try {
+      signal.throwIfAborted();
+      scenarioMode = findLatestScenarioMode(observed.events);
+      const turnStartSeq = findTurnStartSeq(observed.events, turn);
+      const roomTurnRecord =
+        turnStartSeq === undefined ? findCanonicalRoomTurnRecord(observed.events, turn) : undefined;
+
+      if (turnStartSeq === undefined && roomTurnRecord !== undefined) {
+        if (this.multiActorRoomForkHook === undefined) {
+          throw new DomainError(
+            'MULTI_ACTOR_FORK_HOOK_MISSING',
+            `Cannot fork multi-agent room session "${sessionId}" without @virtualism/multi-actor hook registered`,
+          );
+        }
+        const roomAnchor = resolveRoomTurnForkAnchorSeq(observed.events, turn);
+        if (roomAnchor === undefined) {
+          throw new DomainError(
+            'TURN_NOT_FOUND',
+            `Room turn ${turn} does not exist in session "${sessionId}"`,
+          );
+        }
+        forkAnchorSeq = roomAnchor;
+        isRoomTurnDispatch = true;
+        roomPromptText = editedPrompt ?? roomTurnRecord.playerMarkdown;
+        roomVisibility = roomTurnRecord.playerVisibility;
+      } else {
+        if (turnStartSeq === undefined) {
+          throw new DomainError(
+            'TURN_NOT_FOUND',
+            `Turn ${turn} does not exist in session "${sessionId}"`,
+          );
+        }
+        if (turnStartSeq < 1) {
+          throw new DomainError(
+            'INVALID_FORK_ANCHOR',
+            `Cannot fork turn ${turn} at seq ${turnStartSeq}; scenario lock must occupy seq 0`,
+          );
+        }
+        forkAnchorSeq = resolveCanonicalForkAnchorSeq(observed.events, turnStartSeq);
+
+        if (editedPrompt !== undefined) {
+          promptMessage = createUserMessage({
+            content: [{ type: 'text', text: editedPrompt }],
+            source: { kind: 'user' },
+          });
+          roomPromptText = editedPrompt;
+        } else {
+          const originalUser = findTurnOriginalUserEvent(observed.events, turn);
+          if (originalUser === undefined) {
+            throw new DomainError(
+              'TURN_PROMPT_NOT_FOUND',
+              `No user prompt found for turn ${turn} in session "${sessionId}"`,
+            );
+          }
+          promptMessage = createUserMessage({
+            content: [...originalUser.data.content],
+            source: { kind: 'user' },
+          });
+          roomPromptText = extractTextContent(originalUser.data.content, { separator: '\n' });
+        }
+      }
+
+      childSessionId = mintSessionId();
+      childData = await observed.data.fork(childSessionId, {
+        at: forkAnchorSeq,
+        meta: { parentSession: sessionId },
+      });
+    } finally {
+      observed[Symbol.dispose]();
+    }
+
+    if (signal.aborted) {
+      await childData.close();
+      signal.throwIfAborted();
+    }
+
+    const agentOptions = this.currentModelSelection();
+    const childHandle = await this.deps.agents.createFromData(childData, {
+      mode: 'create',
+      ...(agentOptions !== undefined ? { agentOptions } : {}),
+      signal,
+    });
+
+    const nowMs = Date.now();
+    const lineageRootId = this.deps.db.withTransaction((db) => {
+      const existingSource = this.getBranchNode(sessionId);
+      const sourceCreatedAt = existingSource?.created_at_ms ?? Math.max(0, nowMs - 1);
+      const rootId = existingSource?.lineage_root_id ?? sessionId;
+
+      if (existingSource === undefined) {
+        db.prepare(
+          `INSERT INTO branch_nodes (session_id, lineage_root_id, parent_session_id, fork_turn, fork_anchor_seq, created_at_ms)
+           VALUES (?, ?, NULL, 0, 0, ?)`,
+        ).run(sessionId, rootId, sourceCreatedAt);
+      }
+
+      db.prepare(
+        `INSERT INTO branch_nodes (session_id, lineage_root_id, parent_session_id, fork_turn, fork_anchor_seq, created_at_ms)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      ).run(childSessionId, rootId, sessionId, turn, forkAnchorSeq, nowMs);
+
+      db.prepare(
+        `INSERT OR IGNORE INTO branch_fork_anchors (lineage_root_id, fork_turn, fork_anchor_seq, session_id, created_at_ms)
+         VALUES (?, ?, ?, ?, ?)`,
+      ).run(rootId, turn, forkAnchorSeq, sessionId, sourceCreatedAt);
+
+      db.prepare(
+        `INSERT OR IGNORE INTO branch_fork_anchors (lineage_root_id, fork_turn, fork_anchor_seq, session_id, created_at_ms)
+         VALUES (?, ?, ?, ?, ?)`,
+      ).run(rootId, turn, forkAnchorSeq, childSessionId, nowMs);
+
+      return rootId;
+    });
+
+    if (isRoomTurnDispatch) {
+      if (this.multiActorRoomForkHook !== undefined) {
+        await this.multiActorRoomForkHook({
+          sourceRoomSessionId: sessionId,
+          forkedRoomSession: childHandle.agent.session,
+          forkTurn: turn,
+          prompt: roomPromptText,
+          ...(roomVisibility !== undefined ? { visibility: roomVisibility } : {}),
+          isRoomTurnDispatch: true,
+          signal,
+        });
+      }
+    } else {
+      if (scenarioMode === 'multi-agent' && this.multiActorRoomForkHook !== undefined) {
+        await this.multiActorRoomForkHook({
+          sourceRoomSessionId: sessionId,
+          forkedRoomSession: childHandle.agent.session,
+          forkTurn: turn,
+          prompt: roomPromptText,
+          isRoomTurnDispatch: false,
+          signal,
+        });
+      }
+      if (promptMessage !== undefined) {
+        childHandle.agent.followup(promptMessage);
+      }
+    }
+
+    return {
+      sessionId: childSessionId,
+      parentSessionId: sessionId,
+      lineageRootId,
+      forkTurn: turn,
+      forkAnchorSeq,
+    };
+  }
+
+  async swipeTurn(
+    request: VirtualismRpcRequest<'branches/swipeTurn'>,
+    signal: AbortSignal,
+  ): Promise<VirtualismRpcResponse<'branches/swipeTurn'>> {
+    return this.forkAndDispatchTurn(request.sessionId, request.turn, undefined, signal);
+  }
+
+  async editAndForkTurn(
+    request: VirtualismRpcRequest<'branches/editAndForkTurn'>,
+    signal: AbortSignal,
+  ): Promise<VirtualismRpcResponse<'branches/editAndForkTurn'>> {
+    return this.forkAndDispatchTurn(request.sessionId, request.turn, request.editedPrompt, signal);
+  }
+
+  async listSiblings(
+    request: VirtualismRpcRequest<'branches/listSiblings'>,
+    signal: AbortSignal,
+  ): Promise<VirtualismRpcResponse<'branches/listSiblings'>> {
+    signal.throwIfAborted();
+
+    const node = this.getBranchNode(request.sessionId);
+    const lineageRootId = node?.lineage_root_id ?? request.sessionId;
+
+    let forkAnchorSeq: SessionSeq | undefined;
+    if (node !== undefined && node.fork_turn === request.turn) {
+      forkAnchorSeq = node.fork_anchor_seq;
+    }
+
+    if (forkAnchorSeq === undefined) {
+      const anchorRaw = this.deps.db.db
+        .prepare(
+          `SELECT fork_anchor_seq
+           FROM branch_fork_anchors
+           WHERE lineage_root_id = ? AND fork_turn = ? AND session_id = ?
+           LIMIT 1`,
+        )
+        .get(lineageRootId, request.turn, request.sessionId);
+      if (anchorRaw !== undefined) {
+        forkAnchorSeq = anchorSeqOnlyRowSchema.parse(anchorRaw).fork_anchor_seq;
+      }
+    }
+
+    if (forkAnchorSeq === undefined) {
+      const observed = await this.deps.sessionQuery.observeSession(request.sessionId, { signal });
+      try {
+        const turnStartSeq = findTurnStartSeq(observed.events, request.turn);
+        if (turnStartSeq !== undefined && turnStartSeq >= 1) {
+          forkAnchorSeq = resolveCanonicalForkAnchorSeq(observed.events, turnStartSeq);
+        } else {
+          forkAnchorSeq = resolveRoomTurnForkAnchorSeq(observed.events, request.turn);
+        }
+      } finally {
+        observed[Symbol.dispose]();
+      }
+    }
+
+    if (forkAnchorSeq === undefined) {
+      return {
+        lineageRootId,
+        turn: request.turn,
+        activeIndex: -1,
+        siblings: [],
+      };
+    }
+
+    const rawRows = this.deps.db.db
+      .prepare(
+        `SELECT
+           a.session_id,
+           n.parent_session_id,
+           a.fork_turn,
+           a.fork_anchor_seq,
+           a.created_at_ms
+         FROM branch_fork_anchors a
+         LEFT JOIN branch_nodes n ON n.session_id = a.session_id
+         WHERE a.lineage_root_id = ? AND a.fork_turn = ? AND a.fork_anchor_seq = ?
+         ORDER BY a.created_at_ms ASC, a.session_id ASC`,
+      )
+      .all(lineageRootId, request.turn, forkAnchorSeq);
+
+    const siblings: BranchSiblingInfo[] = rawRows.map((raw) => {
+      const row = branchAnchorRowSchema.parse(raw);
+      return {
+        sessionId: row.session_id,
+        parentSessionId: row.parent_session_id,
+        forkTurn: row.fork_turn,
+        forkAnchorSeq: row.fork_anchor_seq,
+        createdAtMs: row.created_at_ms,
+      };
+    });
+
+    if (siblings.length === 0) {
+      const selfSibling: BranchSiblingInfo = {
+        sessionId: request.sessionId,
+        parentSessionId: node?.parent_session_id ?? null,
+        forkTurn: request.turn,
+        forkAnchorSeq,
+        createdAtMs: node?.created_at_ms ?? 0,
+      };
+      return {
+        lineageRootId,
+        turn: request.turn,
+        activeIndex: 0,
+        siblings: [selfSibling],
+      };
+    }
+
+    // Walk up the lineage chain from `request.sessionId` so descendants forked at a later
+    // turn still highlight their corresponding ancestor branch at earlier turns.
+    const indexBySessionId = new Map<SessionId, number>();
+    for (let i = 0; i < siblings.length; i += 1) {
+      const sib = siblings[i];
+      if (sib !== undefined) {
+        indexBySessionId.set(sib.sessionId, i);
+      }
+    }
+
+    let activeIndex = -1;
+    let cursorId: SessionId | null = request.sessionId;
+    const visited = new Set<SessionId>();
+    while (cursorId !== null && !visited.has(cursorId)) {
+      visited.add(cursorId);
+      const found = indexBySessionId.get(cursorId);
+      if (found !== undefined) {
+        activeIndex = found;
+        break;
+      }
+      const cursorNode = this.getBranchNode(cursorId);
+      cursorId = cursorNode?.parent_session_id ?? null;
+    }
+
+    return {
+      lineageRootId,
+      turn: request.turn,
+      activeIndex,
+      siblings,
+    };
+  }
+
+  async diagnosticsTurnCache(
+    request: VirtualismRpcRequest<'diagnostics/turnCache'>,
+    signal: AbortSignal,
+  ): Promise<VirtualismRpcResponse<'diagnostics/turnCache'>> {
+    signal.throwIfAborted();
+
+    let supplement: ObservedDiagnosticsSupplement = {
+      inheritedCount: 0,
+      loreTicksByTurn: new Map(),
+      compactionSeqs: [],
+      fallbackCalls: [],
+    };
+
+    try {
+      const observed = await this.deps.sessionQuery.observeSession(request.sessionId, { signal });
+      try {
+        supplement = collectDiagnosticsSupplement(observed.events, observed.inheritedEventCount);
+      } finally {
+        observed[Symbol.dispose]();
+      }
+    } catch (err: unknown) {
+      if (signal.aborted) {
+        throw err;
+      }
+      // If session is absent from live/query store, still attempt read-only SQLite lookup below.
+    }
+
+    signal.throwIfAborted();
+
+    let inheritedCount = supplement.inheritedCount;
+    let calls: readonly LlmCallRow[] = supplement.fallbackCalls;
+    const compactionSeqSet = new Set<number>(supplement.compactionSeqs);
+
+    const sqlitePath = this.resolveSessionsSqlitePath();
+    if (existsSync(sqlitePath)) {
+      const sqlite = new DatabaseSync(sqlitePath, { readOnly: true });
+      try {
+        const summaryRaw = sqlite
+          .prepare('SELECT inherited_count FROM session_summary WHERE session_id = ?')
+          .get(request.sessionId);
+
+        if (summaryRaw !== undefined) {
+          inheritedCount = sessionSummaryRowSchema.parse(summaryRaw).inherited_count;
+
+          const callRowsRaw = sqlite
+            .prepare(
+              `SELECT
+                 seq,
+                 turn,
+                 step,
+                 provider,
+                 model,
+                 COALESCE(input_tokens, 0) AS input_tokens,
+                 COALESCE(cache_read_tokens, 0) AS cache_read_tokens,
+                 COALESCE(cache_write_tokens, 0) AS cache_write_tokens,
+                 COALESCE(output_tokens, 0) AS output_tokens,
+                 COALESCE(reasoning_tokens, 0) AS reasoning_tokens
+               FROM session_llm_calls
+               WHERE session_id = ? AND turn IS NOT NULL AND step IS NOT NULL
+               ORDER BY seq ASC`,
+            )
+            .all(request.sessionId);
+
+          calls = callRowsRaw.map((raw) => llmCallRowSchema.parse(raw));
+
+          // Read optional session_compactions view if present in this database.
+          const hasCompactionsView = sqlite
+            .prepare(
+              "SELECT 1 AS ok FROM sqlite_master WHERE type IN ('view', 'table') AND name = 'session_compactions'",
+            )
+            .get();
+          if (hasCompactionsView !== undefined) {
+            const compRowsRaw = sqlite
+              .prepare('SELECT seq FROM session_compactions WHERE session_id = ? ORDER BY seq ASC')
+              .all(request.sessionId);
+            for (const raw of compRowsRaw) {
+              compactionSeqSet.add(compactionSeqRowSchema.parse(raw).seq);
+            }
+          }
+        }
+      } finally {
+        sqlite.close();
+      }
+    }
+
+    const diagnostics = computeTurnCacheDiagnostics(
+      calls,
+      inheritedCount,
+      [...compactionSeqSet].sort((a, b) => a - b),
+      supplement.loreTicksByTurn,
+    );
+
+    return {
+      sessionId: request.sessionId,
+      diagnostics: [...diagnostics],
+    };
+  }
+}

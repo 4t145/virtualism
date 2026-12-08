@@ -1,1 +1,449 @@
+import { type Context, Service } from '@deepseek-ai/cordis';
+import '@deepseek-ai/dsh-agent';
+import type { UserMessage } from '@deepseek-ai/dsh-llm';
+import { extractTextContent } from '@deepseek-ai/dsh-llm/message';
+import type { Session, SessionEvent, SessionId, SessionSeq } from '@deepseek-ai/dsh-session';
+import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection';
+import { appendPluginRecord, pluginRecordOf } from '@deepseek-ai/dsh-session-store';
+import '@deepseek-ai/dsh-system-prompt';
+import {
+  DomainError,
+  isPlainObject,
+  type JsonObject,
+  jsonObjectSchema,
+  PLUGIN_RECORD_TYPES,
+  type ScenarioLockPayload,
+} from '@virtualism/shared';
+import {
+  buildEphemeralContextXml,
+  collectScenarioRuleBlocks,
+  evaluateLoreAndRules,
+  type TurnTextSlice,
+} from './lore-engine.ts';
+import {
+  type LoreProjectionState,
+  type ScenarioProjectionState,
+  type TailTrackerProjectionState,
+  virtualismLoreProjection,
+  virtualismScenarioProjection,
+  virtualismTailTrackerProjection,
+} from './projections.ts';
+import {
+  createEphemeralTailMessage,
+  elideTrackedEphemeralTailsInOpenStep,
+} from './tail-elision.ts';
+import {
+  type CompileScenarioLockInput,
+  type CompileScenarioLockResult,
+  compileScenarioLock,
+} from './tier0-compiler.ts';
+
+export { AhoCorasickAutomaton, normalizeForLoreMatch } from './lore-engine/aho-corasick.ts';
+export {
+  buildEphemeralContextXml,
+  collectScenarioRuleBlocks,
+  DEFAULT_LORE_SCAN_WINDOW_TURNS,
+  type EphemeralContextInput,
+  type EvaluateLoreInput,
+  type EvaluateLoreOutcome,
+  evaluateLoreAndRules,
+  MAX_LORE_RECURSION_DEPTH,
+  type TurnTextSlice,
+} from './lore-engine.ts';
+export {
+  type LoreProjectionState,
+  parseLoreTickPayload,
+  parseScenarioLockPayload,
+  type ScenarioProjectionState,
+  type TailTrackerProjectionState,
+  virtualismLoreProjection,
+  virtualismScenarioProjection,
+  virtualismTailTrackerProjection,
+} from './projections.ts';
+export {
+  createElisionSystemMessage,
+  createEphemeralTailMessage,
+  type ElideEphemeralTailsOptions,
+  elideTrackedEphemeralTailsInOpenStep,
+  type TrackedEphemeralTail,
+} from './tail-elision.ts';
+export {
+  type CompileScenarioLockInput,
+  type CompileScenarioLockResult,
+  type CompileTier0Input,
+  type CompileTier0Result,
+  compileScenarioLock,
+  compileTier0Xml,
+  DYNAMIC_MACRO_PATTERN,
+  findDynamicMacroMatch,
+  type MissingCharacterError,
+  type MissingOpeningError,
+  type Tier0CompileError,
+  type Tier0MacroError,
+  type Tier0MacroValidationResult,
+  validateTier0StaticMacros,
+} from './tier0-compiler.ts';
+
 export const PACKAGE_NAME = '@virtualism/prompt-composer' as const;
+
+export interface AuthoritativeWorldStateSnapshot {
+  readonly worldState: JsonObject;
+  readonly pendingSummaries: readonly string[];
+}
+
+export type WorldStateSnapshotReader = (session: Session) => AuthoritativeWorldStateSnapshot;
+
+export interface Guard1ElisionOptions {
+  readonly beforeTurnExclusive: number;
+  readonly openTurn?: number;
+  readonly openStep?: number;
+}
+
+declare module '@deepseek-ai/cordis' {
+  interface Context {
+    virtualismPrompts: VirtualismPromptsService;
+  }
+}
+
+function extractTurnTexts(
+  lock: Readonly<ScenarioLockPayload>,
+  committedEvents: readonly SessionEvent[],
+  currentTurn: number,
+  currentTurnMessages: readonly UserMessage[],
+): readonly TurnTextSlice[] {
+  const byTurn = new Map<number, string[]>();
+
+  function pushText(turn: number, text: string): void {
+    const trimmed = text.trim();
+    if (trimmed.length === 0) {
+      return;
+    }
+    const bucket = byTurn.get(turn);
+    if (bucket !== undefined) {
+      bucket.push(trimmed);
+    } else {
+      byTurn.set(turn, [trimmed]);
+    }
+  }
+
+  if (lock.selectedOpening !== undefined) {
+    const openingText = lock.selectedOpening.segments.map((seg) => seg.markdown).join('\n');
+    pushText(0, openingText);
+  }
+
+  let activeTurn = 0;
+  for (const event of committedEvents) {
+    if (event.type === 'turn/start') {
+      activeTurn = event.data.turn;
+      continue;
+    }
+    if (event.type === 'user/message') {
+      if (event.data.source.kind === 'virtualism:ephemeral-tail') {
+        continue;
+      }
+      if (activeTurn > 0) {
+        pushText(activeTurn, extractTextContent(event.data.content, { separator: '\n' }));
+      }
+      continue;
+    }
+    if (event.type === 'assistant/message') {
+      pushText(
+        event.data.turn,
+        extractTextContent(event.data.message.content, { separator: '\n' }),
+      );
+    }
+  }
+
+  for (const message of currentTurnMessages) {
+    if (message.source.kind === 'virtualism:ephemeral-tail') {
+      continue;
+    }
+    pushText(currentTurn, extractTextContent(message.content, { separator: '\n' }));
+  }
+
+  const turns = [...byTurn.keys()].sort((a, b) => a - b);
+  return turns.map((turn) => ({
+    turn,
+    text: (byTurn.get(turn) ?? []).join('\n'),
+  }));
+}
+
+async function readFallbackWorldState(
+  session: Session,
+  lock: Readonly<ScenarioLockPayload> | null,
+): Promise<AuthoritativeWorldStateSnapshot> {
+  let worldState: JsonObject = lock?.initialWorldState ?? {};
+  let pendingSummaries: readonly string[] = [];
+
+  const events = await session.readEvents();
+  for (const event of events) {
+    if (event.type === 'turn/end') {
+      if (event.data.reason.kind === 'completed' && pendingSummaries.length > 0) {
+        pendingSummaries = [];
+      }
+      continue;
+    }
+    const record = pluginRecordOf(event);
+    if (record === undefined) {
+      continue;
+    }
+    if (
+      (record.type === PLUGIN_RECORD_TYPES.turnEffects ||
+        record.type === PLUGIN_RECORD_TYPES.localAction) &&
+      isPlainObject(record.data)
+    ) {
+      const wsRes = jsonObjectSchema.safeParse(record.data['worldState']);
+      if (wsRes.success) {
+        worldState = wsRes.data;
+      }
+      const rawPending = record.data['pendingSummaries'];
+      if (Array.isArray(rawPending) && rawPending.every((item) => typeof item === 'string')) {
+        pendingSummaries = rawPending;
+      }
+    }
+  }
+
+  return { worldState, pendingSummaries };
+}
+
+/**
+ * Cordis host service (`ctx.virtualismPrompts`) owning the Tier 0 static prefix
+ * lifecycle, Tier 2 lore/rules compilation, pending multi-actor child pre-binding,
+ * and Dual-Guard V4 ephemeral tail elision.
+ */
+export class VirtualismPromptsService extends Service {
+  static inject = ['sessionProjections', 'sessions'];
+
+  private scenarioHandle: ProjectionHandle<ScenarioProjectionState> | undefined;
+  private loreHandle: ProjectionHandle<LoreProjectionState> | undefined;
+  private tailTrackerHandle: ProjectionHandle<TailTrackerProjectionState> | undefined;
+
+  private readonly pendingChildLocks = new Map<SessionId, ScenarioLockPayload>();
+  private worldStateReader: WorldStateSnapshotReader | undefined;
+
+  constructor(ctx: Context) {
+    super(ctx, 'virtualismPrompts');
+  }
+
+  protected async [Service.init](): Promise<void> {
+    this.scenarioHandle = await this.ctx.sessionProjections.register(virtualismScenarioProjection);
+    this.loreHandle = await this.ctx.sessionProjections.register(virtualismLoreProjection);
+    this.tailTrackerHandle = await this.ctx.sessionProjections.register(
+      virtualismTailTrackerProjection,
+    );
+
+    this.ctx.on('agent/created', ({ agent }) => {
+      // 1. Pre-bind seq 0 scenario lock for Phase 4 multi-agent child sessions if staged.
+      this.consumePendingChildScenarioLock(agent.session);
+
+      // 2. Mount the sole complete Tier 0 system prompt section (node 0, order 0, literal).
+      agent.ctx.systemPrompt.section({
+        name: 'virtualism:tier0',
+        order: 0,
+        complete: true,
+        interpolate: false,
+        text: () => this.scenarioStateOf(agent.session)?.compiledTier0 ?? '',
+      });
+
+      // 3. Inject Tier 2 <ephemeral_context> after user messages on step === 1.
+      agent.ctx.on('agent/pre-step', async ({ turn, step, signal }, next) => {
+        const downstream = await next();
+        signal.throwIfAborted();
+
+        if (step !== 1 || downstream.kind !== 'enter' || downstream.messages.length === 0) {
+          return downstream;
+        }
+
+        const lock = this.scenarioStateOf(agent.session);
+        if (lock === null) {
+          return downstream;
+        }
+
+        const stateSession = this.resolveStateSession(agent.session, lock);
+        const authoritative = await this.readAuthoritativeWorldState(stateSession);
+        signal.throwIfAborted();
+
+        const committedEvents = await agent.session.readEvents();
+        signal.throwIfAborted();
+
+        const turnTexts = extractTurnTexts(lock, committedEvents, turn, downstream.messages);
+        const previousTimers = this.loreStateOf(agent.session).stickyTimers;
+        const loreEntries = lock.worldSnapshot?.loreEntries ?? [];
+        const ruleBlocks = collectScenarioRuleBlocks(lock);
+
+        const loreOutcome = evaluateLoreAndRules({
+          turn,
+          loreEntries,
+          ruleBlocks,
+          fullWorldState: authoritative.worldState,
+          turnTexts,
+          previousTimers,
+        });
+
+        appendPluginRecord(agent.session, PLUGIN_RECORD_TYPES.loreTick, loreOutcome.tickPayload);
+
+        const xml = buildEphemeralContextXml({
+          turn,
+          activeLoreEntries: loreOutcome.activeLoreEntries,
+          activeRules: loreOutcome.activeRules,
+          pendingSummaries: authoritative.pendingSummaries,
+          fullWorldState: authoritative.worldState,
+          ...(lock.mergedStateContract !== undefined
+            ? { stateContract: lock.mergedStateContract }
+            : {}),
+        });
+
+        const ephemeralTailMessage = createEphemeralTailMessage(turn, xml);
+        return {
+          ...downstream,
+          messages: [...downstream.messages, ephemeralTailMessage],
+        };
+      });
+
+      // 4. Guard 2: self-healing elision of any prior-turn tails inside the already-opened step.
+      agent.ctx.on('agent/request', async ({ turn, step, signal }, next) => {
+        signal.throwIfAborted();
+        if (step === 1) {
+          const tracker = this.tailTrackerStateOf(agent.session);
+          if (tracker.activeTails.length > 0) {
+            elideTrackedEphemeralTailsInOpenStep(agent.session, tracker.activeTails, {
+              beforeTurnExclusive: turn,
+              openTurn: turn,
+              openStep: step,
+            });
+          }
+        }
+        return next();
+      });
+      return undefined;
+    });
+  }
+
+  private requireScenarioHandle(): ProjectionHandle<ScenarioProjectionState> {
+    if (this.scenarioHandle === undefined) {
+      throw new DomainError(
+        'PROMPTS_NOT_INITIALIZED',
+        'VirtualismPromptsService scenario projection is not initialized',
+      );
+    }
+    return this.scenarioHandle;
+  }
+
+  private requireLoreHandle(): ProjectionHandle<LoreProjectionState> {
+    if (this.loreHandle === undefined) {
+      throw new DomainError(
+        'PROMPTS_NOT_INITIALIZED',
+        'VirtualismPromptsService lore projection is not initialized',
+      );
+    }
+    return this.loreHandle;
+  }
+
+  private requireTailTrackerHandle(): ProjectionHandle<TailTrackerProjectionState> {
+    if (this.tailTrackerHandle === undefined) {
+      throw new DomainError(
+        'PROMPTS_NOT_INITIALIZED',
+        'VirtualismPromptsService tail tracker projection is not initialized',
+      );
+    }
+    return this.tailTrackerHandle;
+  }
+
+  scenarioStateOf(session: Session): ScenarioProjectionState {
+    return this.requireScenarioHandle().stateOf(session);
+  }
+
+  loreStateOf(session: Session): LoreProjectionState {
+    return this.requireLoreHandle().stateOf(session);
+  }
+
+  tailTrackerStateOf(session: Session): TailTrackerProjectionState {
+    return this.requireTailTrackerHandle().stateOf(session);
+  }
+
+  compileScenarioLock(input: Readonly<CompileScenarioLockInput>): CompileScenarioLockResult {
+    return compileScenarioLock(input);
+  }
+
+  /**
+   * Stages a `ScenarioLockPayload` for an upcoming child session (e.g. Phase 4
+   * multi-agent actor) so `agent/created` locks it at seq 0 before first assembly.
+   */
+  registerPendingChildScenarioLock(
+    childId: SessionId,
+    payload: Readonly<ScenarioLockPayload>,
+  ): () => void {
+    this.pendingChildLocks.set(childId, payload);
+    return () => {
+      if (this.pendingChildLocks.get(childId) === payload) {
+        this.pendingChildLocks.delete(childId);
+      }
+    };
+  }
+
+  /**
+   * Consumes and commits a staged child `ScenarioLockPayload` if present for `session.id`.
+   */
+  consumePendingChildScenarioLock(session: Session): boolean {
+    const pending = this.pendingChildLocks.get(session.id);
+    if (pending === undefined) {
+      return false;
+    }
+    this.pendingChildLocks.delete(session.id);
+    appendPluginRecord(session, PLUGIN_RECORD_TYPES.scenarioLock, pending);
+    return true;
+  }
+
+  /**
+   * Guard 1 helper: elides tracked ephemeral tails inside an already-opened step
+   * (typically invoked by `commit_turn_effects` immediately before `exec.concludeTurn()`).
+   */
+  elideEphemeralTailsInOpenStep(
+    session: Session,
+    options: Readonly<Guard1ElisionOptions>,
+  ): readonly SessionSeq[] {
+    const tracker = this.tailTrackerStateOf(session);
+    const openTurn = options.openTurn ?? tracker.openTurn;
+    const openStep = options.openStep ?? tracker.openStep;
+    if (openTurn === null || openStep === null) {
+      return [];
+    }
+    return elideTrackedEphemeralTailsInOpenStep(session, tracker.activeTails, {
+      beforeTurnExclusive: options.beforeTurnExclusive,
+      openTurn,
+      openStep,
+    });
+  }
+
+  /**
+   * Reversible seam allowing `@virtualism/state-mechanics` to supply O(1) projected
+   * authoritative `worldState` + `pendingSummaries` without a circular package dependency.
+   */
+  registerWorldStateReader(reader: WorldStateSnapshotReader): () => void {
+    this.worldStateReader = reader;
+    return () => {
+      if (this.worldStateReader === reader) {
+        this.worldStateReader = undefined;
+      }
+    };
+  }
+
+  resolveStateSession(session: Session, lock?: ScenarioProjectionState): Session {
+    const effectiveLock = lock !== undefined ? lock : this.scenarioStateOf(session);
+    const parentId = effectiveLock?.roomParentSessionId;
+    if (parentId === undefined) {
+      return session;
+    }
+    return this.ctx.sessions.get(parentId) ?? session;
+  }
+
+  async readAuthoritativeWorldState(session: Session): Promise<AuthoritativeWorldStateSnapshot> {
+    if (this.worldStateReader !== undefined) {
+      return this.worldStateReader(session);
+    }
+    const lock = this.scenarioStateOf(session);
+    return readFallbackWorldState(session, lock);
+  }
+}
+
+export default VirtualismPromptsService;

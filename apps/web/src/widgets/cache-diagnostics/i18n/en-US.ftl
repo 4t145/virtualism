@@ -1,0 +1,20 @@
+# Prefix KV Cache diagnostics widget localization (en-US)
+cache-diag-title = Prefix KV Cache Diagnostics
+cache-diag-no-session = Select an active session to inspect per-turn KV cache waterlines.
+cache-diag-empty = No model call telemetry recorded for this session yet.
+cache-diag-error = Failed to load cache diagnostics: { $message }
+cache-diag-kpi-hit-rate = Overall Prefix Hit Rate
+cache-diag-kpi-cached-tokens = Total Cache Read
+cache-diag-kpi-write-tokens = Total Cache Write
+cache-diag-kpi-calls = Inference Steps
+cache-diag-legend-cached = Cache Read
+cache-diag-legend-write = Cache Write
+cache-diag-legend-uncached = Uncached Input
+cache-diag-turn-step = Turn { $turn } · Step { $step }
+cache-diag-tokens-detail = Read { $cached } / Write { $write } / Input { $total } · Output { $output }
+cache-diag-attr-cold-start = Cold Start
+cache-diag-attr-branch-fork = Branch Fork
+cache-diag-attr-compaction-rebaseline = Compaction Rebaseline
+cache-diag-attr-normal-incremental = Normal Incremental
+cache-diag-lore-chip = Lore: { $id }
+cache-diag-rule-chip = Rule: { $id }

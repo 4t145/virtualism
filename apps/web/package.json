@@ -49,7 +49,7 @@
     "jsqr": "^1.4.0",
     "lucide-react": "^1.88.0",
     "tailwind-merge": "^3.7.3",
-    "zod": "^4.6.6"
+    "zod": "4.6.6"
   },
   "devDependencies": {
     "@deepseek-ai/dsh-api-remotes": "0.2.3-alpha.4",

@@ -1,0 +1,82 @@
+import type { ClientRemote } from '@deepseek-ai/dsh-api-remotes/client';
+import type { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client';
+import type {
+  PropsRenderSlots,
+  SessionProviderComponent,
+} from '@deepseek-ai/dsh-client-ui-slots/client';
+import type { SessionId } from '@virtualism/shared';
+import { createContext, type ReactNode, useContext, useSyncExternalStore } from 'react';
+import type { TavernA2UIService } from '../a2ui.ts';
+import type { TavernI18nService, TavernI18nSnapshot } from '../i18n.ts';
+import type { TavernLiveSessionBridge, TavernLiveSessionSnapshot } from '../live-session.ts';
+import type { TavernRpcClient } from '../rpc-client.ts';
+import type { TavernChildSlotKey, TavernMainPanelId } from '../slots.ts';
+import type { TavernThemeService, TavernThemeSnapshot } from '../theme.ts';
+
+export type TavernRenderSlotFn = PropsRenderSlots<TavernChildSlotKey>['renderSlot'];
+
+export interface TavernShellContextValue {
+  readonly theme: TavernThemeService;
+  readonly i18n: TavernI18nService;
+  readonly a2ui: TavernA2UIService;
+  readonly liveSession: TavernLiveSessionBridge;
+  readonly rpc: TavernRpcClient;
+  readonly remote: ClientRemote;
+  readonly localeRuntime?: LocaleRuntime;
+  readonly activePanel: TavernMainPanelId;
+  readonly setActivePanel: (panel: TavernMainPanelId) => void;
+  readonly activeSessionId: SessionId | undefined;
+  readonly setActiveSessionId: (sessionId: SessionId | undefined) => void;
+  readonly renderSlot: TavernRenderSlotFn;
+  readonly SessionProvider: SessionProviderComponent;
+}
+
+const TavernShellContext = createContext<TavernShellContextValue | null>(null);
+
+export interface TavernShellProviderProps {
+  readonly value: TavernShellContextValue;
+  readonly children: ReactNode;
+}
+
+export function TavernShellProvider({ value, children }: TavernShellProviderProps) {
+  return <TavernShellContext.Provider value={value}>{children}</TavernShellContext.Provider>;
+}
+
+export function useTavernShell(): TavernShellContextValue {
+  const ctx = useContext(TavernShellContext);
+  if (ctx === null) {
+    throw new Error('useTavernShell must be used inside TavernShellProvider');
+  }
+  return ctx;
+}
+
+export function useTavernThemeState(): {
+  readonly snapshot: TavernThemeSnapshot;
+  readonly service: TavernThemeService;
+} {
+  const { theme } = useTavernShell();
+  const snapshot = useSyncExternalStore(theme.subscribe, theme.getSnapshot, theme.getSnapshot);
+  return { snapshot, service: theme };
+}
+
+export function useTavernI18nState(): {
+  readonly snapshot: TavernI18nSnapshot;
+  readonly service: TavernI18nService;
+} {
+  const { i18n } = useTavernShell();
+  const snapshot = useSyncExternalStore(i18n.subscribe, i18n.getSnapshot, i18n.getSnapshot);
+  return { snapshot, service: i18n };
+}
+
+export function useTavernLiveSessionState(): {
+  readonly snapshot: TavernLiveSessionSnapshot;
+  readonly bridge: TavernLiveSessionBridge;
+} {
+  const { liveSession } = useTavernShell();
+  const snapshot = useSyncExternalStore(
+    liveSession.subscribe,
+    liveSession.getSnapshot,
+    liveSession.getSnapshot,
+  );
+  return { snapshot, bridge: liveSession };
+}

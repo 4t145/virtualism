@@ -1,0 +1,328 @@
+import type { Context } from '@deepseek-ai/cordis';
+import {
+  CAS_SHA256_PATTERN,
+  DomainError,
+  parseCasSha256,
+  VIRTUALISM_FETCH_CAS_PATH,
+  VIRTUALISM_FETCH_UPLOAD_PATH,
+  VIRTUALISM_RPC_SCHEMAS,
+  type VirtualismRpcRegistryFace,
+} from '@virtualism/shared';
+import { MAX_ARCHIVE_COMPRESSED_BYTES } from './classifier/zip-guard.ts';
+import type { VirtualismAssetsService } from './service.ts';
+
+export const CAS_CACHE_CONTROL_HEADER = 'public, max-age=31536000, immutable' as const;
+
+function jsonResponse(status: number, body: unknown): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      'content-type': 'application/json; charset=utf-8',
+      'x-content-type-options': 'nosniff',
+    },
+  });
+}
+
+function toArrayBufferViewCopy(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
+  const copy = new Uint8Array(new ArrayBuffer(bytes.byteLength));
+  copy.set(bytes);
+  return copy;
+}
+
+/**
+ * Handles `GET` / `HEAD` requests on `/api/virtualism/cas?sha256=<64-hex>`.
+ */
+export async function handleCasFetchRequest(
+  assets: VirtualismAssetsService,
+  request: Request,
+): Promise<Response> {
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    return jsonResponse(405, {
+      ok: false,
+      error: { code: 'METHOD_NOT_ALLOWED', message: `Unsupported method ${request.method}` },
+    });
+  }
+
+  const url = new URL(request.url);
+  const rawSha = url.searchParams.get('sha256')?.trim().toLowerCase() ?? '';
+  if (!CAS_SHA256_PATTERN.test(rawSha)) {
+    return jsonResponse(400, {
+      ok: false,
+      error: {
+        code: 'INVALID_CAS_SHA256',
+        message: 'Query parameter "sha256" must be a 64-character lowercase hex digest',
+      },
+    });
+  }
+
+  const sha256 = parseCasSha256(rawSha);
+  const asset = await assets.readCasAsset(sha256, request.signal);
+  if (asset === undefined) {
+    return jsonResponse(404, {
+      ok: false,
+      error: {
+        code: 'CAS_ASSET_NOT_FOUND',
+        message: `CAS asset "${sha256}" does not exist`,
+      },
+    });
+  }
+
+  const headers = new Headers({
+    'content-type': asset.mimeType,
+    'content-length': String(asset.bytes.byteLength),
+    'cache-control': CAS_CACHE_CONTROL_HEADER,
+    etag: `"${sha256}"`,
+    'x-content-type-options': 'nosniff',
+  });
+  if (asset.mimeType === 'image/svg+xml') {
+    headers.set('content-security-policy', "default-src 'none'; sandbox");
+  }
+
+  if (request.method === 'HEAD') {
+    return new Response(null, { status: 200, headers });
+  }
+  return new Response(toArrayBufferViewCopy(asset.bytes), { status: 200, headers });
+}
+
+export interface BundleUploadFetchOptions {
+  /** Overrides the 64 MiB streaming upload cap (primarily for unit tests). */
+  readonly maxUploadBytes?: number;
+}
+
+async function readStreamingBodyWithCap(
+  request: Request,
+  maxBytes: number,
+): Promise<
+  | { readonly ok: true; readonly bytes: Uint8Array }
+  | { readonly ok: false; readonly response: Response }
+> {
+  const declaredLen = request.headers.get('content-length');
+  if (declaredLen !== null) {
+    const parsedLen = Number.parseInt(declaredLen, 10);
+    if (Number.isFinite(parsedLen) && parsedLen > maxBytes) {
+      return {
+        ok: false,
+        response: jsonResponse(413, {
+          ok: false,
+          error: {
+            code: 'UPLOAD_LIMIT_EXCEEDED',
+            message: `Upload size ${parsedLen} exceeds limit of ${maxBytes} bytes`,
+          },
+        }),
+      };
+    }
+  }
+
+  if (request.body === null) {
+    return {
+      ok: false,
+      response: jsonResponse(400, {
+        ok: false,
+        error: { code: 'EMPTY_UPLOAD', message: 'Request body is empty' },
+      }),
+    };
+  }
+
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+
+  try {
+    while (true) {
+      request.signal.throwIfAborted();
+      const step = await reader.read();
+      if (step.done) {
+        break;
+      }
+      const chunk = step.value;
+      totalBytes += chunk.byteLength;
+      if (totalBytes > maxBytes) {
+        await reader.cancel('Upload byte cap exceeded');
+        return {
+          ok: false,
+          response: jsonResponse(413, {
+            ok: false,
+            error: {
+              code: 'UPLOAD_LIMIT_EXCEEDED',
+              message: `Streamed upload exceeded maximum limit of ${maxBytes} bytes`,
+            },
+          }),
+        };
+      }
+      chunks.push(chunk);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  if (totalBytes === 0) {
+    return {
+      ok: false,
+      response: jsonResponse(400, {
+        ok: false,
+        error: { code: 'EMPTY_UPLOAD', message: 'Uploaded archive payload is empty' },
+      }),
+    };
+  }
+
+  const merged = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return { ok: true, bytes: merged };
+}
+
+/**
+ * Handles streaming `POST` requests on `/api/virtualism/bundles/upload`, enforcing the 64 MiB
+ * streaming byte cap before driving `assets.importArchive(...)`.
+ */
+export async function handleBundleUploadFetchRequest(
+  assets: VirtualismAssetsService,
+  request: Request,
+  options?: Readonly<BundleUploadFetchOptions>,
+): Promise<Response> {
+  if (request.method !== 'POST') {
+    return jsonResponse(405, {
+      ok: false,
+      error: { code: 'METHOD_NOT_ALLOWED', message: `Unsupported method ${request.method}` },
+    });
+  }
+
+  const maxUploadBytes = options?.maxUploadBytes ?? MAX_ARCHIVE_COMPRESSED_BYTES;
+  const bodyResult = await readStreamingBodyWithCap(request, maxUploadBytes);
+  if (!bodyResult.ok) {
+    return bodyResult.response;
+  }
+
+  const url = new URL(request.url);
+  const rawSourceUrl =
+    url.searchParams.get('sourceUrl') ??
+    request.headers.get('x-virtualism-source-url') ??
+    undefined;
+  const sourceUrl =
+    rawSourceUrl !== undefined && rawSourceUrl.trim().length > 0 ? rawSourceUrl.trim() : undefined;
+
+  try {
+    const outcome = await assets.importArchive(bodyResult.bytes, {
+      signal: request.signal,
+      ...(sourceUrl !== undefined ? { sourceUrl } : {}),
+    });
+
+    if (outcome.kind === 'rejected') {
+      return jsonResponse(422, { ok: false, outcome });
+    }
+    if (outcome.kind === 'requires-code-trust') {
+      return jsonResponse(202, { ok: true, outcome });
+    }
+    return jsonResponse(200, { ok: true, outcome });
+  } catch (error) {
+    if (error instanceof DomainError) {
+      return jsonResponse(400, {
+        ok: false,
+        error: { code: error.code, message: error.message },
+      });
+    }
+    return jsonResponse(500, {
+      ok: false,
+      error: {
+        code: 'UPLOAD_INTERNAL_ERROR',
+        message: error instanceof Error ? error.message : String(error),
+      },
+    });
+  }
+}
+
+/**
+ * Reversibly mounts all `@virtualism/assets` endpoints onto `ctx.virtualismRpc` and exact binary
+ * Fetch routes onto `ctx.connection.fetch` when `connection` is present.
+ */
+export function registerAssetsRpcAndFetchRoutes(
+  ctx: Context,
+  rpc: VirtualismRpcRegistryFace,
+  assets: VirtualismAssetsService,
+): void {
+  ctx.effect(() => {
+    const disposers: Array<() => void> = [
+      rpc.register(
+        'assets/list',
+        VIRTUALISM_RPC_SCHEMAS['assets/list'].request,
+        VIRTUALISM_RPC_SCHEMAS['assets/list'].response,
+        () => {
+          const snapshot = assets.listAssets();
+          return {
+            worlds: [...snapshot.worlds],
+            characters: [...snapshot.characters],
+            scenarios: [...snapshot.scenarios],
+            overlays: [...snapshot.overlays],
+            pendingCodeTrust: [...snapshot.pendingCodeTrust],
+          };
+        },
+      ),
+      rpc.register(
+        'assets/approveCodeTrust',
+        VIRTUALISM_RPC_SCHEMAS['assets/approveCodeTrust'].request,
+        VIRTUALISM_RPC_SCHEMAS['assets/approveCodeTrust'].response,
+        (req, signal) => assets.approveCodeTrust(req.stagingId, req.approved, signal),
+      ),
+      rpc.register(
+        'assets/exportBundle',
+        VIRTUALISM_RPC_SCHEMAS['assets/exportBundle'].request,
+        VIRTUALISM_RPC_SCHEMAS['assets/exportBundle'].response,
+        (req, signal) => assets.exportBundle(req, signal),
+      ),
+      rpc.register(
+        'overlays/list',
+        VIRTUALISM_RPC_SCHEMAS['overlays/list'].request,
+        VIRTUALISM_RPC_SCHEMAS['overlays/list'].response,
+        () => ({
+          overlays: [...assets.listOverlays()],
+        }),
+      ),
+      rpc.register(
+        'overlays/save',
+        VIRTUALISM_RPC_SCHEMAS['overlays/save'].request,
+        VIRTUALISM_RPC_SCHEMAS['overlays/save'].response,
+        (req) => ({
+          overlay: assets.saveOverlay(req.overlay),
+        }),
+      ),
+      rpc.register(
+        'overlays/delete',
+        VIRTUALISM_RPC_SCHEMAS['overlays/delete'].request,
+        VIRTUALISM_RPC_SCHEMAS['overlays/delete'].response,
+        (req) => ({
+          deleted: assets.deleteOverlay(req.overlayId),
+          overlayId: req.overlayId,
+        }),
+      ),
+    ];
+
+    return () => {
+      while (disposers.length > 0) {
+        disposers.pop()?.();
+      }
+    };
+  });
+
+  ctx.inject(['connection'], (connCtx) => {
+    connCtx.effect(() =>
+      connCtx.connection.fetch.register({
+        path: VIRTUALISM_FETCH_CAS_PATH,
+        methods: ['GET', 'HEAD'],
+        requestBody: 'buffered',
+        fetch: (request) => handleCasFetchRequest(assets, request),
+      }),
+    );
+
+    connCtx.effect(() =>
+      connCtx.connection.fetch.register({
+        path: VIRTUALISM_FETCH_UPLOAD_PATH,
+        methods: ['POST'],
+        requestBody: 'streaming',
+        fetch: (request) => handleBundleUploadFetchRequest(assets, request),
+      }),
+    );
+  });
+}

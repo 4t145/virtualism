@@ -23,7 +23,7 @@
     "@deepseek-ai/schemastery": "~3.20.0-alpha.3",
     "@virtualism/prompt-composer": "workspace:*",
     "@virtualism/shared": "workspace:*",
-    "zod": "^4.6.6"
+    "zod": "4.6.6"
   },
   "devDependencies": {
     "@types/node": "^24.19.4",

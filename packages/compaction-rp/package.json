@@ -18,7 +18,8 @@
     "@deepseek-ai/dsh-token-meter": "0.2.3-alpha.4",
     "@deepseek-ai/schemastery": "~3.20.0-alpha.3",
     "@virtualism/shared": "workspace:*",
-    "@virtualism/state-mechanics": "workspace:*"
+    "@virtualism/state-mechanics": "workspace:*",
+    "zod": "4.6.6"
   },
   "devDependencies": {
     "@types/node": "^24.19.4",

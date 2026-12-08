@@ -1,0 +1,456 @@
+import type { SessionSummary } from '@deepseek-ai/dsh-api-remotes/client';
+import { useLocalization } from '@fluent/react';
+import {
+  type A2UISurfaceSnapshot,
+  a2uiSurfaceSnapshotSchema,
+  isPlainObject,
+  type LocalActionPayload,
+  PLUGIN_RECORD_TYPES,
+  type ScenarioLockPayload,
+  type TurnEffectsPayload,
+} from '@virtualism/shared';
+import { PanelLeft, PanelRight, Plus, RefreshCw } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { z } from 'zod';
+import { createTurnStreamStore } from '../entities/narrative-turn.ts';
+import { createWorldStateDiffStore } from '../entities/world-state.ts';
+import {
+  createBranchNavigationStore,
+  createBranchRpcAdapter,
+} from '../features/branch-navigation.ts';
+import { createSendTurnController } from '../features/send-turn.ts';
+import { formatFluentAttribute, formatFluentMessage } from '../shared/i18n.ts';
+import { Badge, Button, cn, useTavernShell } from '../shared/ui.ts';
+import { ChatComposerWidget } from '../widgets/chat-composer.tsx';
+import { ChatThreadWidget } from '../widgets/chat-thread.tsx';
+import { StateInspectorWidget } from '../widgets/state-inspector.tsx';
+
+const a2uiSurfacesMapSchema = z.record(z.string(), a2uiSurfaceSnapshotSchema);
+
+function parseA2UISurfaces(raw: unknown): Readonly<Record<string, A2UISurfaceSnapshot>> {
+  const parsed = a2uiSurfacesMapSchema.safeParse(raw);
+  return parsed.success ? parsed.data : {};
+}
+
+function isScenarioLockData(value: unknown): value is ScenarioLockPayload {
+  return (
+    isPlainObject(value) &&
+    value['schemaVersion'] === 1 &&
+    typeof value['scenarioId'] === 'string' &&
+    isPlainObject(value['initialWorldState'])
+  );
+}
+
+function isTurnEffectsData(value: unknown): value is TurnEffectsPayload {
+  return (
+    isPlainObject(value) &&
+    typeof value['turn'] === 'number' &&
+    typeof value['step'] === 'number' &&
+    isPlainObject(value['worldState']) &&
+    Array.isArray(value['pendingSummaries'])
+  );
+}
+
+function isLocalActionData(value: unknown): value is LocalActionPayload {
+  return (
+    isPlainObject(value) &&
+    typeof value['actionId'] === 'string' &&
+    isPlainObject(value['worldState']) &&
+    Array.isArray(value['pendingSummaries'])
+  );
+}
+
+export function ChatPage() {
+  const { l10n } = useLocalization();
+  const {
+    rpc,
+    remote,
+    liveSession,
+    activeSessionId,
+    setActiveSessionId,
+    setActivePanel,
+    SessionProvider,
+  } = useTavernShell();
+
+  const [sessions, setSessions] = useState<readonly SessionSummary[]>([]);
+  const [loadingSessions, setLoadingSessions] = useState(false);
+  const [showSessions, setShowSessions] = useState(true);
+  const [showInspector, setShowInspector] = useState(true);
+  const [isStreaming, setIsStreaming] = useState(false);
+  const [a2uiSurfaces, setA2UISurfaces] = useState<Readonly<Record<string, A2UISurfaceSnapshot>>>(
+    {},
+  );
+
+  const turnStore = useMemo(() => createTurnStreamStore(), []);
+  const worldStateStore = useMemo(() => createWorldStateDiffStore(), []);
+  const sendController = useMemo(
+    () => createSendTurnController(remote.session, rpc),
+    [remote.session, rpc],
+  );
+  const branchStore = useMemo(
+    () =>
+      createBranchNavigationStore({
+        api: createBranchRpcAdapter(rpc),
+        onSwitchSession: (nextSessionId) => {
+          setActiveSessionId(nextSessionId);
+        },
+      }),
+    [rpc, setActiveSessionId],
+  );
+
+  const timeline = useSyncExternalStore(
+    turnStore.subscribe,
+    turnStore.getSnapshot,
+    turnStore.getSnapshot,
+  );
+  const worldState = useSyncExternalStore(
+    worldStateStore.subscribe,
+    worldStateStore.getSnapshot,
+    worldStateStore.getSnapshot,
+  );
+
+  const refreshSessions = useCallback(
+    async (signal?: AbortSignal): Promise<void> => {
+      setLoadingSessions(true);
+      try {
+        const res = await remote.session.list({}, signal);
+        if (res.ok) {
+          setSessions(res.value.items);
+          if (activeSessionId === undefined && res.value.items[0] !== undefined) {
+            setActiveSessionId(res.value.items[0].sessionId);
+          }
+        }
+      } finally {
+        setLoadingSessions(false);
+      }
+    },
+    [remote.session, activeSessionId, setActiveSessionId],
+  );
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void refreshSessions(controller.signal);
+    return () => {
+      controller.abort();
+    };
+  }, [refreshSessions]);
+
+  // Sync live session world state & A2UI surfaces into the shared slot bridge.
+  useEffect(() => {
+    liveSession.syncSession(activeSessionId, worldState.publicState, a2uiSurfaces);
+  }, [activeSessionId, worldState.publicState, a2uiSurfaces, liveSession]);
+
+  // Register turn submission handler for A2UI `mode: 'turn'` actions.
+  useEffect(() => {
+    if (activeSessionId === undefined) {
+      liveSession.setPromptSubmitter(undefined);
+      return;
+    }
+    liveSession.setPromptSubmitter(async (prompt: string) => {
+      if (timeline.mode === 'multi-agent') {
+        await sendController.sendRoomTurn(activeSessionId, prompt, { visibility: 'public' });
+      } else {
+        await sendController.send(activeSessionId, prompt);
+      }
+    });
+    return () => {
+      liveSession.setPromptSubmitter(undefined);
+    };
+  }, [activeSessionId, liveSession, sendController, timeline.mode]);
+
+  // Follow the active session stream (durable events + live assistant chunks).
+  useEffect(() => {
+    turnStore.reset();
+    worldStateStore.reset();
+    branchStore.reset();
+    setA2UISurfaces({});
+    setIsStreaming(false);
+
+    if (activeSessionId === undefined) {
+      liveSession.reset();
+      return;
+    }
+
+    const abortController = new AbortController();
+    const attemptTurnStep = new Map<string, { readonly turn: number; readonly step: number }>();
+
+    const foldWorldStateEvent = (
+      event: { readonly type: string; readonly data: unknown },
+      commitSurfaces: (next: Readonly<Record<string, A2UISurfaceSnapshot>>) => void,
+    ): void => {
+      if (event.type === PLUGIN_RECORD_TYPES.scenarioLock && isScenarioLockData(event.data)) {
+        worldStateStore.initialize(event.data.initialWorldState, event.data.mergedStateContract);
+        commitSurfaces({});
+      } else if (event.type === PLUGIN_RECORD_TYPES.turnEffects && isTurnEffectsData(event.data)) {
+        worldStateStore.applyTurnEffects(event.data);
+        commitSurfaces(parseA2UISurfaces(event.data.a2uiSurfaces));
+      } else if (event.type === PLUGIN_RECORD_TYPES.localAction && isLocalActionData(event.data)) {
+        worldStateStore.applyLocalAction(event.data);
+        commitSurfaces(parseA2UISurfaces(event.data.a2uiSurfaces));
+      }
+    };
+
+    const runFollow = async (): Promise<void> => {
+      try {
+        const stream = remote.session.follow(
+          {
+            address: { kind: 'session', sessionId: activeSessionId },
+            activate: true,
+            assistantStream: true,
+          },
+          abortController.signal,
+        );
+
+        for await (const frame of stream) {
+          if (abortController.signal.aborted) {
+            break;
+          }
+
+          if (frame.type === 'snapshot') {
+            const durableEvents = frame.records.map((rec) => rec.event);
+            turnStore.reset();
+            worldStateStore.reset();
+            turnStore.applyEvents(durableEvents);
+            let snapshotSurfaces: Readonly<Record<string, A2UISurfaceSnapshot>> = {};
+            for (const ev of durableEvents) {
+              foldWorldStateEvent(ev, (next) => {
+                snapshotSurfaces = next;
+              });
+            }
+            setA2UISurfaces(snapshotSurfaces);
+            const activeAttempt = frame.assistantStream?.activeAttempt;
+            if (activeAttempt !== undefined) {
+              attemptTurnStep.set(activeAttempt.attemptId, {
+                turn: activeAttempt.turn,
+                step: activeAttempt.step,
+              });
+              for (const rec of activeAttempt.stream) {
+                if (!isPlainObject(rec)) {
+                  continue;
+                }
+                const recType = rec['type'];
+                const time0 = typeof rec['time0'] === 'number' ? rec['time0'] : Date.now();
+                const index = typeof rec['index'] === 'number' ? rec['index'] : 0;
+                const texts = Array.isArray(rec['texts'])
+                  ? rec['texts'].filter((t): t is string => typeof t === 'string')
+                  : [];
+
+                if (recType === 'text-chunks' && texts.length > 0) {
+                  turnStore.applyEvent({
+                    type: 'assistant/live-chunk',
+                    time: time0,
+                    data: {
+                      attemptId: activeAttempt.attemptId,
+                      turn: activeAttempt.turn,
+                      step: activeAttempt.step,
+                      chunk: {
+                        type: 'text-delta',
+                        index,
+                        text: texts.join(''),
+                      },
+                    },
+                  });
+                } else if (recType === 'reasoning-chunks' && texts.length > 0) {
+                  turnStore.applyEvent({
+                    type: 'assistant/live-chunk',
+                    time: time0,
+                    data: {
+                      attemptId: activeAttempt.attemptId,
+                      turn: activeAttempt.turn,
+                      step: activeAttempt.step,
+                      chunk: {
+                        type: 'reasoning-delta',
+                        index,
+                        text: texts.join(''),
+                      },
+                    },
+                  });
+                }
+              }
+              setIsStreaming(true);
+            }
+          } else if (frame.type === 'event') {
+            turnStore.applyEvent(frame.event);
+            foldWorldStateEvent(frame.event, (next) => {
+              setA2UISurfaces(next);
+            });
+            if (frame.event.type === 'turn/start') {
+              setIsStreaming(true);
+            } else if (frame.event.type === 'turn/end') {
+              setIsStreaming(false);
+            }
+          } else if (frame.type === 'assistant-stream') {
+            const inner = frame.frame;
+            if (inner.type === 'start') {
+              attemptTurnStep.set(inner.attemptId, { turn: inner.turn, step: inner.step });
+              setIsStreaming(true);
+            } else if (inner.type === 'chunk') {
+              const meta = attemptTurnStep.get(inner.attemptId);
+              if (meta !== undefined) {
+                turnStore.applyEvent({
+                  type: 'assistant/live-chunk',
+                  time: inner.time,
+                  data: {
+                    attemptId: inner.attemptId,
+                    turn: meta.turn,
+                    step: meta.step,
+                    chunk: inner.chunk,
+                  },
+                });
+              }
+            } else if (inner.type === 'end') {
+              attemptTurnStep.delete(inner.attemptId);
+            }
+          }
+        }
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          return;
+        }
+        setIsStreaming(false);
+      }
+    };
+
+    void runFollow();
+    return () => {
+      abortController.abort();
+    };
+  }, [activeSessionId, remote.session, turnStore, worldStateStore, branchStore, liveSession]);
+
+  const stageContent = (
+    <div className="flex min-h-0 flex-1 overflow-hidden">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <ChatThreadWidget
+          {...(activeSessionId !== undefined ? { sessionId: activeSessionId } : {})}
+          timeline={timeline}
+          branchStore={branchStore}
+          isStreaming={isStreaming}
+          headerActions={
+            <div className="flex items-center gap-1">
+              <Button
+                variant="ghost"
+                size="icon"
+                aria-label={formatFluentAttribute(l10n, 'chat-page-toggle-sessions', 'aria-label')}
+                onClick={() => setShowSessions((prev) => !prev)}
+              >
+                <PanelLeft className="h-4 w-4" aria-hidden="true" />
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon"
+                aria-label={formatFluentAttribute(l10n, 'chat-page-toggle-inspector', 'aria-label')}
+                onClick={() => setShowInspector((prev) => !prev)}
+              >
+                <PanelRight className="h-4 w-4" aria-hidden="true" />
+              </Button>
+            </div>
+          }
+        />
+        <ChatComposerWidget
+          {...(activeSessionId !== undefined ? { sessionId: activeSessionId } : {})}
+          controller={sendController}
+          mode={timeline.mode}
+          characters={timeline.characters}
+          running={isStreaming}
+        />
+      </div>
+
+      {showInspector && (
+        <StateInspectorWidget
+          {...(activeSessionId !== undefined ? { sessionId: activeSessionId } : {})}
+          snapshot={worldState}
+          onClearHighlights={() => worldStateStore.clearHighlights()}
+        />
+      )}
+    </div>
+  );
+
+  return (
+    <div className="flex h-full min-h-0 w-full overflow-hidden bg-surface-canvas text-fg-primary">
+      {showSessions && (
+        <aside className="flex h-full w-64 shrink-0 flex-col border-r border-border-subtle bg-surface-panel">
+          <div className="flex items-center justify-between gap-2 border-b border-border-subtle px-3 py-3">
+            <h2 className="text-sm font-semibold text-fg-primary">
+              {formatFluentMessage(l10n, 'chat-page-sessions-title')}
+            </h2>
+            <div className="flex items-center gap-1">
+              <Button
+                variant="ghost"
+                size="icon"
+                disabled={loadingSessions}
+                aria-label={formatFluentMessage(l10n, 'common-action-refresh')}
+                onClick={() => {
+                  void refreshSessions();
+                }}
+              >
+                <RefreshCw
+                  className={cn('h-3.5 w-3.5', loadingSessions && 'animate-spin')}
+                  aria-hidden="true"
+                />
+              </Button>
+              <Button
+                variant="secondary"
+                size="icon"
+                aria-label={formatFluentMessage(l10n, 'chat-page-new-from-library')}
+                onClick={() => setActivePanel('library')}
+              >
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              </Button>
+            </div>
+          </div>
+
+          <div className="min-h-0 flex-1 overflow-y-auto p-2">
+            {sessions.length === 0 ? (
+              <div className="space-y-3 rounded-lg border border-border-subtle bg-surface-canvas p-4 text-center">
+                <p className="text-xs text-fg-muted">
+                  {formatFluentMessage(l10n, 'chat-page-sessions-empty')}
+                </p>
+                <Button variant="default" size="sm" onClick={() => setActivePanel('library')}>
+                  {formatFluentMessage(l10n, 'chat-page-new-from-library')}
+                </Button>
+              </div>
+            ) : (
+              <ul className="space-y-1">
+                {sessions.map((item) => {
+                  const selected = item.sessionId === activeSessionId;
+                  const rawTitle = item.projections?.values?.['title'];
+                  const title =
+                    typeof rawTitle === 'string' && rawTitle.trim().length > 0
+                      ? rawTitle
+                      : formatFluentMessage(l10n, 'chat-page-session-untitled');
+                  return (
+                    <li key={item.sessionId}>
+                      <button
+                        type="button"
+                        onClick={() => setActiveSessionId(item.sessionId)}
+                        className={cn(
+                          'flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition-colors cursor-pointer',
+                          selected
+                            ? 'bg-accent-primary/15 font-medium text-accent-primary'
+                            : 'text-fg-secondary hover:bg-surface-elevated hover:text-fg-primary',
+                        )}
+                      >
+                        <span className="truncate">{title}</span>
+                        {item.running && (
+                          <Badge variant="accent">
+                            {formatFluentMessage(l10n, 'chat-page-session-running')}
+                          </Badge>
+                        )}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+        </aside>
+      )}
+
+      {activeSessionId !== undefined ? (
+        <SessionProvider>{stageContent}</SessionProvider>
+      ) : (
+        stageContent
+      )}
+    </div>
+  );
+}

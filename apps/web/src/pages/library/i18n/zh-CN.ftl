@@ -1,0 +1,22 @@
+# Library page localization (zh-CN)
+library-title = 资产与剧本工坊
+library-subtitle = 导入 .vtavern 资源包或双栖海报卡，管理世界书、角色卡、开局剧本与本地私设叠加层
+library-tab-scenarios = 剧本 ({ $count })
+library-tab-characters = 角色 ({ $count })
+library-tab-worlds = 世界书 ({ $count })
+library-tab-overlays = 叠加层 ({ $count })
+library-pending-trust-banner = 有 { $count } 个待审批的可执行插件包
+library-pending-trust-review = 审查权限
+library-opening-select-label = 选择开局场景
+library-start-session = 启动新会话
+library-export-vtavern = 导出 .vtavern
+library-export-poster = 导出双栖海报 PNG
+library-empty-scenarios = 尚未导入剧本，拖入资源包即可开局。
+library-empty-characters = 尚未导入角色卡。
+library-empty-worlds = 尚未导入世界观设定。
+library-empty-overlays = 尚未保存任何本地叠加层。
+library-world-stats = Tier 0 积木 { $tier0 } · 世界书 { $lore } · 规则 { $rules }
+library-character-sprites = 情绪立绘 { $count } 张
+library-overlay-meta = 优先级 { $priority } · { $patches } 条补丁
+library-item-version = { $id } · v{ $version }
+library-error-banner = 操作失败：{ $message }

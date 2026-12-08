@@ -1,0 +1,20 @@
+# Prefix KV Cache diagnostics widget localization (zh-CN)
+cache-diag-title = Prefix KV Cache 水位线诊断
+cache-diag-no-session = 请先激活一个会话以查看逐轮缓存命中水位线。
+cache-diag-empty = 当前会话尚无已记录的模型调用统计。
+cache-diag-error = 读取缓存诊断失败：{ $message }
+cache-diag-kpi-hit-rate = 综合前缀命中率
+cache-diag-kpi-cached-tokens = 累计缓存读取
+cache-diag-kpi-write-tokens = 累计缓存写入
+cache-diag-kpi-calls = 推理步数
+cache-diag-legend-cached = 命中缓存读取
+cache-diag-legend-write = 新写入缓存
+cache-diag-legend-uncached = 未缓存输入
+cache-diag-turn-step = 第 { $turn } 轮 · 步 { $step }
+cache-diag-tokens-detail = 命中 { $cached } / 写入 { $write } / 总输入 { $total } · 输出 { $output }
+cache-diag-attr-cold-start = 首次冷启动
+cache-diag-attr-branch-fork = 分支分叉重建
+cache-diag-attr-compaction-rebaseline = 摘要压缩重基线
+cache-diag-attr-normal-incremental = 常规增量续写
+cache-diag-lore-chip = 词条：{ $id }
+cache-diag-rule-chip = 规则：{ $id }
