@@ -1,0 +1,21 @@
+{
+  "name": "@virtualism/profile",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dsh": {
+    "profile": {
+      "bundles": [
+        "@deepseek-ai/dsh-base",
+        "@deepseek-ai/dsh-web-app"
+      ]
+    }
+  },
+  "dependencies": {
+    "@deepseek-ai/dsh": "0.2.3-alpha.4",
+    "@deepseek-ai/dsh-base": "0.2.3-alpha.4",
+    "@deepseek-ai/dsh-session-persistence-sqlite": "0.2.3-alpha.4",
+    "@deepseek-ai/dsh-web-app": "0.2.3-alpha.4",
+    "@virtualism/assets": "workspace:*"
+  }
+}

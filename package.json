@@ -1,0 +1,27 @@
+{
+  "name": "virtualism",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0",
+    "pnpm": ">=10.0.0"
+  },
+  "scripts": {
+    "build": "tsc -b && node ./scripts/build-client-bundle.mjs",
+    "typecheck": "tsc -b",
+    "lint": "biome check . && node ./scripts/verify-architecture.mjs",
+    "format": "biome format --write .",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.10",
+    "@tailwindcss/postcss": "^4.3.5",
+    "@types/node": "^24.19.4",
+    "esbuild": "^0.28.2",
+    "happy-dom": "^21.0.4",
+    "postcss": "^8.5.34",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.12"
+  }
+}

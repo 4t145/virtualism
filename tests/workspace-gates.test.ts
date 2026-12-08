@@ -1,0 +1,321 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import vm from 'node:vm';
+import { describe, expect, it } from 'vitest';
+import { buildClientBundle } from '../scripts/build-client-bundle.mjs';
+import {
+  checkFsdLayers,
+  checkNestedBarrels,
+  checkNoHardcodedColors,
+  checkNoHardcodedUiCopy,
+  verifyArchitecture,
+} from '../scripts/verify-architecture.mjs';
+
+function withTempDir<T>(fn: (dir: string) => Promise<T> | T): Promise<T> {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'virtualism-gates-'));
+  return Promise.resolve()
+    .then(() => fn(dir))
+    .finally(() => {
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+}
+
+function writeFile(root: string, relPath: string, content: string): void {
+  const full = path.join(root, relPath);
+  fs.mkdirSync(path.dirname(full), { recursive: true });
+  fs.writeFileSync(full, content, 'utf8');
+}
+
+describe('static architecture gate (scripts/verify-architecture.mjs)', () => {
+  it('passes cleanly on the real Virtualism repository', () => {
+    const repoRoot = path.resolve(import.meta.dirname, '..');
+    expect(verifyArchitecture(repoRoot)).toEqual([]);
+  });
+
+  it('Rule 1: rejects nested index.ts / index.tsx barrels while allowing top-level src/index.ts', async () => {
+    await withTempDir((root) => {
+      writeFile(root, 'packages/demo/src/index.ts', 'export const ok = 1;\n');
+      writeFile(root, 'packages/demo/src/sub/index.ts', 'export const bad = 1;\n');
+      writeFile(root, 'apps/web/src/shared/ui/index.tsx', 'export const bad = 2;\n');
+
+      const violations = checkNestedBarrels(root);
+      expect(violations).toHaveLength(2);
+      expect(violations.map((v) => v.file).sort()).toEqual([
+        'apps/web/src/shared/ui/index.tsx',
+        'packages/demo/src/sub/index.ts',
+      ]);
+    });
+  });
+
+  it('Rule 2: enforces FSD unidirectional hierarchy and cross-slice isolation', async () => {
+    await withTempDir((root) => {
+      // Valid: downward import, same-slice internal import, entity @x type-only cross-ref
+      writeFile(
+        root,
+        'apps/web/src/features/send-turn.ts',
+        "import { ctrl } from './send-turn/model/controller.ts';\nimport { turn } from '../entities/narrative-turn.ts';\nexport { ctrl, turn };\n",
+      );
+      writeFile(
+        root,
+        'apps/web/src/entities/world-state.ts',
+        "import type { TurnRef } from './narrative-turn/@x/world-state.ts';\nexport type StateRef = TurnRef;\n",
+      );
+
+      // Invalid 1: upward import from shared -> pages (.ftl)
+      writeFile(
+        root,
+        'apps/web/src/shared/i18n/bundle-registry.ts',
+        "import badFtl from '../../pages/library/i18n/en-US.ftl';\nexport const x = badFtl;\n",
+      );
+      // Invalid 2: same-layer cross-slice import features/branch -> features/send-turn
+      writeFile(
+        root,
+        'apps/web/src/features/branch-nav.ts',
+        "import { ctrl } from './send-turn.ts';\nexport const y = ctrl;\n",
+      );
+      // Invalid 3: runtime (non-type) import into entity @x
+      writeFile(
+        root,
+        'apps/web/src/entities/character-card.ts',
+        "import { runtimeVal } from './narrative-turn/@x/character-card.ts';\nexport const z = runtimeVal;\n",
+      );
+
+      const violations = checkFsdLayers(root);
+      expect(violations.map((v) => v.rule).sort()).toEqual([
+        'fsd-cross-slice',
+        'fsd-cross-slice',
+        'fsd-layer-direction',
+      ]);
+    });
+  });
+
+  it('Rule 3: bans hardcoded colors and raw Tailwind palette utilities outside theme CSS and tests', async () => {
+    await withTempDir((root) => {
+      // Allowed: themes/*.css and tests.tsx
+      writeFile(
+        root,
+        'apps/web/src/app/styles/themes/obsidian.css',
+        '[data-vt-theme="obsidian"] { --vt-surface-canvas: oklch(0.16 0.01 260); }\n',
+      );
+      writeFile(
+        root,
+        'apps/web/src/shared/theme/tests.tsx',
+        'export const fixture = "#ff0000 bg-zinc-900";\n',
+      );
+
+      // Forbidden in non-theme CSS and TSX
+      writeFile(root, 'apps/web/src/app/styles/tokens.css', '.bad { color: #123456; }\n');
+      writeFile(
+        root,
+        'apps/web/src/widgets/bad-panel.tsx',
+        [
+          'export function BadPanel() {',
+          '  const cls = "hover:bg-zinc-900 border-[#ff00aa]";',
+          '  const css = "rgba(0, 0, 0, 0.5)";',
+          '  return <div className={cls} data-x={css} />;',
+          '}',
+          '',
+        ].join('\n'),
+      );
+
+      const violations = checkNoHardcodedColors(root);
+      expect(violations).toHaveLength(3);
+      expect(violations.every((v) => v.rule === 'no-hardcoded-color')).toBe(true);
+    });
+  });
+
+  it('Rule 4: bans hardcoded natural-language JSX copy while allowing Localized placeholders, symbols, and expressions', async () => {
+    await withTempDir((root) => {
+      // Valid TSX: no bare letters/CJK in JsxText or copy attrs
+      writeFile(
+        root,
+        'apps/web/src/widgets/good.tsx',
+        [
+          'export function Good({ label }: { readonly label: string }) {',
+          '  return (',
+          '    <div>',
+          '      <button type="button" aria-label={label}>×</button>',
+          '      <span>1 / 3</span>',
+          '    </div>',
+          '  );',
+          '}',
+          '',
+        ].join('\n'),
+      );
+
+      // Exempt test file
+      writeFile(
+        root,
+        'apps/web/src/widgets/tests.tsx',
+        'export const testEl = <button title="Test">Hello</button>;\n',
+      );
+
+      // Forbidden TSX
+      writeFile(
+        root,
+        'apps/web/src/widgets/bad.tsx',
+        [
+          'export function Bad() {',
+          '  return (',
+          '    <div>',
+          '      <span>硬编码中文</span>',
+          '      <input placeholder="Type message here" aria-label={"Send button"} />',
+          '    </div>',
+          '  );',
+          '}',
+          '',
+        ].join('\n'),
+      );
+
+      const violations = checkNoHardcodedUiCopy(root);
+      expect(violations).toHaveLength(3);
+      expect(violations.every((v) => v.rule === 'no-hardcoded-ui-copy')).toBe(true);
+    });
+  });
+});
+
+describe('dsh.client bundle builder (scripts/build-client-bundle.mjs)', () => {
+  it('bundles Tailwind v4 CSS, .ftl resources, and externalized react/dsh imports into window.__ModuleLoader__.load format', async () => {
+    const repoRoot = path.resolve(import.meta.dirname, '..');
+    await withTempDir(async (root) => {
+      fs.symlinkSync(path.join(repoRoot, 'node_modules'), path.join(root, 'node_modules'), 'dir');
+      writeFile(
+        root,
+        'package.json',
+        JSON.stringify({
+          name: '@virtualism/test-client',
+          type: 'module',
+          dsh: { client: { platform: 'web' } },
+        }),
+      );
+      writeFile(
+        root,
+        'src/styles/app.css',
+        [
+          '@import "tailwindcss";',
+          '@theme inline { --color-surface-canvas: var(--vt-surface-canvas); }',
+          '.tavern-root { display: flex; }',
+          '',
+        ].join('\n'),
+      );
+      writeFile(root, 'src/i18n/en-US.ftl', 'greeting = Welcome to the Tavern\n');
+      writeFile(
+        root,
+        'src/client.ts',
+        [
+          "import './styles/app.css';",
+          "import enUs from './i18n/en-US.ftl';",
+          "import React from 'react';",
+          "import * as cordis from '@deepseek-ai/cordis';",
+          "import * as slots from '@deepseek-ai/dsh-client-ui-slots/client';",
+          'export const name = "@virtualism/test-client";',
+          'export const copy = enUs;',
+          'export const className = "bg-surface-canvas flex gap-2";',
+          'export const deps = [React, cordis, slots];',
+          '',
+        ].join('\n'),
+      );
+
+      const built = await buildClientBundle(root);
+      expect(built.id).toBe('@virtualism/test-client');
+      expect(built.stylesheetCount).toBe(1);
+
+      const bundleCode = fs.readFileSync(built.outPath, 'utf8');
+      const loadedManifests: Array<{
+        readonly id: string;
+        readonly factory: (req: (id: string) => unknown) => Record<string, unknown>;
+        readonly meta?: () => {
+          readonly stylesheets?: Readonly<Record<string, { readonly text: () => string }>>;
+        };
+      }> = [];
+
+      const sandbox = {
+        window: {
+          __ModuleLoader__: {
+            load(manifest: (typeof loadedManifests)[number]) {
+              loadedManifests.push(manifest);
+            },
+          },
+        },
+      };
+      vm.runInNewContext(bundleCode, sandbox);
+
+      expect(loadedManifests).toHaveLength(1);
+      const manifest = loadedManifests[0];
+      expect(manifest?.id).toBe('@virtualism/test-client');
+
+      const requestedExternals: string[] = [];
+      const exportsObj = manifest?.factory((spec) => {
+        requestedExternals.push(spec);
+        return { mocked: spec };
+      });
+
+      expect(requestedExternals).toEqual([
+        'react',
+        '@deepseek-ai/cordis',
+        '@deepseek-ai/dsh-client-ui-slots/client',
+      ]);
+      expect(exportsObj?.['copy']).toContain('Welcome to the Tavern');
+
+      const stylesheets = manifest?.meta?.().stylesheets;
+      const cssEntry = stylesheets?.['src/styles/app.css'];
+      expect(cssEntry).toBeDefined();
+      const compiledCss = cssEntry?.text() ?? '';
+      expect(compiledCss).toContain('.tavern-root');
+      expect(compiledCss).toContain('.bg-surface-canvas');
+      expect(compiledCss).toContain('var(--vt-surface-canvas)');
+    });
+  });
+});
+
+describe('Phase 1 baseline host profile (profiles/virtualism)', () => {
+  it('declares required bundles, keeps working-directory & ui-settings enabled, and disables coding presets & IDE UI', () => {
+    const repoRoot = path.resolve(import.meta.dirname, '..');
+    const pkgRaw = JSON.parse(
+      fs.readFileSync(path.join(repoRoot, 'profiles/virtualism/package.json'), 'utf8'),
+    ) as {
+      readonly dsh?: { readonly profile?: { readonly bundles?: readonly string[] } };
+    };
+    expect(pkgRaw.dsh?.profile?.bundles).toEqual([
+      '@deepseek-ai/dsh-base',
+      '@deepseek-ai/dsh-web-app',
+    ]);
+
+    const patchYml = fs.readFileSync(
+      path.join(repoRoot, 'profiles/virtualism/cordis.patch.yml'),
+      'utf8',
+    );
+    const disabledIds = new Set(
+      [...patchYml.matchAll(/- id:\s*([a-zA-Z0-9._-]+)\n\s+disabled:\s*true/g)].map(
+        (match) => match[1] ?? '',
+      ),
+    );
+
+    // Must remain enabled
+    expect(disabledIds.has('working-directory')).toBe(false);
+    expect(disabledIds.has('ui-settings')).toBe(false);
+
+    // Must be disabled
+    for (const requiredDisabled of [
+      'session-persistence-jsonl',
+      'agent-preset-registry',
+      'preset-standard',
+      'preset-ptc',
+      'preset-minimal',
+      'preset-cordis',
+      'tool-bash',
+      'tool-fs',
+      'ui-layout',
+      'ui-context-menu',
+      'remote-connection',
+      'ui-chat',
+      'ui-sidebar',
+    ]) {
+      expect(disabledIds.has(requiredDisabled)).toBe(true);
+    }
+
+    expect(patchYml).toContain("name: '@deepseek-ai/dsh-session-persistence-sqlite'");
+    expect(patchYml).toContain("name: '@virtualism/assets'");
+  });
+});
