@@ -27,6 +27,9 @@ export const DRAFT_TWEAK_LAYER_ID: LayerId = parseLayerId('canvas-draft-tweak');
 
 export const TIER0_DYNAMIC_MACRO_REGEX = /\{\{\s*(time|date|random|dice|roll|state\b)[^}]*\}\}/i;
 
+const MAX_SLUG_LENGTH = 64;
+const MAX_PREFIX_LENGTH = 16;
+
 export type Tier0GateViolation =
   | {
       readonly kind: 'has-when-predicate';
@@ -75,6 +78,86 @@ export function validateTier0Eligibility(
   return { ok: true };
 }
 
+/**
+ * Deterministic 32-bit FNV-1a hex digest over UTF-16 code units for collision-resistant
+ * slug suffixes when titles contain CJK, emoji, or non-ASCII text.
+ */
+function hashTitleHex(text: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < text.length; i += 1) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
+/**
+ * Deterministically derives a valid `LayerId` matching `SLUG_ID_PATTERN` from an arbitrary
+ * user title (including pure Chinese/CJK/emoji strings) while avoiding collisions against
+ * `existingIds`.
+ */
+export function deriveLayerSlugId(
+  title: string,
+  prefix = 'recipe',
+  existingIds?: Iterable<string>,
+): LayerId {
+  const rawPrefix = prefix
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^[^a-z0-9]+|[-_]+$/g, '');
+  const cleanPrefix = rawPrefix.length > 0 ? rawPrefix.slice(0, MAX_PREFIX_LENGTH) : 'recipe';
+
+  const trimmedTitle = title.trim();
+  const asciiSlug = trimmedTitle
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  const hasNonAscii = /[^\x20-\x7e]/.test(trimmedTitle);
+
+  let base: string;
+  if (trimmedTitle.length === 0) {
+    base = `${cleanPrefix}-custom`;
+  } else if (asciiSlug.length === 0) {
+    base = `${cleanPrefix}-${hashTitleHex(trimmedTitle)}`;
+  } else if (hasNonAscii) {
+    const hashSuffix = hashTitleHex(trimmedTitle).slice(0, 6);
+    const maxAsciiLen = Math.max(1, MAX_SLUG_LENGTH - cleanPrefix.length - hashSuffix.length - 2);
+    const clippedAscii = asciiSlug.slice(0, maxAsciiLen).replace(/-+$/g, '');
+    base =
+      clippedAscii.length > 0
+        ? `${cleanPrefix}-${clippedAscii}-${hashSuffix}`
+        : `${cleanPrefix}-${hashSuffix}`;
+  } else {
+    const maxAsciiLen = Math.max(1, MAX_SLUG_LENGTH - cleanPrefix.length - 1);
+    const clippedAscii = asciiSlug.slice(0, maxAsciiLen).replace(/-+$/g, '');
+    base =
+      clippedAscii.length > 0
+        ? `${cleanPrefix}-${clippedAscii}`
+        : `${cleanPrefix}-${hashTitleHex(trimmedTitle)}`;
+  }
+
+  const taken = existingIds !== undefined ? new Set<string>(existingIds) : new Set<string>();
+  let candidate = base.slice(0, MAX_SLUG_LENGTH).replace(/[-_.]+$/g, '');
+  if (candidate.length === 0) {
+    candidate = cleanPrefix;
+  }
+
+  if (taken.has(candidate)) {
+    for (let counter = 2; counter < 10_000; counter += 1) {
+      const suffix = `-${counter}`;
+      const trimmedBase = base.slice(0, MAX_SLUG_LENGTH - suffix.length).replace(/[-_.]+$/g, '');
+      const next = `${trimmedBase.length > 0 ? trimmedBase : cleanPrefix}${suffix}`;
+      if (!taken.has(next)) {
+        candidate = next;
+        break;
+      }
+    }
+  }
+
+  return parseLayerId(candidate);
+}
+
 export interface LayerFoldError {
   readonly code: string;
   readonly message: string;
@@ -93,7 +176,21 @@ export interface DraftTweakState {
   readonly capabilities: Readonly<Record<string, CapabilityConfigValue>>;
 }
 
+export interface EditingRecipeMeta {
+  readonly id: LayerId;
+  readonly title: string;
+  readonly summary?: string;
+  readonly version: string;
+}
+
 export interface SaveTweakLayerInput {
+  readonly id: LayerId;
+  readonly title: string;
+  readonly summary?: string;
+  readonly version?: string;
+}
+
+export interface SaveRecipeInput {
   readonly id: LayerId;
   readonly title: string;
   readonly summary?: string;
@@ -112,6 +209,12 @@ export interface LayerAlgebraWorkbenchState {
   readonly linearizedLayers: readonly PromptLayerDef[];
   readonly draftTweak: DraftTweakState;
   readonly hasDraftChanges: boolean;
+  /** True whenever the live composition has at least one stacked layer or inline override to persist as a Recipe. */
+  readonly canSaveRecipe: boolean;
+  /** Present when an existing saved Recipe has been unpacked into the Composer for inspection or in-place updates. */
+  readonly editingRecipe?: EditingRecipeMeta;
+  /** True when an unpacked Recipe has unsaved stack or inline override edits relative to its saved catalog definition. */
+  readonly isEditingRecipeDirty: boolean;
   readonly folded: FoldedLayerComposition;
   readonly removedSections: readonly LayerProvenanceEntry[];
   readonly removedTriggers: readonly LayerProvenanceEntry[];
@@ -135,6 +238,19 @@ export interface LayerAlgebraWorkbenchStore extends ObservableSnapshot<LayerAlge
   moveLayer(layerId: LayerId, direction: 'up' | 'down'): void;
   /** Empties `entryLayerIds` to `[]` (the Layer Monoid unit `Id`: 0 sections, 0 tools, pure native chat). */
   clearStack(): void;
+  /**
+   * Unpacks a saved Recipe layer's `includes` into `entryLayerIds` (filtering out self-cycles)
+   * and its inline overrides (`sections`, `triggers`, `capabilities`) into `draftTweak`.
+   */
+  loadRecipeForEditing(recipeId: LayerId): boolean;
+  /** Detaches `editingRecipe` metadata while keeping the current stack and inline overrides intact. */
+  detachEditingRecipe(): void;
+  /** Syncs a freshly saved Recipe into `catalog` and keeps it active as the clean `editingRecipe`. */
+  applySavedRecipe(savedLayer: PromptLayerDef): void;
+  /** Syncs a freshly saved Tweak delta layer into `catalog`, pushes it onto `entryLayerIds`, and clears draft overrides. */
+  applySavedTweak(savedLayer: PromptLayerDef): void;
+  /** Removes a deleted layer from `catalog`, `entryLayerIds`, and clears `editingRecipe` if it matched. */
+  removeCatalogLayer(layerId: LayerId): void;
   upsertSectionPatch(
     sectionId: string,
     patch: Readonly<{
@@ -153,7 +269,9 @@ export interface LayerAlgebraWorkbenchStore extends ObservableSnapshot<LayerAlge
   resetDraftTweaks(): void;
   clearGateRejection(): void;
   applyHostPreview(estimatedPrefixTokens: number, compiledTier0: string): void;
+  buildDraftTopLayer(): PromptLayerDef | undefined;
   buildTweakLayerDef(input: Readonly<SaveTweakLayerInput>): PromptLayerDef | undefined;
+  buildRecipeLayerDef(input: Readonly<SaveRecipeInput>): PromptLayerDef | undefined;
 }
 
 const EMPTY_DRAFT_TWEAK: DraftTweakState = {
@@ -220,6 +338,48 @@ function hasAnyDraftChanges(draft: Readonly<DraftTweakState>): boolean {
     Object.keys(draft.triggers).length > 0 ||
     Object.keys(draft.capabilities).length > 0
   );
+}
+
+function extractDraftFromLayer(layer: Readonly<PromptLayerDef>): DraftTweakState {
+  return {
+    sections: layer.sections !== undefined ? { ...layer.sections } : {},
+    triggers: layer.triggers !== undefined ? { ...layer.triggers } : {},
+    capabilities: layer.capabilities !== undefined ? { ...layer.capabilities } : {},
+  };
+}
+
+function extractEditingMeta(layer: Readonly<PromptLayerDef>): EditingRecipeMeta {
+  return {
+    id: layer.id,
+    title: layer.title,
+    ...(layer.summary !== undefined ? { summary: layer.summary } : {}),
+    version: layer.version,
+  };
+}
+
+function canonicalizeValue(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map((item) => canonicalizeValue(item));
+  }
+  if (typeof value === 'object' && value !== null) {
+    const sorted: Record<string, unknown> = {};
+    for (const key of Object.keys(value).sort()) {
+      const prop: unknown = Reflect.get(value, key);
+      if (prop !== undefined) {
+        sorted[key] = canonicalizeValue(prop);
+      }
+    }
+    return sorted;
+  }
+  return value;
+}
+
+function isDraftEqual(a: Readonly<DraftTweakState>, b: Readonly<DraftTweakState>): boolean {
+  return JSON.stringify(canonicalizeValue(a)) === JSON.stringify(canonicalizeValue(b));
+}
+
+function areLayerIdArraysEqual(a: readonly LayerId[], b: readonly LayerId[]): boolean {
+  return a.length === b.length && a.every((id, idx) => id === b[idx]);
 }
 
 function materializeDraftLayer(
@@ -289,6 +449,7 @@ function computeWorkbenchSnapshot(
   rawEntryIds: readonly LayerId[],
   draftTweak: DraftTweakState,
   revision: number,
+  editingRecipe?: EditingRecipeMeta,
   gateRejection?: Tier0GateViolation,
 ): LayerAlgebraWorkbenchState {
   const byId = new Map<LayerId, PromptLayerDef>();
@@ -320,8 +481,36 @@ function computeWorkbenchSnapshot(
 
   const includedBy = computeIncludedByMap(linearizedLayers);
   const draftDirty = hasAnyDraftChanges(draftTweak);
+  const canSaveRecipe = entryLayerIds.length > 0 || draftDirty;
+
+  let resolvedEditingRecipe: EditingRecipeMeta | undefined;
+  let isEditingRecipeDirty = false;
+  if (editingRecipe !== undefined) {
+    const savedRecipe = byId.get(editingRecipe.id);
+    if (savedRecipe !== undefined) {
+      resolvedEditingRecipe = extractEditingMeta(savedRecipe);
+      const savedIncludes = normalizeEntryStack(
+        (savedRecipe.includes ?? []).filter((id) => id !== savedRecipe.id),
+        byId,
+      );
+      const savedDraft = extractDraftFromLayer(savedRecipe);
+      isEditingRecipeDirty =
+        !areLayerIdArraysEqual(entryLayerIds, savedIncludes) ||
+        !isDraftEqual(draftTweak, savedDraft);
+    }
+  }
+
+  const topDraftId =
+    resolvedEditingRecipe !== undefined && !isEditingRecipeDirty
+      ? resolvedEditingRecipe.id
+      : DRAFT_TWEAK_LAYER_ID;
+  const topDraftTitle =
+    resolvedEditingRecipe !== undefined && !isEditingRecipeDirty
+      ? resolvedEditingRecipe.title
+      : 'Canvas Draft';
+
   const layersToFold = draftDirty
-    ? [...linearizedLayers, materializeDraftLayer(draftTweak, DRAFT_TWEAK_LAYER_ID, 'Canvas Draft')]
+    ? [...linearizedLayers, materializeDraftLayer(draftTweak, topDraftId, topDraftTitle)]
     : linearizedLayers;
 
   const folded = layersToFold.length > 0 ? foldLayerStack(layersToFold) : EMPTY_FOLDED;
@@ -339,6 +528,9 @@ function computeWorkbenchSnapshot(
     linearizedLayers,
     draftTweak,
     hasDraftChanges: draftDirty,
+    canSaveRecipe,
+    ...(resolvedEditingRecipe !== undefined ? { editingRecipe: resolvedEditingRecipe } : {}),
+    isEditingRecipeDirty,
     folded,
     removedSections,
     removedTriggers,
@@ -362,6 +554,8 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
     linearizedLayers: [],
     draftTweak: EMPTY_DRAFT_TWEAK,
     hasDraftChanges: false,
+    canSaveRecipe: false,
+    isEditingRecipeDirty: false,
     folded: EMPTY_FOLDED,
     removedSections: [],
     removedTriggers: [],
@@ -377,6 +571,7 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
       catalog?: readonly PromptLayerDef[];
       entryLayerIds?: readonly LayerId[];
       draftTweak?: DraftTweakState;
+      editingRecipe?: EditingRecipeMeta | undefined;
       gateRejection?: Tier0GateViolation | undefined;
     }>,
   ): void => {
@@ -384,6 +579,9 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
     const catalog = next.catalog ?? prev.catalog;
     const entryLayerIds = next.entryLayerIds ?? prev.entryLayerIds;
     const draftTweak = next.draftTweak ?? prev.draftTweak;
+    const editingRecipe = Object.hasOwn(next, 'editingRecipe')
+      ? next.editingRecipe
+      : prev.editingRecipe;
     const gateRejection = Object.hasOwn(next, 'gateRejection') ? next.gateRejection : undefined;
 
     store.set(
@@ -392,6 +590,7 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
         entryLayerIds,
         draftTweak,
         prev.revision + 1,
+        editingRecipe,
         gateRejection,
       ),
     );
@@ -414,8 +613,10 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
       }
 
       let nextStack: readonly LayerId[];
+      let nextEditingRecipe: EditingRecipeMeta | undefined = prev.editingRecipe;
       if (initialEntryStack !== undefined) {
         nextStack = normalizeEntryStack(initialEntryStack, byId);
+        nextEditingRecipe = undefined;
         hasInitializedStack = true;
       } else if (hasInitializedStack) {
         nextStack = normalizeEntryStack(prev.entryLayerIds, byId);
@@ -426,10 +627,15 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
         nextStack = [];
       }
 
+      if (nextEditingRecipe !== undefined && !byId.has(nextEditingRecipe.id)) {
+        nextEditingRecipe = undefined;
+      }
+
       recompute({
         catalog: [...layers],
         entryLayerIds: nextStack,
         draftTweak: prev.draftTweak,
+        editingRecipe: nextEditingRecipe,
         gateRejection: undefined,
       });
     },
@@ -439,6 +645,7 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
       recompute({
         entryLayerIds: layerIds,
         draftTweak: EMPTY_DRAFT_TWEAK,
+        editingRecipe: undefined,
         gateRejection: undefined,
       });
     },
@@ -446,6 +653,9 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
     pushLayer(layerId: LayerId): void {
       const prev = store.getSnapshot();
       if (!prev.catalog.some((layer) => layer.id === layerId)) {
+        return;
+      }
+      if (prev.editingRecipe?.id === layerId) {
         return;
       }
       hasInitializedStack = true;
@@ -498,6 +708,77 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
       recompute({
         entryLayerIds: [],
         draftTweak: EMPTY_DRAFT_TWEAK,
+        editingRecipe: undefined,
+        gateRejection: undefined,
+      });
+    },
+
+    loadRecipeForEditing(recipeId: LayerId): boolean {
+      const prev = store.getSnapshot();
+      const recipe = prev.catalog.find((layer) => layer.id === recipeId);
+      if (recipe === undefined) {
+        return false;
+      }
+      hasInitializedStack = true;
+      const unpackedIncludes = (recipe.includes ?? []).filter((id) => id !== recipe.id);
+      const unpackedDraft = extractDraftFromLayer(recipe);
+      recompute({
+        entryLayerIds: unpackedIncludes,
+        draftTweak: unpackedDraft,
+        editingRecipe: extractEditingMeta(recipe),
+        gateRejection: undefined,
+      });
+      return true;
+    },
+
+    detachEditingRecipe(): void {
+      const prev = store.getSnapshot();
+      if (prev.editingRecipe === undefined) {
+        return;
+      }
+      recompute({
+        editingRecipe: undefined,
+        gateRejection: undefined,
+      });
+    },
+
+    applySavedRecipe(savedLayer: PromptLayerDef): void {
+      const prev = store.getSnapshot();
+      const nextCatalog = [...prev.catalog.filter((item) => item.id !== savedLayer.id), savedLayer];
+      const unpackedIncludes = (savedLayer.includes ?? []).filter((id) => id !== savedLayer.id);
+      const unpackedDraft = extractDraftFromLayer(savedLayer);
+      hasInitializedStack = true;
+      recompute({
+        catalog: nextCatalog,
+        entryLayerIds: unpackedIncludes,
+        draftTweak: unpackedDraft,
+        editingRecipe: extractEditingMeta(savedLayer),
+        gateRejection: undefined,
+      });
+    },
+
+    applySavedTweak(savedLayer: PromptLayerDef): void {
+      const prev = store.getSnapshot();
+      const nextCatalog = [...prev.catalog.filter((item) => item.id !== savedLayer.id), savedLayer];
+      const nextStack = [...prev.entryLayerIds.filter((id) => id !== savedLayer.id), savedLayer.id];
+      hasInitializedStack = true;
+      recompute({
+        catalog: nextCatalog,
+        entryLayerIds: nextStack,
+        draftTweak: EMPTY_DRAFT_TWEAK,
+        gateRejection: undefined,
+      });
+    },
+
+    removeCatalogLayer(layerId: LayerId): void {
+      const prev = store.getSnapshot();
+      const nextCatalog = prev.catalog.filter((item) => item.id !== layerId);
+      const nextStack = prev.entryLayerIds.filter((id) => id !== layerId);
+      const nextEditing = prev.editingRecipe?.id === layerId ? undefined : prev.editingRecipe;
+      recompute({
+        catalog: nextCatalog,
+        entryLayerIds: nextStack,
+        editingRecipe: nextEditing,
         gateRejection: undefined,
       });
     },
@@ -673,6 +954,14 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
       });
     },
 
+    buildDraftTopLayer(): PromptLayerDef | undefined {
+      const prev = store.getSnapshot();
+      if (!prev.hasDraftChanges) {
+        return undefined;
+      }
+      return materializeDraftLayer(prev.draftTweak, DRAFT_TWEAK_LAYER_ID, 'Canvas Draft');
+    },
+
     buildTweakLayerDef(input: Readonly<SaveTweakLayerInput>): PromptLayerDef | undefined {
       const prev = store.getSnapshot();
       if (!prev.hasDraftChanges) {
@@ -686,6 +975,42 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
         input.version ?? '1.0.0',
         input.summary,
       );
+    },
+
+    buildRecipeLayerDef(input: Readonly<SaveRecipeInput>): PromptLayerDef | undefined {
+      const prev = store.getSnapshot();
+      if (!prev.canSaveRecipe) {
+        return undefined;
+      }
+      const cleanTitle = input.title.trim() || input.id;
+      const cleanSummary = input.summary?.trim();
+      const includes = prev.entryLayerIds.filter((id) => id !== input.id);
+      const existing =
+        prev.editingRecipe?.id === input.id
+          ? prev.catalog.find((layer) => layer.id === input.id)
+          : undefined;
+
+      return {
+        id: input.id,
+        version: input.version ?? existing?.version ?? '1.0.0',
+        title: cleanTitle,
+        ...(cleanSummary !== undefined && cleanSummary.length > 0 ? { summary: cleanSummary } : {}),
+        archetype: 'recipe',
+        ...(includes.length > 0 ? { includes } : {}),
+        ...(Object.keys(prev.draftTweak.sections).length > 0
+          ? { sections: prev.draftTweak.sections }
+          : {}),
+        ...(Object.keys(prev.draftTweak.triggers).length > 0
+          ? { triggers: prev.draftTweak.triggers }
+          : {}),
+        ...(Object.keys(prev.draftTweak.capabilities).length > 0
+          ? { capabilities: prev.draftTweak.capabilities }
+          : {}),
+        ...(existing?.state !== undefined ? { state: existing.state } : {}),
+        ...(existing?.openings !== undefined ? { openings: existing.openings } : {}),
+        ...(existing?.actors !== undefined ? { actors: existing.actors } : {}),
+        ...(existing?.playerPersona !== undefined ? { playerPersona: existing.playerPersona } : {}),
+      };
     },
   };
 }

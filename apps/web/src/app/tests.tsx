@@ -16,6 +16,7 @@ import * as ReactVirtualNamespace from '@tanstack/react-virtual';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import {
   BUILTIN_CAPABILITY_IDS,
+  foldLayerStack,
   formatCasAssetUri,
   type PromptLayerDef,
   parseCasSha256,
@@ -23,6 +24,7 @@ import {
   parseLayerId,
   parseThemeId,
   SessionId,
+  VIRTUALISM_RPC_SCHEMAS,
 } from '@virtualism/shared';
 import * as ReactNamespace from 'react';
 import * as ReactJsxRuntimeNamespace from 'react/jsx-runtime';
@@ -81,7 +83,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
     expect(formatFluentMessage(zh, 'library-title')).toContain('层包');
     expect(formatFluentMessage(zh, 'settings-title')).toContain('设置');
     expect(formatFluentMessage(zh, 'market-title')).toContain('市场');
-    expect(formatFluentMessage(zh, 'canvas-title')).toContain('三泳道');
+    expect(formatFluentMessage(zh, 'canvas-title')).toContain('组合器');
     expect(formatFluentMessage(zh, 'a2ui-modal-title')).toContain('交互');
     expect(formatFluentMessage(zh, 'lanes-tier0-heading')).toContain('Tier 0');
     expect(formatFluentMessage(zh, 'cache-diag-title')).toContain('水位线');
@@ -1417,6 +1419,18 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
             },
           };
         }
+        if (endpoint === 'layers/previewStack') {
+          return {
+            ok: true,
+            value: {
+              linearizedLayers: [loreDep, storyEntry],
+              folded: foldLayerStack([loreDep, storyEntry]),
+              compiledTier0:
+                '<section id="world:tone">Fog over harbor brass.\nLanterns hum in the drizzle.</section>',
+              estimatedPrefixTokens: 42,
+            },
+          };
+        }
         if (endpoint === 'triggers/probe') {
           probeCalls.push(payload);
           return {
@@ -1494,8 +1508,8 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       );
 
       await waitFor(() => {
-        expect(screen.getByText('Three-Lane Layer Algebra Canvas')).toBeTruthy();
-        expect(screen.getByText('Homogeneous Layer Stack (2 layers)')).toBeTruthy();
+        expect(screen.getByText('Prompt Composer')).toBeTruthy();
+        expect(screen.getByText('Active Stack (2 layers)')).toBeTruthy();
       });
 
       // Zero KV Cache Diagnostics tab inside CanvasPage (strict Prompt vs Conversation Observability split)
@@ -1511,8 +1525,21 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       expect(screen.getByText('mistport-lore → mistport-dm-chronicle')).toBeTruthy();
       expect(screen.getByText('0 Tools (Pure Conversation)')).toBeTruthy();
 
-      // Run Live Trigger Probe
-      const probeInput = screen.getByRole('textbox', { name: 'Trigger probe test message' });
+      // Switch to Compiled Prefix Preview tab and verify host-compiled Tier 0 output
+      const compiledTab = screen.getByRole('tab', { name: /Compiled Prefix Preview/i });
+      fireEvent.mouseDown(compiledTab);
+      fireEvent.click(compiledTab);
+      await waitFor(() => {
+        expect(screen.getByText(/Lanterns hum in the drizzle\./)).toBeTruthy();
+        expect(screen.getByText('Host Compiled')).toBeTruthy();
+      });
+
+      // Switch to Trigger Probe Lab tab and run Live Trigger Probe
+      const probeTab = screen.getByRole('tab', { name: /Trigger Probe Lab/i });
+      fireEvent.mouseDown(probeTab);
+      fireEvent.click(probeTab);
+
+      const probeInput = await screen.findByRole('textbox', { name: 'Trigger probe test message' });
       fireEvent.change(probeInput, { target: { value: 'It is raining at the bus stop' } });
       fireEvent.click(screen.getByRole('button', { name: 'Run Trigger Probe' }));
 
@@ -1816,6 +1843,285 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         expect(activePanel).toBe('chat');
       });
     } finally {
+      disposeSlices();
+      i18nCtrl.dispose();
+      themeCtrl.dispose();
+    }
+  });
+
+  it('saves, edits in place, launches with draftTopLayer, and opens Recipes from LibraryPage into CanvasPage', async () => {
+    const i18nCtrl = createTavernI18nService({ initialLocale: 'en-US' });
+    const disposeSlices = registerBuiltInSliceI18nResources(i18nCtrl.service);
+    const themeCtrl = createTavernThemeService({ initialPreference: 'dark' });
+    const a2ui = createTavernA2UIService();
+    const liveSession = createTavernLiveSessionBridge();
+
+    const companionLayer: PromptLayerDef = {
+      id: parseLayerId('lin-wan-companion'),
+      version: '1.0.0',
+      title: 'Lin Wan',
+      archetype: 'persona',
+      sections: {
+        'persona:lin-wan': { order: 100, content: 'You are Lin Wan.' },
+      },
+    };
+    const toneTweak: PromptLayerDef = {
+      id: parseLayerId('cozy-rain'),
+      version: '1.0.0',
+      title: 'Cozy Rain',
+      archetype: 'tweak',
+      sections: {
+        'persona:lin-wan': { mode: 'append', content: 'Rain taps softly on the glass.' },
+      },
+    };
+
+    let storedLayers: PromptLayerDef[] = [companionLayer, toneTweak];
+    const savedLayers: PromptLayerDef[] = [];
+    const deletedLayerIds: string[] = [];
+    const createSessionPayloads: unknown[] = [];
+
+    const rpc = createTavernRpcClient({
+      async call(_channel, endpoint, payload) {
+        if (endpoint === 'layers/list') {
+          return { ok: true, value: { layers: [...storedLayers] } };
+        }
+        if (endpoint === 'assets/list') {
+          return {
+            ok: true,
+            value: {
+              layers: [...storedLayers],
+              worlds: [],
+              characters: [],
+              scenarios: [],
+              overlays: [],
+              pendingCodeTrust: [],
+            },
+          };
+        }
+        if (endpoint === 'layers/save') {
+          const parsed = VIRTUALISM_RPC_SCHEMAS['layers/save'].request.parse(payload);
+          savedLayers.push(parsed.layer);
+          storedLayers = [
+            ...storedLayers.filter((item) => item.id !== parsed.layer.id),
+            parsed.layer,
+          ];
+          return { ok: true, value: { layer: parsed.layer } };
+        }
+        if (endpoint === 'layers/delete') {
+          const parsed = VIRTUALISM_RPC_SCHEMAS['layers/delete'].request.parse(payload);
+          deletedLayerIds.push(parsed.layerId);
+          storedLayers = storedLayers.filter((item) => item.id !== parsed.layerId);
+          return { ok: true, value: { deleted: true, layerId: parsed.layerId } };
+        }
+        if (endpoint === 'layers/previewStack') {
+          return {
+            ok: true,
+            value: {
+              linearizedLayers: [companionLayer],
+              folded: foldLayerStack([companionLayer]),
+              compiledTier0: 'Compiled preview',
+              estimatedPrefixTokens: 25,
+            },
+          };
+        }
+        if (endpoint === 'sessions/createFromLayers') {
+          createSessionPayloads.push(payload);
+          return {
+            ok: true,
+            value: {
+              sessionId: SessionId('sess-recipe-1'),
+              primaryLayerId: companionLayer.id,
+              layerOrder: [companionLayer.id],
+              mode: 'dm',
+              activeToolNames: [],
+            },
+          };
+        }
+        return { ok: false, error: { code: 'UNKNOWN', message: endpoint, details: {} } };
+      },
+    });
+
+    const navStore = createShellNavigationStore({ initialPanel: 'canvas' });
+
+    const makeShellValue = (): TavernShellContextValue => {
+      const snap = navStore.getSnapshot();
+      return {
+        theme: themeCtrl.service,
+        i18n: i18nCtrl.service,
+        a2ui,
+        liveSession,
+        rpc,
+        remote: {} as TavernShellContextValue['remote'],
+        activePanel: snap.activePanel,
+        previousWorkspacePanel: snap.previousWorkspacePanel,
+        activeSettingsSection: snap.activeSettingsSection,
+        setActivePanel: navStore.setActivePanel,
+        openSettings: navStore.openSettings,
+        setSettingsSection: navStore.setSettingsSection,
+        exitSettings: navStore.exitSettings,
+        activeSessionId: snap.activeSessionId,
+        setActiveSessionId: navStore.setActiveSessionId,
+        ...(snap.canvasLayerStack !== undefined ? { canvasLayerStack: snap.canvasLayerStack } : {}),
+        ...(snap.canvasRecipeId !== undefined ? { canvasRecipeId: snap.canvasRecipeId } : {}),
+        openCanvasWithStack: navStore.openCanvasWithStack,
+        openCanvasWithRecipe: navStore.openCanvasWithRecipe,
+        renderSlot: () => null,
+        SessionProvider: ({ children }) => <>{children}</>,
+      };
+    };
+
+    try {
+      const view = render(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <TavernShellProvider value={makeShellValue()}>
+            <CanvasPage />
+          </TavernShellProvider>
+        </LocalizationProvider>,
+      );
+
+      // Wait for catalog & default stack (`lin-wan-companion`), then add `cozy-rain` from catalog
+      await waitFor(() => {
+        expect(view.container.querySelector('[data-catalog-layer-id="cozy-rain"]')).not.toBeNull();
+      });
+
+      const cozyCatalogRow = view.container.querySelector('[data-catalog-layer-id="cozy-rain"]');
+      if (cozyCatalogRow instanceof HTMLElement) {
+        fireEvent.click(within(cozyCatalogRow).getByRole('button', { name: 'Add' }));
+      }
+
+      // Toggle a capability so an unsaved inline tweak exists, then launch -> sends draftTopLayer!
+      const mechanicsSwitch = screen.getByRole('switch', {
+        name: 'Narrative Mechanics & Dice (mechanics)',
+      });
+      fireEvent.click(mechanicsSwitch);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Start Session from Stack' }));
+      await waitFor(() => {
+        expect(createSessionPayloads).toHaveLength(1);
+        const firstLaunch = VIRTUALISM_RPC_SCHEMAS['sessions/createFromLayers'].request.parse(
+          createSessionPayloads[0],
+        );
+        expect(firstLaunch.entryLayerIds).toEqual(['lin-wan-companion', 'cozy-rain']);
+        expect(firstLaunch.draftTopLayer?.capabilities).toEqual({ mechanics: true });
+      });
+
+      // Open Save Recipe Dialog and save with a pure Chinese title (auto-derived deterministic slug)
+      fireEvent.click(screen.getByRole('button', { name: 'Save Recipe' }));
+      const titleInput = await screen.findByRole('textbox', { name: 'Recipe or tweak name' });
+      fireEvent.change(titleInput, { target: { value: '雨夜热可可配方' } });
+
+      const dialogEl = document.querySelector('[data-recipe-save-dialog="true"]');
+      expect(dialogEl).not.toBeNull();
+      if (dialogEl instanceof HTMLElement) {
+        fireEvent.click(within(dialogEl).getByRole('button', { name: 'Save Recipe' }));
+      }
+
+      await waitFor(() => {
+        expect(savedLayers).toHaveLength(1);
+        const saved = savedLayers[0];
+        expect(saved?.archetype).toBe('recipe');
+        expect(saved?.title).toBe('雨夜热可可配方');
+        expect(saved?.id.startsWith('recipe-')).toBe(true);
+        expect(saved?.includes).toEqual(['lin-wan-companion', 'cozy-rain']);
+        expect(saved?.capabilities).toEqual({ mechanics: true });
+      });
+
+      // Clean saved recipe launches directly via `[editingRecipe.id]` without `draftTopLayer`
+      fireEvent.click(screen.getByRole('button', { name: 'Start Session from Stack' }));
+      await waitFor(() => {
+        expect(createSessionPayloads).toHaveLength(2);
+        const secondLaunch = VIRTUALISM_RPC_SCHEMAS['sessions/createFromLayers'].request.parse(
+          createSessionPayloads[1],
+        );
+        expect(secondLaunch.entryLayerIds).toEqual([savedLayers[0]?.id]);
+        expect(secondLaunch.draftTopLayer).toBeUndefined();
+      });
+
+      view.unmount();
+
+      // Verify LibraryPage shows `My Recipes (1)` filter and `Edit Recipe` routes to `openCanvasWithRecipe`
+      const libView = render(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <TavernShellProvider value={makeShellValue()}>
+            <LibraryPage />
+          </TavernShellProvider>
+        </LocalizationProvider>,
+      );
+
+      await waitFor(() => {
+        expect(screen.getByRole('button', { name: 'My Recipes (1)' })).toBeTruthy();
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'My Recipes (1)' }));
+
+      const recipeCardId = savedLayers[0]?.id ?? '';
+      await waitFor(() => {
+        expect(
+          libView.container.querySelector(`[data-layer-card="${recipeCardId}"]`),
+        ).not.toBeNull();
+      });
+
+      const recipeCard = libView.container.querySelector(`[data-layer-card="${recipeCardId}"]`);
+      if (recipeCard instanceof HTMLElement) {
+        fireEvent.click(within(recipeCard).getByRole('button', { name: 'Edit Recipe' }));
+      }
+
+      expect(navStore.getSnapshot().activePanel).toBe('canvas');
+      expect(navStore.getSnapshot().canvasRecipeId).toBe(savedLayers[0]?.id);
+      libView.unmount();
+
+      // Re-mount CanvasPage with `canvasRecipeId` -> automatically unpacks recipe for in-place editing
+      const editCanvasView = render(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <TavernShellProvider value={makeShellValue()}>
+            <CanvasPage />
+          </TavernShellProvider>
+        </LocalizationProvider>,
+      );
+
+      await waitFor(() => {
+        expect(screen.getByText('Editing Recipe: 雨夜热可可配方')).toBeTruthy();
+        expect(screen.getByText('Saved')).toBeTruthy();
+      });
+
+      // Toggle a2ui capability -> recipe becomes dirty, then update in place preserving its ID
+      const a2uiSwitch = screen.getByRole('switch', { name: 'Generative UI Surfaces (a2ui)' });
+      fireEvent.click(a2uiSwitch);
+      await waitFor(() => {
+        expect(screen.getByText('Unsaved edits')).toBeTruthy();
+      });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Save Recipe' }));
+      const updateDialog = await waitFor(() => {
+        const el = document.querySelector('[data-recipe-save-dialog="true"]');
+        expect(el).not.toBeNull();
+        return el;
+      });
+      if (updateDialog instanceof HTMLElement) {
+        fireEvent.click(
+          within(updateDialog).getByRole('button', { name: 'Update Current Recipe' }),
+        );
+      }
+
+      await waitFor(() => {
+        expect(savedLayers).toHaveLength(2);
+        expect(savedLayers[1]?.id).toBe(savedLayers[0]?.id);
+        expect(savedLayers[1]?.capabilities).toEqual({ mechanics: true, a2ui: true });
+      });
+
+      // Delete the saved recipe from the Saved Recipes pane
+      const deleteBtn = screen.getByRole('button', {
+        name: 'Delete recipe "雨夜热可可配方"',
+      });
+      fireEvent.click(deleteBtn);
+      await waitFor(() => {
+        expect(deletedLayerIds).toEqual([savedLayers[0]?.id]);
+        expect(
+          editCanvasView.container.querySelector('[data-saved-recipes-section="true"]'),
+        ).toBeNull();
+      });
+      editCanvasView.unmount();
+    } finally {
+      navStore.dispose();
       disposeSlices();
       i18nCtrl.dispose();
       themeCtrl.dispose();

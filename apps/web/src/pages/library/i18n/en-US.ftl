@@ -2,8 +2,9 @@
 library-title = Prompt Layer Shelf
 library-subtitle = Homogeneous Layer Monoid: launch any layer in one click, compose arbitrary multi-layer stacks, or start a 0-layer Identity chat
 library-action-identity-chat = 0-Layer Pure Chat (Id)
-library-open-canvas = Open Layer Canvas
+library-open-canvas = Open Composer
 library-filter-all = All ({ $count })
+library-filter-recipe = My Recipes ({ $count })
 library-filter-persona = Companion & Persona ({ $count })
 library-filter-story = Story Modules ({ $count })
 library-filter-lore-rules = Lore & Rules ({ $count })
@@ -21,7 +22,7 @@ library-stack-move-earlier =
 library-stack-move-later =
     .aria-label = Move toward stack top (higher precedence)
     .title = Move higher (overrides earlier layers)
-library-stack-open-canvas = Inspect in Canvas
+library-stack-open-canvas = Open in Composer
 library-stack-launch-btn = Start Chat from Stack
 library-stack-clear-btn = Clear Stack
 
@@ -31,6 +32,7 @@ library-archetype-lore = Lore
 library-archetype-rules = Rules
 library-archetype-preset = Preset
 library-archetype-tweak = Tweak
+library-archetype-recipe = Recipe
 
 library-layer-pure-chat = Natural Markdown · 0 Tools
 library-layer-drama-tools = Drama XML · { $tools } Tools
@@ -40,7 +42,8 @@ library-layer-stats = Sections: { $sections } · Triggers: { $triggers } · Deps
 library-layer-includes-list = Includes: { $deps }
 library-layer-stack-add = Add to Stack
 library-layer-stack-pos = In Stack #{ $order }
-library-layer-inspect-canvas = Canvas
+library-layer-inspect-canvas = Open in Composer
+library-layer-edit-recipe = Edit Recipe
 library-layer-start-chat = Start Chat
 library-empty-layers = No prompt layers match this filter yet. Drop a .vtavern or Polyglot PNG bundle above to import.
 library-pending-trust-banner =

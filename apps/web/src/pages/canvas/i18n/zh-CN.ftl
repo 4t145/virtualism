@@ -1,3 +1,3 @@
 # Canvas page localization (zh-CN)
-canvas-title = 三泳道层代数画布
-canvas-subtitle = 提示词组合可观测性：展开依赖层栈、追踪折叠溯源谱系、模拟混合触发探针，并一键开聊或保存本地微调层
+canvas-title = 提示词组合器
+canvas-subtitle = 编排层栈、实时透视编译前缀与触发召回，并将常用搭配保存为专属配方

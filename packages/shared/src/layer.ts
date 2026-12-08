@@ -38,7 +38,7 @@ export type BuiltinCapabilityId =
 
 const FORBIDDEN_KEYS: ReadonlySet<string> = new Set(['__proto__', 'prototype', 'constructor']);
 
-export type LayerArchetype = 'persona' | 'lore' | 'rules' | 'preset' | 'story' | 'tweak';
+export type LayerArchetype = 'persona' | 'lore' | 'rules' | 'preset' | 'story' | 'tweak' | 'recipe';
 
 export type LayerSectionMode = 'replace' | 'append' | 'prepend';
 

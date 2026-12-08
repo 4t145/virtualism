@@ -284,5 +284,25 @@ describe('PromptLayerDef Monoid, DAG topological linearization & canonical lifti
       estimatedPrefixTokens: 128,
     });
     expect(parsedPreview.folded.initialWorldState).toEqual({ sanity: 65 });
+
+    // First-class user Recipe archetype + sessions/createFromLayers draftTopLayer request schema
+    const userRecipe = parsePromptLayerDef({
+      id: 'my-midnight-recipe',
+      version: '1.0.0',
+      title: 'Midnight Noir Mix',
+      summary: 'Elena + Rainy Night with gentle mood override.',
+      archetype: 'recipe',
+      includes: ['rainy-night', 'user-mod'],
+      sections: {
+        'custom:mood': { order: 450, content: 'Keep dialogue warm and unhurried.' },
+      },
+    });
+    expect(userRecipe.archetype).toBe('recipe');
+
+    const parsedCreateReq = VIRTUALISM_RPC_SCHEMAS['sessions/createFromLayers'].request.parse({
+      entryLayerIds: ['rainy-night'],
+      draftTopLayer: userRecipe,
+    });
+    expect(parsedCreateReq.draftTopLayer?.id).toBe(parseLayerId('my-midnight-recipe'));
   });
 });

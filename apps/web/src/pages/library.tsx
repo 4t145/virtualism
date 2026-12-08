@@ -24,6 +24,7 @@ import {
   Layers,
   LayoutGrid,
   MessageCircle,
+  Pencil,
   Play,
   Plus,
   RefreshCw,
@@ -75,11 +76,14 @@ function triggerBase64Download(fileName: string, mimeType: string, bytesBase64: 
   URL.revokeObjectURL(url);
 }
 
-type LayerFilterKey = 'all' | 'persona' | 'story' | 'lore-rules' | 'tweak';
+type LayerFilterKey = 'all' | 'recipe' | 'persona' | 'story' | 'lore-rules' | 'tweak';
 
 function matchesLayerFilter(layer: Readonly<PromptLayerDef>, filter: LayerFilterKey): boolean {
   if (filter === 'all') {
     return true;
+  }
+  if (filter === 'recipe') {
+    return layer.archetype === 'recipe';
   }
   if (filter === 'persona') {
     return layer.archetype === 'persona';
@@ -112,6 +116,8 @@ function archetypeMessageId(archetype: LayerArchetype): string {
       return 'library-archetype-story';
     case 'tweak':
       return 'library-archetype-tweak';
+    case 'recipe':
+      return 'library-archetype-recipe';
     default:
       return assertNever(archetype);
   }
@@ -158,7 +164,8 @@ function previewStackFold(
 
 export function LibraryPage() {
   const { l10n } = useLocalization();
-  const { rpc, setActiveSessionId, setActivePanel, openCanvasWithStack } = useTavernShell();
+  const { rpc, setActiveSessionId, setActivePanel, openCanvasWithStack, openCanvasWithRecipe } =
+    useTavernShell();
 
   const [layers, setLayers] = useState<readonly PromptLayerDef[]>([]);
   const [pendingCodeTrust, setPendingCodeTrust] = useState<readonly PendingCodeTrustSummary[]>([]);
@@ -290,6 +297,14 @@ export function LibraryPage() {
     }
   };
 
+  const handleOpenRecipeInCanvas = (recipeId: LayerId): void => {
+    if (openCanvasWithRecipe !== undefined) {
+      openCanvasWithRecipe(recipeId);
+    } else {
+      handleOpenInCanvas([recipeId]);
+    }
+  };
+
   const handleDeleteLayer = async (layerId: LayerId): Promise<void> => {
     setBusyId(`del:${layerId}`);
     setErrorMessage(null);
@@ -330,6 +345,7 @@ export function LibraryPage() {
 
   const filterOptions: readonly { readonly key: LayerFilterKey; readonly labelId: string }[] = [
     { key: 'all', labelId: 'library-filter-all' },
+    { key: 'recipe', labelId: 'library-filter-recipe' },
     { key: 'persona', labelId: 'library-filter-persona' },
     { key: 'story', labelId: 'library-filter-story' },
     { key: 'lore-rules', labelId: 'library-filter-lore-rules' },
@@ -648,7 +664,13 @@ export function LibraryPage() {
                           </Badge>
                         )}
                         {layer.archetype !== undefined && (
-                          <Badge variant={layer.archetype === 'persona' ? 'accent' : 'muted'}>
+                          <Badge
+                            variant={
+                              layer.archetype === 'persona' || layer.archetype === 'recipe'
+                                ? 'accent'
+                                : 'muted'
+                            }
+                          >
                             {formatFluentMessage(l10n, archetypeMessageId(layer.archetype))}
                           </Badge>
                         )}
@@ -748,14 +770,25 @@ export function LibraryPage() {
                         </span>
                       </Button>
 
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => handleOpenInCanvas([layer.id])}
-                      >
-                        <LayoutGrid className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>{formatFluentMessage(l10n, 'library-layer-inspect-canvas')}</span>
-                      </Button>
+                      {layer.archetype === 'recipe' ? (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => handleOpenRecipeInCanvas(layer.id)}
+                        >
+                          <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>{formatFluentMessage(l10n, 'library-layer-edit-recipe')}</span>
+                        </Button>
+                      ) : (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => handleOpenInCanvas([layer.id])}
+                        >
+                          <LayoutGrid className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>{formatFluentMessage(l10n, 'library-layer-inspect-canvas')}</span>
+                        </Button>
+                      )}
 
                       <Button
                         variant="ghost"
@@ -781,7 +814,7 @@ export function LibraryPage() {
                         <span>{formatFluentMessage(l10n, 'library-export-poster')}</span>
                       </Button>
 
-                      {layer.archetype === 'tweak' && (
+                      {(layer.archetype === 'tweak' || layer.archetype === 'recipe') && (
                         <Button
                           variant="ghost"
                           size="icon"

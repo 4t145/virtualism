@@ -38,6 +38,7 @@ export const layerArchetypeSchema: z.ZodType<LayerArchetype> = z.enum([
   'preset',
   'story',
   'tweak',
+  'recipe',
 ]);
 
 export const layerSectionPatchSchema: z.ZodType<LayerSectionPatch> = z

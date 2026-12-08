@@ -15,11 +15,13 @@ export interface ShellNavigationSnapshot {
   readonly activeSessionId: SessionId | undefined;
   readonly activeSessionScopeTarget?: TavernSessionScopeTarget;
   readonly canvasLayerStack?: readonly LayerId[];
+  readonly canvasRecipeId?: LayerId;
 }
 
 export interface ShellNavigationStore extends ObservableSnapshot<ShellNavigationSnapshot> {
   setActivePanel(panel: TavernMainPanelId): void;
   openCanvasWithStack(layerIds: readonly LayerId[]): void;
+  openCanvasWithRecipe(recipeId: LayerId): void;
   openSettings(section?: TavernSettingsSectionId): void;
   setSettingsSection(section: TavernSettingsSectionId): void;
   exitSettings(): void;
@@ -98,12 +100,25 @@ export function createShellNavigationStore(
       if (disposed) {
         return;
       }
-      const prev = store.getSnapshot();
+      const { canvasRecipeId: _clearedRecipe, ...rest } = store.getSnapshot();
       store.set({
-        ...prev,
+        ...rest,
         activePanel: 'canvas',
         previousWorkspacePanel: 'canvas',
         canvasLayerStack: [...layerIds],
+      });
+    },
+
+    openCanvasWithRecipe(recipeId: LayerId): void {
+      if (disposed) {
+        return;
+      }
+      const { canvasLayerStack: _clearedStack, ...rest } = store.getSnapshot();
+      store.set({
+        ...rest,
+        activePanel: 'canvas',
+        previousWorkspacePanel: 'canvas',
+        canvasRecipeId: recipeId,
       });
     },
 
@@ -174,6 +189,7 @@ export function createShellNavigationStore(
         activeSessionId: sessionId,
         ...(target !== undefined ? { activeSessionScopeTarget: target } : {}),
         ...(prev.canvasLayerStack !== undefined ? { canvasLayerStack: prev.canvasLayerStack } : {}),
+        ...(prev.canvasRecipeId !== undefined ? { canvasRecipeId: prev.canvasRecipeId } : {}),
       });
     },
 

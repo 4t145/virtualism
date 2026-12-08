@@ -1,29 +1,118 @@
-# Three-lane Layer Algebra prompt canvas localization (en-US)
+# Prompt Composer Studio localization (en-US)
 lanes-board-no-layers = No prompt layers available yet. Import a bundle from the Layer Shelf first.
 lanes-board-save-error = Action failed: { $message }
 
-lanes-stack-push-label = Push Layer onto Stack Top
-lanes-stack-push-placeholder = Pick any layer to push onto the stack…
-lanes-stack-push-btn = Push Layer
-lanes-stack-clear-identity = Clear to Identity (0 Layers)
+# Top Studio Bar
+lanes-studio-editing-recipe = Editing Recipe: { $title }
+lanes-studio-unsaved-badge = Unsaved edits
+lanes-studio-saved-badge = Saved
+lanes-studio-detach-recipe = New Mix
+lanes-studio-detach-recipe-aria =
+    .aria-label = Detach from current recipe while keeping the active stack
+    .title = Detach from current recipe and keep stack as a new mix
+lanes-studio-draft-title = Custom Layer Mix
+lanes-studio-draft-modified = Unsaved inline tweaks
+lanes-studio-identity-title = Identity · 0-Layer Pure Mode
+lanes-studio-telemetry-layers =
+    { $count ->
+        [0] 0 active layers
+        [one] 1 active layer
+       *[other] { $count } active layers
+    }
+lanes-studio-telemetry-tokens = Prefix ~{ $tokens } tok
+lanes-studio-telemetry-tools =
+    { $count ->
+        [0] 0 tools
+        [one] 1 tool
+       *[other] { $count } tools
+    }
+lanes-studio-save-recipe-btn = Save Recipe
+lanes-studio-update-recipe-btn = Save Recipe
+
+# Save Recipe Dialog
+lanes-save-dialog-title-create = Save My Recipe
+lanes-save-dialog-title-update = Save Recipe & Changes
+lanes-save-dialog-desc = Persist the active layer stack and inline tweaks as a reusable Recipe layer you can reopen, launch, or export anytime.
+lanes-save-mode-label = Save Mode
+lanes-save-mode-update = Update Current Recipe
+lanes-save-mode-update-desc = Overwrite "{ $title }" in place and sync to the Layer Shelf
+lanes-save-mode-create = Save as New Recipe
+lanes-save-mode-create-fresh = Save as New Recipe
+lanes-save-mode-create-desc = Bundle the active layer stack order and inline overrides as a Recipe
+lanes-save-mode-tweak = Save Changes as Tweak Only
+lanes-save-mode-tweak-desc = Save only top-layer inline tweaks without included layers
+lanes-save-field-title-label = Recipe Name
+lanes-save-field-title-tweak-label = Tweak Name
+lanes-save-field-title-input =
+    .placeholder = e.g. Late-Night Rainy Lin Wan
+    .aria-label = Recipe or tweak name
+lanes-save-field-summary-label = Summary (optional)
+lanes-save-field-summary-input =
+    .placeholder = Short note describing this recipe's tone or scenario…
+    .aria-label = Recipe summary
+lanes-save-advanced-id-toggle = Advanced: Custom Layer ID (auto: { $previewId })
+lanes-save-field-id-locked = Recipe ID: { $id }
+lanes-save-field-id-input =
+    .placeholder = Leave blank to auto-generate ({ $previewId })
+    .aria-label = Custom layer ID
+lanes-save-field-id-hint = Lowercase ASCII letters, digits, dots, hyphens, and underscores; non-ASCII titles auto-derive a deterministic slug.
+lanes-save-payload-recipe-summary =
+    Includes { $layers ->
+        [one] 1 stacked layer
+       *[other] { $layers } stacked layers
+    } · { $overrides ->
+        [one] 1 inline override
+       *[other] { $overrides } inline overrides
+    }
+lanes-save-payload-tweak-summary =
+    Saves { $overrides ->
+        [one] 1 inline override
+       *[other] { $overrides } inline overrides
+    } only (no includes)
+lanes-save-submit-update = Update Current Recipe
+lanes-save-submit-create = Save Recipe
+lanes-save-submit-tweak = Save Tweak Layer
+lanes-save-submitting = Saving…
+lanes-recipe-saved-notice = Saved recipe "{ $title }"
+lanes-recipe-updated-notice = Updated recipe "{ $title }"
+lanes-recipe-deleted-notice = Deleted recipe "{ $title }"
+lanes-tweak-saved = Saved tweak "{ $title }" and pushed it onto the stack top
+
+# Left Pane: Saved Recipes, Active Stack, Layer Catalog
+lanes-recipes-heading = Saved Recipes
+lanes-recipes-count = { $count }
+lanes-recipes-deps-badge =
+    { $count ->
+        [one] 1 layer
+       *[other] { $count } layers
+    }
+lanes-recipes-editing-tag = Editing
+lanes-recipes-load-aria =
+    .aria-label = Load recipe "{ $title }" into Composer for editing
+lanes-recipes-delete-aria =
+    .aria-label = Delete recipe "{ $title }"
+
+lanes-stack-clear-identity = Reset to Id
 lanes-stack-start-session = Start Session from Stack
 lanes-stack-start-identity = Start Identity Session (0 Layers)
 lanes-stack-launching = Starting session…
 lanes-stack-heading =
     { $count ->
-        [0] Homogeneous Layer Stack (Identity · 0 layers)
-        [one] Homogeneous Layer Stack (1 layer)
-       *[other] Homogeneous Layer Stack ({ $count } layers)
+        [0] Active Stack (0 layers)
+        [one] Active Stack (1 layer)
+       *[other] Active Stack ({ $count } layers)
     }
-lanes-stack-lww-hint = Homogeneous Layer Monoid · Top wins (Last-Write-Wins) · Bottom dependencies expand first
+lanes-stack-lww-hint = Top wins · Last-Write-Wins
 lanes-stack-identity-badge = Id
 lanes-stack-identity-title = Monoid Identity Element (0-Layer Pure Mode)
-lanes-stack-identity-desc = 0 sections · 0 triggers · 0 tools · Chat directly with the native model, or author a brand-new layer from scratch below.
-lanes-stack-draft-label = Unsaved Canvas Tweak Draft (Top Preview)
+lanes-stack-identity-desc = 0 sections · 0 triggers · 0 tools. Add layers from the catalog below or start pure native model chat.
+lanes-stack-draft-label = Top Inline Tweaks
+lanes-stack-draft-unsaved-tag = Unsaved
+lanes-stack-draft-recipe-tag = Recipe inline
 lanes-stack-top-wins = Top · Wins
-lanes-stack-reset-draft = Discard Draft
-lanes-stack-role-explicit = Explicit Stack
-lanes-stack-role-included = Included Dep
+lanes-stack-reset-draft = Discard
+lanes-stack-role-explicit = Explicit
+lanes-stack-role-included = Included
 lanes-stack-role-included-by = Included by { $parents }
 lanes-stack-move-higher =
     .aria-label = Raise stack precedence (move higher)
@@ -33,14 +122,17 @@ lanes-stack-move-lower =
     .title = Move lower
 lanes-stack-remove-layer =
     .aria-label = Remove layer from stack
-lanes-stack-save-tweak = Save as New Layer
-lanes-tweak-id-input =
-    .placeholder = Layer ID (e.g. late-night-tweak)
-    .aria-label = New layer identifier
-lanes-tweak-title-input =
-    .placeholder = Layer title (e.g. Personal Headcanon)
-    .aria-label = New layer title
-lanes-tweak-saved = Saved layer "{ $title }" and pushed it onto the stack top
+
+lanes-catalog-heading = Layer Catalog
+lanes-catalog-filter-all = All
+lanes-catalog-filter-persona = Persona
+lanes-catalog-filter-story = Story
+lanes-catalog-filter-lore-rules = Lore & Rules
+lanes-catalog-filter-tweak = Tweaks
+lanes-catalog-add-btn = Add
+lanes-catalog-in-stack = Stacked
+lanes-catalog-empty = No layers in this category yet.
+lanes-catalog-item-meta = { $sections } sec · { $triggers } trig
 
 lanes-archetype-persona = Persona
 lanes-archetype-lore = Lore
@@ -48,7 +140,22 @@ lanes-archetype-rules = Rules
 lanes-archetype-preset = Preset
 lanes-archetype-story = Story
 lanes-archetype-tweak = Tweak
+lanes-archetype-recipe = Recipe
 
+# Right Pane Tabs & Compiled Preview
+lanes-tab-overview = Three-Lane Overview
+lanes-tab-probe = Trigger Probe Lab
+lanes-tab-compiled = Compiled Prefix Preview
+lanes-tier2-open-probe-btn = Test in Probe Lab
+lanes-probe-subtitle = Enter mock player input and optional world state to test guard predicates, hybrid retrieval scores, and tail token budgets.
+lanes-compiled-heading = Compiled Tier 0 Static System Prefix
+lanes-compiled-host-badge = Host Compiled
+lanes-compiled-local-badge = Local Preview
+lanes-compiled-copied = Copied
+lanes-compiled-empty-title = Empty Static Prefix (0-Layer Identity Mode)
+lanes-compiled-empty-desc = No system prompt is injected — the model responds in pure native chat mode. Add layers from the catalog on the left to compose.
+
+# Provenance & Errors
 lanes-prov-action-insert = insert
 lanes-prov-action-replace = replace
 lanes-prov-action-append = append
@@ -61,6 +168,7 @@ lanes-fold-error = Layer stack linearization error [{ $code }]: { $message }
 lanes-gate-when-blocked = Blocked: Block "{ $blockId }" declares a dynamic predicate ({ $when }) and cannot enter Tier 0 without invalidating the Prefix KV Cache.
 lanes-gate-macro-blocked = Blocked: Block "{ $blockId }" contains dynamic macro { $macro } and cannot enter Tier 0 without busting prefix cache hits on every turn.
 
+# Lane 0: Tier 0 Static Prefix
 lanes-tier0-heading = Tier 0 · Static Prefix Sections
 lanes-tier0-hint = Folded static prefix blocks sorted by (order, id) with full provenance lineage
 lanes-tier0-section-count =
@@ -68,7 +176,7 @@ lanes-tier0-section-count =
         [one] 1 active section
        *[other] { $count } active sections
     }
-lanes-prefix-tokens-badge = Est. Prefix ~{ $tokens } tok
+lanes-prefix-tokens-badge = ~{ $tokens } tok
 lanes-tier0-empty = No static prefix sections in this stack (Identity Layer: pure native model chat).
 lanes-tier0-add-block = Add Static Section
 lanes-tier0-block-id =
@@ -91,6 +199,7 @@ lanes-removed-sections-heading =
     }
 lanes-action-restore = Restore
 
+# Lane 1: Capabilities & Emergent Tools
 lanes-lane1-heading = Lane 1 · Capabilities & Tool Contract
 lanes-lane1-hint = Toggle drama XML protocol, mechanics, A2UI, and multi-actor rooms with emergent zero-tool scoping
 lanes-cap-section-title = Cordis Runtime Capabilities
@@ -115,8 +224,9 @@ lanes-openings-heading = Folded Openings
 lanes-openings-empty = No preset opening scenes — conversation starts immediately on the first user message.
 lanes-actors-heading = Mounted Actors ({ $count })
 
-lanes-tier2-heading = Lane 2 · Triggers, State & Live Probe
-lanes-tier2-hint = Hybrid anchor + BM25 + vector triggers, homomorphic state contract, and real-time probe
+# Lane 2: Ephemeral Triggers & Homomorphic State
+lanes-tier2-heading = Lane 2 · Dynamic Triggers & State
+lanes-tier2-hint = Hybrid anchor + BM25 + vector triggers and homomorphic world state contract
 lanes-tier2-when-badge = guard: { $when }
 lanes-tier2-keywords-badge = anchors: { $keywords }
 lanes-tier2-sticky-badge = sticky { $sticky }t

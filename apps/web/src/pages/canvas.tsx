@@ -10,14 +10,15 @@ import {
 } from '../widgets/prompt-lanes-board.tsx';
 
 /**
- * Prompt Observability workspace: exclusively owns the Three-Lane Layer Algebra Canvas
- * (homogeneous load-order stack, folded section/trigger provenance, emergent tool contract,
- * and live hybrid Trigger Probe). Conversation KV Cache observability lives exclusively
- * in `ChatPage`'s right inspector.
+ * Prompt Composer Studio workspace: owns the two-pane Layer Algebra workbench
+ * (saved recipes, homogeneous active stack, filterable layer catalog, three-lane
+ * observability stage, spacious Trigger Probe lab, and compiled Tier 0 prefix preview).
+ * Conversation KV Cache observability lives exclusively in `ChatPage`'s right inspector.
  */
 export function CanvasPage() {
   const { l10n } = useLocalization();
-  const { rpc, setActiveSessionId, setActivePanel, canvasLayerStack } = useTavernShell();
+  const { rpc, setActiveSessionId, setActivePanel, canvasLayerStack, canvasRecipeId } =
+    useTavernShell();
   const [layers, setLayers] = useState<readonly PromptLayerDef[]>([]);
   const [loading, setLoading] = useState(false);
 
@@ -62,14 +63,14 @@ export function CanvasPage() {
   }, [loadLayers]);
 
   return (
-    <div className="flex h-full min-h-0 flex-col overflow-y-auto bg-surface-canvas p-6 text-fg-primary">
-      <div className="mx-auto flex w-full max-w-7xl flex-col gap-5">
-        <header className="flex flex-wrap items-start justify-between gap-4 border-b border-border-subtle pb-4">
-          <div className="space-y-1">
-            <h1 className="text-xl font-semibold tracking-tight text-fg-primary">
+    <div className="flex h-full min-h-0 flex-col overflow-y-auto bg-surface-canvas p-5 text-fg-primary">
+      <div className="mx-auto flex w-full max-w-[1520px] flex-col gap-4">
+        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border-subtle pb-3.5">
+          <div className="space-y-0.5">
+            <h1 className="text-lg font-semibold tracking-tight text-fg-primary">
               {formatFluentMessage(l10n, 'canvas-title')}
             </h1>
-            <p className="text-sm text-fg-secondary">
+            <p className="text-xs text-fg-secondary">
               {formatFluentMessage(l10n, 'canvas-subtitle')}
             </p>
           </div>
@@ -92,7 +93,11 @@ export function CanvasPage() {
         <PromptLanesBoardWidget
           layers={layers}
           {...(canvasLayerStack !== undefined ? { initialEntryStack: canvasLayerStack } : {})}
+          {...(canvasRecipeId !== undefined ? { initialRecipeId: canvasRecipeId } : {})}
           onSavedLayer={() => {
+            void loadLayers();
+          }}
+          onDeletedLayer={() => {
             void loadLayers();
           }}
           onLaunchSession={(sessionId) => {

@@ -759,12 +759,17 @@ export class VirtualismBranchOrchestrator {
   ): Promise<VirtualismRpcResponse<'sessions/createFromLayers'>> {
     signal.throwIfAborted();
 
-    // Empty `entryLayerIds: []` folds to the Layer Monoid unit `Id` (0 sections, 0 triggers, 0 tools, pure LLM chat).
-    const primaryLayerId = request.entryLayerIds[0] ?? parseLayerId('identity');
+    // Empty `entryLayerIds: []` without a draft folds to the Layer Monoid unit `Id` (0 sections, 0 triggers, 0 tools, pure LLM chat).
+    const primaryLayerId =
+      request.entryLayerIds[0] ?? request.draftTopLayer?.id ?? parseLayerId('identity');
 
-    const linearized = linearizeLayerIncludes(request.entryLayerIds, (id) =>
+    const baseLinearized = linearizeLayerIncludes(request.entryLayerIds, (id) =>
       this.resolveLayerById(id),
     );
+    const linearized: readonly PromptLayerDef[] =
+      request.draftTopLayer !== undefined
+        ? [...baseLinearized, request.draftTopLayer]
+        : baseLinearized;
     const folded = foldLayerStack(linearized);
 
     const compiled = this.deps.prompts.compileLayerStackLock({

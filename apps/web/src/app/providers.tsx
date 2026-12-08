@@ -93,7 +93,9 @@ export function TavernRootProviders({
       ...(navSnap.canvasLayerStack !== undefined
         ? { canvasLayerStack: navSnap.canvasLayerStack }
         : {}),
+      ...(navSnap.canvasRecipeId !== undefined ? { canvasRecipeId: navSnap.canvasRecipeId } : {}),
       openCanvasWithStack: fallbackNavStore.openCanvasWithStack,
+      openCanvasWithRecipe: fallbackNavStore.openCanvasWithRecipe,
       renderSlot,
       SessionProvider,
     }),

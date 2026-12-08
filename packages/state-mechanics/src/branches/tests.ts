@@ -867,6 +867,64 @@ describe('branches DAG, nested swipes, local actions, and turn cache diagnostics
       expect(identitySession.layerOrder).toEqual([]);
       expect(identitySession.activeToolNames).toEqual([]);
 
+      // Unsaved inline `draftTopLayer` stacked atop existing layers launches faithfully without requiring prior save
+      const withDraftTop = await orchestrator.createFromLayers(
+        {
+          entryLayerIds: [parseLayerId(h.scenarioId)],
+          draftTopLayer: {
+            id: parseLayerId('canvas-draft-tweak'),
+            version: '1.0.0',
+            title: 'Canvas Draft',
+            archetype: 'tweak',
+            sections: {
+              'custom:live-tweak': { order: 460, content: 'Unsaved live composer tweak prose.' },
+            },
+            capabilities: {
+              a2ui: true,
+            },
+          },
+        },
+        new AbortController().signal,
+      );
+      expect(withDraftTop.primaryLayerId).toBe(parseLayerId(h.scenarioId));
+      expect(withDraftTop.layerOrder).toEqual([
+        parseLayerId('clockwork'),
+        parseLayerId('elena'),
+        parseLayerId('fog-mystery'),
+        parseLayerId('canvas-draft-tweak'),
+      ]);
+      expect(withDraftTop.activeToolNames).toEqual([
+        'commit_turn_effects',
+        'render_a2ui',
+        'resolve_mechanic',
+      ]);
+      const draftSession = h.ctx.sessions.get(withDraftTop.sessionId);
+      expect(draftSession).toBeDefined();
+      if (draftSession !== undefined) {
+        const lock = h.ctx.virtualismPrompts.scenarioStateOf(draftSession);
+        expect(lock?.compiledTier0).toContain('Unsaved live composer tweak prose.');
+      }
+
+      // Standalone `draftTopLayer` on 0-layer Identity (`entryLayerIds: []`)
+      const scratchDraftSession = await orchestrator.createFromLayers(
+        {
+          entryLayerIds: [],
+          draftTopLayer: {
+            id: parseLayerId('scratch-draft'),
+            version: '1.0.0',
+            title: 'Scratch Draft',
+            archetype: 'tweak',
+            sections: {
+              'persona:scratch': { order: 100, content: 'You are a nocturnal radio host.' },
+            },
+          },
+        },
+        new AbortController().signal,
+      );
+      expect(scratchDraftSession.primaryLayerId).toBe(parseLayerId('scratch-draft'));
+      expect(scratchDraftSession.layerOrder).toEqual([parseLayerId('scratch-draft')]);
+      expect(scratchDraftSession.activeToolNames).toEqual([]);
+
       const signal = new AbortController().signal;
       const defaultModelRes = await rpcRegistry.dispatch(
         'models/setDefault',

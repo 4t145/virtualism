@@ -36,7 +36,9 @@ export interface TavernShellContextValue {
   readonly activeSessionScopeTarget?: TavernSessionScopeTarget;
   readonly setActiveSessionId: (sessionId: SessionId | undefined) => void;
   readonly canvasLayerStack?: readonly LayerId[];
+  readonly canvasRecipeId?: LayerId;
   readonly openCanvasWithStack?: (layerIds: readonly LayerId[]) => void;
+  readonly openCanvasWithRecipe?: (recipeId: LayerId) => void;
   readonly renderSlot: TavernRenderSlotFn;
   readonly SessionProvider: SessionProviderComponent;
 }

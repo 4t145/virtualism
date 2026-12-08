@@ -602,10 +602,12 @@ export const VIRTUALISM_RPC_SCHEMAS = {
     request: z
       .object({
         entryLayerIds: z.array(layerIdSchema),
+        draftTopLayer: promptLayerDefSchema.optional(),
         openingId: z.string().min(1).optional(),
       })
       .transform((raw) => ({
         entryLayerIds: raw.entryLayerIds,
+        ...(raw.draftTopLayer !== undefined ? { draftTopLayer: raw.draftTopLayer } : {}),
         ...(raw.openingId !== undefined ? { openingId: raw.openingId } : {}),
       })),
     response: z.object({
