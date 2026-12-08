@@ -44,9 +44,14 @@ export function ChatThreadWidget({
               l10n,
               timeline.mode === 'multi-agent'
                 ? 'chat-thread-mode-multi-agent'
-                : 'chat-thread-mode-dm',
+                : !timeline.dramaXmlEnabled
+                  ? 'chat-thread-mode-companion'
+                  : 'chat-thread-mode-dm',
             )}
           </Badge>
+          {timeline.activeToolNames !== undefined && timeline.activeToolNames.length === 0 && (
+            <Badge variant="success">{formatFluentMessage(l10n, 'chat-thread-zero-tools')}</Badge>
+          )}
           {gameplayTurns > 0 && (
             <Badge variant="default">
               {formatFluentMessage(l10n, 'chat-thread-turn-count', { count: gameplayTurns })}
@@ -77,6 +82,7 @@ export function ChatThreadWidget({
           {...(sessionId !== undefined ? { sessionId } : {})}
           turns={timeline.turns}
           characters={timeline.characters}
+          dramaXmlEnabled={timeline.dramaXmlEnabled}
           {...(branchStore !== undefined ? { branchStore } : {})}
           isStreaming={isStreaming}
         />

@@ -224,4 +224,42 @@ describe('entities/narrative-turn turn-stream-store', () => {
     expect(snap.turns[0]?.roomEntries).toHaveLength(2);
     expect(snap.turns[0]?.roomEntries[0]?.visibility).toEqual({ whisperTo: elenaId });
   });
+
+  it('tracks Phase 5 natural Markdown companion metadata (dramaXmlEnabled=false, zero tools, single-actor title)', () => {
+    const store = createTurnStreamStore();
+    const linWanId = parseCharacterId('lin-wan');
+
+    const lockPayload: ScenarioLockPayload = {
+      schemaVersion: 1,
+      scenarioId: parseScenarioId('lin-wan-companion'),
+      compiledTier0: 'You are Lin Wan.',
+      characterSnapshots: {
+        [linWanId]: {
+          id: linWanId,
+          version: '1.0.0',
+          name: 'Lin Wan',
+          persona: { coreIdentity: 'Warm late-night friend' },
+          presentation: { avatar: formatCasAssetUri(SAMPLE_SHA), accentHue: 24 },
+        },
+      },
+      initialWorldState: {},
+      capabilities: {},
+      hasStateTracking: false,
+      activeToolNames: [],
+      mode: 'dm',
+      tailPlacement: 'after-user',
+    };
+
+    store.applyEvent({
+      type: PLUGIN_RECORD_TYPES.scenarioLock,
+      seq: 0,
+      time: 1000,
+      data: lockPayload,
+    });
+    const snap = store.getSnapshot();
+    expect(snap.dramaXmlEnabled).toBe(false);
+    expect(snap.hasStateTracking).toBe(false);
+    expect(snap.activeToolNames).toEqual([]);
+    expect(snap.worldTitle).toBe('Lin Wan');
+  });
 });

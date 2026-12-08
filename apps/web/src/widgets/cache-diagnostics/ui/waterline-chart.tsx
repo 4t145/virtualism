@@ -1,7 +1,16 @@
 import { useLocalization } from '@fluent/react';
 import { assertNever, type CacheMissAttribution } from '@virtualism/shared';
+import { Sparkles } from 'lucide-react';
 import { formatFluentMessage } from '../../../shared/i18n.ts';
-import { Badge, Card, CardContent, CardHeader, CardTitle, cn } from '../../../shared/ui.ts';
+import {
+  Badge,
+  Card,
+  CardContent,
+  CardHeader,
+  CardTitle,
+  cn,
+  Progress,
+} from '../../../shared/ui.ts';
 import type { CacheWaterlineSummary } from '../model/diagnostics-store.ts';
 
 export interface CacheWaterlineChartProps {
@@ -127,9 +136,18 @@ export function CacheWaterlineChart({ summary, compact = false }: CacheWaterline
         {summary.rows.map((row) => {
           const { diagnostic } = row;
           const rowKey = `${diagnostic.turn}-${diagnostic.step}-${diagnostic.model}`;
+          const triggerHits = diagnostic.triggerHits;
+          const hasStructuredHits = triggerHits !== undefined && triggerHits.length > 0;
+          const hasBudget =
+            diagnostic.budgetUsedTokens !== undefined &&
+            diagnostic.budgetLimitTokens !== undefined &&
+            diagnostic.budgetLimitTokens > 0;
+          const droppedIds = diagnostic.droppedByBudgetIds ?? [];
+
           return (
             <div
               key={rowKey}
+              data-cache-turn={`${diagnostic.turn}-${diagnostic.step}`}
               className="space-y-2 rounded-lg border border-border-subtle bg-surface-canvas p-3 text-xs"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -176,21 +194,118 @@ export function CacheWaterlineChart({ summary, compact = false }: CacheWaterline
                 <span className="font-mono">{diagnostic.model}</span>
               </div>
 
-              {(diagnostic.activatedLoreIds.length > 0 ||
-                diagnostic.activatedRuleIds.length > 0) && (
-                <div className="flex flex-wrap gap-1 pt-0.5">
-                  {diagnostic.activatedLoreIds.map((loreId) => (
-                    <Badge key={`lore-${loreId}`} variant="accent">
-                      {formatFluentMessage(l10n, 'cache-diag-lore-chip', { id: loreId })}
-                    </Badge>
-                  ))}
-                  {diagnostic.activatedRuleIds.map((ruleId) => (
-                    <Badge key={`rule-${ruleId}`} variant="warning">
-                      {formatFluentMessage(l10n, 'cache-diag-rule-chip', { id: ruleId })}
-                    </Badge>
-                  ))}
+              {(hasStructuredHits || hasBudget || droppedIds.length > 0) && (
+                <div
+                  data-trigger-telemetry="true"
+                  className="space-y-1.5 border-t border-border-subtle pt-2"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                    <span className="inline-flex items-center gap-1 font-medium text-fg-secondary">
+                      <Sparkles className="h-3 w-3 text-lane-ephemeral" aria-hidden="true" />
+                      <span>
+                        {formatFluentMessage(l10n, 'cache-diag-triggers-heading', {
+                          count: triggerHits?.length ?? 0,
+                        })}
+                      </span>
+                    </span>
+                    {hasBudget && (
+                      <span className="font-mono text-[11px] text-fg-muted">
+                        {formatFluentMessage(l10n, 'cache-diag-trigger-budget', {
+                          used: diagnostic.budgetUsedTokens ?? 0,
+                          limit: diagnostic.budgetLimitTokens ?? 0,
+                        })}
+                      </span>
+                    )}
+                  </div>
+
+                  {hasBudget && (
+                    <Progress
+                      value={diagnostic.budgetUsedTokens ?? 0}
+                      max={diagnostic.budgetLimitTokens ?? 1}
+                    />
+                  )}
+
+                  {hasStructuredHits && (
+                    <ul className="space-y-1">
+                      {triggerHits.map((hit) => (
+                        <li
+                          key={`${hit.channel}-${hit.id}`}
+                          data-trigger-hit={hit.id}
+                          className="flex flex-col gap-1 rounded-md border border-border-subtle bg-surface-panel px-2 py-1.5"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-1.5">
+                            <div className="flex flex-wrap items-center gap-1">
+                              <Badge
+                                variant={hit.channel === 'rule' ? 'warning' : 'accent'}
+                                className="font-mono text-[11px]"
+                              >
+                                {formatFluentMessage(
+                                  l10n,
+                                  hit.channel === 'rule'
+                                    ? 'cache-diag-rule-chip'
+                                    : 'cache-diag-lore-chip',
+                                  { id: hit.id },
+                                )}
+                              </Badge>
+                              {hit.pinned && (
+                                <Badge variant="success" className="text-[10px]">
+                                  {formatFluentMessage(l10n, 'cache-diag-trigger-pinned')}
+                                </Badge>
+                              )}
+                            </div>
+                            <span className="font-mono text-[11px] text-fg-muted">
+                              {formatFluentMessage(l10n, 'cache-diag-trigger-score-tokens', {
+                                score: hit.score.toFixed(2),
+                                tokens: hit.estimatedTokens,
+                              })}
+                            </span>
+                          </div>
+                          {hit.matchedBy.length > 0 && (
+                            <div className="flex flex-wrap gap-1">
+                              {hit.matchedBy.map((src) => (
+                                <Badge
+                                  key={`${hit.id}-${src}`}
+                                  variant="muted"
+                                  className="font-mono text-[10px]"
+                                >
+                                  {src}
+                                </Badge>
+                              ))}
+                            </div>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+
+                  {droppedIds.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                      <Badge variant="warning">
+                        {formatFluentMessage(l10n, 'cache-diag-dropped-budget', {
+                          ids: droppedIds.join(', '),
+                        })}
+                      </Badge>
+                    </div>
+                  )}
                 </div>
               )}
+
+              {!hasStructuredHits &&
+                (diagnostic.activatedLoreIds.length > 0 ||
+                  diagnostic.activatedRuleIds.length > 0) && (
+                  <div className="flex flex-wrap gap-1 pt-0.5">
+                    {diagnostic.activatedLoreIds.map((loreId) => (
+                      <Badge key={`lore-${loreId}`} variant="accent">
+                        {formatFluentMessage(l10n, 'cache-diag-lore-chip', { id: loreId })}
+                      </Badge>
+                    ))}
+                    {diagnostic.activatedRuleIds.map((ruleId) => (
+                      <Badge key={`rule-${ruleId}`} variant="warning">
+                        {formatFluentMessage(l10n, 'cache-diag-rule-chip', { id: ruleId })}
+                      </Badge>
+                    ))}
+                  </div>
+                )}
             </div>
           );
         })}

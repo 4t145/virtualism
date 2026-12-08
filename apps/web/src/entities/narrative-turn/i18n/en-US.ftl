@@ -1,5 +1,6 @@
 # Narrative turn entity localization (en-US)
 narrative-role-narrator = Narrator
+narrative-role-companion = Companion
 narrative-role-player = You
 narrative-role-unknown = Unknown Speaker
 narrative-opening-badge = Opening Scene

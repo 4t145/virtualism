@@ -1,11 +1,19 @@
 import {
+  BUILTIN_CAPABILITY_IDS,
   overlayPatchDefSchema,
+  type PromptLayerDef,
+  parseLayerId,
   parseOverlayId,
   parseWorldId,
+  promptLayerDefSchema,
   type WorldDef,
 } from '@virtualism/shared';
 import { describe, expect, it } from 'vitest';
 import { createPromptLanesBoardStore, validateTier0Eligibility } from './model/board-store.ts';
+import {
+  createLayerAlgebraStore,
+  synthesizeLayersFromLegacyAssets,
+} from './model/layer-algebra-store.ts';
 
 describe('widgets/prompt-lanes-board board-store', () => {
   const sampleWorld: WorldDef = {
@@ -123,5 +131,176 @@ describe('widgets/prompt-lanes-board board-store', () => {
         expect(worldPatch.ruleBlocks?.upsert?.map((r) => r.id)).toContain('axiom-2');
       }
     }
+  });
+});
+
+describe('widgets/prompt-lanes-board layer-algebra-store', () => {
+  const loreLayer: PromptLayerDef = {
+    id: parseLayerId('mistport-lore'),
+    version: '1.0.0',
+    title: 'Mistport Lore',
+    archetype: 'lore',
+    sections: {
+      'world:tone': { order: 100, title: 'World Tone', content: 'Rain-soaked coastal intrigue.' },
+    },
+    triggers: {
+      'mem-dock': {
+        order: 10,
+        anchors: ['dock'],
+        cue: 'Foggy harbor bells at midnight',
+        content: 'Dock 7 is sealed after curfew.',
+      },
+    },
+  };
+
+  const storyLayer: PromptLayerDef = {
+    id: parseLayerId('mistport-story'),
+    version: '1.0.0',
+    title: 'Mistport Story',
+    archetype: 'story',
+    includes: [parseLayerId('mistport-lore')],
+    capabilities: { [BUILTIN_CAPABILITY_IDS.dramaXml]: true },
+    sections: {
+      'story:premise': {
+        order: 200,
+        title: 'Premise',
+        content: 'A lantern flickers in the storm.',
+      },
+    },
+  };
+
+  const tweakA: PromptLayerDef = {
+    id: parseLayerId('tweak-warm'),
+    version: '1.0.0',
+    title: 'Warm Tone Tweak',
+    archetype: 'tweak',
+    sections: {
+      'world:tone': { mode: 'replace', content: 'Warm nostalgic harbor dusk.' },
+    },
+  };
+
+  const tweakB: PromptLayerDef = {
+    id: parseLayerId('tweak-noir'),
+    version: '1.0.0',
+    title: 'Noir Tone Tweak',
+    archetype: 'tweak',
+    sections: {
+      'world:tone': { mode: 'replace', content: 'Hardboiled midnight noir.' },
+    },
+  };
+
+  const companionLayer: PromptLayerDef = {
+    id: parseLayerId('lin-wan-companion'),
+    version: '1.0.0',
+    title: 'Lin Wan Companion',
+    archetype: 'persona',
+    sections: {
+      'persona:core': { order: 100, title: 'Persona', content: 'Gentle late-night companion.' },
+    },
+  };
+
+  it('expands includes bottom-to-top, reorders extra layers under Last-Write-Wins, and tracks provenance', () => {
+    const store = createLayerAlgebraStore();
+    store.loadCatalog([loreLayer, storyLayer, tweakA, tweakB, companionLayer], storyLayer.id);
+
+    // Base story auto-expands `mistport-lore` below it
+    expect(store.getSnapshot().linearizedLayers.map((l) => l.id)).toEqual([
+      loreLayer.id,
+      storyLayer.id,
+    ]);
+    expect(store.getSnapshot().folded.sections.map((s) => s.id)).toEqual([
+      'world:tone',
+      'story:premise',
+    ]);
+    expect(store.getSnapshot().folded.provenance.sections['world:tone']?.winningLayerId).toBe(
+      loreLayer.id,
+    );
+
+    // Stack tweakA then tweakB -> tweakB wins
+    store.addExtraLayer(tweakA.id);
+    store.addExtraLayer(tweakB.id);
+    expect(store.getSnapshot().extraLayerIds).toEqual([tweakA.id, tweakB.id]);
+    expect(store.getSnapshot().folded.sections[0]?.content).toBe('Hardboiled midnight noir.');
+    expect(store.getSnapshot().folded.provenance.sections['world:tone']).toMatchObject({
+      originLayerId: loreLayer.id,
+      winningLayerId: tweakB.id,
+      active: true,
+    });
+
+    // Move tweakA up (higher precedence than tweakB) -> tweakA now wins!
+    store.moveExtraLayer(tweakA.id, 'up');
+    expect(store.getSnapshot().extraLayerIds).toEqual([tweakB.id, tweakA.id]);
+    expect(store.getSnapshot().folded.sections[0]?.content).toBe('Warm nostalgic harbor dusk.');
+    expect(store.getSnapshot().folded.provenance.sections['world:tone']?.winningLayerId).toBe(
+      tweakA.id,
+    );
+  });
+
+  it('computes emergent 0-tool contract, enforces Tier 0 macro gate, supports suppression/restore, and serializes schema-valid tweak layers', () => {
+    const store = createLayerAlgebraStore();
+    store.loadCatalog([companionLayer], companionLayer.id);
+
+    // Pure companion starts with 0 tools and natural Markdown (no drama-xml)
+    expect(store.getSnapshot().folded.activeToolNames).toEqual([]);
+    expect(Object.hasOwn(store.getSnapshot().folded.capabilities, 'drama-xml')).toBe(false);
+
+    // Toggle mechanics & a2ui capabilities live -> tools emerge immediately
+    store.toggleCapability(BUILTIN_CAPABILITY_IDS.mechanics, true);
+    expect(store.getSnapshot().folded.activeToolNames).toEqual(['resolve_mechanic']);
+    store.toggleCapability(BUILTIN_CAPABILITY_IDS.a2ui, true);
+    expect(store.getSnapshot().folded.activeToolNames).toEqual([
+      'commit_turn_effects',
+      'resolve_mechanic',
+    ]);
+
+    // Dynamic macro blocked by Tier 0 gate
+    expect(
+      store.upsertSectionPatch('persona:core', {
+        mode: 'append',
+        content: 'Current time is {{time}}',
+      }),
+    ).toBe(false);
+    expect(store.getSnapshot().gateRejection?.kind).toBe('has-dynamic-macro');
+
+    // Valid append patch succeeds
+    expect(
+      store.upsertSectionPatch('persona:core', {
+        mode: 'append',
+        content: 'Always offers warm cocoa on rainy nights.',
+      }),
+    ).toBe(true);
+    expect(store.getSnapshot().folded.sections[0]?.content).toContain('warm cocoa');
+
+    // Suppress and restore section
+    store.suppressSection('persona:core');
+    expect(store.getSnapshot().folded.sections).toHaveLength(0);
+    expect(store.getSnapshot().removedSections.map((r) => r.key)).toEqual(['persona:core']);
+    store.restoreSection('persona:core');
+    expect(store.getSnapshot().folded.sections).toHaveLength(1);
+
+    // Build schema-valid tweak layer
+    const tweakDef = store.buildTweakLayerDef({
+      id: parseLayerId('my-companion-tweak'),
+      title: 'My Companion Tweak',
+    });
+    expect(tweakDef).toBeDefined();
+    expect(tweakDef?.archetype).toBe('tweak');
+    expect(promptLayerDefSchema.safeParse(tweakDef).success).toBe(true);
+
+    // Synthesize legacy WorldDef lifts cleanly
+    const lifted = synthesizeLayersFromLegacyAssets({
+      worlds: [
+        {
+          id: parseWorldId('legacy-world'),
+          version: '1.0.0',
+          title: 'Legacy World',
+          tier0Blocks: [{ id: 'intro', order: 1, content: 'Ancient stone arches.' }],
+          loreEntries: [],
+          ruleBlocks: [],
+        },
+      ],
+    });
+    expect(lifted).toHaveLength(1);
+    expect(lifted[0]?.id).toBe('legacy-world');
   });
 });

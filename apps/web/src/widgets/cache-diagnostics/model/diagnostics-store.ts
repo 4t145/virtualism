@@ -19,6 +19,8 @@ export interface CacheWaterlineSummary {
   readonly totalCacheWriteTokens: number;
   readonly totalOutputTokens: number;
   readonly totalReasoningTokens: number;
+  readonly totalTriggerHits: number;
+  readonly totalDroppedTriggers: number;
   readonly overallHitRatePct: number;
   readonly rows: readonly CacheWaterlineRow[];
 }
@@ -39,8 +41,8 @@ export interface CacheDiagnosticsStore extends ObservableSnapshot<CacheDiagnosti
 }
 
 /**
- * Computes per-turn and aggregate Prefix KV Cache waterline metrics from
- * `diagnostics/turnCache` records without risking division by zero.
+ * Computes per-turn and aggregate Prefix KV Cache waterline metrics and trigger telemetry
+ * from `diagnostics/turnCache` records without risking division by zero.
  */
 export function computeCacheWaterlineSummary(
   diagnostics: readonly TurnCacheDiagnostic[],
@@ -50,6 +52,8 @@ export function computeCacheWaterlineSummary(
   let totalCacheWriteTokens = 0;
   let totalOutputTokens = 0;
   let totalReasoningTokens = 0;
+  let totalTriggerHits = 0;
+  let totalDroppedTriggers = 0;
 
   const rows: CacheWaterlineRow[] = diagnostics.map((diagnostic) => {
     const promptTotalTokens = Math.max(
@@ -75,6 +79,11 @@ export function computeCacheWaterlineSummary(
     totalCacheWriteTokens += diagnostic.cacheWriteTokens;
     totalOutputTokens += diagnostic.outputTokens;
     totalReasoningTokens += diagnostic.reasoningTokens;
+    totalTriggerHits +=
+      diagnostic.triggerHits !== undefined
+        ? diagnostic.triggerHits.length
+        : diagnostic.activatedLoreIds.length + diagnostic.activatedRuleIds.length;
+    totalDroppedTriggers += diagnostic.droppedByBudgetIds?.length ?? 0;
 
     return {
       diagnostic,
@@ -97,6 +106,8 @@ export function computeCacheWaterlineSummary(
     totalCacheWriteTokens,
     totalOutputTokens,
     totalReasoningTokens,
+    totalTriggerHits,
+    totalDroppedTriggers,
     overallHitRatePct,
     rows,
   };

@@ -115,4 +115,62 @@ describe('widgets/cache-diagnostics', () => {
 
     i18n.dispose();
   });
+
+  it('renders Phase 5 per-turn triggerHits telemetry, RRF scores, matchedBy badges, budget bar, and droppedByBudgetIds', () => {
+    const i18n = createTavernI18nService({ initialLocale: 'en-US' });
+    i18n.service.registerResources({
+      namespace: 'widgets.cache-diagnostics',
+      resources: { 'en-US': diagEnUs, 'zh-CN': diagZhCn },
+    });
+
+    const phase5Diagnostics: readonly TurnCacheDiagnostic[] = [
+      {
+        turn: 1,
+        step: 1,
+        provider: 'deepseek',
+        model: 'deepseek-chat',
+        inputTokens: 1600,
+        cacheReadTokens: 1200,
+        cacheWriteTokens: 400,
+        outputTokens: 210,
+        reasoningTokens: 0,
+        missAttribution: 'normal-incremental',
+        activatedLoreIds: ['mem-rain-bus'],
+        activatedRuleIds: [],
+        triggerHits: [
+          {
+            id: 'mem-rain-bus',
+            channel: 'lore',
+            pinned: true,
+            score: 0.94,
+            matchedBy: ['anchor', 'builtin:bm25'],
+            estimatedTokens: 180,
+          },
+        ],
+        budgetUsedTokens: 180,
+        budgetLimitTokens: 1600,
+        droppedByBudgetIds: ['mem-overflow-diary'],
+      },
+    ];
+
+    const summary = computeCacheWaterlineSummary(phase5Diagnostics);
+    expect(summary.totalTriggerHits).toBe(1);
+    expect(summary.totalDroppedTriggers).toBe(1);
+
+    render(
+      <LocalizationProvider l10n={i18n.service.getSnapshot().l10n}>
+        <CacheWaterlineChart summary={summary} compact />
+      </LocalizationProvider>,
+    );
+
+    expect(screen.getByText('Lore: mem-rain-bus')).toBeTruthy();
+    expect(screen.getByText('Pinned')).toBeTruthy();
+    expect(screen.getByText('anchor')).toBeTruthy();
+    expect(screen.getByText('builtin:bm25')).toBeTruthy();
+    expect(screen.getByText('RRF 0.94 · ~180 tok')).toBeTruthy();
+    expect(screen.getByText('Tail Budget 180 / 1,600 tok')).toBeTruthy();
+    expect(screen.getByText('Budget dropped: mem-overflow-diary')).toBeTruthy();
+
+    i18n.dispose();
+  });
 });

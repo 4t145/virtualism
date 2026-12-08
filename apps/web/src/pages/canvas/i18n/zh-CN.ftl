@@ -1,5 +1,3 @@
 # Canvas page localization (zh-CN)
-canvas-title = 三泳道编排画布与缓存诊断
-canvas-subtitle = 可视化编排固定前缀、追加历史账本与动态尾帧，并将编辑内容无损保存为 OverlayPatchDef
-canvas-tab-board = 三泳道积木画布
-canvas-tab-diagnostics = Prefix KV Cache 诊断
+canvas-title = 三泳道层代数画布
+canvas-subtitle = 提示词组合可观测性：展开依赖层栈、追踪折叠溯源谱系、模拟混合触发探针，并一键开聊或保存本地微调层

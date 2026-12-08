@@ -1,7 +1,7 @@
 import { useLocalization } from '@fluent/react';
 import type { JsonObject, JsonValue, SessionId, StateFieldSchema } from '@virtualism/shared';
-import { Activity, Layers } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { Activity, Gauge, Layers, Sparkles } from 'lucide-react';
+import { type ReactNode, useEffect, useState } from 'react';
 import type { StateChangeEntry, WorldStateSnapshot } from '../entities/world-state.ts';
 import { formatFluentMessage } from '../shared/i18n.ts';
 import {
@@ -20,9 +20,15 @@ import {
   useTavernShell,
 } from '../shared/ui.ts';
 
+export type InspectorTabId = 'observability' | 'state' | 'extensions';
+
 export interface StateInspectorWidgetProps {
   readonly sessionId?: SessionId;
   readonly snapshot: WorldStateSnapshot;
+  /** True when the session's folded layer stack declares state tracking; false for pure companion chat. */
+  readonly hasStateTracking?: boolean;
+  /** Conversation Observability panel (`CacheDiagnosticsWidget`) composed by `ChatPage` to uphold FSD. */
+  readonly observabilityPanel?: ReactNode;
   readonly onClearHighlights?: () => void;
   readonly className?: string;
 }
@@ -248,6 +254,8 @@ function renderStateEntries(
 export function StateInspectorWidget({
   sessionId,
   snapshot,
+  hasStateTracking,
+  observabilityPanel,
   onClearHighlights,
   className,
 }: StateInspectorWidgetProps) {
@@ -256,32 +264,61 @@ export function StateInspectorWidget({
 
   const changeCount = Object.keys(snapshot.recentChanges).length;
   const hasState = Object.keys(snapshot.publicState).length > 0;
+  const isZeroStateSession = !hasState && changeCount === 0 && hasStateTracking !== true;
+
+  const [activeTab, setActiveTab] = useState<InspectorTabId>('observability');
+
+  // When switching to a new session without world state, ensure the inspector lands on Observability.
+  useEffect(() => {
+    if (sessionId !== undefined && !hasState) {
+      setActiveTab('observability');
+    }
+  }, [sessionId, hasState]);
+
   const addedLabel = formatFluentMessage(l10n, 'inspector-change-added');
   const removedLabel = formatFluentMessage(l10n, 'inspector-change-removed');
 
   return (
     <aside
+      data-conversation-inspector="true"
       className={cn(
-        'flex h-full w-80 shrink-0 flex-col border-l border-border-subtle bg-surface-panel',
+        'flex h-full w-84 shrink-0 flex-col border-l border-border-subtle bg-surface-panel',
         className,
       )}
     >
       <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border-subtle px-4">
         <div className="flex items-center gap-2">
-          <Activity className="h-4 w-4 text-accent-primary" aria-hidden="true" />
+          <Gauge className="h-4 w-4 text-accent-primary" aria-hidden="true" />
           <h2 className="text-sm font-semibold text-fg-primary">
             {formatFluentMessage(l10n, 'inspector-title')}
           </h2>
         </div>
-        {changeCount > 0 && (
+        {changeCount > 0 ? (
           <Badge variant="accent">
             {formatFluentMessage(l10n, 'inspector-changes-badge', { count: changeCount })}
           </Badge>
+        ) : (
+          isZeroStateSession &&
+          sessionId !== undefined && (
+            <Badge variant="muted">{formatFluentMessage(l10n, 'inspector-zero-state-chip')}</Badge>
+          )
         )}
       </div>
 
-      <Tabs defaultValue="state" className="flex min-h-0 flex-1 flex-col p-3">
-        <TabsList className="grid w-full grid-cols-2">
+      <Tabs
+        value={activeTab}
+        onValueChange={(val) => {
+          if (val === 'observability' || val === 'state' || val === 'extensions') {
+            setActiveTab(val);
+          }
+        }}
+        className="flex min-h-0 flex-1 flex-col p-3"
+      >
+        <TabsList className="grid w-full grid-cols-3">
+          <TabsTrigger value="observability">
+            <Gauge className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{formatFluentMessage(l10n, 'inspector-tab-observability')}</span>
+          </TabsTrigger>
           <TabsTrigger value="state">
             <Activity className="h-3.5 w-3.5" aria-hidden="true" />
             <span>{formatFluentMessage(l10n, 'inspector-tab-state')}</span>
@@ -291,6 +328,14 @@ export function StateInspectorWidget({
             <span>{formatFluentMessage(l10n, 'inspector-tab-extensions')}</span>
           </TabsTrigger>
         </TabsList>
+
+        <TabsContent value="observability" className="min-h-0 flex-1 overflow-y-auto pr-1">
+          {observabilityPanel ?? (
+            <p className="rounded-lg border border-border-subtle bg-surface-canvas p-4 text-center text-xs text-fg-muted">
+              {formatFluentMessage(l10n, 'inspector-observability-empty')}
+            </p>
+          )}
+        </TabsContent>
 
         <TabsContent value="state" className="min-h-0 flex-1 overflow-y-auto pr-1">
           <div className="space-y-3">
@@ -310,9 +355,28 @@ export function StateInspectorWidget({
                 removedLabel,
               })
             ) : (
-              <p className="rounded-lg border border-border-subtle bg-surface-canvas p-4 text-center text-xs text-fg-muted">
-                {formatFluentMessage(l10n, 'inspector-empty')}
-              </p>
+              <Card data-zero-state-card="true" className="border-border-subtle bg-surface-canvas">
+                <CardHeader className="p-3.5 pb-2">
+                  <div className="flex items-center gap-2">
+                    <Sparkles className="h-4 w-4 text-accent-primary" aria-hidden="true" />
+                    <CardTitle className="text-xs font-semibold text-fg-primary">
+                      {formatFluentMessage(l10n, 'inspector-zero-state-title')}
+                    </CardTitle>
+                  </div>
+                </CardHeader>
+                <CardContent className="space-y-2.5 px-3.5 pb-3.5 text-xs text-fg-secondary">
+                  <p>{formatFluentMessage(l10n, 'inspector-zero-state-desc')}</p>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    className="w-full"
+                    onClick={() => setActiveTab('observability')}
+                  >
+                    <Gauge className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{formatFluentMessage(l10n, 'inspector-zero-state-goto-obs')}</span>
+                  </Button>
+                </CardContent>
+              </Card>
             )}
 
             {snapshot.pendingSummaries.length > 0 && (

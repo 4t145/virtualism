@@ -19,12 +19,15 @@ export {
 export interface CacheDiagnosticsWidgetProps {
   readonly sessionId?: SessionId;
   readonly compact?: boolean;
+  /** Optional monotonically increasing counter (e.g., completed turns) to auto-refresh telemetry. */
+  readonly refreshKey?: number;
   readonly className?: string;
 }
 
 export function CacheDiagnosticsWidget({
   sessionId,
   compact = false,
+  refreshKey = 0,
   className,
 }: CacheDiagnosticsWidgetProps) {
   const { l10n } = useLocalization();
@@ -42,12 +45,13 @@ export function CacheDiagnosticsWidget({
     return () => {
       controller.abort();
     };
-  }, [sessionId, store]);
+  }, [sessionId, refreshKey, store]);
 
   return (
     <section
+      data-cache-diagnostics="true"
       className={cn(
-        'flex flex-col gap-3 rounded-xl border border-border-subtle bg-surface-panel p-4',
+        'flex flex-col gap-3 rounded-xl border border-border-subtle bg-surface-panel p-3.5',
         className,
       )}
     >
@@ -100,8 +104,8 @@ export function CacheDiagnosticsWidget({
 }
 
 /**
- * Right-inspector slot wrapper (`tavern.sidebar.right`) binding automatically
- * to the currently active session in `TavernShellContext`.
+ * Right-inspector slot wrapper binding automatically to the currently active
+ * session in `TavernShellContext`.
  */
 export function CacheDiagnosticsSlotPanel() {
   const { activeSessionId } = useTavernShell();
