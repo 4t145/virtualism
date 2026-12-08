@@ -1,7 +1,9 @@
 import {
+  BUILTIN_CAPABILITY_IDS,
   type CharacterDef,
   createNarrativeStreamParser,
   isPlainObject,
+  type LayerId,
   type NarrativeSegment,
   type NarrativeStreamParser,
   PLUGIN_RECORD_TYPES,
@@ -10,6 +12,7 @@ import {
   type ScenarioId,
   type ScenarioLockPayload,
   type SessionId,
+  type VirtualismCoreToolName,
 } from '@virtualism/shared';
 import { createObservableStore, type ObservableSnapshot } from '../../../shared/store.ts';
 
@@ -60,6 +63,11 @@ export interface NarrativeTimelineSnapshot {
   readonly worldTitle?: string;
   readonly selectedModel?: SelectedModelRoute;
   readonly mode: 'dm' | 'multi-agent';
+  /** False when the session runs without `drama-xml` (pure natural Markdown companion chat). */
+  readonly dramaXmlEnabled: boolean;
+  readonly hasStateTracking?: boolean;
+  readonly activeToolNames?: readonly VirtualismCoreToolName[];
+  readonly layerOrder?: readonly LayerId[];
   readonly revision: number;
 }
 
@@ -241,6 +249,7 @@ export function createTurnStreamStore(): TurnStreamStore {
     characters: {},
     actorChildSessions: {},
     mode: 'dm',
+    dramaXmlEnabled: true,
     revision: 0,
   };
 
@@ -254,6 +263,10 @@ export function createTurnStreamStore(): TurnStreamStore {
   let worldTitle: string | undefined;
   let selectedModel: SelectedModelRoute | undefined;
   let mode: 'dm' | 'multi-agent' = 'dm';
+  let dramaXmlEnabled = true;
+  let hasStateTracking: boolean | undefined;
+  let activeToolNames: readonly VirtualismCoreToolName[] | undefined;
+  let layerOrder: readonly LayerId[] | undefined;
   let revision = 0;
 
   const ensureTurn = (turn: number): MutableTurnState => {
@@ -294,6 +307,10 @@ export function createTurnStreamStore(): TurnStreamStore {
       ...(worldTitle !== undefined ? { worldTitle } : {}),
       ...(selectedModel !== undefined ? { selectedModel } : {}),
       mode,
+      dramaXmlEnabled,
+      ...(hasStateTracking !== undefined ? { hasStateTracking } : {}),
+      ...(activeToolNames !== undefined ? { activeToolNames } : {}),
+      ...(layerOrder !== undefined ? { layerOrder } : {}),
       revision,
     });
   };
@@ -305,8 +322,22 @@ export function createTurnStreamStore(): TurnStreamStore {
       }
       scenarioId = event.data.scenarioId;
       mode = event.data.mode;
-      worldTitle = event.data.worldSnapshot?.title;
       characters = { ...event.data.characterSnapshots };
+      const characterList = Object.values(characters);
+      worldTitle =
+        event.data.worldSnapshot?.title ??
+        (characterList.length === 1 ? characterList[0]?.name : undefined);
+      dramaXmlEnabled =
+        event.data.capabilities === undefined
+          ? true
+          : Object.hasOwn(event.data.capabilities, BUILTIN_CAPABILITY_IDS.dramaXml);
+      hasStateTracking =
+        event.data.hasStateTracking ??
+        (event.data.mergedStateContract !== undefined ||
+          Object.keys(event.data.initialWorldState).length > 0);
+      activeToolNames =
+        event.data.activeToolNames !== undefined ? [...event.data.activeToolNames] : undefined;
+      layerOrder = event.data.layerOrder !== undefined ? [...event.data.layerOrder] : undefined;
 
       if (event.data.selectedOpening !== undefined) {
         const turn0 = ensureTurn(0);
@@ -696,6 +727,10 @@ export function createTurnStreamStore(): TurnStreamStore {
       worldTitle = undefined;
       selectedModel = undefined;
       mode = 'dm';
+      dramaXmlEnabled = true;
+      hasStateTracking = undefined;
+      activeToolNames = undefined;
+      layerOrder = undefined;
       revision = 0;
       store.set(initialSnapshot);
     },

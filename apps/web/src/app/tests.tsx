@@ -15,9 +15,12 @@ import { LocalizationProvider } from '@fluent/react';
 import * as ReactVirtualNamespace from '@tanstack/react-virtual';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import {
+  BUILTIN_CAPABILITY_IDS,
   formatCasAssetUri,
+  type PromptLayerDef,
   parseCasSha256,
   parseCharacterId,
+  parseLayerId,
   parseThemeId,
   SessionId,
 } from '@virtualism/shared';
@@ -51,7 +54,9 @@ import {
 } from '../shared/theme.ts';
 import { type TavernShellContextValue, TavernShellProvider } from '../shared/ui.ts';
 import { A2UISurfaceHost } from '../widgets/a2ui-surface-host.tsx';
+import { CacheDiagnosticsWidget } from '../widgets/cache-diagnostics.tsx';
 import { TurnRow } from '../widgets/chat-thread.tsx';
+import { StateInspectorWidget } from '../widgets/state-inspector.tsx';
 import { registerBuiltInSliceI18nResources } from './i18n-bootstrap.ts';
 import { createShellNavigationStore } from './navigation-store.ts';
 import { TavernRootProviders } from './providers.tsx';
@@ -464,7 +469,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
     expect(slotCore.entries('root')).toHaveLength(1);
     expect(slotCore.entries('tavern.main.panel')).toHaveLength(5);
     expect(slotCore.entries('tavern.message.inline')).toHaveLength(1);
-    expect(slotCore.entries('tavern.sidebar.right')).toHaveLength(2);
+    expect(slotCore.entries('tavern.sidebar.right')).toHaveLength(1);
     expect(slotCore.entries('tavern.overlay.modal')).toHaveLength(1);
     expect(slotCore.spec('tavern.message.bubble.addon')).toBeDefined();
     expect(slotCore.spec('tavern.sidebar.right')).toBeDefined();
@@ -1346,6 +1351,466 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       }
     } finally {
       navStore.dispose();
+      disposeSlices();
+      i18nCtrl.dispose();
+      themeCtrl.dispose();
+    }
+  });
+
+  it('dedicates CanvasPage strictly to Prompt Layer Algebra Observability (no KV Cache tab) with stack expansion, provenance, and Live Trigger Probe', async () => {
+    const i18nCtrl = createTavernI18nService({ initialLocale: 'en-US' });
+    const disposeSlices = registerBuiltInSliceI18nResources(i18nCtrl.service);
+    const themeCtrl = createTavernThemeService({ initialPreference: 'dark' });
+    const a2ui = createTavernA2UIService();
+    const liveSession = createTavernLiveSessionBridge();
+
+    const loreDep: PromptLayerDef = {
+      id: parseLayerId('mistport-lore'),
+      version: '1.0.0',
+      title: 'Mistport Lore',
+      archetype: 'lore',
+      sections: {
+        'world:tone': { order: 100, title: 'World Tone', content: 'Fog over harbor brass.' },
+      },
+      triggers: {
+        'mem-rain-bus': {
+          order: 10,
+          anchors: ['rain'],
+          cue: 'Waiting for the last bus in the rain',
+          content: 'She remembers sharing an umbrella at the bus stop.',
+        },
+      },
+    };
+
+    const storyEntry: PromptLayerDef = {
+      id: parseLayerId('mistport-dm-chronicle'),
+      version: '1.0.0',
+      title: 'Mistport Chronicle',
+      archetype: 'story',
+      includes: [loreDep.id],
+      capabilities: { [BUILTIN_CAPABILITY_IDS.dramaXml]: true },
+      sections: {
+        'world:tone': { mode: 'append', content: 'Lanterns hum in the drizzle.' },
+      },
+    };
+
+    const probeCalls: unknown[] = [];
+    const launchedStacks: unknown[] = [];
+    let activatedSession: SessionId | undefined;
+    let navigatedPanel = 'canvas';
+
+    const rpc = createTavernRpcClient({
+      async call(_channel, endpoint, payload) {
+        if (endpoint === 'layers/list') {
+          return { ok: true, value: { layers: [loreDep, storyEntry] } };
+        }
+        if (endpoint === 'assets/list') {
+          return {
+            ok: true,
+            value: {
+              layers: [loreDep, storyEntry],
+              worlds: [],
+              characters: [],
+              scenarios: [],
+              overlays: [],
+              pendingCodeTrust: [],
+            },
+          };
+        }
+        if (endpoint === 'triggers/probe') {
+          probeCalls.push(payload);
+          return {
+            ok: true,
+            value: {
+              activeScorerIds: ['builtin:bm25', 'plugin:vector-mini'],
+              budgetUsedTokens: 140,
+              budgetLimitTokens: 1600,
+              items: [
+                {
+                  id: 'mem-rain-bus',
+                  channel: 'lore',
+                  guardPassed: true,
+                  inCooldown: false,
+                  pinned: true,
+                  score: 0.92,
+                  matchedBy: ['anchor', 'builtin:bm25'],
+                  estimatedTokens: 140,
+                  selected: true,
+                  droppedByBudget: false,
+                  contentPreview: 'She remembers sharing an umbrella...',
+                },
+              ],
+            },
+          };
+        }
+        if (endpoint === 'sessions/createFromLayers') {
+          launchedStacks.push(payload);
+          return {
+            ok: true,
+            value: {
+              sessionId: SessionId('sess-from-canvas'),
+              primaryLayerId: storyEntry.id,
+              layerOrder: [loreDep.id, storyEntry.id],
+              mode: 'dm',
+              activeToolNames: [],
+            },
+          };
+        }
+        return { ok: false, error: { code: 'UNHANDLED', message: endpoint, details: {} } };
+      },
+    });
+
+    const shellValue: TavernShellContextValue = {
+      theme: themeCtrl.service,
+      i18n: i18nCtrl.service,
+      a2ui,
+      liveSession,
+      rpc,
+      remote: {} as TavernShellContextValue['remote'],
+      activePanel: 'canvas',
+      previousWorkspacePanel: 'canvas',
+      activeSettingsSection: 'appearance',
+      setActivePanel: (panel) => {
+        navigatedPanel = panel;
+      },
+      openSettings: () => undefined,
+      setSettingsSection: () => undefined,
+      exitSettings: () => undefined,
+      activeSessionId: undefined,
+      setActiveSessionId: (sid) => {
+        activatedSession = sid;
+      },
+      renderSlot: () => null,
+      SessionProvider: ({ children }) => <>{children}</>,
+    };
+
+    try {
+      const { container } = render(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <TavernShellProvider value={shellValue}>
+            <CanvasPage />
+          </TavernShellProvider>
+        </LocalizationProvider>,
+      );
+
+      await waitFor(() => {
+        expect(screen.getByText('Three-Lane Layer Algebra Canvas')).toBeTruthy();
+        expect(screen.getByText('Linearized Layer Stack (2 layers)')).toBeTruthy();
+      });
+
+      // Zero KV Cache Diagnostics tab inside CanvasPage (strict Prompt vs Conversation Observability split)
+      expect(screen.queryByText(/Cache Waterline Diagnostics/i)).toBeNull();
+      expect(container.querySelector('[data-cache-diagnostics="true"]')).toBeNull();
+
+      // Includes expansion & provenance badge (`mistport-lore → mistport-dm-chronicle`)
+      const stackItems = container.querySelectorAll('[data-stack-layer-id]');
+      expect(Array.from(stackItems).map((el) => el.getAttribute('data-stack-layer-id'))).toEqual([
+        'mistport-dm-chronicle',
+        'mistport-lore',
+      ]);
+      expect(screen.getByText('mistport-lore → mistport-dm-chronicle')).toBeTruthy();
+      expect(screen.getByText('0 Tools (Pure Conversation)')).toBeTruthy();
+
+      // Run Live Trigger Probe
+      const probeInput = screen.getByRole('textbox', { name: 'Trigger probe test message' });
+      fireEvent.change(probeInput, { target: { value: 'It is raining at the bus stop' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Run Trigger Probe' }));
+
+      await waitFor(() => {
+        expect(probeCalls).toHaveLength(1);
+        expect(screen.getByText('plugin:vector-mini')).toBeTruthy();
+        expect(screen.getByText('Selected')).toBeTruthy();
+        expect(screen.getByText('Tail Budget 140 / 1,600 tok')).toBeTruthy();
+      });
+
+      // 1-Click Start Session from Stack
+      fireEvent.click(screen.getByRole('button', { name: 'Start Session from Stack' }));
+      await waitFor(() => {
+        expect(launchedStacks).toHaveLength(1);
+        expect(activatedSession).toBe(SessionId('sess-from-canvas'));
+        expect(navigatedPanel).toBe('chat');
+      });
+    } finally {
+      disposeSlices();
+      i18nCtrl.dispose();
+      themeCtrl.dispose();
+    }
+  });
+
+  it('renders Conversation Observability (KV Cache + triggerHits) in StateInspectorWidget and natural Markdown companion bubbles in TurnRow', async () => {
+    const i18nCtrl = createTavernI18nService({ initialLocale: 'en-US' });
+    const disposeSlices = registerBuiltInSliceI18nResources(i18nCtrl.service);
+    const themeCtrl = createTavernThemeService({ initialPreference: 'dark' });
+    const a2ui = createTavernA2UIService();
+    const liveSession = createTavernLiveSessionBridge();
+    const sid = SessionId('sess-companion-1');
+    const linWanId = parseCharacterId('lin-wan');
+
+    const rpc = createTavernRpcClient({
+      async call(_channel, endpoint) {
+        if (endpoint === 'diagnostics/turnCache') {
+          return {
+            ok: true,
+            value: {
+              sessionId: sid,
+              diagnostics: [
+                {
+                  turn: 1,
+                  step: 1,
+                  provider: 'deepseek',
+                  model: 'deepseek-chat',
+                  inputTokens: 1500,
+                  cacheReadTokens: 1200,
+                  cacheWriteTokens: 300,
+                  outputTokens: 180,
+                  reasoningTokens: 0,
+                  missAttribution: 'normal-incremental',
+                  activatedLoreIds: ['mem-cocoa'],
+                  activatedRuleIds: [],
+                  triggerHits: [
+                    {
+                      id: 'mem-cocoa',
+                      channel: 'lore',
+                      pinned: false,
+                      score: 0.87,
+                      matchedBy: ['builtin:bm25'],
+                      estimatedTokens: 120,
+                    },
+                  ],
+                  budgetUsedTokens: 120,
+                  budgetLimitTokens: 1600,
+                },
+              ],
+            },
+          };
+        }
+        return { ok: false, error: { code: 'UNKNOWN', message: endpoint, details: {} } };
+      },
+    });
+
+    const shellValue: TavernShellContextValue = {
+      theme: themeCtrl.service,
+      i18n: i18nCtrl.service,
+      a2ui,
+      liveSession,
+      rpc,
+      remote: {} as TavernShellContextValue['remote'],
+      activePanel: 'chat',
+      previousWorkspacePanel: 'chat',
+      activeSettingsSection: 'appearance',
+      setActivePanel: () => undefined,
+      openSettings: () => undefined,
+      setSettingsSection: () => undefined,
+      exitSettings: () => undefined,
+      activeSessionId: sid,
+      setActiveSessionId: () => undefined,
+      renderSlot: () => null,
+      SessionProvider: ({ children }) => <>{children}</>,
+    };
+
+    try {
+      const { container } = render(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <TavernShellProvider value={shellValue}>
+            <StateInspectorWidget
+              sessionId={sid}
+              hasStateTracking={false}
+              snapshot={{
+                publicState: {},
+                recentChanges: {},
+                latestTurn: 1,
+                pendingSummaries: [],
+                revision: 1,
+              }}
+              observabilityPanel={<CacheDiagnosticsWidget sessionId={sid} compact />}
+            />
+            <TurnRow
+              sessionId={sid}
+              dramaXmlEnabled={false}
+              characters={{
+                [linWanId]: {
+                  id: linWanId,
+                  version: '1.0.0',
+                  name: 'Lin Wan',
+                  persona: { coreIdentity: 'Warm late-night friend' },
+                  presentation: {
+                    avatar: formatCasAssetUri(parseCasSha256('b'.repeat(64))),
+                    accentHue: 28,
+                  },
+                },
+              }}
+              turn={{
+                turn: 1,
+                status: 'completed',
+                userText: 'It has been a long rainy day.',
+                reasoning: [],
+                segments: [
+                  {
+                    kind: 'narration',
+                    id: 'seg-0',
+                    markdown: 'Here is a mug of warm cocoa for you.',
+                    closed: true,
+                  },
+                ],
+                roomEntries: [],
+                toolCalls: [],
+              }}
+            />
+          </TavernShellProvider>
+        </LocalizationProvider>,
+      );
+
+      // Default tab is Observability showing KV Cache waterline & triggerHits telemetry once (zero duplication)
+      await waitFor(() => {
+        expect(screen.getByText('Lore: mem-cocoa')).toBeTruthy();
+        expect(screen.getByText('builtin:bm25')).toBeTruthy();
+        expect(screen.getByText('Tail Budget 120 / 1,600 tok')).toBeTruthy();
+      });
+      expect(container.querySelectorAll('[data-cache-diagnostics="true"]')).toHaveLength(1);
+
+      // Natural Markdown TurnRow renders warm persona bubble instead of TRPG Narrator bar
+      expect(container.querySelector('[data-natural-markdown-bubble="true"]')).not.toBeNull();
+      expect(screen.getByText('Lin Wan')).toBeTruthy();
+      expect(screen.queryByText('Narrator')).toBeNull();
+
+      // Switching to State tab shows calm Zero-State Pure Conversation Mode card
+      const stateTab = screen.getByRole('tab', { name: 'State' });
+      fireEvent.mouseDown(stateTab);
+      fireEvent.click(stateTab);
+      await waitFor(() => {
+        expect(screen.getByText('Pure Conversation Mode (Zero-State)')).toBeTruthy();
+      });
+    } finally {
+      disposeSlices();
+      i18nCtrl.dispose();
+      themeCtrl.dispose();
+    }
+  });
+
+  it('launches a 0-tool companion session in 1 click from LibraryPage Layers shelf via sessions/createFromLayers', async () => {
+    const i18nCtrl = createTavernI18nService({ initialLocale: 'en-US' });
+    const disposeSlices = registerBuiltInSliceI18nResources(i18nCtrl.service);
+    const themeCtrl = createTavernThemeService({ initialPreference: 'dark' });
+    const a2ui = createTavernA2UIService();
+    const liveSession = createTavernLiveSessionBridge();
+
+    const companionLayer: PromptLayerDef = {
+      id: parseLayerId('lin-wan-companion'),
+      version: '1.0.0',
+      title: 'Lin Wan · Late-Night Cocoa',
+      summary: '1v1 gentle companion with 0 tools and natural Markdown.',
+      archetype: 'persona',
+      sections: {
+        'persona:lin-wan': { order: 100, content: 'You are Lin Wan.' },
+      },
+    };
+    const tweakLayer: PromptLayerDef = {
+      id: parseLayerId('rainy-tweak'),
+      version: '1.0.0',
+      title: 'Rainy Night Tweak',
+      archetype: 'tweak',
+      sections: {
+        'persona:lin-wan': { mode: 'append', content: 'Gentle rain taps the window.' },
+      },
+    };
+
+    const createCalls: unknown[] = [];
+    let activeSid: SessionId | undefined;
+    let activePanel = 'library';
+
+    const rpc = createTavernRpcClient({
+      async call(_channel, endpoint, payload) {
+        if (endpoint === 'layers/list') {
+          return { ok: true, value: { layers: [companionLayer, tweakLayer] } };
+        }
+        if (endpoint === 'assets/list') {
+          return {
+            ok: true,
+            value: {
+              layers: [companionLayer, tweakLayer],
+              worlds: [],
+              characters: [],
+              scenarios: [],
+              overlays: [],
+              pendingCodeTrust: [],
+            },
+          };
+        }
+        if (endpoint === 'sessions/createFromLayers') {
+          createCalls.push(payload);
+          return {
+            ok: true,
+            value: {
+              sessionId: SessionId('sess-lin-wan-1'),
+              primaryLayerId: companionLayer.id,
+              layerOrder: [companionLayer.id, tweakLayer.id],
+              mode: 'dm',
+              activeToolNames: [],
+            },
+          };
+        }
+        return { ok: false, error: { code: 'UNKNOWN', message: endpoint, details: {} } };
+      },
+    });
+
+    const shellValue: TavernShellContextValue = {
+      theme: themeCtrl.service,
+      i18n: i18nCtrl.service,
+      a2ui,
+      liveSession,
+      rpc,
+      remote: {} as TavernShellContextValue['remote'],
+      activePanel: 'library',
+      previousWorkspacePanel: 'library',
+      activeSettingsSection: 'appearance',
+      setActivePanel: (panel) => {
+        activePanel = panel;
+      },
+      openSettings: () => undefined,
+      setSettingsSection: () => undefined,
+      exitSettings: () => undefined,
+      activeSessionId: undefined,
+      setActiveSessionId: (sid) => {
+        activeSid = sid;
+      },
+      renderSlot: () => null,
+      SessionProvider: ({ children }) => <>{children}</>,
+    };
+
+    try {
+      const { container } = render(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <TavernShellProvider value={shellValue}>
+            <LibraryPage />
+          </TavernShellProvider>
+        </LocalizationProvider>,
+      );
+
+      await waitFor(() => {
+        expect(screen.getByText('Lin Wan · Late-Night Cocoa')).toBeTruthy();
+        expect(screen.getAllByText('Natural Markdown · 0 Tools').length).toBeGreaterThanOrEqual(1);
+      });
+
+      // Stack the tweak layer first, then click Start Chat on the companion card
+      const tweakCard = container.querySelector('[data-layer-card="rainy-tweak"]');
+      expect(tweakCard).not.toBeNull();
+      if (tweakCard instanceof HTMLElement) {
+        fireEvent.click(within(tweakCard).getByRole('button', { name: 'Stack' }));
+      }
+      expect(container.querySelector('[data-library-extra-stack="true"]')).not.toBeNull();
+
+      const companionCard = container.querySelector('[data-layer-card="lin-wan-companion"]');
+      expect(companionCard).not.toBeNull();
+      if (companionCard instanceof HTMLElement) {
+        fireEvent.click(within(companionCard).getByRole('button', { name: 'Start Chat' }));
+      }
+
+      await waitFor(() => {
+        expect(createCalls).toEqual([{ entryLayerIds: ['lin-wan-companion', 'rainy-tweak'] }]);
+        expect(activeSid).toBe(SessionId('sess-lin-wan-1'));
+        expect(activePanel).toBe('chat');
+      });
+    } finally {
       disposeSlices();
       i18nCtrl.dispose();
       themeCtrl.dispose();

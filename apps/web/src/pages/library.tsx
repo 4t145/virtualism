@@ -1,15 +1,36 @@
 import { useLocalization } from '@fluent/react';
-import type { AssetCatalogSnapshot, OverlayId, ScenarioDef } from '@virtualism/shared';
+import {
+  type AssetCatalogSnapshot,
+  assertNever,
+  BUILTIN_CAPABILITY_IDS,
+  characterToLayer,
+  type FoldedLayerComposition,
+  foldLayerStack,
+  type LayerArchetype,
+  type LayerId,
+  linearizeLayerIncludes,
+  type OverlayId,
+  overlayToLayer,
+  type PromptLayerDef,
+  type ScenarioDef,
+  scenarioToLayer,
+  worldToLayer,
+} from '@virtualism/shared';
 import {
   BookOpen,
   Download,
   Image as ImageIcon,
   Layers,
+  LayoutGrid,
+  MessageCircle,
   Play,
+  Plus,
   RefreshCw,
   ShieldAlert,
+  Sparkles,
   Trash2,
   Users,
+  X,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { CharacterAvatarBadge } from '../entities/character-card.ts';
@@ -67,11 +88,89 @@ const EMPTY_CATALOG: AssetCatalogSnapshot = {
   pendingCodeTrust: [],
 };
 
+type LayerFilterKey = 'all' | 'persona' | 'story' | 'lore-rules' | 'tweak';
+
+function matchesLayerFilter(layer: Readonly<PromptLayerDef>, filter: LayerFilterKey): boolean {
+  if (filter === 'all') {
+    return true;
+  }
+  if (filter === 'persona') {
+    return layer.archetype === 'persona';
+  }
+  if (filter === 'story') {
+    return layer.archetype === 'story';
+  }
+  if (filter === 'lore-rules') {
+    return (
+      layer.archetype === 'lore' || layer.archetype === 'rules' || layer.archetype === 'preset'
+    );
+  }
+  return layer.archetype === 'tweak';
+}
+
+function archetypeMessageId(archetype: LayerArchetype): string {
+  switch (archetype) {
+    case 'persona':
+      return 'library-archetype-persona';
+    case 'lore':
+      return 'library-archetype-lore';
+    case 'rules':
+      return 'library-archetype-rules';
+    case 'preset':
+      return 'library-archetype-preset';
+    case 'story':
+      return 'library-archetype-story';
+    case 'tweak':
+      return 'library-archetype-tweak';
+    default:
+      return assertNever(archetype);
+  }
+}
+
+function liftLegacyAssetsToLayers(
+  catalog: Readonly<AssetCatalogSnapshot>,
+): readonly PromptLayerDef[] {
+  const byId = new Map<LayerId, PromptLayerDef>();
+  const add = (layer: PromptLayerDef): void => {
+    if (!byId.has(layer.id)) {
+      byId.set(layer.id, layer);
+    }
+  };
+  for (const world of catalog.worlds) {
+    add(worldToLayer(world));
+  }
+  for (const char of catalog.characters) {
+    add(characterToLayer(char));
+  }
+  for (const scenario of catalog.scenarios) {
+    add(scenarioToLayer(scenario));
+  }
+  for (const overlay of catalog.overlays) {
+    add(overlayToLayer(overlay));
+  }
+  return [...byId.values()];
+}
+
+function previewLayerFold(
+  layer: Readonly<PromptLayerDef>,
+  byId: ReadonlyMap<LayerId, PromptLayerDef>,
+): FoldedLayerComposition {
+  try {
+    const ordered = linearizeLayerIncludes([layer.id], (id) => byId.get(id));
+    return foldLayerStack(ordered);
+  } catch {
+    return foldLayerStack([layer]);
+  }
+}
+
 export function LibraryPage() {
   const { l10n } = useLocalization();
   const { rpc, setActiveSessionId, setActivePanel } = useTavernShell();
 
   const [catalog, setCatalog] = useState<AssetCatalogSnapshot>(EMPTY_CATALOG);
+  const [layers, setLayers] = useState<readonly PromptLayerDef[]>([]);
+  const [layerFilter, setLayerFilter] = useState<LayerFilterKey>('all');
+  const [stackedExtraLayerIds, setStackedExtraLayerIds] = useState<readonly LayerId[]>([]);
   const [loading, setLoading] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -83,11 +182,25 @@ export function LibraryPage() {
       setLoading(true);
       setErrorMessage(null);
       try {
-        const res = await rpc.call('assets/list', {}, signal);
-        if (res.ok) {
-          setCatalog(res.value);
-        } else {
-          setErrorMessage(res.error.message);
+        const [layersRes, assetsRes] = await Promise.all([
+          rpc.call('layers/list', {}, signal),
+          rpc.call('assets/list', {}, signal),
+        ]);
+
+        if (assetsRes.ok) {
+          setCatalog(assetsRes.value);
+        } else if (!layersRes.ok) {
+          setErrorMessage(assetsRes.error.message);
+        }
+
+        if (layersRes.ok && layersRes.value.layers.length > 0) {
+          setLayers(layersRes.value.layers);
+        } else if (assetsRes.ok) {
+          if (assetsRes.value.layers !== undefined && assetsRes.value.layers.length > 0) {
+            setLayers(assetsRes.value.layers);
+          } else {
+            setLayers(liftLegacyAssetsToLayers(assetsRes.value));
+          }
         }
       } finally {
         setLoading(false);
@@ -115,6 +228,62 @@ export function LibraryPage() {
     };
   }, [loadCatalog]);
 
+  const layerById = useMemo(() => {
+    const map = new Map<LayerId, PromptLayerDef>();
+    for (const layer of layers) {
+      map.set(layer.id, layer);
+    }
+    return map;
+  }, [layers]);
+
+  const filteredLayers = useMemo(
+    () => layers.filter((layer) => matchesLayerFilter(layer, layerFilter)),
+    [layers, layerFilter],
+  );
+
+  const handleStartFromLayer = async (
+    layer: PromptLayerDef,
+    folded: FoldedLayerComposition,
+  ): Promise<void> => {
+    setBusyId(layer.id);
+    setErrorMessage(null);
+    try {
+      const entryLayerIds: LayerId[] = [
+        layer.id,
+        ...stackedExtraLayerIds.filter((id) => id !== layer.id),
+      ];
+      const openingId = selectedOpenings[layer.id] ?? folded.openings[0]?.id;
+      const res = await rpc.call('sessions/createFromLayers', {
+        entryLayerIds,
+        ...(openingId !== undefined ? { openingId } : {}),
+      });
+      if (res.ok) {
+        setActiveSessionId(res.value.sessionId);
+        setActivePanel('chat');
+      } else {
+        setErrorMessage(res.error.message);
+      }
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleDeleteLayer = async (layerId: LayerId): Promise<void> => {
+    setBusyId(`del:${layerId}`);
+    setErrorMessage(null);
+    try {
+      const res = await rpc.call('layers/delete', { layerId });
+      if (res.ok) {
+        setStackedExtraLayerIds((prev) => prev.filter((id) => id !== layerId));
+        await loadCatalog();
+      } else {
+        setErrorMessage(res.error.message);
+      }
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const handleStartSession = async (scenario: ScenarioDef): Promise<void> => {
     setBusyId(scenario.id);
     setErrorMessage(null);
@@ -137,7 +306,7 @@ export function LibraryPage() {
   };
 
   const handleExport = async (
-    targetKind: 'world' | 'character' | 'scenario',
+    targetKind: 'layer' | 'world' | 'character' | 'scenario',
     targetId: string,
     format: 'vtavern' | 'polyglot-poster',
   ): Promise<void> => {
@@ -170,6 +339,14 @@ export function LibraryPage() {
       setBusyId(null);
     }
   };
+
+  const filterOptions: readonly { readonly key: LayerFilterKey; readonly labelId: string }[] = [
+    { key: 'all', labelId: 'library-filter-all' },
+    { key: 'persona', labelId: 'library-filter-persona' },
+    { key: 'story', labelId: 'library-filter-story' },
+    { key: 'lore-rules', labelId: 'library-filter-lore-rules' },
+    { key: 'tweak', labelId: 'library-filter-tweak' },
+  ];
 
   return (
     <div className="flex h-full min-h-0 flex-col overflow-y-auto bg-surface-canvas p-6 text-fg-primary">
@@ -235,8 +412,16 @@ export function LibraryPage() {
           </Card>
         )}
 
-        <Tabs defaultValue="scenarios">
-          <TabsList>
+        <Tabs defaultValue="layers">
+          <TabsList className="flex-wrap">
+            <TabsTrigger value="layers">
+              <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>
+                {formatFluentMessage(l10n, 'library-tab-layers', {
+                  count: layers.length,
+                })}
+              </span>
+            </TabsTrigger>
             <TabsTrigger value="scenarios">
               <Play className="h-3.5 w-3.5" aria-hidden="true" />
               <span>
@@ -270,6 +455,237 @@ export function LibraryPage() {
               </span>
             </TabsTrigger>
           </TabsList>
+
+          <TabsContent value="layers" className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {filterOptions.map((opt) => {
+                  const count = layers.filter((layer) => matchesLayerFilter(layer, opt.key)).length;
+                  const active = layerFilter === opt.key;
+                  return (
+                    <Button
+                      key={opt.key}
+                      variant={active ? 'default' : 'secondary'}
+                      size="sm"
+                      aria-pressed={active}
+                      onClick={() => setLayerFilter(opt.key)}
+                    >
+                      <span>{formatFluentMessage(l10n, opt.labelId, { count })}</span>
+                    </Button>
+                  );
+                })}
+              </div>
+
+              <Button variant="outline" size="sm" onClick={() => setActivePanel('canvas')}>
+                <LayoutGrid className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{formatFluentMessage(l10n, 'library-open-canvas')}</span>
+              </Button>
+            </div>
+
+            {stackedExtraLayerIds.length > 0 && (
+              <div
+                data-library-extra-stack="true"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-accent-primary/40 bg-accent-primary/10 px-3.5 py-2.5 text-xs"
+              >
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="font-medium text-fg-primary">
+                    {formatFluentMessage(l10n, 'library-extra-stack-label', {
+                      count: stackedExtraLayerIds.length,
+                    })}
+                  </span>
+                  {stackedExtraLayerIds.map((id) => (
+                    <Badge key={id} variant="accent" className="gap-1 font-mono">
+                      <span>{layerById.get(id)?.title ?? id}</span>
+                      <button
+                        type="button"
+                        aria-label={formatFluentMessage(l10n, 'common-action-remove')}
+                        onClick={() =>
+                          setStackedExtraLayerIds((prev) => prev.filter((item) => item !== id))
+                        }
+                        className="cursor-pointer"
+                      >
+                        <X className="h-3 w-3" aria-hidden="true" />
+                      </button>
+                    </Badge>
+                  ))}
+                </div>
+                <Button variant="ghost" size="sm" onClick={() => setStackedExtraLayerIds([])}>
+                  {formatFluentMessage(l10n, 'library-extra-stack-clear')}
+                </Button>
+              </div>
+            )}
+
+            {filteredLayers.length === 0 ? (
+              <p className="rounded-xl border border-border-subtle bg-surface-panel p-6 text-center text-sm text-fg-muted">
+                {formatFluentMessage(l10n, 'library-empty-layers')}
+              </p>
+            ) : (
+              <div className="grid gap-4 md:grid-cols-2">
+                {filteredLayers.map((layer) => {
+                  const folded = previewLayerFold(layer, layerById);
+                  const isDramaXml = Object.hasOwn(
+                    folded.capabilities,
+                    BUILTIN_CAPABILITY_IDS.dramaXml,
+                  );
+                  const isPureZeroTool = !isDramaXml && folded.activeToolNames.length === 0;
+                  const isStacked = stackedExtraLayerIds.includes(layer.id);
+                  const currentOpeningId =
+                    selectedOpenings[layer.id] ?? folded.openings[0]?.id ?? '';
+
+                  return (
+                    <Card
+                      key={layer.id}
+                      data-layer-card={layer.id}
+                      className="flex flex-col justify-between"
+                    >
+                      <CardHeader className="pb-2">
+                        <div className="flex items-start justify-between gap-2">
+                          <CardTitle className="leading-snug">{layer.title}</CardTitle>
+                          <div className="flex shrink-0 flex-wrap items-center gap-1">
+                            {layer.archetype !== undefined && (
+                              <Badge variant={layer.archetype === 'persona' ? 'accent' : 'muted'}>
+                                {formatFluentMessage(l10n, archetypeMessageId(layer.archetype))}
+                              </Badge>
+                            )}
+                          </div>
+                        </div>
+                        <CardDescription>
+                          {formatFluentMessage(l10n, 'library-item-version', {
+                            id: layer.id,
+                            version: layer.version,
+                          })}
+                        </CardDescription>
+                      </CardHeader>
+
+                      <CardContent className="space-y-3">
+                        {layer.summary !== undefined && (
+                          <p className="text-xs leading-relaxed text-fg-secondary">
+                            {layer.summary}
+                          </p>
+                        )}
+
+                        <div className="flex flex-wrap gap-1.5">
+                          <Badge variant={isPureZeroTool ? 'success' : 'accent'}>
+                            {isPureZeroTool
+                              ? formatFluentMessage(l10n, 'library-layer-pure-chat')
+                              : isDramaXml
+                                ? formatFluentMessage(l10n, 'library-layer-drama-tools', {
+                                    tools: folded.activeToolNames.length,
+                                  })
+                                : formatFluentMessage(l10n, 'library-layer-markdown-tools', {
+                                    tools: folded.activeToolNames.length,
+                                  })}
+                          </Badge>
+                          <Badge variant="muted">
+                            {formatFluentMessage(l10n, 'library-layer-stats', {
+                              sections: folded.sections.length,
+                              triggers: folded.triggers.length,
+                              includes: (layer.includes ?? []).length,
+                            })}
+                          </Badge>
+                        </div>
+
+                        {folded.openings.length > 1 && (
+                          <div className="space-y-1">
+                            <div className="text-xs text-fg-secondary">
+                              {formatFluentMessage(l10n, 'library-opening-select-label')}
+                            </div>
+                            <Select
+                              value={currentOpeningId}
+                              onValueChange={(val) =>
+                                setSelectedOpenings((prev) => ({ ...prev, [layer.id]: val }))
+                              }
+                            >
+                              <SelectTrigger
+                                aria-label={formatFluentMessage(
+                                  l10n,
+                                  'library-opening-select-label',
+                                )}
+                              >
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent>
+                                {folded.openings.map((opening) => (
+                                  <SelectItem key={opening.id} value={opening.id}>
+                                    {opening.title}
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
+                          </div>
+                        )}
+                      </CardContent>
+
+                      <CardFooter className="flex-wrap justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1">
+                          <Button
+                            variant={isStacked ? 'secondary' : 'outline'}
+                            size="sm"
+                            onClick={() => {
+                              setStackedExtraLayerIds((prev) =>
+                                prev.includes(layer.id)
+                                  ? prev.filter((id) => id !== layer.id)
+                                  : [...prev, layer.id],
+                              );
+                            }}
+                          >
+                            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>
+                              {formatFluentMessage(
+                                l10n,
+                                isStacked ? 'library-layer-unstack' : 'library-layer-stack',
+                              )}
+                            </span>
+                          </Button>
+
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            disabled={busyId !== null}
+                            onClick={() => {
+                              void handleExport('layer', layer.id, 'vtavern');
+                            }}
+                          >
+                            <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>{formatFluentMessage(l10n, 'library-export-vtavern')}</span>
+                          </Button>
+
+                          {layer.archetype === 'tweak' && (
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              disabled={busyId !== null}
+                              aria-label={formatFluentMessage(l10n, 'common-action-delete')}
+                              onClick={() => {
+                                void handleDeleteLayer(layer.id);
+                              }}
+                            >
+                              <Trash2
+                                className="h-3.5 w-3.5 text-status-danger"
+                                aria-hidden="true"
+                              />
+                            </Button>
+                          )}
+                        </div>
+
+                        <Button
+                          variant="default"
+                          size="sm"
+                          disabled={busyId !== null}
+                          onClick={() => {
+                            void handleStartFromLayer(layer, folded);
+                          }}
+                        >
+                          <MessageCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>{formatFluentMessage(l10n, 'library-layer-start-chat')}</span>
+                        </Button>
+                      </CardFooter>
+                    </Card>
+                  );
+                })}
+              </div>
+            )}
+          </TabsContent>
 
           <TabsContent value="scenarios">
             {catalog.scenarios.length === 0 ? (

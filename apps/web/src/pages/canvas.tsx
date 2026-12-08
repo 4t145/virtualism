@@ -1,27 +1,67 @@
 import { useLocalization } from '@fluent/react';
-import type { CharacterDef, WorldDef } from '@virtualism/shared';
-import { Gauge, LayoutGrid, RefreshCw } from 'lucide-react';
+import type {
+  CharacterDef,
+  OverlayPatchDef,
+  PromptLayerDef,
+  ScenarioDef,
+  WorldDef,
+} from '@virtualism/shared';
+import { RefreshCw } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { formatFluentMessage } from '../shared/i18n.ts';
-import { Button, Tabs, TabsContent, TabsList, TabsTrigger, useTavernShell } from '../shared/ui.ts';
-import { CacheDiagnosticsWidget } from '../widgets/cache-diagnostics.tsx';
-import { PromptLanesBoardWidget } from '../widgets/prompt-lanes-board.tsx';
+import { Button, useTavernShell } from '../shared/ui.ts';
+import {
+  PromptLanesBoardWidget,
+  synthesizeLayersFromLegacyAssets,
+} from '../widgets/prompt-lanes-board.tsx';
 
+/**
+ * Prompt Observability workspace: exclusively owns the Three-Lane Layer Algebra Canvas
+ * (linearized load-order stack, folded section/trigger provenance, emergent tool contract,
+ * and live hybrid Trigger Probe). Conversation KV Cache observability lives exclusively
+ * in `ChatPage`'s right inspector.
+ */
 export function CanvasPage() {
   const { l10n } = useLocalization();
-  const { rpc, activeSessionId } = useTavernShell();
+  const { rpc, setActiveSessionId, setActivePanel } = useTavernShell();
+  const [layers, setLayers] = useState<readonly PromptLayerDef[]>([]);
   const [worlds, setWorlds] = useState<readonly WorldDef[]>([]);
   const [characters, setCharacters] = useState<readonly CharacterDef[]>([]);
+  const [scenarios, setScenarios] = useState<readonly ScenarioDef[]>([]);
+  const [overlays, setOverlays] = useState<readonly OverlayPatchDef[]>([]);
   const [loading, setLoading] = useState(false);
 
-  const loadAssets = useCallback(
+  const loadLayers = useCallback(
     async (signal?: AbortSignal): Promise<void> => {
       setLoading(true);
       try {
-        const res = await rpc.call('assets/list', {}, signal);
-        if (res.ok) {
-          setWorlds(res.value.worlds);
-          setCharacters(res.value.characters);
+        const [layersRes, assetsRes] = await Promise.all([
+          rpc.call('layers/list', {}, signal),
+          rpc.call('assets/list', {}, signal),
+        ]);
+
+        if (assetsRes.ok) {
+          setWorlds(assetsRes.value.worlds);
+          setCharacters(assetsRes.value.characters);
+          setScenarios(assetsRes.value.scenarios);
+          setOverlays(assetsRes.value.overlays);
+        }
+
+        if (layersRes.ok && layersRes.value.layers.length > 0) {
+          setLayers(layersRes.value.layers);
+        } else if (assetsRes.ok) {
+          if (assetsRes.value.layers !== undefined && assetsRes.value.layers.length > 0) {
+            setLayers(assetsRes.value.layers);
+          } else {
+            setLayers(
+              synthesizeLayersFromLegacyAssets({
+                worlds: assetsRes.value.worlds,
+                characters: assetsRes.value.characters,
+                scenarios: assetsRes.value.scenarios,
+                overlays: assetsRes.value.overlays,
+              }),
+            );
+          }
         }
       } finally {
         setLoading(false);
@@ -32,15 +72,15 @@ export function CanvasPage() {
 
   useEffect(() => {
     const controller = new AbortController();
-    void loadAssets(controller.signal);
+    void loadLayers(controller.signal);
     return () => {
       controller.abort();
     };
-  }, [loadAssets]);
+  }, [loadLayers]);
 
   return (
     <div className="flex h-full min-h-0 flex-col overflow-y-auto bg-surface-canvas p-6 text-fg-primary">
-      <div className="mx-auto flex w-full max-w-6xl flex-col gap-5">
+      <div className="mx-auto flex w-full max-w-7xl flex-col gap-5">
         <header className="flex flex-wrap items-start justify-between gap-4 border-b border-border-subtle pb-4">
           <div className="space-y-1">
             <h1 className="text-xl font-semibold tracking-tight text-fg-primary">
@@ -55,7 +95,7 @@ export function CanvasPage() {
             size="sm"
             disabled={loading}
             onClick={() => {
-              void loadAssets();
+              void loadLayers();
             }}
           >
             <RefreshCw
@@ -66,34 +106,20 @@ export function CanvasPage() {
           </Button>
         </header>
 
-        <Tabs defaultValue="board">
-          <TabsList>
-            <TabsTrigger value="board">
-              <LayoutGrid className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{formatFluentMessage(l10n, 'canvas-tab-board')}</span>
-            </TabsTrigger>
-            <TabsTrigger value="diagnostics">
-              <Gauge className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{formatFluentMessage(l10n, 'canvas-tab-diagnostics')}</span>
-            </TabsTrigger>
-          </TabsList>
-
-          <TabsContent value="board">
-            <PromptLanesBoardWidget
-              worlds={worlds}
-              characters={characters}
-              onSavedOverlay={() => {
-                void loadAssets();
-              }}
-            />
-          </TabsContent>
-
-          <TabsContent value="diagnostics">
-            <CacheDiagnosticsWidget
-              {...(activeSessionId !== undefined ? { sessionId: activeSessionId } : {})}
-            />
-          </TabsContent>
-        </Tabs>
+        <PromptLanesBoardWidget
+          layers={layers}
+          worlds={worlds}
+          characters={characters}
+          scenarios={scenarios}
+          overlays={overlays}
+          onSavedLayer={() => {
+            void loadLayers();
+          }}
+          onLaunchSession={(sessionId) => {
+            setActiveSessionId(sessionId);
+            setActivePanel('chat');
+          }}
+        />
       </div>
     </div>
   );

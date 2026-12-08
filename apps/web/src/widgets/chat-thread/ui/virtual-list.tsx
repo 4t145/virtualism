@@ -14,6 +14,7 @@ export interface VirtualTurnListProps {
   readonly sessionId?: SessionId;
   readonly turns: readonly NarrativeTurn[];
   readonly characters: Readonly<Record<string, CharacterDef>>;
+  readonly dramaXmlEnabled?: boolean;
   readonly branchStore?: BranchNavigationStore;
   readonly isStreaming?: boolean;
 }
@@ -22,6 +23,7 @@ export function VirtualTurnList({
   sessionId,
   turns,
   characters,
+  dramaXmlEnabled = true,
   branchStore,
   isStreaming = false,
 }: VirtualTurnListProps) {
@@ -85,6 +87,7 @@ export function VirtualTurnList({
                   {...(sessionId !== undefined ? { sessionId } : {})}
                   turn={item.turn}
                   characters={characters}
+                  dramaXmlEnabled={dramaXmlEnabled}
                   {...(branchStore !== undefined ? { branchStore } : {})}
                   isStreamingSession={isStreaming}
                 />
@@ -100,6 +103,7 @@ export function VirtualTurnList({
                 {...(sessionId !== undefined ? { sessionId } : {})}
                 turn={item.turn}
                 characters={characters}
+                dramaXmlEnabled={dramaXmlEnabled}
                 {...(branchStore !== undefined ? { branchStore } : {})}
                 isStreamingSession={isStreaming}
               />

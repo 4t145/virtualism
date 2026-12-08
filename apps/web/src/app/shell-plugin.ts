@@ -20,7 +20,6 @@ import { TAVERN_CHILD_SLOT_SPECS } from '../shared/slots.ts';
 import { createTavernThemeService } from '../shared/theme.ts';
 import type { TavernSessionScopeTarget } from '../shared/ui.ts';
 import { A2UISurfaceHost } from '../widgets/a2ui-surface-host.tsx';
-import { CacheDiagnosticsSlotPanel } from '../widgets/cache-diagnostics.tsx';
 import { registerBuiltInSliceI18nResources } from './i18n-bootstrap.ts';
 import { createShellNavigationStore, type RetainedSessionScopeHandle } from './navigation-store.ts';
 import { TavernRootProviders } from './providers.tsx';
@@ -180,16 +179,12 @@ export function apply(ctx: Context): void {
     createElement(SettingsPage),
   );
 
-  // Phase 4 built-in slot contributions (A2UI inline/HUD/modal + KV Cache Diagnostics HUD)
+  // Built-in slot contributions (A2UI inline/HUD/modal; KV Cache Observability lives directly in ChatPage's inspector)
   ctx.slots.register({ name: 'tavern.message.inline', id: 'virtualism-a2ui-inline' }, ({ turn }) =>
     createElement(A2UISurfaceHost, { slot: 'inline', turn }),
   );
   ctx.slots.register({ name: 'tavern.sidebar.right', id: 'virtualism-a2ui-hud', order: 10 }, () =>
     createElement(A2UISurfaceHost, { slot: 'hud' }),
-  );
-  ctx.slots.register(
-    { name: 'tavern.sidebar.right', id: 'virtualism-cache-diagnostics', order: 20 },
-    () => createElement(CacheDiagnosticsSlotPanel),
   );
   ctx.slots.register({ name: 'tavern.overlay.modal', id: 'virtualism-a2ui-modal' }, () =>
     createElement(A2UISurfaceHost, { slot: 'modal' }),

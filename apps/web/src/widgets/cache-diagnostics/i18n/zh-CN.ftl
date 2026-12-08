@@ -1,6 +1,6 @@
-# Prefix KV Cache diagnostics widget localization (zh-CN)
-cache-diag-title = Prefix KV Cache 水位线诊断
-cache-diag-no-session = 请先激活一个会话以查看逐轮缓存命中水位线。
+# Prefix KV Cache & turn trigger telemetry localization (zh-CN)
+cache-diag-title = Prefix KV Cache 水位线与触发遥测
+cache-diag-no-session = 请先激活一个会话以查看逐轮缓存命中水位线与触发遥测。
 cache-diag-empty = 当前会话尚无已记录的模型调用统计。
 cache-diag-error = 读取缓存诊断失败：{ $message }
 cache-diag-kpi-hit-rate = 综合前缀命中率
@@ -18,3 +18,8 @@ cache-diag-attr-compaction-rebaseline = 摘要压缩重基线
 cache-diag-attr-normal-incremental = 常规增量续写
 cache-diag-lore-chip = 词条：{ $id }
 cache-diag-rule-chip = 规则：{ $id }
+cache-diag-triggers-heading = 当轮触发注入 ({ $count })
+cache-diag-trigger-budget = 尾帧预算 { $used } / { $limit } tok
+cache-diag-trigger-pinned = 锚点锁定
+cache-diag-trigger-score-tokens = RRF { $score } · ~{ $tokens } tok
+cache-diag-dropped-budget = 预算裁剪：{ $ids }

@@ -1,6 +1,7 @@
 import { useLocalization } from '@fluent/react';
 import type { CharacterDef, RoomVisibility, SessionId } from '@virtualism/shared';
 import { EyeOff, Sparkles } from 'lucide-react';
+import type { CSSProperties } from 'react';
 import { CharacterAvatarBadge } from '../../../entities/character-card.ts';
 import { MechanicRollCard } from '../../../entities/mechanic-roll.ts';
 import {
@@ -18,10 +19,15 @@ import {
   useTavernShell,
 } from '../../../shared/ui.ts';
 
+interface CompanionAccentStyle extends CSSProperties {
+  readonly '--vt-actor-hue'?: string;
+}
+
 export interface TurnRowProps {
   readonly sessionId?: SessionId;
   readonly turn: NarrativeTurn;
   readonly characters: Readonly<Record<string, CharacterDef>>;
+  readonly dramaXmlEnabled?: boolean;
   readonly branchStore?: BranchNavigationStore;
   readonly isStreamingSession?: boolean;
 }
@@ -47,12 +53,15 @@ export function TurnRow({
   sessionId,
   turn,
   characters,
+  dramaXmlEnabled = true,
   branchStore,
   isStreamingSession = false,
 }: TurnRowProps) {
   const { l10n } = useLocalization();
   const { renderSlot } = useTavernShell();
   const hasActiveSession = sessionId !== undefined;
+  const characterList = Object.values(characters);
+  const singlePersona = characterList.length === 1 ? characterList[0] : undefined;
 
   return (
     <article className="mx-auto flex w-full max-w-4xl flex-col gap-3 px-4 py-3">
@@ -100,6 +109,47 @@ export function TurnRow({
           : null;
 
         if (segment.kind === 'narration') {
+          // Pure natural Markdown mode (`drama-xml` inactive): render as a warm conversational
+          // persona bubble instead of an italic TRPG narrator block.
+          if (!dramaXmlEnabled) {
+            const accentStyle: CompanionAccentStyle | undefined =
+              singlePersona?.presentation.accentHue !== undefined
+                ? { '--vt-actor-hue': String(singlePersona.presentation.accentHue) }
+                : undefined;
+            const companionAvatar =
+              singlePersona !== undefined ? (
+                <CharacterAvatarBadge
+                  character={singlePersona}
+                  alt={formatFluentMessage(l10n, 'narrative-avatar-alt', {
+                    name: singlePersona.name,
+                  })}
+                />
+              ) : undefined;
+            const companionName =
+              singlePersona?.name ?? formatFluentMessage(l10n, 'narrative-role-companion');
+
+            return (
+              <AIMessageBubble
+                key={segment.id}
+                variant="actor"
+                data-natural-markdown-bubble="true"
+                {...(companionAvatar !== undefined ? { avatar: companionAvatar } : {})}
+                {...(accentStyle !== undefined ? { accentStyle } : {})}
+                {...(bubbleAddon !== null ? { trailing: bubbleAddon } : {})}
+                header={
+                  <>
+                    <span className="font-semibold text-actor-accent">{companionName}</span>
+                    {!segment.closed && (
+                      <span className="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-actor-accent" />
+                    )}
+                  </>
+                }
+              >
+                <SafeMarkdown content={segment.markdown} />
+              </AIMessageBubble>
+            );
+          }
+
           return (
             <NarrationBar
               key={segment.id}
