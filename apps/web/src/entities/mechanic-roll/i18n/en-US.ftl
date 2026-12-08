@@ -2,7 +2,9 @@
 mechanic-card-dice-title = Dice Check
 mechanic-card-secret-title = Secret Verification
 mechanic-card-memory-title = Memory Recall
-mechanic-card-commit-title = State Effects Commit
+mechanic-card-commit-title = World State Sync
+mechanic-card-a2ui-title = Generative UI Render
+mechanic-card-state-and-a2ui-title = State & UI Sync
 mechanic-card-generic-title = Mechanic: { $mechanicId }
 
 mechanic-dice-total = Total { $total }
@@ -21,4 +23,7 @@ mechanic-memory-matches =
        *[other] Recalled { $count } memory entries
     }
 mechanic-commit-applied = World state updated
+mechanic-a2ui-rendered = Interactive UI rendered
+mechanic-a2ui-rendered-surfaces = Rendered UI surface: { $surfaces }
+mechanic-state-and-a2ui-applied = Updated world state and UI surface
 mechanic-commit-notes = Reconciled notes: { $notes }

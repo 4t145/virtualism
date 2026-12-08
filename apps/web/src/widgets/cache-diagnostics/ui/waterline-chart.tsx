@@ -11,7 +11,10 @@ import {
   cn,
   Progress,
 } from '../../../shared/ui.ts';
-import type { CacheWaterlineSummary } from '../model/diagnostics-store.ts';
+import {
+  type CacheWaterlineSummary,
+  GEMINI_IMPLICIT_CACHE_FLOOR_TOKENS,
+} from '../model/diagnostics-store.ts';
 
 export interface CacheWaterlineChartProps {
   readonly summary: CacheWaterlineSummary;
@@ -71,6 +74,10 @@ export function CacheWaterlineChart({ summary, compact = false }: CacheWaterline
     );
   }
 
+  const telemetry = summary.providerCacheTelemetry;
+  const hasReportedCache = telemetry.kind === 'reported';
+  const showWriteKpi = hasReportedCache && summary.totalCacheWriteTokens > 0;
+
   return (
     <div className="space-y-3">
       <div className={cn('grid gap-2', compact ? 'grid-cols-2' : 'grid-cols-2 md:grid-cols-4')}>
@@ -81,14 +88,25 @@ export function CacheWaterlineChart({ summary, compact = false }: CacheWaterline
             </CardTitle>
           </CardHeader>
           <CardContent className="px-2.5 pb-2.5">
-            <span
-              className={cn(
-                'font-mono text-lg font-semibold',
-                hitRateToneClass(summary.overallHitRatePct),
-              )}
-            >
-              {summary.overallHitRatePct}%
-            </span>
+            {hasReportedCache ? (
+              <span
+                className={cn(
+                  'font-mono text-lg font-semibold',
+                  hitRateToneClass(summary.overallHitRatePct),
+                )}
+              >
+                {summary.overallHitRatePct}%
+              </span>
+            ) : (
+              <span className="text-sm font-medium text-fg-muted">
+                {formatFluentMessage(
+                  l10n,
+                  telemetry.kind === 'cold-start-only'
+                    ? 'cache-diag-kpi-baseline'
+                    : 'cache-diag-kpi-unreported',
+                )}
+              </span>
+            )}
           </CardContent>
         </Card>
 
@@ -99,8 +117,15 @@ export function CacheWaterlineChart({ summary, compact = false }: CacheWaterline
             </CardTitle>
           </CardHeader>
           <CardContent className="px-2.5 pb-2.5">
-            <span className="font-mono text-lg font-semibold text-lane-pinned">
-              {summary.totalCacheReadTokens.toLocaleString()}
+            <span
+              className={cn(
+                'font-mono text-lg font-semibold',
+                hasReportedCache ? 'text-lane-ledger' : 'text-fg-muted',
+              )}
+            >
+              {hasReportedCache
+                ? summary.totalCacheReadTokens.toLocaleString()
+                : formatFluentMessage(l10n, 'cache-diag-kpi-dash')}
             </span>
           </CardContent>
         </Card>
@@ -108,12 +133,22 @@ export function CacheWaterlineChart({ summary, compact = false }: CacheWaterline
         <Card>
           <CardHeader className="p-2.5">
             <CardTitle className="text-xs font-normal text-fg-muted">
-              {formatFluentMessage(l10n, 'cache-diag-kpi-write-tokens')}
+              {formatFluentMessage(
+                l10n,
+                showWriteKpi ? 'cache-diag-kpi-write-tokens' : 'cache-diag-kpi-peak-input',
+              )}
             </CardTitle>
           </CardHeader>
           <CardContent className="px-2.5 pb-2.5">
-            <span className="font-mono text-lg font-semibold text-lane-ephemeral">
-              {summary.totalCacheWriteTokens.toLocaleString()}
+            <span
+              className={cn(
+                'font-mono text-lg font-semibold',
+                showWriteKpi ? 'text-lane-pinned' : 'text-fg-primary',
+              )}
+            >
+              {showWriteKpi
+                ? summary.totalCacheWriteTokens.toLocaleString()
+                : summary.maxPromptTokens.toLocaleString()}
             </span>
           </CardContent>
         </Card>
@@ -132,17 +167,37 @@ export function CacheWaterlineChart({ summary, compact = false }: CacheWaterline
         </Card>
       </div>
 
+      {telemetry.kind === 'unreported-by-endpoint' && (
+        <div
+          data-provider-cache-notice="unreported"
+          className="flex items-start gap-2 rounded-lg border border-border-subtle bg-surface-panel/80 px-3 py-2 text-[11px] leading-relaxed text-fg-secondary"
+        >
+          <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent-primary" aria-hidden="true" />
+          <span>
+            {telemetry.belowGeminiFloor
+              ? formatFluentMessage(l10n, 'cache-diag-session-notice-gemini-floor', {
+                  model: telemetry.model,
+                  prefix: telemetry.maxSharedPrefixTokens,
+                  floor: GEMINI_IMPLICIT_CACHE_FLOOR_TOKENS,
+                })
+              : formatFluentMessage(l10n, 'cache-diag-session-notice-unreported', {
+                  model: telemetry.model,
+                })}
+          </span>
+        </div>
+      )}
+
       <div className="flex flex-wrap items-center gap-3 text-xs text-fg-muted">
         <span className="inline-flex items-center gap-1.5">
-          <span className="inline-block h-2.5 w-2.5 rounded-xs bg-lane-pinned" />
+          <span className="inline-block h-2.5 w-2.5 rounded-xs bg-lane-ledger" />
           <span>{formatFluentMessage(l10n, 'cache-diag-legend-cached')}</span>
         </span>
         <span className="inline-flex items-center gap-1.5">
-          <span className="inline-block h-2.5 w-2.5 rounded-xs bg-lane-ephemeral" />
+          <span className="inline-block h-2.5 w-2.5 rounded-xs bg-lane-pinned" />
           <span>{formatFluentMessage(l10n, 'cache-diag-legend-write')}</span>
         </span>
         <span className="inline-flex items-center gap-1.5">
-          <span className="inline-block h-2.5 w-2.5 rounded-xs border border-border-strong bg-fg-muted/30" />
+          <span className="inline-block h-2.5 w-2.5 rounded-xs bg-fg-secondary/65" />
           <span>{formatFluentMessage(l10n, 'cache-diag-legend-uncached')}</span>
         </span>
       </div>
@@ -165,7 +220,7 @@ export function CacheWaterlineChart({ summary, compact = false }: CacheWaterline
             <div
               key={rowKey}
               data-cache-turn={`${diagnostic.turn}-${diagnostic.step}`}
-              className="space-y-2 rounded-lg border border-border-subtle bg-surface-canvas p-3 text-xs"
+              className="space-y-2 rounded-lg border border-border-subtle bg-surface-panel p-3 text-xs"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
@@ -179,70 +234,69 @@ export function CacheWaterlineChart({ summary, compact = false }: CacheWaterline
                     {formatFluentMessage(l10n, attributionMessageId(diagnostic.missAttribution))}
                   </Badge>
                 </div>
-                <span className={cn('font-mono font-semibold', hitRateToneClass(row.hitRatePct))}>
-                  {row.hitRatePct}%
-                </span>
+                {hasReportedCache ? (
+                  <span className={cn('font-mono font-semibold', hitRateToneClass(row.hitRatePct))}>
+                    {row.hitRatePct}%
+                  </span>
+                ) : (
+                  <span className="font-mono font-medium text-fg-secondary">
+                    {formatFluentMessage(l10n, 'cache-diag-turn-total-badge', {
+                      total: row.promptTotalTokens,
+                    })}
+                  </span>
+                )}
               </div>
 
-              <div className="flex h-2.5 w-full overflow-hidden rounded-full border border-border-subtle bg-surface-panel">
-                {row.cachedWidthPct > 0 && (
+              {/* Proportional Waterline Bar: scaled to session peak so context growth is immediately visible */}
+              <div className="h-3 w-full overflow-hidden rounded-full border border-border-strong/70 bg-surface-canvas p-0.5">
+                {row.scaleToPeakPct > 0 && (
                   <div
-                    data-bar-segment="cached"
-                    className="h-full bg-lane-pinned transition-all"
-                    style={{ width: `${row.cachedWidthPct}%` }}
-                  />
-                )}
-                {row.writeWidthPct > 0 && (
-                  <div
-                    data-bar-segment="write"
-                    className="h-full bg-lane-ephemeral transition-all"
-                    style={{ width: `${row.writeWidthPct}%` }}
-                  />
-                )}
-                {row.uncachedWidthPct > 0 && (
-                  <div
-                    data-bar-segment="uncached"
-                    className="h-full bg-fg-muted/30 transition-all"
-                    style={{ width: `${row.uncachedWidthPct}%` }}
-                  />
+                    data-waterline-bar="true"
+                    className="flex h-full overflow-hidden rounded-full transition-all"
+                    style={{ width: `${row.scaleToPeakPct}%` }}
+                  >
+                    {row.cachedWidthPct > 0 && (
+                      <div
+                        data-bar-segment="cached"
+                        className="h-full bg-lane-ledger transition-all"
+                        style={{ width: `${row.cachedWidthPct}%` }}
+                      />
+                    )}
+                    {row.writeWidthPct > 0 && (
+                      <div
+                        data-bar-segment="write"
+                        className="h-full bg-lane-pinned transition-all"
+                        style={{ width: `${row.writeWidthPct}%` }}
+                      />
+                    )}
+                    {row.uncachedWidthPct > 0 && (
+                      <div
+                        data-bar-segment="uncached"
+                        className="h-full bg-fg-secondary/65 transition-all"
+                        style={{ width: `${row.uncachedWidthPct}%` }}
+                      />
+                    )}
+                  </div>
                 )}
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-2 text-fg-muted">
                 <span className="font-mono">
-                  {formatFluentMessage(l10n, 'cache-diag-tokens-detail', {
-                    cached: diagnostic.cacheReadTokens,
-                    write: diagnostic.cacheWriteTokens,
-                    uncached: row.uncachedInputTokens,
-                    total: row.promptTotalTokens,
-                    output: diagnostic.outputTokens,
-                  })}
+                  {hasReportedCache
+                    ? formatFluentMessage(l10n, 'cache-diag-tokens-detail', {
+                        cached: diagnostic.cacheReadTokens,
+                        write: diagnostic.cacheWriteTokens,
+                        uncached: row.uncachedInputTokens,
+                        total: row.promptTotalTokens,
+                        output: diagnostic.outputTokens,
+                      })
+                    : formatFluentMessage(l10n, 'cache-diag-tokens-detail-unreported', {
+                        input: row.promptTotalTokens,
+                        output: diagnostic.outputTokens,
+                      })}
                 </span>
                 <span className="font-mono">{diagnostic.model}</span>
               </div>
-
-              {row.zeroCacheReason !== undefined && (
-                <div
-                  data-zero-cache-reason={row.zeroCacheReason.kind}
-                  className="flex items-start gap-1.5 rounded-md border border-border-subtle bg-surface-panel/80 px-2.5 py-1.5 text-[11px] leading-relaxed text-fg-secondary"
-                >
-                  <Info
-                    className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent-primary"
-                    aria-hidden="true"
-                  />
-                  <span>
-                    {row.zeroCacheReason.kind === 'below-provider-floor'
-                      ? formatFluentMessage(l10n, 'cache-diag-zero-below-floor', {
-                          prefix: row.zeroCacheReason.sharedPrefixTokens,
-                          floor: row.zeroCacheReason.floorTokens,
-                          model: row.zeroCacheReason.model,
-                        })
-                      : formatFluentMessage(l10n, 'cache-diag-zero-unreported', {
-                          model: row.zeroCacheReason.model,
-                        })}
-                  </span>
-                </div>
-              )}
 
               {showTriggerSection && (
                 <div
@@ -280,7 +334,7 @@ export function CacheWaterlineChart({ summary, compact = false }: CacheWaterline
                         <li
                           key={`${hit.channel}-${hit.id}`}
                           data-trigger-hit={hit.id}
-                          className="flex flex-col gap-1 rounded-md border border-border-subtle bg-surface-panel px-2 py-1.5"
+                          className="flex flex-col gap-1 rounded-md border border-border-subtle bg-surface-canvas px-2 py-1.5"
                         >
                           <div className="flex flex-wrap items-center justify-between gap-1.5">
                             <div className="flex flex-wrap items-center gap-1">

@@ -14,8 +14,6 @@ import {
 import { CacheWaterlineChart } from './ui/waterline-chart.tsx';
 
 describe('widgets/cache-diagnostics', () => {
-  // Per @deepseek-ai/dsh-llm contract across DeepSeek & pi-ai (Google/Anthropic/OpenAI),
-  // `inputTokens` is the UNCACHED input count (`totalInput - cacheRead - cacheWrite`).
   const sampleDiagnostics: readonly TurnCacheDiagnostic[] = [
     {
       turn: 1,
@@ -47,20 +45,20 @@ describe('widgets/cache-diagnostics', () => {
     },
   ];
 
-  it('computes waterline hit-rate percentages using dsh-llm uncached inputTokens algebra and loads diagnostics via /virtualism RPC', async () => {
+  it('computes proportional waterline widths and hit-rate percentages using dsh-llm uncached inputTokens algebra', async () => {
     const summary = computeCacheWaterlineSummary(sampleDiagnostics);
     expect(summary.callCount).toBe(2);
+    expect(summary.maxPromptTokens).toBe(2400);
     expect(summary.rows[0]?.promptTotalTokens).toBe(2000);
     expect(summary.rows[0]?.uncachedInputTokens).toBe(200);
+    expect(Math.round(summary.rows[0]?.scaleToPeakPct ?? 0)).toBe(83);
     expect(summary.rows[1]?.promptTotalTokens).toBe(2400);
-    expect(summary.rows[1]?.uncachedInputTokens).toBe(300);
+    expect(summary.rows[1]?.scaleToPeakPct).toBe(100);
     expect(summary.totalPromptTokens).toBe(4400);
     expect(summary.totalCacheReadTokens).toBe(2100);
     expect(summary.overallHitRatePct).toBe(48);
-    expect(summary.rows[0]?.hitRatePct).toBe(0);
-    expect(summary.rows[1]?.hitRatePct).toBe(88);
+    expect(summary.providerCacheTelemetry.kind).toBe('reported');
 
-    // Zero-token record must not divide by zero
     const zeroSummary = computeCacheWaterlineSummary([
       {
         turn: 1,
@@ -99,23 +97,23 @@ describe('widgets/cache-diagnostics', () => {
     }
   });
 
-  it('renders visible uncached bar segments and attributes Google Gemini below-floor vs unreported 0-cache incremental turns', () => {
+  it('renders proportional staircase waterline bars and a single session-level unreported notice for Gemini endpoints without spamming per-turn 0% warnings', () => {
     const i18n = createTavernI18nService({ initialLocale: 'zh-CN' });
     i18n.service.registerResources({
       namespace: 'widgets.cache-diagnostics',
       resources: { 'en-US': diagEnUs, 'zh-CN': diagZhCn },
     });
 
-    const geminiShortDiagnostics: readonly TurnCacheDiagnostic[] = [
+    const geminiDiagnostics: readonly TurnCacheDiagnostic[] = [
       {
         turn: 1,
         step: 1,
         provider: 'google',
         model: 'gemini-4-neon',
-        inputTokens: 368,
+        inputTokens: 2160,
         cacheReadTokens: 0,
         cacheWriteTokens: 0,
-        outputTokens: 978,
+        outputTokens: 215,
         reasoningTokens: 0,
         missAttribution: 'cold-start',
         activatedLoreIds: [],
@@ -129,10 +127,27 @@ describe('widgets/cache-diagnostics', () => {
         step: 1,
         provider: 'google',
         model: 'gemini-4-neon',
-        inputTokens: 1344,
+        inputTokens: 2395,
         cacheReadTokens: 0,
         cacheWriteTokens: 0,
-        outputTokens: 568,
+        outputTokens: 923,
+        reasoningTokens: 0,
+        missAttribution: 'normal-incremental',
+        activatedLoreIds: [],
+        activatedRuleIds: [],
+        triggerHits: [],
+        budgetUsedTokens: 0,
+        budgetLimitTokens: 1600,
+      },
+      {
+        turn: 3,
+        step: 1,
+        provider: 'google',
+        model: 'gemini-4-neon',
+        inputTokens: 3487,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        outputTokens: 484,
         reasoningTokens: 0,
         missAttribution: 'normal-incremental',
         activatedLoreIds: [],
@@ -143,15 +158,18 @@ describe('widgets/cache-diagnostics', () => {
       },
     ];
 
-    const summary = computeCacheWaterlineSummary(geminiShortDiagnostics);
-    expect(summary.rows[0]?.zeroCacheReason).toBeUndefined();
-    expect(summary.rows[1]?.zeroCacheReason).toEqual({
-      kind: 'below-provider-floor',
+    const summary = computeCacheWaterlineSummary(geminiDiagnostics);
+    expect(summary.providerCacheTelemetry).toEqual({
+      kind: 'unreported-by-endpoint',
       provider: 'google',
       model: 'gemini-4-neon',
-      sharedPrefixTokens: 368,
-      floorTokens: 4096,
+      // Turn 2 prompt (2395) + Turn 2 output (923) = 3318 shared prefix entering Turn 3!
+      maxSharedPrefixTokens: 3318,
+      belowGeminiFloor: true,
     });
+    expect(Math.round(summary.rows[0]?.scaleToPeakPct ?? 0)).toBe(62);
+    expect(Math.round(summary.rows[1]?.scaleToPeakPct ?? 0)).toBe(69);
+    expect(summary.rows[2]?.scaleToPeakPct).toBe(100);
 
     const { container } = render(
       <LocalizationProvider l10n={i18n.service.getSnapshot().l10n}>
@@ -159,12 +177,9 @@ describe('widgets/cache-diagnostics', () => {
       </LocalizationProvider>,
     );
 
-    // Uncached input segments render visibly rather than collapsing into an empty bar
-    expect(container.querySelectorAll('[data-bar-segment="uncached"]')).toHaveLength(2);
-    expect(
-      container.querySelector('[data-zero-cache-reason="below-provider-floor"]'),
-    ).not.toBeNull();
-    // Empty 0-hit trigger budget bars are omitted to avoid clutter
+    expect(screen.getByText('端点未回传')).toBeTruthy();
+    expect(container.querySelectorAll('[data-provider-cache-notice="unreported"]')).toHaveLength(1);
+    expect(container.querySelectorAll('[data-bar-segment="uncached"]')).toHaveLength(3);
     expect(container.querySelector('[data-trigger-telemetry="true"]')).toBeNull();
 
     i18n.dispose();

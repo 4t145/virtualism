@@ -29,7 +29,13 @@ import type { WorldStateProjectionState } from './projection.ts';
 export const MAX_EMPTY_PROSE_CONTINUATIONS = 1;
 
 export const COMMIT_TURN_EFFECTS_TOOL_NAME = 'commit_turn_effects' as const;
+export const RENDER_A2UI_TOOL_NAME = 'render_a2ui' as const;
 export const RESOLVE_MECHANIC_TOOL_NAME = 'resolve_mechanic' as const;
+
+const TERMINAL_YIELD_TOOLS: ReadonlySet<string> = new Set([
+  COMMIT_TURN_EFFECTS_TOOL_NAME,
+  RENDER_A2UI_TOOL_NAME,
+]);
 
 type MutableJsonValue =
   | null
@@ -70,7 +76,7 @@ export interface VirtualismToolsDeps {
 
 export interface VirtualismToolsBundle {
   readonly commitTurnEffectsTool: ToolDefinition;
-  readonly commitTurnEffectsStateOnlyTool: ToolDefinition;
+  readonly renderA2UITool: ToolDefinition;
   readonly resolveMechanicTool: ToolDefinition;
   readonly toolRegistry: Pick<ToolRegistry, 'get' | 'getAll'>;
 }
@@ -138,9 +144,7 @@ async function inspectLatestStepAssistantMessage(
     }
   }
 
-  const hasSiblingNonCommitTools = toolCalls.some(
-    (call) => call.name !== COMMIT_TURN_EFFECTS_TOOL_NAME,
-  );
+  const hasSiblingNonCommitTools = toolCalls.some((call) => !TERMINAL_YIELD_TOOLS.has(call.name));
   // extractTextContent ignores ReasoningBlock and ToolCallBlock, reading only visible TextBlocks.
   const hasVisibleProse = extractTextContent(contentBlocks, { trim: true }).length > 0;
 
@@ -193,18 +197,31 @@ function isGenerativeA2UIEnabledForScope(
 function resolveActiveToolSetForScope(
   deps: Readonly<VirtualismToolsDeps>,
   scope: ToolViewerScope,
-): { readonly allowCommit: boolean; readonly allowMechanic: boolean } {
-  // Unscoped lookup (e.g. dsh-system-prompt validating toolOrder knownNames) always exposes both core tools.
+): {
+  readonly allowCommit: boolean;
+  readonly allowRenderA2UI: boolean;
+  readonly allowMechanic: boolean;
+} {
+  // Unscoped lookup (e.g. dsh-system-prompt validating toolOrder knownNames) exposes all three orthogonal tools.
   if (!isAgentScope(scope)) {
-    return { allowCommit: true, allowMechanic: true };
+    return {
+      allowCommit: true,
+      allowRenderA2UI: true,
+      allowMechanic: true,
+    };
   }
   const stateSession = resolveAuthoritativeStateSession(deps, scope.session);
   const lock = deps.prompts.scenarioStateOf(stateSession);
   if (lock === null || lock.activeToolNames === undefined) {
-    return { allowCommit: true, allowMechanic: true };
+    return {
+      allowCommit: true,
+      allowRenderA2UI: isGenerativeA2UIEnabledForScope(deps, scope),
+      allowMechanic: true,
+    };
   }
   return {
     allowCommit: lock.activeToolNames.includes(COMMIT_TURN_EFFECTS_TOOL_NAME),
+    allowRenderA2UI: lock.activeToolNames.includes(RENDER_A2UI_TOOL_NAME),
     allowMechanic: lock.activeToolNames.includes(RESOLVE_MECHANIC_TOOL_NAME),
   };
 }
@@ -444,46 +461,38 @@ export function createVirtualismTools(deps: Readonly<VirtualismToolsDeps>): Virt
     };
   }
 
-  const commitTurnEffectsStateOnlyTool = defineTool({
-    name: COMMIT_TURN_EFFECTS_TOOL_NAME,
-    description:
-      'Merge partial public state updates at the END of your narrative response. Always emit your narrative <narration>/<speech> content first before calling this tool in the same response. Omit this tool if no state changed.',
-    parameters: {
-      stateMerge: STATE_MERGE_PARAMETER_SPEC,
-    },
-    output: COMMIT_OUTPUT_SPEC,
-    execute(args, exec) {
-      return executeCommitTurnEffects(
-        { ...(args.stateMerge !== undefined ? { stateMerge: args.stateMerge } : {}) },
-        exec,
-        { allowA2UI: false },
-      );
-    },
-  });
-
   const commitTurnEffectsTool = defineTool({
     name: COMMIT_TURN_EFFECTS_TOOL_NAME,
     description:
-      'Merge partial public state updates or optional A2UI surface messages at the END of your narrative response. Always emit your narrative <narration>/<speech> content first before calling this tool in the same response. Omit this tool if no state or UI changed.',
+      'Merge partial public world state updates at the END of your response. Always write your narrative reply text first before calling this tool in the same response. Omit this tool if no public state changed.',
     parameters: {
-      stateMerge: STATE_MERGE_PARAMETER_SPEC,
+      stateMerge: {
+        ...STATE_MERGE_PARAMETER_SPEC,
+        required: true,
+      },
+    },
+    output: COMMIT_OUTPUT_SPEC,
+    execute(args, exec) {
+      return executeCommitTurnEffects({ stateMerge: args.stateMerge }, exec, { allowA2UI: false });
+    },
+  });
+
+  const renderA2UITool = defineTool({
+    name: RENDER_A2UI_TOOL_NAME,
+    description:
+      'Render or update interactive A2UI surfaces (inline, hud, or modal) conforming strictly to <a2ui_catalog> at the END of your response. Always write your reply text first before calling this tool in the same response. Omit this tool when no interactive UI surface is needed.',
+    parameters: {
       a2ui: {
         type: 'array',
+        required: true,
         description:
-          'Optional A2UI surface protocol messages conforming strictly to <a2ui_catalog>. Emit createSurface before updateComponents or updateDataModel.',
+          'A2UI surface protocol messages conforming strictly to <a2ui_catalog>. Emit createSurface before updateComponents or updateDataModel.',
         items: A2UI_MESSAGE_ITEM_SPEC,
       },
     },
     output: COMMIT_OUTPUT_SPEC,
     execute(args, exec) {
-      return executeCommitTurnEffects(
-        {
-          ...(args.stateMerge !== undefined ? { stateMerge: args.stateMerge } : {}),
-          ...(args.a2ui !== undefined ? { a2ui: args.a2ui } : {}),
-        },
-        exec,
-        { allowA2UI: true },
-      );
+      return executeCommitTurnEffects({ a2ui: args.a2ui }, exec, { allowA2UI: true });
     },
   });
 
@@ -583,16 +592,14 @@ export function createVirtualismTools(deps: Readonly<VirtualismToolsDeps>): Virt
     },
   });
 
-  const resolveCommitTool = (scope?: ToolViewerScope): ToolDefinition =>
-    isGenerativeA2UIEnabledForScope(deps, scope)
-      ? commitTurnEffectsTool
-      : commitTurnEffectsStateOnlyTool;
-
   const toolRegistry: Pick<ToolRegistry, 'get' | 'getAll'> = {
     get(name, scope) {
       const allowed = resolveActiveToolSetForScope(deps, scope);
       if (name === COMMIT_TURN_EFFECTS_TOOL_NAME) {
-        return allowed.allowCommit ? resolveCommitTool(scope) : undefined;
+        return allowed.allowCommit ? commitTurnEffectsTool : undefined;
+      }
+      if (name === RENDER_A2UI_TOOL_NAME) {
+        return allowed.allowRenderA2UI ? renderA2UITool : undefined;
       }
       if (name === RESOLVE_MECHANIC_TOOL_NAME) {
         return allowed.allowMechanic ? resolveMechanicTool : undefined;
@@ -603,7 +610,10 @@ export function createVirtualismTools(deps: Readonly<VirtualismToolsDeps>): Virt
       const allowed = resolveActiveToolSetForScope(deps, scope);
       const tools: ToolDefinition[] = [];
       if (allowed.allowCommit) {
-        tools.push(resolveCommitTool(scope));
+        tools.push(commitTurnEffectsTool);
+      }
+      if (allowed.allowRenderA2UI) {
+        tools.push(renderA2UITool);
       }
       if (allowed.allowMechanic) {
         tools.push(resolveMechanicTool);
@@ -614,7 +624,7 @@ export function createVirtualismTools(deps: Readonly<VirtualismToolsDeps>): Virt
 
   return {
     commitTurnEffectsTool,
-    commitTurnEffectsStateOnlyTool,
+    renderA2UITool,
     resolveMechanicTool,
     toolRegistry,
   };

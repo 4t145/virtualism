@@ -281,7 +281,11 @@ export function parseScenarioLockPayload(raw: unknown): ScenarioLockPayload | un
     }
     const parsedTools: VirtualismCoreToolName[] = [];
     for (const toolName of raw['activeToolNames']) {
-      if (toolName !== 'commit_turn_effects' && toolName !== 'resolve_mechanic') {
+      if (
+        toolName !== 'commit_turn_effects' &&
+        toolName !== 'render_a2ui' &&
+        toolName !== 'resolve_mechanic'
+      ) {
         return undefined;
       }
       parsedTools.push(toolName);

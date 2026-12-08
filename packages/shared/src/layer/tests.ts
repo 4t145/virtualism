@@ -257,7 +257,11 @@ describe('PromptLayerDef Monoid, DAG topological linearization & canonical lifti
     expect(folded.layerOrder).toEqual(['mistport', 'elena', 'rainy-night', 'user-mod']);
     expect(folded.hasStateTracking).toBe(true);
     expect(folded.initialWorldState).toEqual({ sanity: 65 });
-    expect(folded.activeToolNames).toEqual(['commit_turn_effects', 'resolve_mechanic']);
+    expect(folded.activeToolNames).toEqual([
+      'commit_turn_effects',
+      'render_a2ui',
+      'resolve_mechanic',
+    ]);
 
     // Validate new RPC schemas round-trip cleanly
     const parsedCreate = VIRTUALISM_RPC_SCHEMAS['sessions/createFromLayers'].response.parse({
@@ -267,7 +271,11 @@ describe('PromptLayerDef Monoid, DAG topological linearization & canonical lifti
       mode: 'dm',
       activeToolNames: folded.activeToolNames,
     });
-    expect(parsedCreate.activeToolNames).toEqual(['commit_turn_effects', 'resolve_mechanic']);
+    expect(parsedCreate.activeToolNames).toEqual([
+      'commit_turn_effects',
+      'render_a2ui',
+      'resolve_mechanic',
+    ]);
 
     const parsedPreview = VIRTUALISM_RPC_SCHEMAS['layers/previewStack'].response.parse({
       linearizedLayers: stack,

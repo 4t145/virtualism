@@ -173,7 +173,7 @@ export interface LayerProvenanceReport {
   readonly capabilities: Readonly<Record<string, LayerProvenanceEntry>>;
 }
 
-export type VirtualismCoreToolName = 'commit_turn_effects' | 'resolve_mechanic';
+export type VirtualismCoreToolName = 'commit_turn_effects' | 'render_a2ui' | 'resolve_mechanic';
 
 export interface FoldedLayerComposition {
   readonly layerOrder: readonly LayerId[];
@@ -496,9 +496,16 @@ export function foldLayerStack(orderedLayers: readonly PromptLayerDef[]): Folded
   const resolvedStateContract = hasNonEmptyState ? stateAcc : undefined;
   const initialWorldState: JsonObject = resolvedStateContract?.initialState ?? {};
 
+  // Emergent orthogonal tool scoping:
+  // - `commit_turn_effects` emerges strictly from non-empty world state tracking
+  // - `render_a2ui` emerges strictly from `a2ui` capability
+  // - `resolve_mechanic` emerges strictly from `mechanics` capability
   const activeToolNames: VirtualismCoreToolName[] = [];
-  if (hasNonEmptyState || Object.hasOwn(activeCaps, BUILTIN_CAPABILITY_IDS.a2ui)) {
+  if (hasNonEmptyState) {
     activeToolNames.push('commit_turn_effects');
+  }
+  if (Object.hasOwn(activeCaps, BUILTIN_CAPABILITY_IDS.a2ui)) {
+    activeToolNames.push('render_a2ui');
   }
   if (Object.hasOwn(activeCaps, BUILTIN_CAPABILITY_IDS.mechanics)) {
     activeToolNames.push('resolve_mechanic');

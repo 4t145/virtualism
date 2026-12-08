@@ -54,6 +54,7 @@ export {
   COMMIT_TURN_EFFECTS_TOOL_NAME,
   createVirtualismTools,
   MAX_EMPTY_PROSE_CONTINUATIONS,
+  RENDER_A2UI_TOOL_NAME,
   RESOLVE_MECHANIC_TOOL_NAME,
   type VirtualismToolsBundle,
   type VirtualismToolsDeps,

@@ -135,14 +135,11 @@ describe('widgets/prompt-lanes-board layer-algebra-store', () => {
     expect(store.getSnapshot().folded.activeToolNames).toEqual([]);
     expect(Object.hasOwn(store.getSnapshot().folded.capabilities, 'drama-xml')).toBe(false);
 
-    // Toggle mechanics & a2ui capabilities live -> tools emerge immediately
+    // Toggle mechanics & a2ui capabilities live -> orthogonal tools emerge (`render_a2ui` without `commit_turn_effects` since companion has 0 state!)
     store.toggleCapability(BUILTIN_CAPABILITY_IDS.mechanics, true);
     expect(store.getSnapshot().folded.activeToolNames).toEqual(['resolve_mechanic']);
     store.toggleCapability(BUILTIN_CAPABILITY_IDS.a2ui, true);
-    expect(store.getSnapshot().folded.activeToolNames).toEqual([
-      'commit_turn_effects',
-      'resolve_mechanic',
-    ]);
+    expect(store.getSnapshot().folded.activeToolNames).toEqual(['render_a2ui', 'resolve_mechanic']);
 
     // Dynamic macro in Tier 0 section is rejected by the KV cache gate
     expect(

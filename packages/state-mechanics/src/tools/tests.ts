@@ -20,6 +20,7 @@ import { createVirtualismWorldStateProjection } from '../projection.ts';
 import {
   COMMIT_TURN_EFFECTS_TOOL_NAME,
   createVirtualismTools,
+  RENDER_A2UI_TOOL_NAME,
   RESOLVE_MECHANIC_TOOL_NAME,
 } from '../tools.ts';
 
@@ -257,8 +258,25 @@ describe('commit_turn_effects and resolve_mechanic tools', () => {
 
       expect(ctx.virtualismPrompts.tailTrackerStateOf(session).activeTails.length).toBe(1);
 
-      const args = {
+      const stateArgs = {
         stateMerge: { hp: { $delta: 10 }, secretKey: 'hacked' },
+      };
+      const { exec, wasConcluded } = makeFakeToolRunContext(
+        ctx,
+        session,
+        'tc-1',
+        COMMIT_TURN_EFFECTS_TOOL_NAME,
+        stateArgs,
+      );
+      const result = await tools.commitTurnEffectsTool.execute(stateArgs, exec);
+
+      expect(wasConcluded()).toBe(true);
+      expect(result).toMatchObject({ ok: true });
+      // Guard 1 elided the current turn's tail immediately
+      expect(ctx.virtualismPrompts.tailTrackerStateOf(session).activeTails).toEqual([]);
+
+      // Secret write rejected, hp clamped to 20; renderA2UITool stores A2UI surface independently!
+      const a2uiArgs = {
         a2ui: [
           { type: 'createSurface', surfaceId: 'hud-1', slot: 'hud' },
           {
@@ -269,21 +287,9 @@ describe('commit_turn_effects and resolve_mechanic tools', () => {
           },
         ],
       };
-      const { exec, wasConcluded } = makeFakeToolRunContext(
-        ctx,
-        session,
-        'tc-1',
-        COMMIT_TURN_EFFECTS_TOOL_NAME,
-        args,
-      );
-      const result = await tools.commitTurnEffectsTool.execute(args, exec);
+      const a2uiRun = makeFakeToolRunContext(ctx, session, 'tc-2', RENDER_A2UI_TOOL_NAME, a2uiArgs);
+      await tools.renderA2UITool.execute(a2uiArgs, a2uiRun.exec);
 
-      expect(wasConcluded()).toBe(true);
-      expect(result).toMatchObject({ ok: true });
-      // Guard 1 elided the current turn's tail immediately
-      expect(ctx.virtualismPrompts.tailTrackerStateOf(session).activeTails).toEqual([]);
-
-      // Secret write rejected, hp clamped to 20, A2UI surface stored!
       const ws = worldStateHandle.stateOf(session);
       expect(ws.worldState).toEqual({ hp: 20, secretKey: 'do-not-touch' });
       expect(Object.keys(ws.a2uiSurfaces)).toEqual(['hud-1']);
@@ -667,23 +673,27 @@ describe('commit_turn_effects and resolve_mechanic tools', () => {
         COMMIT_TURN_EFFECTS_TOOL_NAME,
         plainRun.exec.agent,
       );
+      const plainRenderTool = tools.toolRegistry.get(RENDER_A2UI_TOOL_NAME, plainRun.exec.agent);
       const richCommitTool = tools.toolRegistry.get(
         COMMIT_TURN_EFFECTS_TOOL_NAME,
         richRun.exec.agent,
       );
+      const richRenderTool = tools.toolRegistry.get(RENDER_A2UI_TOOL_NAME, richRun.exec.agent);
 
-      expect(plainCommitTool).toBe(tools.commitTurnEffectsStateOnlyTool);
+      expect(plainCommitTool).toBe(tools.commitTurnEffectsTool);
+      expect(plainRenderTool).toBeUndefined();
       expect(richCommitTool).toBe(tools.commitTurnEffectsTool);
+      expect(richRenderTool).toBe(tools.renderA2UITool);
 
       expect(plainCommitTool?.description.toLowerCase()).not.toContain('a2ui');
       const plainProps = plainCommitTool?.parameters['properties'];
-      const richProps = richCommitTool?.parameters['properties'];
+      const renderProps = richRenderTool?.parameters['properties'];
       expect(
         Object.keys(typeof plainProps === 'object' && plainProps !== null ? plainProps : {}),
       ).toEqual(['stateMerge']);
       expect(
-        Object.keys(typeof richProps === 'object' && richProps !== null ? richProps : {}),
-      ).toEqual(['stateMerge', 'a2ui']);
+        Object.keys(typeof renderProps === 'object' && renderProps !== null ? renderProps : {}),
+      ).toEqual(['a2ui']);
 
       // Auto-anchor inline surface to openTurn = 2 when anchorTurn is omitted by model
       richSession.append('turn/start', { turn: 2 });
@@ -699,7 +709,7 @@ describe('commit_turn_effects and resolve_mechanic tools', () => {
               {
                 type: 'tool-call',
                 id: 'tc-rich' as ToolCallId,
-                name: COMMIT_TURN_EFFECTS_TOOL_NAME,
+                name: RENDER_A2UI_TOOL_NAME,
                 arguments: '{}',
               },
             ],
@@ -710,7 +720,7 @@ describe('commit_turn_effects and resolve_mechanic tools', () => {
         { surfaceOp: 'append' },
       );
 
-      await tools.commitTurnEffectsTool.execute(
+      await tools.renderA2UITool.execute(
         {
           a2ui: [
             { type: 'createSurface', surfaceId: 'door-choice', slot: 'inline' },
@@ -780,9 +790,10 @@ describe('commit_turn_effects and resolve_mechanic tools', () => {
     ctx.sessions.announce(stateOnlySession);
 
     try {
-      // Unscoped lookup always exposes both core tools for DSH system-prompt toolOrder validation
+      // Unscoped lookup exposes all three core tools for DSH system-prompt toolOrder validation
       expect(tools.toolRegistry.getAll(undefined).map((t) => t.name)).toEqual([
         COMMIT_TURN_EFFECTS_TOOL_NAME,
+        RENDER_A2UI_TOOL_NAME,
         RESOLVE_MECHANIC_TOOL_NAME,
       ]);
 
@@ -834,13 +845,50 @@ describe('commit_turn_effects and resolve_mechanic tools', () => {
         tools.toolRegistry.get(RESOLVE_MECHANIC_TOOL_NAME, companionRun.exec.agent),
       ).toBeUndefined();
 
-      // State-only layer gets ONLY commit_turn_effects (no resolve_mechanic)
+      // State-only layer gets ONLY commit_turn_effects (pure stateMerge, no render_a2ui or resolve_mechanic)
       expect(tools.toolRegistry.getAll(stateOnlyRun.exec.agent).map((t) => t.name)).toEqual([
         COMMIT_TURN_EFFECTS_TOOL_NAME,
       ]);
       expect(
+        tools.toolRegistry.get(RENDER_A2UI_TOOL_NAME, stateOnlyRun.exec.agent),
+      ).toBeUndefined();
+      expect(
         tools.toolRegistry.get(RESOLVE_MECHANIC_TOOL_NAME, stateOnlyRun.exec.agent),
       ).toBeUndefined();
+
+      // Zero-state Companion + `a2ui` capability gets ONLY `render_a2ui` (no `commit_turn_effects` world state tool!)
+      const a2uiCompanionSession = makeInMemorySession(SessionId('sess-companion-a2ui-only'));
+      const detachA2uiCompanion = ctx.sessions.enter(a2uiCompanionSession);
+      ctx.sessions.announce(a2uiCompanionSession);
+      try {
+        appendPluginRecord(a2uiCompanionSession, PLUGIN_RECORD_TYPES.scenarioLock, {
+          schemaVersion: 1,
+          scenarioId: parseScenarioId('lin-wan-a2ui'),
+          compiledTier0: 'Warm companion with A2UI cards',
+          characterSnapshots: {},
+          initialWorldState: {},
+          hasStateTracking: false,
+          capabilities: { a2ui: true },
+          activeToolNames: ['render_a2ui'],
+          mode: 'dm',
+          tailPlacement: 'after-user',
+        });
+        const a2uiCompRun = makeFakeToolRunContext(
+          ctx,
+          a2uiCompanionSession,
+          'tc-a2ui',
+          RENDER_A2UI_TOOL_NAME,
+          {},
+        );
+        expect(tools.toolRegistry.getAll(a2uiCompRun.exec.agent).map((t) => t.name)).toEqual([
+          RENDER_A2UI_TOOL_NAME,
+        ]);
+        expect(
+          tools.toolRegistry.get(COMMIT_TURN_EFFECTS_TOOL_NAME, a2uiCompRun.exec.agent),
+        ).toBeUndefined();
+      } finally {
+        detachA2uiCompanion();
+      }
     } finally {
       detachStateOnly();
       detachCompanion();

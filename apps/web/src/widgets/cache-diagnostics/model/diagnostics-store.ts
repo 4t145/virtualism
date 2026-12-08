@@ -5,18 +5,15 @@ import { createObservableStore, type ObservableSnapshot } from '../../../shared/
 /** Google Gemini Pro / Frontier implicit context caching minimum shared prefix floor (tokens). */
 export const GEMINI_IMPLICIT_CACHE_FLOOR_TOKENS = 4096;
 
-export type ZeroCacheReason =
+export type ProviderCacheTelemetryStatus =
+  | { readonly kind: 'reported' }
+  | { readonly kind: 'cold-start-only'; readonly model: string }
   | {
-      readonly kind: 'below-provider-floor';
+      readonly kind: 'unreported-by-endpoint';
       readonly provider: string;
       readonly model: string;
-      readonly sharedPrefixTokens: number;
-      readonly floorTokens: number;
-    }
-  | {
-      readonly kind: 'provider-unreported';
-      readonly provider: string;
-      readonly model: string;
+      readonly maxSharedPrefixTokens: number;
+      readonly belowGeminiFloor: boolean;
     };
 
 export interface CacheWaterlineRow {
@@ -24,14 +21,19 @@ export interface CacheWaterlineRow {
   readonly promptTotalTokens: number;
   readonly uncachedInputTokens: number;
   readonly hitRatePct: number;
+  /** Width of this turn's total prompt bar relative to the session's peak prompt tokens (0–100). */
+  readonly scaleToPeakPct: number;
+  /** Share of this turn's bar occupied by cached reads (0–100). */
   readonly cachedWidthPct: number;
+  /** Share of this turn's bar occupied by cache writes (0–100). */
   readonly writeWidthPct: number;
+  /** Share of this turn's bar occupied by uncached input (0–100). */
   readonly uncachedWidthPct: number;
-  readonly zeroCacheReason?: ZeroCacheReason;
 }
 
 export interface CacheWaterlineSummary {
   readonly callCount: number;
+  readonly maxPromptTokens: number;
   readonly totalPromptTokens: number;
   readonly totalCacheReadTokens: number;
   readonly totalCacheWriteTokens: number;
@@ -40,6 +42,7 @@ export interface CacheWaterlineSummary {
   readonly totalTriggerHits: number;
   readonly totalDroppedTriggers: number;
   readonly overallHitRatePct: number;
+  readonly providerCacheTelemetry: ProviderCacheTelemetryStatus;
   readonly rows: readonly CacheWaterlineRow[];
 }
 
@@ -65,8 +68,8 @@ function isGeminiOrGoogleRoute(provider: string, model: string): boolean {
 }
 
 /**
- * Computes per-turn and aggregate Prefix KV Cache waterline metrics and trigger telemetry
- * from `diagnostics/turnCache` records.
+ * Computes per-turn proportional waterline bars, aggregate Prefix KV Cache metrics,
+ * provider telemetry availability, and per-turn trigger telemetry.
  *
  * Per `@deepseek-ai/dsh-llm` (`dsh-llm-deepseek` and `dsh-llm-pi-ai` across Google, Anthropic,
  * and OpenAI), `diagnostic.inputTokens` is the **uncached** input token count
@@ -75,6 +78,7 @@ function isGeminiOrGoogleRoute(provider: string, model: string): boolean {
 export function computeCacheWaterlineSummary(
   diagnostics: readonly TurnCacheDiagnostic[],
 ): CacheWaterlineSummary {
+  let maxPromptTokens = 0;
   let totalPromptTokens = 0;
   let totalCacheReadTokens = 0;
   let totalCacheWriteTokens = 0;
@@ -83,17 +87,24 @@ export function computeCacheWaterlineSummary(
   let totalTriggerHits = 0;
   let totalDroppedTriggers = 0;
 
-  const rows: CacheWaterlineRow[] = [];
+  const prelim: Array<{
+    readonly diagnostic: TurnCacheDiagnostic;
+    readonly promptTotalTokens: number;
+    readonly uncachedInputTokens: number;
+    readonly hitRatePct: number;
+    readonly cachedWidthPct: number;
+    readonly writeWidthPct: number;
+    readonly uncachedWidthPct: number;
+  }> = [];
 
-  for (let idx = 0; idx < diagnostics.length; idx += 1) {
-    const diagnostic = diagnostics[idx];
-    if (diagnostic === undefined) {
-      continue;
-    }
-
+  for (const diagnostic of diagnostics) {
     const uncachedInputTokens = Math.max(0, diagnostic.inputTokens);
     const promptTotalTokens =
       uncachedInputTokens + diagnostic.cacheReadTokens + diagnostic.cacheWriteTokens;
+
+    if (promptTotalTokens > maxPromptTokens) {
+      maxPromptTokens = promptTotalTokens;
+    }
 
     const hitRatePct =
       promptTotalTokens > 0
@@ -106,37 +117,6 @@ export function computeCacheWaterlineSummary(
     const uncachedWidthPct =
       promptTotalTokens > 0 ? Math.max(0, 100 - cachedWidthPct - writeWidthPct) : 0;
 
-    let zeroCacheReason: ZeroCacheReason | undefined;
-    if (
-      diagnostic.missAttribution === 'normal-incremental' &&
-      diagnostic.cacheReadTokens === 0 &&
-      diagnostic.cacheWriteTokens === 0 &&
-      promptTotalTokens > 0
-    ) {
-      const prevRow = idx > 0 ? rows[idx - 1] : undefined;
-      const sharedPrefixTokens =
-        prevRow !== undefined ? prevRow.promptTotalTokens : promptTotalTokens;
-
-      if (
-        isGeminiOrGoogleRoute(diagnostic.provider, diagnostic.model) &&
-        sharedPrefixTokens < GEMINI_IMPLICIT_CACHE_FLOOR_TOKENS
-      ) {
-        zeroCacheReason = {
-          kind: 'below-provider-floor',
-          provider: diagnostic.provider,
-          model: diagnostic.model,
-          sharedPrefixTokens,
-          floorTokens: GEMINI_IMPLICIT_CACHE_FLOOR_TOKENS,
-        };
-      } else {
-        zeroCacheReason = {
-          kind: 'provider-unreported',
-          provider: diagnostic.provider,
-          model: diagnostic.model,
-        };
-      }
-    }
-
     totalPromptTokens += promptTotalTokens;
     totalCacheReadTokens += diagnostic.cacheReadTokens;
     totalCacheWriteTokens += diagnostic.cacheWriteTokens;
@@ -148,7 +128,7 @@ export function computeCacheWaterlineSummary(
         : diagnostic.activatedLoreIds.length + diagnostic.activatedRuleIds.length;
     totalDroppedTriggers += diagnostic.droppedByBudgetIds?.length ?? 0;
 
-    rows.push({
+    prelim.push({
       diagnostic,
       promptTotalTokens,
       uncachedInputTokens,
@@ -156,8 +136,57 @@ export function computeCacheWaterlineSummary(
       cachedWidthPct,
       writeWidthPct,
       uncachedWidthPct,
-      ...(zeroCacheReason !== undefined ? { zeroCacheReason } : {}),
     });
+  }
+
+  const rows: CacheWaterlineRow[] = prelim.map((item) => ({
+    ...item,
+    scaleToPeakPct:
+      maxPromptTokens > 0 && item.promptTotalTokens > 0
+        ? Math.max(8, (item.promptTotalTokens / maxPromptTokens) * 100)
+        : 0,
+  }));
+
+  const hasAnyReportedCache = totalCacheReadTokens > 0 || totalCacheWriteTokens > 0;
+  let providerCacheTelemetry: ProviderCacheTelemetryStatus;
+
+  if (hasAnyReportedCache || rows.length === 0) {
+    providerCacheTelemetry = { kind: 'reported' };
+  } else if (
+    rows.length === 1 &&
+    rows[0] !== undefined &&
+    rows[0].diagnostic.missAttribution === 'cold-start'
+  ) {
+    providerCacheTelemetry = {
+      kind: 'cold-start-only',
+      model: rows[0].diagnostic.model,
+    };
+  } else {
+    const lastDiag = rows[rows.length - 1]?.diagnostic;
+    const provider = lastDiag?.provider ?? 'unknown';
+    const model = lastDiag?.model ?? 'unknown';
+    let maxSharedPrefixTokens = 0;
+    for (let i = 1; i < rows.length; i += 1) {
+      const prev = rows[i - 1];
+      if (prev !== undefined) {
+        const shared = prev.promptTotalTokens + prev.diagnostic.outputTokens;
+        if (shared > maxSharedPrefixTokens) {
+          maxSharedPrefixTokens = shared;
+        }
+      }
+    }
+    if (maxSharedPrefixTokens === 0) {
+      maxSharedPrefixTokens = maxPromptTokens;
+    }
+    providerCacheTelemetry = {
+      kind: 'unreported-by-endpoint',
+      provider,
+      model,
+      maxSharedPrefixTokens,
+      belowGeminiFloor:
+        isGeminiOrGoogleRoute(provider, model) &&
+        maxSharedPrefixTokens < GEMINI_IMPLICIT_CACHE_FLOOR_TOKENS,
+    };
   }
 
   const overallHitRatePct =
@@ -165,6 +194,7 @@ export function computeCacheWaterlineSummary(
 
   return {
     callCount: rows.length,
+    maxPromptTokens,
     totalPromptTokens,
     totalCacheReadTokens,
     totalCacheWriteTokens,
@@ -173,6 +203,7 @@ export function computeCacheWaterlineSummary(
     totalTriggerHits,
     totalDroppedTriggers,
     overallHitRatePct,
+    providerCacheTelemetry,
     rows,
   };
 }

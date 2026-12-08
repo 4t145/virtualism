@@ -376,7 +376,7 @@ export const foldedLayerCompositionSchema: z.ZodType<FoldedLayerComposition> = z
     initialWorldState: jsonObjectSchema,
     hasStateTracking: z.boolean(),
     capabilities: z.record(z.string().min(1), activeCapabilityValueSchema),
-    activeToolNames: z.array(z.enum(['commit_turn_effects', 'resolve_mechanic'])),
+    activeToolNames: z.array(z.enum(['commit_turn_effects', 'render_a2ui', 'resolve_mechanic'])),
     openings: z.array(scenarioOpeningDefSchema),
     actors: z.record(z.string().min(1), layerActorProfileSchema),
     playerPersona: playerPersonaSchema.optional(),

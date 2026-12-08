@@ -15,7 +15,7 @@ export {
   computeCacheWaterlineSummary,
   createCacheDiagnosticsStore,
   GEMINI_IMPLICIT_CACHE_FLOOR_TOKENS,
-  type ZeroCacheReason,
+  type ProviderCacheTelemetryStatus,
 } from './cache-diagnostics/model/diagnostics-store.ts';
 
 export interface CacheDiagnosticsWidgetProps {

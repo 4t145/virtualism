@@ -613,7 +613,7 @@ export const VIRTUALISM_RPC_SCHEMAS = {
       primaryLayerId: layerIdSchema,
       layerOrder: z.array(layerIdSchema),
       mode: z.enum(['dm', 'multi-agent']),
-      activeToolNames: z.array(z.enum(['commit_turn_effects', 'resolve_mechanic'])),
+      activeToolNames: z.array(z.enum(['commit_turn_effects', 'render_a2ui', 'resolve_mechanic'])),
     }),
   },
   'sessions/createFromScenario': {

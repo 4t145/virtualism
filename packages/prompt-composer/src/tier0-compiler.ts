@@ -87,10 +87,15 @@ export type CompileScenarioLockResult =
 
 function renderNarrativeProtocolBlock(
   enableGenerativeA2UI: boolean,
-  options?: Readonly<{ readonly hasMechanics?: boolean; readonly hasCommitTool?: boolean }>,
+  options?: Readonly<{
+    readonly hasMechanics?: boolean;
+    readonly hasCommitTool?: boolean;
+    readonly hasRenderA2UITool?: boolean;
+  }>,
 ): string {
   const hasMechanics = options?.hasMechanics ?? true;
   const hasCommitTool = options?.hasCommitTool ?? true;
+  const hasRenderA2UITool = options?.hasRenderA2UITool ?? enableGenerativeA2UI;
   const lines: string[] = [
     '<narrative_protocol>',
     'Output immersive interactive narrative using canonical XML segments:',
@@ -98,7 +103,7 @@ function renderNarrativeProtocolBlock(
     '- Use <speech char="character_id" emotion="mood">...</speech> for in-character dialogue.',
   ];
 
-  if (hasMechanics || hasCommitTool) {
+  if (hasMechanics || hasCommitTool || hasRenderA2UITool) {
     lines.push('Tool discipline:');
     if (hasMechanics) {
       lines.push(
@@ -110,9 +115,12 @@ function renderNarrativeProtocolBlock(
         '- Always write your narrative <narration>/<speech> content FIRST before calling commit_turn_effects in the same response.',
       );
       lines.push(
-        enableGenerativeA2UI
-          ? '- Call commit_turn_effects at the end of your response ONLY when public world state or A2UI surfaces changed; omit it on pure narrative turns.'
-          : '- Call commit_turn_effects at the end of your response ONLY when public world state changed; omit it on pure narrative turns.',
+        '- Call commit_turn_effects at the end of your response ONLY when public world state changed; omit it on pure narrative turns.',
+      );
+    }
+    if (hasRenderA2UITool) {
+      lines.push(
+        '- Always write your narrative <narration>/<speech> content FIRST before calling render_a2ui in the same response; call render_a2ui ONLY when rendering or updating interactive A2UI surfaces.',
       );
     }
   }
@@ -122,7 +130,7 @@ function renderNarrativeProtocolBlock(
 }
 
 const A2UI_CATALOG_BLOCK = `<a2ui_catalog>
-When dynamic interactive UI (choice cards, HUD trackers, inspection modals) enhances the scene, emit A2UI protocol messages via commit_turn_effects.a2ui.
+When dynamic interactive UI (choice cards, HUD trackers, inspection modals) enhances the scene, call render_a2ui({ a2ui: [...] }) at the end of your response (always write your reply text first).
 
 1. Protocol Messages (emit createSurface before updateComponents/updateDataModel):
 - Create/replace surface:
@@ -638,6 +646,7 @@ export function compileLayerStackLock(
   const hasMechanics = Object.hasOwn(folded.capabilities, BUILTIN_CAPABILITY_IDS.mechanics);
   const hasMultiActor = Object.hasOwn(folded.capabilities, BUILTIN_CAPABILITY_IDS.multiActor);
   const hasCommitTool = folded.activeToolNames.includes('commit_turn_effects');
+  const hasRenderA2UITool = folded.activeToolNames.includes('render_a2ui');
   const hasExplicitProtocolSection = filteredSections.some(
     (section) => section.id === 'protocol:expression',
   );
@@ -648,6 +657,7 @@ export function compileLayerStackLock(
       renderNarrativeProtocolBlock(hasA2UI, {
         hasMechanics,
         hasCommitTool,
+        hasRenderA2UITool,
       }),
     );
   }

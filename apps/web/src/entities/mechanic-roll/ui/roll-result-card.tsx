@@ -1,6 +1,6 @@
 import { useLocalization } from '@fluent/react';
 import { isPlainObject } from '@virtualism/shared';
-import { BookMarked, Dices, Eye, Sparkles } from 'lucide-react';
+import { BookMarked, Dices, Eye, LayoutGrid, Sparkles } from 'lucide-react';
 import { formatFluentMessage } from '../../../shared/i18n.ts';
 import { AIToolResultCard, type AIToolStatus, Badge } from '../../../shared/ui.ts';
 
@@ -50,9 +50,64 @@ function outcomeMessageId(outcome: string): string {
   }
 }
 
+function extractA2UISurfaceIds(argumentsRaw: string): readonly string[] {
+  try {
+    const parsed: unknown = JSON.parse(argumentsRaw);
+    if (!isPlainObject(parsed) || !Array.isArray(parsed['a2ui'])) {
+      return [];
+    }
+    const surfaceSet = new Set<string>();
+    for (const item of parsed['a2ui']) {
+      if (isPlainObject(item) && typeof item['surfaceId'] === 'string') {
+        surfaceSet.add(item['surfaceId']);
+      }
+    }
+    return [...surfaceSet];
+  } catch {
+    return [];
+  }
+}
+
 export function MechanicRollCard({ invocation, className }: MechanicRollCardProps) {
   const { l10n } = useLocalization();
   const payload = isPlainObject(invocation.resultJson) ? invocation.resultJson : undefined;
+
+  if (invocation.name === 'render_a2ui') {
+    const notes = Array.isArray(payload?.['notes'])
+      ? payload['notes'].filter((item): item is string => typeof item === 'string')
+      : [];
+    const surfaceIds = extractA2UISurfaceIds(invocation.argumentsRaw);
+    const summaryText =
+      surfaceIds.length > 0
+        ? formatFluentMessage(l10n, 'mechanic-a2ui-rendered-surfaces', {
+            surfaces: surfaceIds.join(', '),
+          })
+        : formatFluentMessage(l10n, 'mechanic-a2ui-rendered');
+
+    return (
+      <AIToolResultCard
+        title={formatFluentMessage(l10n, 'mechanic-card-a2ui-title')}
+        status={invocation.status}
+        icon={<LayoutGrid className="h-3.5 w-3.5" aria-hidden="true" />}
+        {...(className !== undefined ? { className } : {})}
+        summary={
+          <div className="flex flex-wrap items-center gap-2 text-fg-secondary">
+            <span>{summaryText}</span>
+            {notes.length > 0 && (
+              <Badge variant="warning">
+                {formatFluentMessage(l10n, 'mechanic-commit-notes', { notes: notes.join(', ') })}
+              </Badge>
+            )}
+          </div>
+        }
+        details={
+          <pre className="overflow-x-auto font-mono text-xs text-fg-muted">
+            {invocation.argumentsRaw || invocation.resultText || '{}'}
+          </pre>
+        }
+      />
+    );
+  }
 
   if (invocation.name === 'commit_turn_effects') {
     const notes = Array.isArray(payload?.['notes'])
