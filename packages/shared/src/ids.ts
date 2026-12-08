@@ -1,4 +1,4 @@
-export { SessionId, SessionSeq } from '@deepseek-ai/dsh-session';
+export { SessionId, SessionSeq } from '@deepseek-ai/dsh-session/types';
 
 export class DomainError extends Error {
   readonly code: string;

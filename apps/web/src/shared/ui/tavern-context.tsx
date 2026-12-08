@@ -2,6 +2,7 @@ import type { ClientRemote } from '@deepseek-ai/dsh-api-remotes/client';
 import type { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client';
 import type {
   PropsRenderSlots,
+  SessionAreaProps,
   SessionProviderComponent,
 } from '@deepseek-ai/dsh-client-ui-slots/client';
 import type { SessionId } from '@virtualism/shared';
@@ -14,6 +15,7 @@ import type { TavernChildSlotKey, TavernMainPanelId } from '../slots.ts';
 import type { TavernThemeService, TavernThemeSnapshot } from '../theme.ts';
 
 export type TavernRenderSlotFn = PropsRenderSlots<TavernChildSlotKey>['renderSlot'];
+export type TavernSessionScopeTarget = SessionAreaProps['session'];
 
 export interface TavernShellContextValue {
   readonly theme: TavernThemeService;
@@ -26,6 +28,7 @@ export interface TavernShellContextValue {
   readonly activePanel: TavernMainPanelId;
   readonly setActivePanel: (panel: TavernMainPanelId) => void;
   readonly activeSessionId: SessionId | undefined;
+  readonly activeSessionScopeTarget?: TavernSessionScopeTarget;
   readonly setActiveSessionId: (sessionId: SessionId | undefined) => void;
   readonly renderSlot: TavernRenderSlotFn;
   readonly SessionProvider: SessionProviderComponent;

@@ -73,6 +73,7 @@ export { Switch } from './ui/switch.tsx';
 export { Tabs, TabsContent, TabsList, TabsTrigger } from './ui/tabs.tsx';
 export {
   type TavernRenderSlotFn,
+  type TavernSessionScopeTarget,
   type TavernShellContextValue,
   TavernShellProvider,
   type TavernShellProviderProps,

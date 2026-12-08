@@ -67,6 +67,7 @@ export function ChatPage() {
     remote,
     liveSession,
     activeSessionId,
+    activeSessionScopeTarget,
     setActiveSessionId,
     setActivePanel,
     SessionProvider,
@@ -447,7 +448,11 @@ export function ChatPage() {
       )}
 
       {activeSessionId !== undefined ? (
-        <SessionProvider>{stageContent}</SessionProvider>
+        <SessionProvider
+          {...(activeSessionScopeTarget !== undefined ? { session: activeSessionScopeTarget } : {})}
+        >
+          {stageContent}
+        </SessionProvider>
       ) : (
         stageContent
       )}

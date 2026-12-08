@@ -2,8 +2,7 @@ import type { ClientRemote } from '@deepseek-ai/dsh-api-remotes/client';
 import type { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client';
 import type { SessionProviderComponent } from '@deepseek-ai/dsh-client-ui-slots/client';
 import { LocalizationProvider } from '@fluent/react';
-import type { SessionId } from '@virtualism/shared';
-import { useMemo, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import type { TavernA2UIService } from '../shared/a2ui.ts';
 import type { TavernI18nService } from '../shared/i18n.ts';
 import type { TavernLiveSessionBridge } from '../shared/live-session.ts';
@@ -16,6 +15,7 @@ import {
   TavernShellProvider,
 } from '../shared/ui.ts';
 import { NavRail } from '../widgets/nav-rail.tsx';
+import { createShellNavigationStore, type ShellNavigationStore } from './navigation-store.ts';
 
 export interface TavernRootProvidersProps {
   readonly theme: TavernThemeService;
@@ -25,6 +25,7 @@ export interface TavernRootProvidersProps {
   readonly rpc: TavernRpcClient;
   readonly remote: ClientRemote;
   readonly localeRuntime?: LocaleRuntime;
+  readonly navigationStore?: ShellNavigationStore;
   readonly renderSlot: TavernRenderSlotFn;
   readonly SessionProvider: SessionProviderComponent;
   readonly initialPanel?: TavernMainPanelId;
@@ -38,14 +39,35 @@ export function TavernRootProviders({
   rpc,
   remote,
   localeRuntime,
+  navigationStore,
   renderSlot,
   SessionProvider,
   initialPanel = 'chat',
 }: TavernRootProvidersProps) {
+  const fallbackNavStore = useMemo(
+    () =>
+      navigationStore ??
+      createShellNavigationStore({
+        initialPanel,
+      }),
+    [navigationStore, initialPanel],
+  );
+  useEffect(() => {
+    if (navigationStore !== undefined) {
+      return undefined;
+    }
+    return () => {
+      fallbackNavStore.dispose();
+    };
+  }, [navigationStore, fallbackNavStore]);
+
   const i18nSnap = useSyncExternalStore(i18n.subscribe, i18n.getSnapshot, i18n.getSnapshot);
   const themeSnap = useSyncExternalStore(theme.subscribe, theme.getSnapshot, theme.getSnapshot);
-  const [activePanel, setActivePanel] = useState<TavernMainPanelId>(initialPanel);
-  const [activeSessionId, setActiveSessionId] = useState<SessionId | undefined>(undefined);
+  const navSnap = useSyncExternalStore(
+    fallbackNavStore.subscribe,
+    fallbackNavStore.getSnapshot,
+    fallbackNavStore.getSnapshot,
+  );
 
   const shellValue = useMemo<TavernShellContextValue>(
     () => ({
@@ -56,10 +78,13 @@ export function TavernRootProviders({
       rpc,
       remote,
       ...(localeRuntime !== undefined ? { localeRuntime } : {}),
-      activePanel,
-      setActivePanel,
-      activeSessionId,
-      setActiveSessionId,
+      activePanel: navSnap.activePanel,
+      setActivePanel: fallbackNavStore.setActivePanel,
+      activeSessionId: navSnap.activeSessionId,
+      ...(navSnap.activeSessionScopeTarget !== undefined
+        ? { activeSessionScopeTarget: navSnap.activeSessionScopeTarget }
+        : {}),
+      setActiveSessionId: fallbackNavStore.setActiveSessionId,
       renderSlot,
       SessionProvider,
     }),
@@ -71,8 +96,8 @@ export function TavernRootProviders({
       rpc,
       remote,
       localeRuntime,
-      activePanel,
-      activeSessionId,
+      navSnap,
+      fallbackNavStore,
       renderSlot,
       SessionProvider,
     ],
@@ -88,7 +113,7 @@ export function TavernRootProviders({
         >
           <NavRail />
           <main className="min-h-0 min-w-0 flex-1 overflow-hidden">
-            {renderSlot('tavern.main.panel', {}, { entryKey: activePanel })}
+            {renderSlot('tavern.main.panel', {}, { entryKey: navSnap.activePanel })}
           </main>
           <div className="pointer-events-none fixed inset-0 z-40 [&>*]:pointer-events-auto">
             {renderSlot('tavern.overlay.modal', {})}

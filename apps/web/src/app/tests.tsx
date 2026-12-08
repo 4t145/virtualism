@@ -1,8 +1,18 @@
 // @vitest-environment happy-dom
-import { Context } from '@deepseek-ai/cordis';
-import type { SlotCore as ClientSlotCore } from '@deepseek-ai/dsh-client-ui-slots/client';
+import fs from 'node:fs';
+import path from 'node:path';
+import * as CordisNamespace from '@deepseek-ai/cordis';
+import { Context, type Plugin } from '@deepseek-ai/cordis';
+import type {} from '@deepseek-ai/dsh-client-ui-renderer/client';
+import type {
+  SlotCore as ClientSlotCore,
+  SessionAreaProps,
+  StandardSourceBinding,
+} from '@deepseek-ai/dsh-client-ui-slots/client';
+import * as UiSlotsNamespace from '@deepseek-ai/dsh-client-ui-slots/src/client/index.ts';
 import { SlotCore as RawSlotCore } from '@deepseek-ai/dsh-client-ui-slots/src/client/index.ts';
 import { LocalizationProvider } from '@fluent/react';
+import * as ReactVirtualNamespace from '@tanstack/react-virtual';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import {
   formatCasAssetUri,
@@ -11,7 +21,12 @@ import {
   parseThemeId,
   SessionId,
 } from '@virtualism/shared';
+import * as ReactNamespace from 'react';
+import * as ReactJsxRuntimeNamespace from 'react/jsx-runtime';
+import * as ReactDomNamespace from 'react-dom';
+import * as ReactDomClientNamespace from 'react-dom/client';
 import { afterEach, describe, expect, it } from 'vitest';
+import * as ZodNamespace from 'zod';
 import { createTavernA2UIService, registerBuiltInA2UICatalog } from '../entities/a2ui-surface.ts';
 import { MechanicRollCard } from '../entities/mechanic-roll.ts';
 import { SpeechBubble } from '../entities/narrative-turn.ts';
@@ -618,5 +633,232 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
     disposeSlices();
     i18nCtrl.dispose();
     themeCtrl.dispose();
+  });
+
+  it('materializes built apps/web/lib/client.js against strict PLATFORM_MODULES and renders root + session-scoped slots via SlotTestRuntime', async () => {
+    const rendererBundlePath = path.resolve(
+      import.meta.dirname,
+      '../../../../node_modules/@deepseek-ai/dsh-client-ui-renderer/lib/client.js',
+    );
+    const rendererBundleCode = fs.readFileSync(
+      fs.existsSync(rendererBundlePath)
+        ? rendererBundlePath
+        : path.resolve(
+            import.meta.dirname,
+            '../../node_modules/@deepseek-ai/dsh-client-ui-renderer/lib/client.js',
+          ),
+      'utf8',
+    );
+    const bundlePath = path.resolve(import.meta.dirname, '../../lib/client.js');
+    const bundleCode = fs.readFileSync(bundlePath, 'utf8');
+
+    const loadedManifests = new Map<
+      string,
+      {
+        readonly id: string;
+        readonly factory: (req: (id: string) => unknown) => Record<string, unknown>;
+      }
+    >();
+
+    const loaderWindow = Object.create(window) as Window & {
+      __ModuleLoader__: {
+        load(manifest: {
+          readonly id: string;
+          readonly factory: (req: (id: string) => unknown) => Record<string, unknown>;
+        }): void;
+      };
+    };
+    loaderWindow.__ModuleLoader__ = {
+      load(manifest) {
+        loadedManifests.set(manifest.id, manifest);
+      },
+    };
+    new Function('window', rendererBundleCode)(loaderWindow);
+    new Function('window', bundleCode)(loaderWindow);
+
+    const rendererManifest = loadedManifests.get('@deepseek-ai/dsh-client-ui-renderer');
+    const manifest = loadedManifests.get('@virtualism/web');
+    expect(rendererManifest).toBeDefined();
+    expect(manifest).toBeDefined();
+
+    const strictPlatformTable: Readonly<Record<string, unknown>> = {
+      react: ReactNamespace,
+      'react/jsx-runtime': ReactJsxRuntimeNamespace,
+      'react-dom': ReactDomNamespace,
+      'react-dom/client': ReactDomClientNamespace,
+      '@deepseek-ai/cordis': CordisNamespace,
+      zod: ZodNamespace,
+      '@tanstack/react-virtual': ReactVirtualNamespace,
+      '@deepseek-ai/dsh-client-ui-slots': UiSlotsNamespace,
+      '@deepseek-ai/dsh-client-ui-slots/client': UiSlotsNamespace,
+    };
+
+    const resolvePlatform = (specifier: string): unknown => {
+      if (!Object.hasOwn(strictPlatformTable, specifier)) {
+        throw new Error(
+          `client-modules: cannot resolve "${specifier}" — not in strict PLATFORM_MODULES`,
+        );
+      }
+      return strictPlatformTable[specifier];
+    };
+
+    const uiRendererExports = rendererManifest?.factory(resolvePlatform);
+    const bundleExports = manifest?.factory(resolvePlatform);
+    expect(uiRendererExports).toBeDefined();
+    expect(bundleExports).toBeDefined();
+
+    const rootCtx = new Context();
+    const modulesFork = rootCtx.plugin((ctx) => {
+      ctx.provide('modules', {
+        loadCache: new Map(),
+        subscribe: () => () => undefined,
+      });
+    });
+    await modulesFork.await();
+    const rendererFork = rootCtx.plugin(uiRendererExports as unknown as Plugin);
+    await rendererFork.await();
+    const slots = rootCtx.get('slots');
+    expect(slots).toBeDefined();
+    if (slots === undefined) {
+      throw new Error('ui-renderer did not provide ctx.slots');
+    }
+
+    const absentBinding: StandardSourceBinding = {
+      key: undefined,
+      hooks: {},
+      keyedHooks: {},
+      props: {},
+    };
+    const absentSource = {
+      getSnapshot: () => absentBinding,
+      subscribe: () => () => undefined,
+    };
+    const retainedScopes = new Set<SessionId>();
+    const releasedScopes: SessionId[] = [];
+
+    slots.installScope('session', {
+      current: absentSource,
+      bindingSource: (target) => {
+        if (target === undefined || typeof target !== 'object' || target === null) {
+          return absentSource;
+        }
+        const sid = Reflect.get(target, 'sessionId');
+        if (typeof sid !== 'string' || !retainedScopes.has(SessionId(sid))) {
+          return absentSource;
+        }
+        const activeBinding: StandardSourceBinding = {
+          key: sid,
+          hooks: {},
+          keyedHooks: {},
+          props: { sessionId: sid },
+        };
+        return {
+          getSnapshot: () => activeBinding,
+          subscribe: () => () => undefined,
+        };
+      },
+      renderArea: (binding: StandardSourceBinding, { empty, children }: SessionAreaProps) =>
+        binding.key === undefined ? (empty?.() ?? null) : children,
+    });
+
+    const bootSessionId = SessionId('sess-real-boot');
+    const baseFork = rootCtx.plugin((ctx) => {
+      ctx.provide('uiSession', {});
+      ctx.provide('sessions', {
+        retainAgentScope(id: SessionId) {
+          retainedScopes.add(id);
+          return {
+            sessionId: id,
+            release() {
+              retainedScopes.delete(id);
+              releasedScopes.push(id);
+            },
+          };
+        },
+      });
+      ctx.provide('theme', {
+        getTheme: () => ({
+          preference: 'dark',
+          active: { id: 'dark', colorScheme: 'dark', tokens: {} },
+        }),
+        setTheme: () => undefined,
+        overrideTokens: () => () => undefined,
+      });
+      ctx.provide('locale', {
+        getLocale: () => ({ active: 'en' }),
+        setLocale: () => undefined,
+      });
+      ctx.provide('connection', {
+        rpc: {
+          call: async () => ({
+            ok: true,
+            value: {
+              turn: 1,
+              prefixHash: 'abc123',
+              rebuiltPrefix: false,
+              cachedInputTokens: 1024,
+              uncachedInputTokens: 64,
+            },
+          }),
+        },
+      });
+      const sessionRemote = {
+        list: async () => ({
+          ok: true,
+          value: {
+            items: [
+              {
+                sessionId: bootSessionId,
+                running: false,
+                projections: { values: { title: 'Lantern Inn Adventure' } },
+              },
+            ],
+            hasMore: false,
+          },
+        }),
+        follow: (_args: unknown, signal?: AbortSignal) => ({
+          async *[Symbol.asyncIterator]() {
+            await new Promise<void>((resolve) => {
+              if (signal?.aborted) {
+                resolve();
+                return;
+              }
+              signal?.addEventListener('abort', () => resolve(), { once: true });
+            });
+          },
+        }),
+      };
+      ctx.provide('remote', { session: sessionRemote });
+      ctx.provide('remote.session', sessionRemote);
+      ctx.provide('remote.settings', {});
+      ctx.provide('remote.models', {});
+      ctx.provide('remote.credentials', {});
+      ctx.provide('remote.account', {});
+      ctx.provide('remote.pluginManager', {});
+    });
+    await baseFork.await();
+
+    const webFork = rootCtx.plugin(bundleExports as unknown as Plugin);
+    await webFork.await();
+
+    try {
+      // Exact DSH shell entry point: ctx.slots.renderSlot('root', {})
+      const view = render(slots.renderSlot('root', {}));
+      try {
+        await waitFor(() => {
+          expect(view.getByText('Lantern Inn Adventure')).toBeTruthy();
+        });
+        expect(retainedScopes.has(bootSessionId)).toBe(true);
+        // Proves real renderSessionArea + <SessionProvider session={activeSessionScopeTarget}> mounted the active session stage!
+        expect(view.getByPlaceholderText(/Describe your action/i)).toBeTruthy();
+      } finally {
+        view.unmount();
+      }
+    } finally {
+      await webFork.dispose();
+      expect(releasedScopes).toContain(bootSessionId);
+      await baseFork.dispose();
+      await rootCtx.fiber.dispose();
+    }
   });
 });

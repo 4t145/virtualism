@@ -267,6 +267,50 @@ describe('dsh.client bundle builder (scripts/build-client-bundle.mjs)', () => {
       expect(compiledCss).toContain('var(--vt-surface-canvas)');
     });
   });
+
+  it('rejects Node.js builtin imports in browser dsh.client bundles and verifies real @virtualism/web bundle purity', async () => {
+    const repoRoot = path.resolve(import.meta.dirname, '..');
+    await withTempDir(async (root) => {
+      fs.symlinkSync(path.join(repoRoot, 'node_modules'), path.join(root, 'node_modules'), 'dir');
+      writeFile(
+        root,
+        'package.json',
+        JSON.stringify({
+          name: '@virtualism/bad-node-client',
+          type: 'module',
+          dsh: { client: { platform: 'web' } },
+        }),
+      );
+      writeFile(
+        root,
+        'src/client.ts',
+        "import path from 'node:path';\nexport const p = path.sep;\n",
+      );
+
+      await expect(buildClientBundle(root)).rejects.toThrow(/cannot import Node\.js builtin/);
+    });
+
+    const builtWeb = await buildClientBundle(path.join(repoRoot, 'apps/web'));
+    const bundleCode = fs.readFileSync(builtWeb.outPath, 'utf8');
+    const loadedManifests: Array<{
+      readonly id: string;
+      readonly factory: (req: (id: string) => unknown) => Record<string, unknown>;
+    }> = [];
+
+    vm.runInNewContext(bundleCode, {
+      window: {
+        __ModuleLoader__: {
+          load(manifest: (typeof loadedManifests)[number]) {
+            loadedManifests.push(manifest);
+          },
+        },
+      },
+    });
+
+    expect(loadedManifests).toHaveLength(1);
+    expect(loadedManifests[0]?.id).toBe('@virtualism/web');
+    expect(bundleCode).not.toContain('require("@deepseek-ai/dsh-session")');
+  });
 });
 
 describe('Phase 1–4 full host & web profile (profiles/virtualism)', () => {

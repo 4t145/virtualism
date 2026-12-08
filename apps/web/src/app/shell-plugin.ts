@@ -5,7 +5,7 @@ import type {} from '@deepseek-ai/dsh-client-locale/client';
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client';
 import type {} from '@deepseek-ai/dsh-client-ui-session/client';
 import type {} from '@deepseek-ai/dsh-client-ui-theme/client';
-import { DomainError } from '@virtualism/shared';
+import { DomainError, type SessionId } from '@virtualism/shared';
 import { createElement } from 'react';
 import { createTavernA2UIService, registerBuiltInA2UICatalog } from '../entities/a2ui-surface.ts';
 import { CanvasPage } from '../pages/canvas.tsx';
@@ -18,9 +18,11 @@ import { createTavernLiveSessionBridge } from '../shared/live-session.ts';
 import { createTavernRpcClient } from '../shared/rpc-client.ts';
 import { TAVERN_CHILD_SLOT_SPECS } from '../shared/slots.ts';
 import { createTavernThemeService } from '../shared/theme.ts';
+import type { TavernSessionScopeTarget } from '../shared/ui.ts';
 import { A2UISurfaceHost } from '../widgets/a2ui-surface-host.tsx';
 import { CacheDiagnosticsSlotPanel } from '../widgets/cache-diagnostics.tsx';
 import { registerBuiltInSliceI18nResources } from './i18n-bootstrap.ts';
+import { createShellNavigationStore, type RetainedSessionScopeHandle } from './navigation-store.ts';
 import { TavernRootProviders } from './providers.tsx';
 import './styles/themes/obsidian.css';
 import './styles/themes/parchment.css';
@@ -42,6 +44,36 @@ export const inject = [
   'remote.account',
   'remote.pluginManager',
 ] as const;
+
+interface SessionScopeRetainer {
+  retainAgentScope(id: SessionId): NonNullable<TavernSessionScopeTarget> & { release(): void };
+}
+
+function isSessionScopeRetainer(value: unknown): value is SessionScopeRetainer {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    typeof Reflect.get(value, 'retainAgentScope') === 'function'
+  );
+}
+
+function resolveSessionScopeRetainer(
+  ctx: Context,
+): ((sessionId: SessionId) => RetainedSessionScopeHandle) | undefined {
+  const sessions: unknown = ctx.get('sessions');
+  if (!isSessionScopeRetainer(sessions)) {
+    return undefined;
+  }
+  return (sessionId: SessionId): RetainedSessionScopeHandle => {
+    const ref = sessions.retainAgentScope(sessionId);
+    return {
+      target: ref,
+      release: () => {
+        ref.release();
+      },
+    };
+  };
+}
 
 function isClientConnectionRpc(value: unknown): value is ClientConnectionRpc {
   return (
@@ -87,6 +119,10 @@ export function apply(ctx: Context): void {
 
   const a2uiService = createTavernA2UIService();
   const liveSession = createTavernLiveSessionBridge();
+  const retainSessionScope = resolveSessionScopeRetainer(ctx);
+  const navigationStore = createShellNavigationStore(
+    retainSessionScope !== undefined ? { retainSessionScope } : undefined,
+  );
 
   ctx.provide('tavernTheme', themeController.service);
   ctx.provide('tavernI18n', i18nController.service);
@@ -96,6 +132,7 @@ export function apply(ctx: Context): void {
     const disposeSliceI18n = registerBuiltInSliceI18nResources(i18nController.service);
     const disposeBuiltInA2UI = registerBuiltInA2UICatalog(a2uiService);
     return () => {
+      navigationStore.dispose();
       disposeBuiltInA2UI();
       disposeSliceI18n();
       liveSession.reset();
@@ -120,6 +157,7 @@ export function apply(ctx: Context): void {
         rpc,
         remote: ctx.remote,
         localeRuntime: ctx.locale,
+        navigationStore,
         renderSlot,
         SessionProvider,
       }),
