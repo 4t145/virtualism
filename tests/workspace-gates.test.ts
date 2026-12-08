@@ -1,9 +1,15 @@
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import vm from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import { buildClientBundle } from '../scripts/build-client-bundle.mjs';
+import {
+  isIsolatedHostToolPluginName,
+  writeHostIsolationOverlay,
+} from '../scripts/isolate-host-tools.mjs';
 import {
   checkFsdLayers,
   checkNestedBarrels,
@@ -362,6 +368,10 @@ describe('Phase 1–4 full host & web profile (profiles/virtualism)', () => {
       'preset-cordis',
       'tool-bash',
       'tool-fs',
+      'workspace-dependencies',
+      'mcp-account',
+      'mcp-manager',
+      'mcp-resources',
       'ui-layout',
       'ui-context-menu',
       'remote-connection',
@@ -389,5 +399,131 @@ describe('Phase 1–4 full host & web profile (profiles/virtualism)', () => {
     ]) {
       expect(patchYml).toContain(`name: '${insertedName}'`);
     }
+  });
+
+  it('isolates global $DSH_HOME/cordis.patch.yml MCP servers and coding tools while preserving LLM model settings', async () => {
+    const repoRoot = path.resolve(import.meta.dirname, '..');
+    const profilePkgPath = path.join(repoRoot, 'profiles/virtualism/package.json');
+    const profileRequire = createRequire(profilePkgPath);
+    const profileBootMod = (await import(
+      pathToFileURL(profileRequire.resolve('@deepseek-ai/dsh/profile-boot')).href
+    )) as { readonly INSTALL_ANCHOR: string };
+    const dshRequire = createRequire(profileBootMod.INSTALL_ANCHOR);
+    const appBootMod = (await import(
+      pathToFileURL(dshRequire.resolve('@deepseek-ai/dsh-app-boot')).href
+    )) as {
+      readonly composeEntries: (
+        layers: readonly (readonly unknown[])[],
+      ) => readonly Record<string, unknown>[];
+      readonly loadOptionalPatches: (
+        binName: string,
+        filePath: string,
+      ) => readonly Record<string, unknown>[] | undefined;
+      readonly loadProfile: (
+        binName: string,
+        name: string,
+        installAnchor: string,
+        repoRoot: string,
+        opts: { readonly userLayer: boolean },
+      ) => {
+        readonly dir: string;
+        readonly patchPath: string;
+        readonly layers: readonly { readonly patches: readonly unknown[] }[];
+        readonly patches: readonly Record<string, unknown>[];
+      };
+      readonly readProfilePatches: (
+        binName: string,
+        context: {
+          readonly dir: string;
+          readonly patchPath: string;
+          readonly installAnchor: string;
+          readonly home: string;
+          readonly overlayPaths: readonly string[];
+          readonly telemetryDisabledEnv?: string;
+        },
+        initialProfile: unknown,
+      ) => readonly unknown[];
+    };
+
+    await withTempDir((fakeDshHome) => {
+      writeFile(
+        fakeDshHome,
+        'cordis.patch.yml',
+        [
+          '- insert:',
+          '    - id: mcp-godot',
+          "      name: '@deepseek-ai/dsh-mcp-client'",
+          '      config:',
+          '        serverName: godot',
+          '        transport: stdio',
+          '        command: /usr/bin/godot-mcp',
+          '    - id: mcp-blender',
+          "      name: '@deepseek-ai/dsh-mcp-client'",
+          '      config:',
+          '        serverName: blender',
+          '        transport: stdio',
+          '        command: /usr/bin/blender-mcp',
+          '- id: tool-bash',
+          '  disabled: false',
+          '- id: agent-default-model',
+          '  config:',
+          '    provider: google',
+          '    model: gemini-2.5-pro',
+          '',
+        ].join('\n'),
+      );
+
+      const resolved = appBootMod.loadProfile(
+        'virtualism',
+        'virtualism',
+        profileBootMod.INSTALL_ANCHOR,
+        repoRoot,
+        { userLayer: true },
+      );
+      const { overlayPath, disabledIds } = writeHostIsolationOverlay({
+        binName: 'virtualism',
+        resolvedProfile: resolved,
+        dshHome: fakeDshHome,
+        loadOptionalPatches: appBootMod.loadOptionalPatches,
+        composeEntries: appBootMod.composeEntries,
+      });
+
+      expect(disabledIds).toEqual(['tool-bash', 'mcp-godot', 'mcp-blender']);
+
+      const finalPatches = appBootMod.readProfilePatches(
+        'virtualism',
+        {
+          dir: resolved.dir,
+          patchPath: resolved.patchPath,
+          installAnchor: profileBootMod.INSTALL_ANCHOR,
+          home: fakeDshHome,
+          overlayPaths: [overlayPath],
+        },
+        resolved,
+      );
+      const composed = appBootMod.composeEntries([finalPatches]);
+      const activeRows = composed.filter((row) => row['disabled'] !== true);
+      const activeIds = new Set(activeRows.map((row) => String(row['id'])));
+
+      expect(activeIds.has('mcp-resources')).toBe(false);
+      expect(activeIds.has('mcp-godot')).toBe(false);
+      expect(activeIds.has('mcp-blender')).toBe(false);
+      expect(activeIds.has('tool-bash')).toBe(false);
+      expect(activeIds.has('workspace-dependencies')).toBe(false);
+
+      for (const row of activeRows) {
+        expect(isIsolatedHostToolPluginName(row['name'])).toBe(false);
+      }
+
+      // Core narrative tool infrastructure and user LLM selection remain intact
+      expect(activeIds.has('tools')).toBe(true);
+      expect(activeIds.has('tool-registry-native')).toBe(true);
+      expect(activeIds.has('timeout-policy')).toBe(true);
+      const modelRow = activeRows.find((row) => row['id'] === 'agent-default-model');
+      expect(modelRow?.['config']).toEqual({
+        provider: 'google',
+        model: 'gemini-2.5-pro',
+      });
+    });
   });
 });

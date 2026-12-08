@@ -92,6 +92,8 @@
   disabled: true
 - id: workspace-changes
   disabled: true
+- id: workspace-dependencies
+  disabled: true
 - id: deliverable-file-references
   disabled: true
 - id: open-in-app
@@ -99,6 +101,8 @@
 - id: mcp-account
   disabled: true
 - id: mcp-manager
+  disabled: true
+- id: mcp-resources
   disabled: true
 - id: session-log-download
   disabled: true
