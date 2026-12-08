@@ -16,3 +16,4 @@ chat-page-toggle-sessions =
     .aria-label = Toggle session list sidebar
 chat-page-session-running = Active
 chat-page-session-untitled = Untitled Session
+chat-page-stream-error = Session stream error: { $message }

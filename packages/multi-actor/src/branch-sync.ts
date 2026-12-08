@@ -209,9 +209,14 @@ export async function forkMultiActorRoomChildren(
       }
 
       latestLock = findLatestScenarioLock(observedActor.events.slice(0, checkpointSeq + 1));
+      const actorCwd = observedActor.header?.cwd;
       forkedData = await observedActor.data.fork(newActorChildId, {
         at: checkpointSeq,
-        meta: { parentSession: parentActorSessionId },
+        meta: {
+          parentSession: parentActorSessionId,
+          origin: 'subagent',
+          ...(actorCwd !== undefined ? { cwd: actorCwd } : {}),
+        },
       });
     } finally {
       observedActor[Symbol.dispose]();

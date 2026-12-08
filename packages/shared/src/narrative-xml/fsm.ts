@@ -99,6 +99,11 @@ function parseSpeechAttributes(rawAttrSlice: string): {
     if (rawName === 'char') {
       const trimmedChar = decoded.trim();
       characterId = trimmedChar.length > 0 ? trimmedChar : 'unknown';
+    } else if ((rawName === 'by' || rawName === 'speaker') && characterId === 'unknown') {
+      const trimmedAlias = decoded.trim();
+      if (trimmedAlias.length > 0) {
+        characterId = trimmedAlias;
+      }
     } else if (!FORBIDDEN_ATTR_KEYS.has(rawName)) {
       attributes[rawName] = decoded;
     }

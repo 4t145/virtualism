@@ -112,7 +112,7 @@ export function TavernRootProviders({
           className="relative flex h-screen w-screen overflow-hidden bg-surface-canvas text-fg-primary antialiased"
         >
           <NavRail />
-          <main className="min-h-0 min-w-0 flex-1 overflow-hidden">
+          <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden [&>*]:min-h-0 [&>*]:flex-1">
             {renderSlot('tavern.main.panel', {}, { entryKey: navSnap.activePanel })}
           </main>
           <div className="pointer-events-none fixed inset-0 z-40 [&>*]:pointer-events-auto">

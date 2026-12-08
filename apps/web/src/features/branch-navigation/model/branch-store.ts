@@ -78,6 +78,9 @@ export function createBranchNavigationStore(
       return;
     }
     const res = await options.api.listSiblings(sessionId, turn, signal);
+    if (signal?.aborted === true) {
+      return;
+    }
     if (!res.ok) {
       patchTurn(turn, (prev) => ({
         ...prev,

@@ -142,7 +142,10 @@ interface InMemorySessionDataLike {
   }): S;
   fork(
     childId: SessionId,
-    options: { readonly at: SessionSeq; readonly meta?: { readonly parentSession?: SessionId } },
+    options: {
+      readonly at: SessionSeq;
+      readonly meta?: { readonly parentSession?: SessionId; readonly cwd?: string };
+    },
   ): Promise<InMemorySessionDataLike>;
   append(events: readonly SessionEvent[]): void;
   flush(): Promise<void>;
@@ -155,6 +158,7 @@ function createForkableSessionData(
   initialEvents: readonly SessionEvent[] = [],
   inheritedCount = 0,
   parentSession?: SessionId,
+  cwd?: string,
 ): InMemorySessionDataLike {
   const header: SessionHeader = Object.freeze({
     version: SESSION_FORMAT_VERSION,
@@ -162,6 +166,7 @@ function createForkableSessionData(
     createdAt: Date.now(),
     isSeeded: inheritedCount > 0,
     ...(parentSession !== undefined ? { parentSession } : {}),
+    ...(cwd !== undefined ? { cwd } : {}),
   });
   const log: SessionEvent[] = [...initialEvents];
 
@@ -201,7 +206,13 @@ function createForkableSessionData(
     },
     async fork(childId, options) {
       const prefix = log.slice(0, options.at + 1);
-      return createForkableSessionData(childId, prefix, prefix.length, options.meta?.parentSession);
+      return createForkableSessionData(
+        childId,
+        prefix,
+        prefix.length,
+        options.meta?.parentSession,
+        options.meta?.cwd ?? header.cwd,
+      );
     },
     append(events: readonly SessionEvent[]): void {
       log.push(...events);
@@ -368,7 +379,13 @@ async function makeTestHarness(sessionsRoot?: string) {
   const fakeAgents = {
     get: (id: SessionId) => agentsBySessionId.get(id)?.agent,
     create: async (options: CreateAgentOptions): Promise<AgentHandle> => {
-      const data = createForkableSessionData(options.sessionId);
+      const data = createForkableSessionData(
+        options.sessionId,
+        [],
+        0,
+        options.meta?.parentSession,
+        options.meta?.cwd,
+      );
       dataBySessionId.set(options.sessionId, data);
       const session = SessionImpl.fromData(data, { mode: 'create' });
       detachers.push(ctx.sessions.enter(session));
@@ -797,6 +814,8 @@ describe('branches DAG, nested swipes, local actions, and turn cache diagnostics
       const rootSession = h.ctx.sessions.get(createdId);
       expect(rootSession).toBeDefined();
       if (rootSession === undefined) return;
+      expect(rootSession.header.cwd).toBeDefined();
+      expect(rootSession.header.cwd?.startsWith('/')).toBe(true);
 
       appendSimulatedTurn(rootSession, 1, 'Open door', '<narration>Door opens.</narration>');
 

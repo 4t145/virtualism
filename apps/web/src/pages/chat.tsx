@@ -125,6 +125,7 @@ export function ChatPage() {
   const [showSessions, setShowSessions] = useState(true);
   const [showInspector, setShowInspector] = useState(true);
   const [isStreaming, setIsStreaming] = useState(false);
+  const [streamError, setStreamError] = useState<string | null>(null);
   const [a2uiSurfaces, setA2UISurfaces] = useState<Readonly<Record<string, A2UISurfaceSnapshot>>>(
     {},
   );
@@ -260,6 +261,7 @@ export function ChatPage() {
     branchStore.reset();
     setA2UISurfaces({});
     setIsStreaming(false);
+    setStreamError(null);
 
     if (activeSessionId === undefined) {
       liveSession.reset();
@@ -292,6 +294,7 @@ export function ChatPage() {
             address: { kind: 'session', sessionId: activeSessionId },
             activate: true,
             assistantStream: true,
+            maxMessages: 5000,
           },
           abortController.signal,
         );
@@ -399,10 +402,15 @@ export function ChatPage() {
           }
         }
       } catch (err) {
-        if (err instanceof DOMException && err.name === 'AbortError') {
+        if (
+          abortController.signal.aborted ||
+          (err instanceof DOMException && err.name === 'AbortError')
+        ) {
           return;
         }
         setIsStreaming(false);
+        const message = err instanceof Error ? err.message : String(err);
+        setStreamError(message);
       }
     };
 
@@ -505,6 +513,13 @@ export function ChatPage() {
   const stageContent = (
     <div className="flex min-h-0 flex-1 overflow-hidden">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        {streamError !== null && (
+          <div className="border-b border-border-subtle bg-surface-panel px-4 py-2">
+            <Badge variant="danger">
+              {formatFluentMessage(l10n, 'chat-page-stream-error', { message: streamError })}
+            </Badge>
+          </div>
+        )}
         <ChatThreadWidget
           {...(activeSessionId !== undefined ? { sessionId: activeSessionId } : {})}
           timeline={timeline}

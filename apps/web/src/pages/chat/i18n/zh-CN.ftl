@@ -16,3 +16,4 @@ chat-page-toggle-sessions =
     .aria-label = 展开或收起左侧会话列表
 chat-page-session-running = 进行中
 chat-page-session-untitled = 未命名会话
+chat-page-stream-error = 会话流同步异常：{ $message }

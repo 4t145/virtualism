@@ -176,8 +176,17 @@ export function createTavernRpcClient(
       try {
         rawResult = await rpc.call(VIRTUALISM_RPC_CHANNEL, endpoint, parsedReq.data, signal);
       } catch (cause) {
-        if (cause instanceof DOMException && cause.name === 'AbortError') {
-          throw cause;
+        if (
+          signal?.aborted === true ||
+          (cause instanceof DOMException && cause.name === 'AbortError')
+        ) {
+          return {
+            ok: false,
+            error: {
+              code: 'RPC_ABORTED',
+              message: 'RPC call aborted',
+            },
+          };
         }
         return {
           ok: false,

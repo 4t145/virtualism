@@ -60,7 +60,7 @@ function buildStarterWorld(): WorldDef {
         title: '叙事演出与规则检定约定',
         content: [
           '请以细腻、克制、富有画面感与感官细节（雨声、煤气灯暖光、黄铜齿轮与咸湿海风）的中文文学笔触推进剧情：',
-          '1. 旁白与环境描写包裹在 <narration>...</narration> 中；角色台词包裹在 <speech by="elena" emotion="calm">...</speech> 或 <speech by="kester" emotion="nervous">...</speech> 中。',
+          '1. 旁白与环境描写包裹在 <narration>...</narration> 中；角色台词包裹在 <speech char="elena" emotion="calm">...</speech> 或 <speech char="kester" emotion="nervous">...</speech> 中。',
           '2. 当玩家尝试高风险调查、撬锁、说服或察觉谎言时，调用 resolve_mechanic（mechanicId: "dice_check"）执行骰子检定，并根据检定结果自然衔接叙事。',
           '3. 当艾琳娜的信任度（trust.elena）达到 35 以上且玩家询问酒窖暗门或白鸦号航海日志时，可调用 resolve_mechanic（mechanicId: "reveal_secret", secretPath: "secrets.cellarCode"）揭示暗门密码。',
           '4. 每个回合结束前调用 commit_turn_effects 提交世界状态增量（stateMerge）与简短摘要；在面临关键抉择、交易或机关交互时，可附带生成 A2UI 交互面板供玩家直接点击操作。',

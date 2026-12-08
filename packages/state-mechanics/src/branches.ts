@@ -1,9 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
+import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { Context } from '@deepseek-ai/cordis';
-import type { AgentRegistry } from '@deepseek-ai/dsh-agent';
+import {
+  type AgentOptions,
+  type AgentRegistry,
+  installModelSelection,
+} from '@deepseek-ai/dsh-agent';
 import type AgentDefaultModelConfig from '@deepseek-ai/dsh-agent-default-model';
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths';
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
@@ -104,6 +109,8 @@ export interface BranchOrchestratorDeps {
   readonly worldStateHandle: ProjectionHandle<WorldStateProjectionState>;
   /** Override `<sessionsRoot>` holding `.segments/sessions.sqlite`; defaults to `dshHomePath('sessions')`. */
   readonly sessionsRoot?: string;
+  /** Canonical working directory recorded on ordinary narrative `SessionHeader.cwd` (required by `dsh-api-session-controller` `session/follow`). */
+  readonly sessionCwd?: string;
 }
 
 const branchNodeRowSchema = z.object({
@@ -492,6 +499,39 @@ export class VirtualismBranchOrchestrator {
     return this.defaultModelOverride ?? modelConfig?.currentSelection();
   }
 
+  private resolveDefaultSessionCwd(): string {
+    return this.deps.sessionCwd ?? dshHomePath('virtualism', 'playbooks');
+  }
+
+  private buildLiveAgentOptions(): AgentOptions | undefined {
+    const fallback = this.currentModelSelection();
+    if (fallback === undefined) {
+      return undefined;
+    }
+    const readCurrent = () => this.currentModelSelection() ?? fallback;
+    return {
+      get provider() {
+        return readCurrent().provider;
+      },
+      get model() {
+        return readCurrent().model;
+      },
+      get reasoningEffort() {
+        return readCurrent().reasoningEffort;
+      },
+    };
+  }
+
+  private static maybeInstallModelSelection(agentCtx: Context): void {
+    if (
+      typeof agentCtx === 'object' &&
+      agentCtx !== null &&
+      typeof Reflect.get(agentCtx, 'on') === 'function'
+    ) {
+      installModelSelection(agentCtx);
+    }
+  }
+
   async setDefaultModel(
     request: VirtualismRpcRequest<'models/setDefault'>,
     signal: AbortSignal,
@@ -630,13 +670,17 @@ export class VirtualismBranchOrchestrator {
     }
 
     const sessionId = mintSessionId();
-    const agentOptions = this.currentModelSelection();
+    const agentOptions = this.buildLiveAgentOptions();
+    const sessionCwd = this.resolveDefaultSessionCwd();
+    await mkdir(sessionCwd, { recursive: true });
 
     await this.deps.agents.create({
       sessionId,
       ...(agentOptions !== undefined ? { agentOptions } : {}),
+      meta: { cwd: sessionCwd },
       signal,
-      setup: (_agentCtx, agent) => {
+      setup: (agentCtx, agent) => {
+        VirtualismBranchOrchestrator.maybeInstallModelSelection(agentCtx);
         appendPluginRecord(agent.session, PLUGIN_RECORD_TYPES.scenarioLock, compiled.payload);
       },
     });
@@ -664,10 +708,13 @@ export class VirtualismBranchOrchestrator {
 
     let session = this.deps.sessions.get(request.sessionId);
     if (session === undefined) {
-      const agentOptions = this.currentModelSelection();
+      const agentOptions = this.buildLiveAgentOptions();
       const resumed = await this.deps.agents.resume({
         resumeSessionId: request.sessionId,
         ...(agentOptions !== undefined ? { agentOptions } : {}),
+        setup: (agentCtx) => {
+          VirtualismBranchOrchestrator.maybeInstallModelSelection(agentCtx);
+        },
         signal,
       });
       session = resumed.agent.session;
@@ -801,10 +848,12 @@ export class VirtualismBranchOrchestrator {
         }
       }
 
+      const forkedCwd = observed.header?.cwd ?? this.resolveDefaultSessionCwd();
+      await mkdir(forkedCwd, { recursive: true });
       childSessionId = mintSessionId();
       childData = await observed.data.fork(childSessionId, {
         at: forkAnchorSeq,
-        meta: { parentSession: sessionId },
+        meta: { parentSession: sessionId, cwd: forkedCwd },
       });
     } finally {
       observed[Symbol.dispose]();
@@ -815,10 +864,13 @@ export class VirtualismBranchOrchestrator {
       signal.throwIfAborted();
     }
 
-    const agentOptions = this.currentModelSelection();
+    const agentOptions = this.buildLiveAgentOptions();
     const childHandle = await this.deps.agents.createFromData(childData, {
       mode: 'create',
       ...(agentOptions !== undefined ? { agentOptions } : {}),
+      setup: (agentCtx) => {
+        VirtualismBranchOrchestrator.maybeInstallModelSelection(agentCtx);
+      },
       signal,
     });
 
