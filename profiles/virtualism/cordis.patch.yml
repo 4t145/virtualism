@@ -5,6 +5,10 @@
 - id: compaction-basic
   disabled: true
 
+- id: storage-json
+  config:
+    root: !!js dshHomePath('virtualism', 'storages')
+
 - id: system-prompt
   config:
     includeHarnessIdentity: false
@@ -229,7 +233,7 @@
     - id: session-persistence-sqlite
       name: '@deepseek-ai/dsh-session-persistence-sqlite'
       config:
-        root: !!js dshHomePath('sessions')
+        root: !!js dshHomePath('virtualism', 'sessions')
         compression: zstd
 
     - id: virtualism-assets
@@ -240,6 +244,8 @@
 
     - id: virtualism-state-mechanics
       name: '@virtualism/state-mechanics'
+      config:
+        sessionsRoot: !!js dshHomePath('virtualism', 'sessions')
 
     - id: virtualism-multi-actor
       name: '@virtualism/multi-actor'
