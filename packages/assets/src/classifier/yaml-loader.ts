@@ -3,11 +3,19 @@ import {
   CAS_ASSET_URI_PREFIX,
   type CasAssetUri,
   type CharacterDef,
+  type CharacterId,
+  type CharacterPresentationDef,
   DomainError,
   isPlainObject,
+  type LayerActorProfile,
+  type PromptLayerDef,
   parseCasAssetUri,
   parseCharacterDef,
+  parseCharacterId,
+  parsePromptLayerDef,
   type RawCharacterDef,
+  type RawCharacterPresentationDef,
+  type RawPromptLayerDef,
 } from '@virtualism/shared';
 import { isAlias, isMap, isNode, parseDocument, visit } from 'yaml';
 
@@ -231,6 +239,49 @@ async function resolveSingleMediaRef(
   return ingestMedia(archivePath, signal);
 }
 
+async function rewritePresentationMedia(
+  ownerLabel: string,
+  presentation: Readonly<RawCharacterPresentationDef>,
+  manifestArchivePath: string,
+  ingestMedia: MediaIngestResolver,
+  signal?: AbortSignal,
+): Promise<CharacterPresentationDef> {
+  signal?.throwIfAborted();
+
+  const avatar = await resolveSingleMediaRef(
+    manifestArchivePath,
+    presentation.avatar,
+    ingestMedia,
+    signal,
+  );
+
+  let sprites: Record<string, CasAssetUri> | undefined;
+  if (presentation.sprites !== undefined) {
+    sprites = {};
+    for (const [emotion, rawRef] of Object.entries(presentation.sprites)) {
+      if (FORBIDDEN_OBJECT_KEYS.has(emotion)) {
+        throw new DomainError(
+          'FORBIDDEN_OBJECT_KEY',
+          `Forbidden sprite key "${emotion}" in ${ownerLabel}`,
+        );
+      }
+      sprites[emotion] = await resolveSingleMediaRef(
+        manifestArchivePath,
+        rawRef,
+        ingestMedia,
+        signal,
+      );
+    }
+  }
+
+  return {
+    avatar,
+    ...(sprites !== undefined ? { sprites } : {}),
+    ...(presentation.accentHue !== undefined ? { accentHue: presentation.accentHue } : {}),
+    ...(presentation.voice !== undefined ? { voice: presentation.voice } : {}),
+  };
+}
+
 /**
  * Rewrites `RawCharacterDef.presentation` relative archive media paths (`avatar` and `sprites`)
  * into canonical `cas://sha256/<hash>` URIs via `ingestMedia`, then validates the final `CharacterDef`.
@@ -243,31 +294,13 @@ export async function rewriteCharacterPresentationMedia(
 ): Promise<CharacterDef> {
   signal?.throwIfAborted();
 
-  const avatar = await resolveSingleMediaRef(
+  const presentation = await rewritePresentationMedia(
+    `character "${rawCharacter.id}"`,
+    rawCharacter.presentation,
     manifestArchivePath,
-    rawCharacter.presentation.avatar,
     ingestMedia,
     signal,
   );
-
-  let sprites: Record<string, CasAssetUri> | undefined;
-  if (rawCharacter.presentation.sprites !== undefined) {
-    sprites = {};
-    for (const [emotion, rawRef] of Object.entries(rawCharacter.presentation.sprites)) {
-      if (FORBIDDEN_OBJECT_KEYS.has(emotion)) {
-        throw new DomainError(
-          'FORBIDDEN_OBJECT_KEY',
-          `Forbidden sprite key "${emotion}" in character "${rawCharacter.id}"`,
-        );
-      }
-      sprites[emotion] = await resolveSingleMediaRef(
-        manifestArchivePath,
-        rawRef,
-        ingestMedia,
-        signal,
-      );
-    }
-  }
 
   const rewritten: CharacterDef = {
     id: rawCharacter.id,
@@ -281,17 +314,60 @@ export async function rewriteCharacterPresentationMedia(
     ...(rawCharacter.stateExtension !== undefined
       ? { stateExtension: rawCharacter.stateExtension }
       : {}),
-    presentation: {
-      avatar,
-      ...(sprites !== undefined ? { sprites } : {}),
-      ...(rawCharacter.presentation.accentHue !== undefined
-        ? { accentHue: rawCharacter.presentation.accentHue }
-        : {}),
-      ...(rawCharacter.presentation.voice !== undefined
-        ? { voice: rawCharacter.presentation.voice }
-        : {}),
-    },
+    presentation,
   };
 
   return parseCharacterDef(rewritten);
+}
+
+/**
+ * Rewrites relative archive media paths inside `RawPromptLayerDef.actors[*].presentation`
+ * into canonical `cas://sha256/<hash>` URIs via `ingestMedia`, then validates the final `PromptLayerDef`.
+ */
+export async function rewriteLayerActorsMedia(
+  rawLayer: Readonly<RawPromptLayerDef>,
+  manifestArchivePath: string,
+  ingestMedia: MediaIngestResolver,
+  signal?: AbortSignal,
+): Promise<PromptLayerDef> {
+  signal?.throwIfAborted();
+
+  let rewrittenActors: Record<CharacterId, LayerActorProfile | null> | undefined;
+  if (rawLayer.actors !== undefined) {
+    rewrittenActors = {};
+    for (const [rawActorKey, rawActor] of Object.entries(rawLayer.actors)) {
+      if (FORBIDDEN_OBJECT_KEYS.has(rawActorKey) || !Object.hasOwn(rawLayer.actors, rawActorKey)) {
+        continue;
+      }
+      const actorKey = parseCharacterId(rawActorKey);
+      if (rawActor === null) {
+        rewrittenActors[actorKey] = null;
+        continue;
+      }
+      if (rawActor === undefined) {
+        continue;
+      }
+      const presentation = await rewritePresentationMedia(
+        `layer "${rawLayer.id}" actor "${rawActor.id}"`,
+        rawActor.presentation,
+        manifestArchivePath,
+        ingestMedia,
+        signal,
+      );
+      rewrittenActors[actorKey] = {
+        id: rawActor.id,
+        name: rawActor.name,
+        ...(rawActor.aliases !== undefined ? { aliases: rawActor.aliases } : {}),
+        presentation,
+      };
+    }
+  }
+
+  const { actors: _rawActors, ...rest } = rawLayer;
+  const rewritten: PromptLayerDef = {
+    ...rest,
+    ...(rewrittenActors !== undefined ? { actors: rewrittenActors } : {}),
+  };
+
+  return parsePromptLayerDef(rewritten);
 }

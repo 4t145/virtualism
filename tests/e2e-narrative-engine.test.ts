@@ -21,8 +21,11 @@ import { describe, expect, it } from 'vitest';
 import * as assetsPlugin from '../packages/assets/src/index.ts';
 import {
   encodePolyglotPoster,
+  ensureStarterPackSeeded,
   parsePngChunks,
   readVirtualismRefFromPng,
+  STARTER_COMPANION_LAYER_ID,
+  VirtualismAssetsService,
 } from '../packages/assets/src/index.ts';
 import LiteraryCompactionEngine, {
   RECALL_MEMORY_MECHANIC_ID,
@@ -411,6 +414,7 @@ async function bootFullStackHost(options: {
   readonly rootTempDir: string;
   readonly responder: ScriptedResponder;
   readonly compactionKeepRecentTurns?: number;
+  readonly seedStarterPack?: boolean;
 }): Promise<BootedFullStackHost> {
   const mods = await loadDshRuntimeModules();
   const sessionsDir = join(options.rootTempDir, 'sessions');
@@ -460,6 +464,7 @@ async function bootFullStackHost(options: {
   await pluginFn(assetsPlugin, {
     dbPath: virtualismDbPath,
     rootDir: virtualismDir,
+    ...(options.seedStarterPack !== undefined ? { seedStarterPack: options.seedStarterPack } : {}),
   });
   await pluginFn(VirtualismPromptsService);
   await pluginFn(VirtualismStateService, { sessionsRoot: sessionsDir });
@@ -832,6 +837,7 @@ describe('Virtualism full-stack Cordis + SQLite E2E narrative engine', () => {
         expect(host.ctx.virtualismRpc).toBeDefined();
         expect(host.ctx.virtualismAssets).toBeDefined();
         expect(host.ctx.virtualismPrompts).toBeDefined();
+        expect(host.ctx.virtualismTriggers).toBeDefined();
         expect(host.ctx.virtualismState).toBeDefined();
         expect(host.ctx.virtualismMechanics).toBeDefined();
         expect(host.ctx.virtualismMultiActor).toBeDefined();
@@ -845,13 +851,19 @@ describe('Virtualism full-stack Cordis + SQLite E2E narrative engine', () => {
           'branches/listSiblings',
           'branches/swipeTurn',
           'diagnostics/turnCache',
+          'layers/delete',
+          'layers/list',
+          'layers/previewStack',
+          'layers/save',
           'models/setDefault',
           'overlays/delete',
           'overlays/list',
           'overlays/save',
           'rooms/sendTurn',
+          'sessions/createFromLayers',
           'sessions/createFromScenario',
           'sessions/submitLocalAction',
+          'triggers/probe',
         ]);
 
         expect(host.ctx.virtualismMechanics.has(DICE_CHECK_MECHANIC_ID)).toBe(true);
@@ -2096,6 +2108,196 @@ describe('Virtualism full-stack Cordis + SQLite E2E narrative engine', () => {
         expect(leftRes?.['ok']).toBe(true);
         expect(leftRes?.['totalMatches']).toBe(0);
         expect(leftRes?.['matches']).toEqual([]);
+      } finally {
+        await host.dispose();
+      }
+    });
+  });
+
+  it('Phase 5 Layer Algebra: runs lin-wan-companion with 0 tools & 0 XML ceremony, natural BM25 recall on Turn 2, and reversible vector TriggerScorer RRF fusion', async () => {
+    await withTempWorkspace('vt-e2e-phase5-layers-', async (tempDir) => {
+      const host = await bootFullStackHost({
+        rootTempDir: tempDir,
+        seedStarterPack: false,
+        responder: (_options, callIndex) => {
+          if (callIndex === 0) {
+            return {
+              text: '辛苦啦，先坐下来歇一会儿吧，今天工作还顺利吗？',
+            };
+          }
+          if (callIndex === 1) {
+            return {
+              text: '哈哈，我也一下子想到前年 204 路站台那场大雨了，那把透明伞现在还在玄关挂着呢。',
+            };
+          }
+          return {
+            text: '嗯，窗外的雨慢慢变小了，今晚早点休息吧。',
+          };
+        },
+      });
+
+      try {
+        const signal = new AbortController().signal;
+        const assetsService = host.ctx.virtualismAssets;
+        expect(assetsService).toBeInstanceOf(VirtualismAssetsService);
+        if (!(assetsService instanceof VirtualismAssetsService)) {
+          throw new Error('Expected VirtualismAssetsService instance');
+        }
+
+        // 1. Seed built-in starter pack deterministically & verify lin-wan-companion via layers/list + layers/previewStack
+        const seeded = await ensureStarterPackSeeded(assetsService, signal);
+        expect(seeded?.kind).toBe('imported-fast');
+
+        const listedLayers = await host.rpc('layers/list', {}, signal);
+        expect(listedLayers.layers.some((l) => l.id === STARTER_COMPANION_LAYER_ID)).toBe(true);
+
+        const preview = await host.rpc(
+          'layers/previewStack',
+          { entryLayerIds: [STARTER_COMPANION_LAYER_ID] },
+          signal,
+        );
+        expect(preview.folded.activeToolNames).toEqual([]);
+        expect(preview.folded.hasStateTracking).toBe(false);
+        expect(preview.compiledTier0).not.toContain('<narrative_protocol>');
+        expect(preview.estimatedPrefixTokens).toBeGreaterThan(0);
+
+        // 2. Launch 1v1 Companion session via sessions/createFromLayers
+        const created = await host.rpc(
+          'sessions/createFromLayers',
+          { entryLayerIds: [STARTER_COMPANION_LAYER_ID] },
+          signal,
+        );
+        expect(created.primaryLayerId).toBe(STARTER_COMPANION_LAYER_ID);
+        expect(created.layerOrder).toEqual([STARTER_COMPANION_LAYER_ID]);
+        expect(created.mode).toBe('dm');
+        expect(created.activeToolNames).toEqual([]);
+
+        const agent = requireDefined(host.ctx.agents.get(created.sessionId), 'companion agent');
+
+        // 3. Turn 1: Unrelated greeting -> 0 tools, 0 <narrative_protocol>, and ZERO <ephemeral_context> tail noise!
+        await host.sendUserTurn(agent, '晚上好呀，今天忙完终于回家了。');
+        expect(host.calls).toHaveLength(1);
+        const turn1Call = requireDefined(host.calls[0], 'turn 1 call');
+        expect(turn1Call.toolNames).toEqual([]);
+
+        const turn1System = extractMessageText(host.mods, turn1Call.messages[0]);
+        expect(turn1System).toContain('林晚');
+        expect(turn1System).not.toContain('<narrative_protocol>');
+        expect(turn1System).not.toContain('<speech ');
+        expect(turn1System).not.toContain('<a2ui_catalog>');
+        // Clean tail: zero <ephemeral_context> appended on Turn 1 because hasStateTracking === false and 0 triggers fired!
+        expect(host.ctx.virtualismPrompts.tailTrackerStateOf(agent.session).activeTails).toEqual(
+          [],
+        );
+        expect(
+          turn1Call.messages.some((m) =>
+            extractMessageText(host.mods, m).includes('<ephemeral_context'),
+          ),
+        ).toBe(false);
+
+        // 4. Turn 2: Mention waiting for a late-night bus in the rain -> BM25 naturally recalls memory:rainy-bus-stop!
+        await host.sendUserTurn(agent, '外头又下雨了，忽然想起以前在雨里等末班公交车的时候。');
+        expect(host.calls).toHaveLength(2);
+        const turn2Call = requireDefined(host.calls[1], 'turn 2 call');
+        expect(turn2Call.toolNames).toEqual([]);
+        // Tier 0 system prompt remains byte-for-byte identical across turns for Prefix KV Cache stability!
+        expect(extractMessageText(host.mods, turn2Call.messages[0])).toBe(turn1System);
+
+        const turn2LastMsg = extractMessageText(
+          host.mods,
+          turn2Call.messages[turn2Call.messages.length - 1],
+        );
+        expect(turn2LastMsg).toContain('<ephemeral_context turn="2">');
+        expect(turn2LastMsg).toContain('<entry id="memory:rainy-bus-stop">');
+        expect(turn2LastMsg).toContain('204 路末班公交站台');
+        // Zero-state clean tail omits <current_state> completely!
+        expect(turn2LastMsg).not.toContain('<current_state>');
+
+        // 5. Turn 3: Guard 2 elides Turn 2's ephemeral tail; diagnostics/turnCache exposes triggerHits telemetry!
+        await host.sendUserTurn(agent, '雨声听起来挺让人放松的。');
+        expect(host.calls).toHaveLength(3);
+        const turn3Call = requireDefined(host.calls[2], 'turn 3 call');
+        const turn3AllText = turn3Call.messages
+          .map((m) => extractMessageText(host.mods, m))
+          .join('\n');
+        expect(turn3AllText).not.toContain('<ephemeral_context turn="2">');
+        // Sticky carry keeps memory:rainy-bus-stop warm on Turn 3
+        expect(turn3AllText).toContain('<ephemeral_context turn="3">');
+        expect(turn3AllText).toContain('<entry id="memory:rainy-bus-stop">');
+
+        await host.ctx.sessions.flush(agent.session);
+        const diag = await host.rpc(
+          'diagnostics/turnCache',
+          { sessionId: created.sessionId },
+          signal,
+        );
+        const turn2Diag = diag.diagnostics.find((d) => d.turn === 2);
+        expect(turn2Diag?.activatedLoreIds).toEqual(['memory:rainy-bus-stop']);
+        expect(turn2Diag?.triggerHits).toHaveLength(1);
+        expect(turn2Diag?.triggerHits?.[0]?.id).toBe('memory:rainy-bus-stop');
+        expect(turn2Diag?.triggerHits?.[0]?.matchedBy).toEqual(['builtin:bm25']);
+        expect(turn2Diag?.budgetUsedTokens).toBeGreaterThan(0);
+        expect(turn2Diag?.budgetLimitTokens).toBe(1600);
+        expect(turn2Diag?.droppedByBudgetIds).toEqual([]);
+
+        // 6. Register custom vector TriggerScorer on ctx.virtualismTriggers -> merges via RRF in triggers/probe & cleanly unwinds!
+        const paraphraseQuery = '总觉得最近步子迈得太匆忙，胸口闷闷的想放空片刻。';
+        const beforePluginProbe = await host.rpc(
+          'triggers/probe',
+          {
+            entryLayerIds: [STARTER_COMPANION_LAYER_ID],
+            queryText: paraphraseQuery,
+          },
+          signal,
+        );
+        expect(beforePluginProbe.activeScorerIds).toEqual(['builtin:bm25']);
+        expect(
+          beforePluginProbe.items.find((i) => i.id === 'memory:rooftop-sketchbook')?.selected,
+        ).toBe(false);
+
+        const disposeVectorScorer = host.ctx.virtualismTriggers.registerScorer({
+          id: 'plugin:e2e-vector',
+          async score(input) {
+            if (input.queryText.includes('胸口闷闷的')) {
+              return [{ triggerId: 'memory:rooftop-sketchbook', score: 0.94 }];
+            }
+            return [];
+          },
+        });
+
+        try {
+          const withPluginProbe = await host.rpc(
+            'triggers/probe',
+            {
+              entryLayerIds: [STARTER_COMPANION_LAYER_ID],
+              queryText: paraphraseQuery,
+            },
+            signal,
+          );
+          expect(withPluginProbe.activeScorerIds).toEqual(['builtin:bm25', 'plugin:e2e-vector']);
+          const sketchbookItem = withPluginProbe.items.find(
+            (i) => i.id === 'memory:rooftop-sketchbook',
+          );
+          expect(sketchbookItem?.selected).toBe(true);
+          expect(sketchbookItem?.matchedBy).toEqual(['plugin:e2e-vector']);
+          expect(sketchbookItem?.score).toBe(0.5);
+        } finally {
+          disposeVectorScorer();
+        }
+
+        // After disposal, custom scorer unwinds cleanly from triggers/probe!
+        const afterDisposeProbe = await host.rpc(
+          'triggers/probe',
+          {
+            entryLayerIds: [STARTER_COMPANION_LAYER_ID],
+            queryText: paraphraseQuery,
+          },
+          signal,
+        );
+        expect(afterDisposeProbe.activeScorerIds).toEqual(['builtin:bm25']);
+        expect(
+          afterDisposeProbe.items.find((i) => i.id === 'memory:rooftop-sketchbook')?.selected,
+        ).toBe(false);
       } finally {
         await host.dispose();
       }

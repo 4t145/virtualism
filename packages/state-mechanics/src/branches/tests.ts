@@ -32,6 +32,7 @@ import {
   PLUGIN_RECORD_TYPES,
   parseCasAssetUri,
   parseCharacterId,
+  parseLayerId,
   parseScenarioId,
   parseWorldId,
   type ScenarioDef,
@@ -792,10 +793,70 @@ describe('branches DAG, nested swipes, local actions, and turn cache diagnostics
         'branches/listSiblings',
         'branches/swipeTurn',
         'diagnostics/turnCache',
+        'layers/previewStack',
         'models/setDefault',
+        'sessions/createFromLayers',
         'sessions/createFromScenario',
         'sessions/submitLocalAction',
+        'triggers/probe',
       ]);
+
+      // Verify layers/previewStack, triggers/probe, and sessions/createFromLayers end-to-end via RPC
+      const preview = await orchestrator.previewLayerStack(
+        {
+          entryLayerIds: [parseLayerId(h.scenarioId)],
+          draftTopLayer: {
+            id: parseLayerId('draft-tweak'),
+            version: '1.0.0',
+            title: 'Draft Tweak',
+            archetype: 'tweak',
+            sections: {
+              'custom:note': { order: 450, content: 'Write brisk noir prose.' },
+            },
+          },
+        },
+        new AbortController().signal,
+      );
+      expect(preview.linearizedLayers.map((l) => l.id)).toEqual([
+        parseLayerId('clockwork'),
+        parseLayerId('elena'),
+        parseLayerId('fog-mystery'),
+        parseLayerId('draft-tweak'),
+      ]);
+      expect(preview.compiledTier0).toContain('Write brisk noir prose.');
+      expect(preview.estimatedPrefixTokens).toBeGreaterThan(0);
+
+      const probeRes = await orchestrator.probeTriggers(
+        {
+          triggers: [
+            {
+              id: 'mem:rain',
+              order: 10,
+              cue: 'rainstorm bus stop umbrella',
+              content: 'Waiting under the awning in heavy rain.',
+              anchors: [],
+              channel: 'lore',
+            },
+          ],
+          queryText: 'Holding an umbrella at the bus stop during a rainstorm.',
+        },
+        new AbortController().signal,
+      );
+      expect(probeRes.activeScorerIds).toEqual(['builtin:bm25']);
+      expect(probeRes.items.find((i) => i.id === 'mem:rain')?.selected).toBe(true);
+
+      const fromLayers = await orchestrator.createFromLayers(
+        { entryLayerIds: [parseLayerId(h.scenarioId)] },
+        new AbortController().signal,
+      );
+      expect(fromLayers.primaryLayerId).toBe(parseLayerId(h.scenarioId));
+      expect(fromLayers.layerOrder).toEqual([
+        parseLayerId('clockwork'),
+        parseLayerId('elena'),
+        parseLayerId('fog-mystery'),
+      ]);
+      expect(fromLayers.mode).toBe('dm');
+      expect(fromLayers.activeToolNames).toEqual(['commit_turn_effects', 'resolve_mechanic']);
 
       const signal = new AbortController().signal;
       const defaultModelRes = await rpcRegistry.dispatch(

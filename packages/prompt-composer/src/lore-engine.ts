@@ -36,13 +36,20 @@ export interface EvaluateLoreOutcome {
   readonly tickPayload: LoreTickPayload;
 }
 
+export interface EphemeralContextEntry {
+  readonly id: string;
+  readonly content: string;
+}
+
 export interface EphemeralContextInput {
   readonly turn: number;
-  readonly activeLoreEntries: readonly LoreEntryDef[];
-  readonly activeRules: readonly RuleBlockDef[];
+  readonly activeLoreEntries: readonly EphemeralContextEntry[];
+  readonly activeRules: readonly EphemeralContextEntry[];
   readonly pendingSummaries: readonly string[];
   readonly fullWorldState: Readonly<JsonObject>;
   readonly stateContract?: Readonly<StateContractDef>;
+  /** Set `false` for zero-state Companion sessions to omit `<current_state>`. Defaults to `true`. */
+  readonly includeCurrentState?: boolean;
 }
 
 function escapeXmlAttr(value: string): string {
@@ -437,11 +444,17 @@ export function buildEphemeralContextXml(input: Readonly<EphemeralContextInput>)
     sections.push(`  <pending_ui_actions>\n${actions.join('\n')}\n  </pending_ui_actions>`);
   }
 
-  const canonicalPublicState = projectPublicStateCanonical(
-    input.fullWorldState,
-    input.stateContract,
-  );
-  sections.push(`  <current_state>${canonicalPublicState}</current_state>`);
+  if (input.includeCurrentState !== false) {
+    const canonicalPublicState = projectPublicStateCanonical(
+      input.fullWorldState,
+      input.stateContract,
+    );
+    sections.push(`  <current_state>${canonicalPublicState}</current_state>`);
+  }
+
+  if (sections.length === 0) {
+    return '';
+  }
 
   return `<ephemeral_context turn="${input.turn}">\n${sections.join('\n')}\n</ephemeral_context>`;
 }

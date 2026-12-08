@@ -1,14 +1,18 @@
 import {
   applyOverlayPatches,
+  BUILTIN_CAPABILITY_IDS,
   type CharacterDef,
   type CharacterId,
   compareUtf16,
+  type FoldedLayerComposition,
   type JsonObject,
   mergeStateContracts,
   mergeWorldState,
   type NarrativeSegment,
   type OverlayPatchDef,
+  type ResolvedLayerSection,
   type ScenarioDef,
+  type ScenarioId,
   type ScenarioLockPayload,
   type ScenarioOpeningDef,
   type SessionId,
@@ -69,24 +73,52 @@ export interface CompileScenarioLockInput {
   readonly roomParentSessionId?: SessionId;
 }
 
+export interface CompileLayerStackLockInput {
+  readonly folded: Readonly<FoldedLayerComposition>;
+  readonly primaryScenarioId: ScenarioId;
+  readonly openingId?: string;
+  readonly actorFilter?: CharacterId;
+  readonly roomParentSessionId?: SessionId;
+}
+
 export type CompileScenarioLockResult =
   | { readonly ok: true; readonly payload: ScenarioLockPayload }
   | { readonly ok: false; readonly error: Tier0CompileError };
 
-function renderNarrativeProtocolBlock(enableGenerativeA2UI: boolean): string {
-  const commitRule = enableGenerativeA2UI
-    ? '- Call commit_turn_effects at the end of your response ONLY when public world state or A2UI surfaces changed; omit it on pure narrative turns.'
-    : '- Call commit_turn_effects at the end of your response ONLY when public world state changed; omit it on pure narrative turns.';
+function renderNarrativeProtocolBlock(
+  enableGenerativeA2UI: boolean,
+  options?: Readonly<{ readonly hasMechanics?: boolean; readonly hasCommitTool?: boolean }>,
+): string {
+  const hasMechanics = options?.hasMechanics ?? true;
+  const hasCommitTool = options?.hasCommitTool ?? true;
+  const lines: string[] = [
+    '<narrative_protocol>',
+    'Output immersive interactive narrative using canonical XML segments:',
+    '- Use <narration>...</narration> for scene description, action, and environmental storytelling.',
+    '- Use <speech char="character_id" emotion="mood">...</speech> for in-character dialogue.',
+  ];
 
-  return `<narrative_protocol>
-Output immersive interactive narrative using canonical XML segments:
-- Use <narration>...</narration> for scene description, action, and environmental storytelling.
-- Use <speech char="character_id" emotion="mood">...</speech> for in-character dialogue.
-Tool discipline:
-- Call resolve_mechanic BEFORE writing outcome prose whenever a deterministic rule check, seeded dice roll, or secret clue check is needed.
-- Always write your narrative <narration>/<speech> content FIRST before calling commit_turn_effects in the same response.
-${commitRule}
-</narrative_protocol>`;
+  if (hasMechanics || hasCommitTool) {
+    lines.push('Tool discipline:');
+    if (hasMechanics) {
+      lines.push(
+        '- Call resolve_mechanic BEFORE writing outcome prose whenever a deterministic rule check, seeded dice roll, or secret clue check is needed.',
+      );
+    }
+    if (hasCommitTool) {
+      lines.push(
+        '- Always write your narrative <narration>/<speech> content FIRST before calling commit_turn_effects in the same response.',
+      );
+      lines.push(
+        enableGenerativeA2UI
+          ? '- Call commit_turn_effects at the end of your response ONLY when public world state or A2UI surfaces changed; omit it on pure narrative turns.'
+          : '- Call commit_turn_effects at the end of your response ONLY when public world state changed; omit it on pure narrative turns.',
+      );
+    }
+  }
+
+  lines.push('</narrative_protocol>');
+  return lines.join('\n');
 }
 
 const A2UI_CATALOG_BLOCK = `<a2ui_catalog>
@@ -338,12 +370,30 @@ function renderNarrativeSegment(segment: Readonly<NarrativeSegment>): string {
   return `  <speech ${attrs.join(' ')}>${segment.markdown}</speech>`;
 }
 
-function renderOpeningScene(opening: Readonly<ScenarioOpeningDef>): string | undefined {
+function renderOpeningScene(
+  opening: Readonly<ScenarioOpeningDef>,
+  useDramaXml = true,
+): string | undefined {
   if (opening.segments.length === 0) {
     return undefined;
   }
+  if (!useDramaXml) {
+    const prose = opening.segments.map((segment) => segment.markdown).join('\n\n');
+    return `<opening_scene id="${escapeXmlAttr(opening.id)}" title="${escapeXmlAttr(opening.title)}">\n${prose}\n</opening_scene>`;
+  }
   const rendered = opening.segments.map(renderNarrativeSegment);
   return `<opening_scene id="${escapeXmlAttr(opening.id)}" title="${escapeXmlAttr(opening.title)}">\n${rendered.join('\n')}\n</opening_scene>`;
+}
+
+function renderLayerSection(section: Readonly<ResolvedLayerSection>): string {
+  const attrs: string[] = [`id="${escapeXmlAttr(section.id)}"`];
+  if (section.title !== undefined && section.title.length > 0) {
+    attrs.push(`title="${escapeXmlAttr(section.title)}"`);
+  }
+  if (section.actor !== undefined) {
+    attrs.push(`actor="${escapeXmlAttr(section.actor)}"`);
+  }
+  return `<section ${attrs.join(' ')}>\n${section.content}\n</section>`;
 }
 
 /**
@@ -506,6 +556,183 @@ export function compileScenarioLock(
       : {}),
     mode: effectiveScenario.mode,
     tailPlacement: effectiveScenario.options?.tailPlacement ?? 'after-user',
+  };
+
+  return { ok: true, payload };
+}
+
+/**
+ * Compiles a folded Phase 5 `FoldedLayerComposition` into an immutable `ScenarioLockPayload`:
+ * - Enforces the Tier 0 static macro gate across all folded sections, player persona, and opening;
+ * - Applies Expression Protocol Layering: injects `<narrative_protocol>` ONLY when `drama-xml`
+ *   capability is active (unless overridden by an explicit `protocol:expression` section), keeping
+ *   1v1 Companion / natural Markdown stacks completely free of XML ceremony;
+ * - Filters sections, triggers, and actor snapshots when `actorFilter` is set for multi-actor child scopes.
+ */
+export function compileLayerStackLock(
+  input: Readonly<CompileLayerStackLockInput>,
+): CompileScenarioLockResult {
+  const { folded, primaryScenarioId, actorFilter } = input;
+
+  const filteredSections =
+    actorFilter !== undefined
+      ? folded.sections.filter((sec) => sec.actor === undefined || sec.actor === actorFilter)
+      : folded.sections;
+
+  const filteredTriggers =
+    actorFilter !== undefined
+      ? folded.triggers.filter((trig) => trig.actor === undefined || trig.actor === actorFilter)
+      : folded.triggers;
+
+  let selectedOpening: ScenarioOpeningDef | undefined;
+  if (input.openingId !== undefined) {
+    selectedOpening = folded.openings.find((opening) => opening.id === input.openingId);
+    if (selectedOpening === undefined) {
+      return {
+        ok: false,
+        error: {
+          code: 'MISSING_OPENING',
+          openingId: input.openingId,
+          message: `Layer stack "${primaryScenarioId}" has no opening "${input.openingId}"`,
+        },
+      };
+    }
+  } else if (folded.openings.length > 0) {
+    selectedOpening = folded.openings[0];
+  }
+
+  // Enforce Tier 0 static macro gate across folded sections, playerPersona, and selectedOpening
+  for (const section of filteredSections) {
+    const titleErr = scanText(section.id, section.title);
+    if (titleErr !== undefined) {
+      return { ok: false, error: titleErr };
+    }
+    const contentErr = scanText(section.id, section.content);
+    if (contentErr !== undefined) {
+      return { ok: false, error: contentErr };
+    }
+  }
+
+  if (folded.playerPersona !== undefined) {
+    const nameErr = scanText('player_persona:name', folded.playerPersona.name);
+    if (nameErr !== undefined) {
+      return { ok: false, error: nameErr };
+    }
+    const descErr = scanText('player_persona:description', folded.playerPersona.description);
+    if (descErr !== undefined) {
+      return { ok: false, error: descErr };
+    }
+  }
+
+  if (selectedOpening !== undefined) {
+    for (const segment of selectedOpening.segments) {
+      const segErr = scanText(`opening:${selectedOpening.id}:${segment.id}`, segment.markdown);
+      if (segErr !== undefined) {
+        return { ok: false, error: segErr };
+      }
+    }
+  }
+
+  const hasDramaXml = Object.hasOwn(folded.capabilities, BUILTIN_CAPABILITY_IDS.dramaXml);
+  const hasA2UI = Object.hasOwn(folded.capabilities, BUILTIN_CAPABILITY_IDS.a2ui);
+  const hasMechanics = Object.hasOwn(folded.capabilities, BUILTIN_CAPABILITY_IDS.mechanics);
+  const hasMultiActor = Object.hasOwn(folded.capabilities, BUILTIN_CAPABILITY_IDS.multiActor);
+  const hasCommitTool = folded.activeToolNames.includes('commit_turn_effects');
+  const hasExplicitProtocolSection = filteredSections.some(
+    (section) => section.id === 'protocol:expression',
+  );
+
+  const tier0Parts: string[] = [];
+  if (hasDramaXml && !hasExplicitProtocolSection) {
+    tier0Parts.push(
+      renderNarrativeProtocolBlock(hasA2UI, {
+        hasMechanics,
+        hasCommitTool,
+      }),
+    );
+  }
+
+  for (const section of filteredSections) {
+    tier0Parts.push(renderLayerSection(section));
+  }
+
+  if (hasA2UI) {
+    tier0Parts.push(A2UI_CATALOG_BLOCK);
+  }
+
+  if (folded.playerPersona !== undefined) {
+    tier0Parts.push(renderPlayerPersona(folded.playerPersona));
+  }
+
+  if (selectedOpening !== undefined) {
+    const openingXml = renderOpeningScene(selectedOpening, hasDramaXml);
+    if (openingXml !== undefined) {
+      tier0Parts.push(openingXml);
+    }
+  }
+
+  // Synthesize CharacterDef snapshots from folded actors for UI avatar/alias resolution & multi-actor rosters
+  const characterSnapshots: Record<CharacterId, CharacterDef> = {};
+  for (const [, actorProfile] of Object.entries(folded.actors)) {
+    if (actorProfile === undefined) {
+      continue;
+    }
+    if (actorFilter !== undefined && actorProfile.id !== actorFilter) {
+      continue;
+    }
+    const actorSections = filteredSections
+      .filter((sec) => sec.actor === actorProfile.id)
+      .map((sec) => sec.content.trim())
+      .filter((text) => text.length > 0);
+    const coreIdentity = actorSections.length > 0 ? actorSections.join('\n\n') : actorProfile.name;
+
+    characterSnapshots[actorProfile.id] = {
+      id: actorProfile.id,
+      version: '1.0.0',
+      name: actorProfile.name,
+      ...(actorProfile.aliases !== undefined ? { aliases: actorProfile.aliases } : {}),
+      persona: { coreIdentity },
+      presentation: actorProfile.presentation,
+    };
+  }
+
+  const initialWorldState: JsonObject =
+    selectedOpening?.stateOverrides !== undefined
+      ? mergeWorldState(
+          folded.initialWorldState,
+          selectedOpening.stateOverrides,
+          folded.stateContract,
+          { allowSecretWrites: true },
+        ).nextState
+      : folded.initialWorldState;
+
+  const payload: ScenarioLockPayload = {
+    schemaVersion: 1,
+    scenarioId: primaryScenarioId,
+    compiledTier0: tier0Parts.join('\n\n'),
+    characterSnapshots,
+    ...(folded.stateContract !== undefined ? { mergedStateContract: folded.stateContract } : {}),
+    initialWorldState,
+    ...(selectedOpening !== undefined
+      ? {
+          selectedOpening: {
+            id: selectedOpening.id,
+            title: selectedOpening.title,
+            segments: selectedOpening.segments,
+          },
+        }
+      : {}),
+    ...(input.roomParentSessionId !== undefined
+      ? { roomParentSessionId: input.roomParentSessionId }
+      : {}),
+    ...(hasA2UI ? { enableGenerativeA2UI: true } : {}),
+    layerOrder: folded.layerOrder,
+    capabilities: folded.capabilities,
+    hasStateTracking: folded.hasStateTracking,
+    triggersSnapshot: filteredTriggers,
+    activeToolNames: folded.activeToolNames,
+    mode: hasMultiActor ? 'multi-agent' : 'dm',
+    tailPlacement: 'after-user',
   };
 
   return { ok: true, payload };

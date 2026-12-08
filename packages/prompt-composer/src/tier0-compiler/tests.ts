@@ -1,9 +1,13 @@
 import {
   a2uiProtocolMessageSchema,
+  BUILTIN_CAPABILITY_IDS,
   type CharacterDef,
+  foldLayerStack,
   type OverlayPatchDef,
+  type PromptLayerDef,
   parseCasAssetUri,
   parseCharacterId,
+  parseLayerId,
   parseOverlayId,
   parseScenarioId,
   parseWorldId,
@@ -12,7 +16,13 @@ import {
   type WorldDef,
 } from '@virtualism/shared';
 import { describe, expect, it } from 'vitest';
-import { compileScenarioLock, compileTier0Xml, findDynamicMacroMatch } from '../tier0-compiler.ts';
+import { parseLoreTickPayload, parseScenarioLockPayload } from '../projections.ts';
+import {
+  compileLayerStackLock,
+  compileScenarioLock,
+  compileTier0Xml,
+  findDynamicMacroMatch,
+} from '../tier0-compiler.ts';
 
 const AVATAR_URI = parseCasAssetUri(
   'cas://sha256/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
@@ -358,5 +368,162 @@ describe('tier0-compiler', () => {
     for (const msg of parsedArray) {
       expect(a2uiProtocolMessageSchema.safeParse(msg).success).toBe(true);
     }
+  });
+
+  it('compiles a pure 1v1 companion layer stack with 0 <narrative_protocol> XML ceremony, 0 tools, and clean projection round-trip', () => {
+    const linWanId = parseCharacterId('lin-wan');
+    const companionLayer: PromptLayerDef = {
+      id: parseLayerId('lin-wan-companion'),
+      version: '1.0.0',
+      title: 'Lin Wan Companion',
+      archetype: 'persona',
+      capabilities: {},
+      actors: {
+        [linWanId]: {
+          id: linWanId,
+          name: '林晚',
+          presentation: { avatar: AVATAR_URI, accentHue: 24 },
+        },
+      },
+      sections: {
+        'persona:lin-wan': {
+          order: 300,
+          title: '林晚',
+          actor: linWanId,
+          content: 'Warm late-night companion.',
+        },
+      },
+      triggers: {
+        'memory:rainy-bus-stop': {
+          order: 100,
+          cue: 'rainy late-night bus stop',
+          content: 'Shared umbrella under the awning.',
+          channel: 'lore',
+        },
+      },
+      openings: {
+        upsert: [
+          {
+            id: 'open-1',
+            title: 'Evening',
+            segments: [
+              {
+                kind: 'speech',
+                id: 's1',
+                characterId: linWanId,
+                attributes: { emotion: 'warm' },
+                markdown: 'Grab a warm mug and sit down.',
+                closed: true,
+              },
+            ],
+          },
+        ],
+      },
+    };
+
+    const folded = foldLayerStack([companionLayer]);
+    const compiled = compileLayerStackLock({
+      folded,
+      primaryScenarioId: parseScenarioId('lin-wan-companion'),
+    });
+
+    expect(compiled.ok).toBe(true);
+    if (!compiled.ok) return;
+
+    const lock = compiled.payload;
+    expect(lock.compiledTier0).not.toContain('<narrative_protocol>');
+    expect(lock.compiledTier0).not.toContain('<speech ');
+    expect(lock.compiledTier0).not.toContain('<a2ui_catalog>');
+    expect(lock.compiledTier0).toContain('Warm late-night companion.');
+    expect(lock.compiledTier0).toContain('Grab a warm mug and sit down.');
+    expect(lock.activeToolNames).toEqual([]);
+    expect(lock.hasStateTracking).toBe(false);
+    expect(lock.capabilities).toEqual({});
+    expect(lock.layerOrder).toEqual([parseLayerId('lin-wan-companion')]);
+    expect(lock.triggersSnapshot).toHaveLength(1);
+    expect(lock.characterSnapshots[linWanId]?.name).toBe('林晚');
+
+    // Round-trip through parseScenarioLockPayload & parseLoreTickPayload
+    const parsedLock = parseScenarioLockPayload(JSON.parse(JSON.stringify(lock)));
+    expect(parsedLock).toEqual(lock);
+
+    const tick = parseLoreTickPayload({
+      turn: 2,
+      activeLoreIds: ['memory:rainy-bus-stop'],
+      activeRuleIds: [],
+      stickyTimers: { 'memory:rainy-bus-stop': { remainingSticky: 2, cooldownUntilTurn: 0 } },
+      triggerHits: [
+        {
+          id: 'memory:rainy-bus-stop',
+          channel: 'lore',
+          pinned: false,
+          score: 1,
+          matchedBy: ['builtin:bm25'],
+          estimatedTokens: 18,
+        },
+      ],
+      budgetUsedTokens: 18,
+      budgetLimitTokens: 1600,
+      droppedByBudgetIds: [],
+    });
+    expect(tick?.triggerHits).toHaveLength(1);
+    expect(tick?.budgetUsedTokens).toBe(18);
+    expect(tick?.budgetLimitTokens).toBe(1600);
+    expect(tick?.droppedByBudgetIds).toEqual([]);
+  });
+
+  it('injects <narrative_protocol> when drama-xml is active and filters sections/triggers by actorFilter', () => {
+    const elenaId = parseCharacterId('elena');
+    const kesterId = parseCharacterId('kester');
+    const roomLayer: PromptLayerDef = {
+      id: parseLayerId('drama-room'),
+      version: '1.0.0',
+      title: 'Drama Room',
+      capabilities: {
+        [BUILTIN_CAPABILITY_IDS.dramaXml]: true,
+        [BUILTIN_CAPABILITY_IDS.multiActor]: true,
+      },
+      sections: {
+        'world:shared': { order: 100, content: 'Shared harbor fog.' },
+        'persona:elena': { order: 300, actor: elenaId, content: 'Elena secret identity.' },
+        'persona:kester': { order: 301, actor: kesterId, content: 'Kester secret identity.' },
+      },
+      triggers: {
+        'trig:shared': { order: 10, cue: 'fog', content: 'Shared fog clue.', channel: 'lore' },
+        'trig:elena': {
+          order: 20,
+          actor: elenaId,
+          cue: 'watch',
+          content: 'Elena watch memory.',
+          channel: 'lore',
+        },
+        'trig:kester': {
+          order: 30,
+          actor: kesterId,
+          cue: 'gear',
+          content: 'Kester gear memory.',
+          channel: 'lore',
+        },
+      },
+    };
+
+    const folded = foldLayerStack([roomLayer]);
+    const elenaCompiled = compileLayerStackLock({
+      folded,
+      primaryScenarioId: parseScenarioId('drama-room'),
+      actorFilter: elenaId,
+    });
+    expect(elenaCompiled.ok).toBe(true);
+    if (!elenaCompiled.ok) return;
+
+    expect(elenaCompiled.payload.compiledTier0).toContain('<narrative_protocol>');
+    expect(elenaCompiled.payload.compiledTier0).toContain('Shared harbor fog.');
+    expect(elenaCompiled.payload.compiledTier0).toContain('Elena secret identity.');
+    expect(elenaCompiled.payload.compiledTier0).not.toContain('Kester secret identity.');
+    expect(elenaCompiled.payload.triggersSnapshot?.map((t) => t.id)).toEqual([
+      'trig:shared',
+      'trig:elena',
+    ]);
+    expect(elenaCompiled.payload.mode).toBe('multi-agent');
   });
 });

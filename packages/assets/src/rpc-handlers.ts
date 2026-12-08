@@ -252,6 +252,7 @@ export function registerAssetsRpcAndFetchRoutes(
         () => {
           const snapshot = assets.listAssets();
           return {
+            ...(snapshot.layers !== undefined ? { layers: [...snapshot.layers] } : {}),
             worlds: [...snapshot.worlds],
             characters: [...snapshot.characters],
             scenarios: [...snapshot.scenarios],
@@ -295,6 +296,31 @@ export function registerAssetsRpcAndFetchRoutes(
         (req) => ({
           deleted: assets.deleteOverlay(req.overlayId),
           overlayId: req.overlayId,
+        }),
+      ),
+      rpc.register(
+        'layers/list',
+        VIRTUALISM_RPC_SCHEMAS['layers/list'].request,
+        VIRTUALISM_RPC_SCHEMAS['layers/list'].response,
+        () => ({
+          layers: [...assets.listLayers()],
+        }),
+      ),
+      rpc.register(
+        'layers/save',
+        VIRTUALISM_RPC_SCHEMAS['layers/save'].request,
+        VIRTUALISM_RPC_SCHEMAS['layers/save'].response,
+        (req) => ({
+          layer: assets.saveLayer(req.layer),
+        }),
+      ),
+      rpc.register(
+        'layers/delete',
+        VIRTUALISM_RPC_SCHEMAS['layers/delete'].request,
+        VIRTUALISM_RPC_SCHEMAS['layers/delete'].response,
+        (req) => ({
+          deleted: assets.deleteLayer(req.layerId),
+          layerId: req.layerId,
         }),
       ),
     ];

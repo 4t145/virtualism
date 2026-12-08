@@ -6,8 +6,10 @@ import {
   DomainError,
   isPlainObject,
   type OverlayPatchDef,
+  type PromptLayerDef,
   parseOverlayPatchDef,
   parseRawCharacterDef,
+  parseRawPromptLayerDef,
   parseScenarioDef,
   parseVirtualismPackageExt,
   parseWorldDef,
@@ -21,6 +23,7 @@ import {
   parseSafeStructuredText,
   resolveArchiveRelativePath,
   rewriteCharacterPresentationMedia,
+  rewriteLayerActorsMedia,
 } from './classifier/yaml-loader.ts';
 import {
   extractZipEntry,
@@ -88,6 +91,7 @@ export interface IngestedFastDataBundle {
   readonly version: string;
   readonly manifest: VirtualismPackageExt;
   readonly rawPackageJson: Readonly<Record<string, unknown>>;
+  readonly layers: readonly PromptLayerDef[];
   readonly worlds: readonly WorldDef[];
   readonly characters: readonly CharacterDef[];
   readonly scenarios: readonly ScenarioDef[];
@@ -392,6 +396,20 @@ export class BundleImportFlow<S> {
       }
     }
 
+    const layers: PromptLayerDef[] = [];
+    for (const layerPath of manifest.layers ?? []) {
+      signal.throwIfAborted();
+      const { path: normalizedPath, data } = readStructuredEntry(layerPath);
+      const rawLayer = parseRawPromptLayerDef(data);
+      const rewritten = await rewriteLayerActorsMedia(
+        rawLayer,
+        normalizedPath,
+        ingestMediaEntry,
+        signal,
+      );
+      layers.push(rewritten);
+    }
+
     const worlds: WorldDef[] = [];
     for (const worldPath of manifest.worlds ?? []) {
       signal.throwIfAborted();
@@ -433,6 +451,7 @@ export class BundleImportFlow<S> {
       version,
       manifest,
       rawPackageJson,
+      layers,
       worlds,
       characters,
       scenarios,

@@ -96,6 +96,7 @@ export {
   parseSafeYaml,
   resolveArchiveRelativePath,
   rewriteCharacterPresentationMedia,
+  rewriteLayerActorsMedia,
 } from './classifier/yaml-loader.ts';
 export {
   CODE_TRIGGER_EXTENSIONS,
@@ -130,6 +131,7 @@ export {
 export {
   ASSETS_SCHEMA_MODULE_ID,
   ASSETS_SCHEMA_V1_SQL,
+  ASSETS_SCHEMA_V2_SQL,
   DEFAULT_SQLITE_BUSY_TIMEOUT_MS,
   defaultVirtualismDbPath,
   defaultVirtualismRootDir,
@@ -138,6 +140,7 @@ export {
   type VirtualismDatabaseOptions,
   VirtualismDbService,
 } from './db.ts';
+export { LayerStore, type SaveLayerOptions } from './layer-store.ts';
 export { OverlayStore, type SaveOverlayOptions } from './overlay.ts';
 export {
   buildItxtChunkData,
@@ -191,9 +194,11 @@ export {
 export {
   buildStarterPackArchiveBytes,
   ensureStarterPackSeeded,
+  STARTER_COMPANION_LAYER_ID,
   STARTER_DM_SCENARIO_ID,
   STARTER_ELENA_ID,
   STARTER_KESTER_ID,
+  STARTER_LIN_WAN_ID,
   STARTER_PACKAGE_NAME,
   STARTER_PACKAGE_VERSION,
   STARTER_ROOM_SCENARIO_ID,

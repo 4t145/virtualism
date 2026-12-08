@@ -20,10 +20,15 @@ import type {
 } from '@deepseek-ai/dsh-subagent';
 import type { VirtualismPromptsService } from '@virtualism/prompt-composer';
 import {
+  BUILTIN_CAPABILITY_IDS,
   type CharacterDef,
   type CharacterId,
   DomainError,
+  type FoldedLayerComposition,
+  foldLayerStack,
+  isPlainObject,
   PLUGIN_RECORD_TYPES,
+  type PromptLayerDef,
   parseCharacterId,
   type RoomTranscriptEntry,
   type RoomTurnPayload,
@@ -72,6 +77,8 @@ export interface BuildSingleActorLockInput {
   readonly parentRoomSessionId: SessionId;
   readonly character: Readonly<CharacterDef>;
   readonly scenarioDef?: Readonly<ScenarioDef>;
+  /** Optional folded layer composition resolved from `parentLock.layerOrder` for layer-composed rooms. */
+  readonly foldedLayer?: Readonly<FoldedLayerComposition>;
   readonly prompts: VirtualismPromptsService;
 }
 
@@ -149,7 +156,51 @@ export function sanitizeSubagentActorName(charId: CharacterId): string {
 export function buildSingleActorScenarioLock(
   input: Readonly<BuildSingleActorLockInput>,
 ): ScenarioLockPayload {
-  const { parentLock, parentRoomSessionId, character, scenarioDef, prompts } = input;
+  const { parentLock, parentRoomSessionId, character, scenarioDef, foldedLayer, prompts } = input;
+
+  const filteredTriggersSnapshot =
+    parentLock.triggersSnapshot !== undefined
+      ? parentLock.triggersSnapshot.filter(
+          (trigger) => trigger.actor === undefined || trigger.actor === character.id,
+        )
+      : undefined;
+
+  if (foldedLayer !== undefined) {
+    const compiledFromLayers = prompts.compileLayerStackLock({
+      folded: foldedLayer,
+      primaryScenarioId: parentLock.scenarioId,
+      actorFilter: character.id,
+      roomParentSessionId: parentRoomSessionId,
+      ...(parentLock.selectedOpening !== undefined
+        ? { openingId: parentLock.selectedOpening.id }
+        : {}),
+    });
+    if (!compiledFromLayers.ok) {
+      throw new DomainError(compiledFromLayers.error.code, compiledFromLayers.error.message);
+    }
+    return {
+      ...compiledFromLayers.payload,
+      ...(parentLock.mergedStateContract !== undefined
+        ? { mergedStateContract: parentLock.mergedStateContract }
+        : {}),
+      initialWorldState: parentLock.initialWorldState,
+      roomParentSessionId: parentRoomSessionId,
+      ...(filteredTriggersSnapshot !== undefined
+        ? { triggersSnapshot: filteredTriggersSnapshot }
+        : {}),
+      ...(parentLock.capabilities !== undefined ? { capabilities: parentLock.capabilities } : {}),
+      ...(parentLock.hasStateTracking !== undefined
+        ? { hasStateTracking: parentLock.hasStateTracking }
+        : {}),
+      ...(parentLock.activeToolNames !== undefined
+        ? { activeToolNames: parentLock.activeToolNames }
+        : {}),
+      ...(parentLock.layerOrder !== undefined ? { layerOrder: parentLock.layerOrder } : {}),
+      ...(parentLock.enableGenerativeA2UI !== undefined
+        ? { enableGenerativeA2UI: parentLock.enableGenerativeA2UI }
+        : {}),
+    };
+  }
 
   const singleActorScenario: ScenarioDef = {
     id: parentLock.scenarioId,
@@ -173,6 +224,9 @@ export function buildSingleActorScenarioLock(
         : [],
     options: {
       ...(scenarioDef?.options ?? {}),
+      ...(parentLock.enableGenerativeA2UI !== undefined
+        ? { enableGenerativeA2UI: parentLock.enableGenerativeA2UI }
+        : {}),
       tailPlacement: parentLock.tailPlacement,
     },
   };
@@ -198,6 +252,20 @@ export function buildSingleActorScenarioLock(
       : {}),
     initialWorldState: parentLock.initialWorldState,
     roomParentSessionId: parentRoomSessionId,
+    ...(parentLock.layerOrder !== undefined ? { layerOrder: parentLock.layerOrder } : {}),
+    ...(parentLock.capabilities !== undefined ? { capabilities: parentLock.capabilities } : {}),
+    ...(parentLock.hasStateTracking !== undefined
+      ? { hasStateTracking: parentLock.hasStateTracking }
+      : {}),
+    ...(filteredTriggersSnapshot !== undefined
+      ? { triggersSnapshot: filteredTriggersSnapshot }
+      : {}),
+    ...(parentLock.activeToolNames !== undefined
+      ? { activeToolNames: parentLock.activeToolNames }
+      : {}),
+    ...(parentLock.enableGenerativeA2UI !== undefined
+      ? { enableGenerativeA2UI: parentLock.enableGenerativeA2UI }
+      : {}),
   };
 }
 
@@ -442,11 +510,29 @@ export class VirtualismRoomCoordinator {
     } = params;
 
     const childId = SessionId(`vt-actor-${character.id}-${randomUUID()}`);
+    let foldedLayer: FoldedLayerComposition | undefined;
+    if (parentLock.layerOrder !== undefined && parentLock.layerOrder.length > 0) {
+      const assets = this.currentAssets();
+      if (assets?.getLayer !== undefined) {
+        const resolvedLayers: PromptLayerDef[] = [];
+        for (const layerId of parentLock.layerOrder) {
+          const found = assets.getLayer(layerId);
+          if (found !== undefined) {
+            resolvedLayers.push(found);
+          }
+        }
+        if (resolvedLayers.length === parentLock.layerOrder.length) {
+          foldedLayer = foldLayerStack(resolvedLayers);
+        }
+      }
+    }
+
     const singleActorLock = buildSingleActorScenarioLock({
       parentLock,
       parentRoomSessionId: parentRoomSession.id,
       character,
       ...(scenarioDef !== undefined ? { scenarioDef } : {}),
+      ...(foldedLayer !== undefined ? { foldedLayer } : {}),
       prompts: this.deps.prompts,
     });
 
@@ -579,14 +665,19 @@ export class VirtualismRoomCoordinator {
     const nextRoomTurn = roomState.roomTurn + 1;
     const visibility: RoomVisibility = request.visibility ?? 'public';
 
+    const multiActorCap = lock.capabilities?.[BUILTIN_CAPABILITY_IDS.multiActor];
+    const capMaxActors =
+      isPlainObject(multiActorCap) && typeof multiActorCap['maxActorsPerPlayerTurn'] === 'number'
+        ? multiActorCap['maxActorsPerPlayerTurn']
+        : undefined;
+    const effectiveMaxActors = scenarioDef?.options?.maxActorsPerPlayerTurn ?? capMaxActors;
+
     const selected = selectRoomSpeakers({
       characterIds,
       characters: lock.characterSnapshots,
       prompt: request.prompt,
       visibility,
-      ...(scenarioDef?.options?.maxActorsPerPlayerTurn !== undefined
-        ? { maxActorsPerPlayerTurn: scenarioDef.options.maxActorsPerPlayerTurn }
-        : {}),
+      ...(effectiveMaxActors !== undefined ? { maxActorsPerPlayerTurn: effectiveMaxActors } : {}),
       roomTurn: nextRoomTurn,
     });
 

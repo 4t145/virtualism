@@ -6,6 +6,7 @@ import * as clientConnectionPlugin from '@deepseek-ai/dsh-client-connection';
 import {
   extractCasSha256,
   parseCharacterId,
+  parseLayerId,
   parseOverlayId,
   parseWorldId,
   VIRTUALISM_FETCH_CAS_PATH,
@@ -132,6 +133,9 @@ describe('VirtualismAssetsService & Cordis Plugin Integration', () => {
       'assets/approveCodeTrust',
       'assets/exportBundle',
       'assets/list',
+      'layers/delete',
+      'layers/list',
+      'layers/save',
       'overlays/delete',
       'overlays/list',
       'overlays/save',
@@ -185,6 +189,33 @@ describe('VirtualismAssetsService & Cordis Plugin Integration', () => {
 
     const deletedOverlay = await rpc.dispatch('overlays/delete', { overlayId }, ac.signal);
     expect(deletedOverlay).toEqual({ deleted: true, overlayId });
+
+    // 3b. Layer RPC CRUD
+    const customLayerId = parseLayerId('cozy-tweak');
+    const savedLayer = await rpc.dispatch(
+      'layers/save',
+      {
+        layer: {
+          id: customLayerId,
+          version: '1.0.0',
+          title: 'Cozy Tweak',
+          archetype: 'tweak',
+          sections: {
+            'tone:cozy': { order: 400, content: 'Keep responses warm and concise.' },
+          },
+        },
+      },
+      ac.signal,
+    );
+    expect(savedLayer).toMatchObject({ layer: { id: 'cozy-tweak' } });
+
+    const layerList = VIRTUALISM_RPC_SCHEMAS['layers/list'].response.parse(
+      await rpc.dispatch('layers/list', {}, ac.signal),
+    );
+    expect(layerList.layers.some((l) => l.id === customLayerId)).toBe(true);
+
+    const deletedLayer = await rpc.dispatch('layers/delete', { layerId: customLayerId }, ac.signal);
+    expect(deletedLayer).toEqual({ deleted: true, layerId: customLayerId });
 
     // 4a. Export as .vtavern ZIP via RPC, verifying self-contained assets/<sha256>.png and clean re-import
     const vtavernRaw = await rpc.dispatch(

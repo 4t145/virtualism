@@ -16,6 +16,7 @@ import {
   type A2UISurfaceSnapshot,
   a2uiProtocolMessageSchema,
   applyA2UIMessages,
+  BUILTIN_CAPABILITY_IDS,
   type JsonObject,
   type JsonValue,
   jsonObjectSchema,
@@ -178,7 +179,34 @@ function isGenerativeA2UIEnabledForScope(
     return false;
   }
   const stateSession = resolveAuthoritativeStateSession(deps, scope.session);
-  return deps.prompts.scenarioStateOf(stateSession)?.enableGenerativeA2UI === true;
+  const lock = deps.prompts.scenarioStateOf(stateSession);
+  if (lock === null) {
+    return false;
+  }
+  return (
+    lock.enableGenerativeA2UI === true ||
+    (lock.capabilities !== undefined &&
+      Object.hasOwn(lock.capabilities, BUILTIN_CAPABILITY_IDS.a2ui))
+  );
+}
+
+function resolveActiveToolSetForScope(
+  deps: Readonly<VirtualismToolsDeps>,
+  scope: ToolViewerScope,
+): { readonly allowCommit: boolean; readonly allowMechanic: boolean } {
+  // Unscoped lookup (e.g. dsh-system-prompt validating toolOrder knownNames) always exposes both core tools.
+  if (!isAgentScope(scope)) {
+    return { allowCommit: true, allowMechanic: true };
+  }
+  const stateSession = resolveAuthoritativeStateSession(deps, scope.session);
+  const lock = deps.prompts.scenarioStateOf(stateSession);
+  if (lock === null || lock.activeToolNames === undefined) {
+    return { allowCommit: true, allowMechanic: true };
+  }
+  return {
+    allowCommit: lock.activeToolNames.includes(COMMIT_TURN_EFFECTS_TOOL_NAME),
+    allowMechanic: lock.activeToolNames.includes(RESOLVE_MECHANIC_TOOL_NAME),
+  };
 }
 
 const STATE_MERGE_PARAMETER_SPEC = {
@@ -562,16 +590,25 @@ export function createVirtualismTools(deps: Readonly<VirtualismToolsDeps>): Virt
 
   const toolRegistry: Pick<ToolRegistry, 'get' | 'getAll'> = {
     get(name, scope) {
+      const allowed = resolveActiveToolSetForScope(deps, scope);
       if (name === COMMIT_TURN_EFFECTS_TOOL_NAME) {
-        return resolveCommitTool(scope);
+        return allowed.allowCommit ? resolveCommitTool(scope) : undefined;
       }
       if (name === RESOLVE_MECHANIC_TOOL_NAME) {
-        return resolveMechanicTool;
+        return allowed.allowMechanic ? resolveMechanicTool : undefined;
       }
       return undefined;
     },
     getAll(scope) {
-      return [resolveCommitTool(scope), resolveMechanicTool];
+      const allowed = resolveActiveToolSetForScope(deps, scope);
+      const tools: ToolDefinition[] = [];
+      if (allowed.allowCommit) {
+        tools.push(resolveCommitTool(scope));
+      }
+      if (allowed.allowMechanic) {
+        tools.push(resolveMechanicTool);
+      }
+      return tools;
     },
   };
 

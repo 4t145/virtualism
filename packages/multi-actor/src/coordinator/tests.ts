@@ -32,11 +32,15 @@ import VirtualismPromptsService, {
   createEphemeralTailMessage,
 } from '@virtualism/prompt-composer';
 import {
+  BUILTIN_CAPABILITY_IDS,
   type CharacterDef,
   type CharacterId,
+  foldLayerStack,
   PLUGIN_RECORD_TYPES,
+  type PromptLayerDef,
   parseCasAssetUri,
   parseCharacterId,
+  parseLayerId,
   parseScenarioId,
   parseWorldId,
   type ScenarioDef,
@@ -928,6 +932,94 @@ describe('VirtualismRoomCoordinator integration', () => {
       expect(roomState.transcript.map((e) => e.roomSeq)).toEqual([1, 2, 3, 4]);
     } finally {
       harness.cleanup();
+    }
+  });
+
+  it('preserves Phase 5 layer capabilities, activeToolNames, hasStateTracking, and actor-filtered triggersSnapshot in buildSingleActorScenarioLock', async () => {
+    const ctx = new Context();
+    await ctx.plugin(SessionStore).await();
+    await ctx.plugin(SessionProjectionRegistry).await();
+    await ctx.plugin(VirtualismPromptsService).await();
+
+    try {
+      const elenaId = parseCharacterId('elena');
+      const marcusId = parseCharacterId('marcus');
+      const roomLayer: PromptLayerDef = {
+        id: parseLayerId('council-layer'),
+        version: '1.0.0',
+        title: 'Council Layer',
+        capabilities: {
+          [BUILTIN_CAPABILITY_IDS.multiActor]: { maxActorsPerPlayerTurn: 2 },
+        },
+        actors: {
+          [elenaId]: {
+            id: elenaId,
+            name: 'Elena Vance',
+            presentation: { avatar: AVATAR_URI },
+          },
+          [marcusId]: {
+            id: marcusId,
+            name: 'Marcus Vale',
+            presentation: { avatar: AVATAR_URI },
+          },
+        },
+        sections: {
+          'world:shared': { order: 100, content: 'Shared council chamber.' },
+          'persona:elena': { order: 300, actor: elenaId, content: 'Elena-only persona.' },
+          'persona:marcus': { order: 301, actor: marcusId, content: 'Marcus-only persona.' },
+        },
+        triggers: {
+          'trig:shared': { order: 10, cue: 'chamber', content: 'Shared lore.', channel: 'lore' },
+          'trig:elena': {
+            order: 20,
+            actor: elenaId,
+            cue: 'watch',
+            content: 'Elena private memory.',
+            channel: 'lore',
+          },
+          'trig:marcus': {
+            order: 30,
+            actor: marcusId,
+            cue: 'seal',
+            content: 'Marcus private memory.',
+            channel: 'lore',
+          },
+        },
+      };
+
+      const folded = foldLayerStack([roomLayer]);
+      const parentCompiled = ctx.virtualismPrompts.compileLayerStackLock({
+        folded,
+        primaryScenarioId: parseScenarioId('council-layer'),
+      });
+      expect(parentCompiled.ok).toBe(true);
+      if (!parentCompiled.ok) return;
+
+      const elenaChar = parentCompiled.payload.characterSnapshots[elenaId];
+      expect(elenaChar).toBeDefined();
+      if (elenaChar === undefined) return;
+
+      const childLock = buildSingleActorScenarioLock({
+        parentLock: parentCompiled.payload,
+        parentRoomSessionId: SessionId('room-layer-parent'),
+        character: elenaChar,
+        foldedLayer: folded,
+        prompts: ctx.virtualismPrompts,
+      });
+
+      expect(childLock.compiledTier0).toContain('Shared council chamber.');
+      expect(childLock.compiledTier0).toContain('Elena-only persona.');
+      expect(childLock.compiledTier0).not.toContain('Marcus-only persona.');
+      expect(childLock.compiledTier0).not.toContain('<narrative_protocol>');
+      expect(childLock.triggersSnapshot?.map((t) => t.id)).toEqual(['trig:shared', 'trig:elena']);
+      expect(childLock.capabilities).toEqual({
+        [BUILTIN_CAPABILITY_IDS.multiActor]: { maxActorsPerPlayerTurn: 2 },
+      });
+      expect(childLock.hasStateTracking).toBe(false);
+      expect(childLock.activeToolNames).toEqual([]);
+      expect(childLock.layerOrder).toEqual([parseLayerId('council-layer')]);
+    } finally {
+      await ctx.fiber.dispose();
     }
   });
 });

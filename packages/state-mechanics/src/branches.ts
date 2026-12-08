@@ -24,6 +24,7 @@ import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection';
 import '@deepseek-ai/dsh-session-query-sqlite';
 import { appendPluginRecord, pluginRecordOf } from '@deepseek-ai/dsh-session-store';
 import {
+  estimateTokenCount,
   parseLoreTickPayload,
   parseScenarioLockPayload,
   type VirtualismPromptsService,
@@ -34,20 +35,34 @@ import {
   type CharacterDef,
   type CharacterId,
   characterIdSchema,
+  characterToLayer,
   DomainError,
+  foldLayerStack,
   isPlainObject,
+  type LayerId,
+  linearizeLayerIncludes,
   mergeWorldState,
   type OverlayPatchDef,
+  overlayIdSchema,
+  overlayToLayer,
   PLUGIN_RECORD_TYPES,
+  type PromptLayerDef,
+  parseScenarioId,
   projectPublicStateView,
+  type ResolvedLayerTrigger,
   type RoomVisibility,
+  scenarioIdSchema,
+  scenarioToLayer,
   sessionIdSchema,
   sessionSeqSchema,
+  type TriggerHitTelemetry,
   type TurnCacheDiagnostic,
   type VirtualismAssetsServiceFace,
   type VirtualismDbServiceFace,
   type VirtualismRpcRequest,
   type VirtualismRpcResponse,
+  worldIdSchema,
+  worldToLayer,
 } from '@virtualism/shared';
 import { z } from 'zod';
 import type { WorldStateProjectionState } from './projection.ts';
@@ -332,12 +347,18 @@ function findTurnOriginalUserEvent(
   return undefined;
 }
 
+interface LoreTickDiagnosticEntry {
+  readonly activeLoreIds: readonly string[];
+  readonly activeRuleIds: readonly string[];
+  readonly triggerHits?: readonly TriggerHitTelemetry[];
+  readonly budgetUsedTokens?: number;
+  readonly budgetLimitTokens?: number;
+  readonly droppedByBudgetIds?: readonly string[];
+}
+
 interface ObservedDiagnosticsSupplement {
   readonly inheritedCount: number;
-  readonly loreTicksByTurn: ReadonlyMap<
-    number,
-    { readonly activeLoreIds: readonly string[]; readonly activeRuleIds: readonly string[] }
-  >;
+  readonly loreTicksByTurn: ReadonlyMap<number, LoreTickDiagnosticEntry>;
   readonly compactionSeqs: readonly number[];
   readonly fallbackCalls: readonly LlmCallRow[];
 }
@@ -346,10 +367,7 @@ function collectDiagnosticsSupplement(
   events: readonly SessionEvent[],
   inheritedCount: number,
 ): ObservedDiagnosticsSupplement {
-  const loreTicksByTurn = new Map<
-    number,
-    { readonly activeLoreIds: readonly string[]; readonly activeRuleIds: readonly string[] }
-  >();
+  const loreTicksByTurn = new Map<number, LoreTickDiagnosticEntry>();
   const compactionSeqs: number[] = [];
   const fallbackCalls: LlmCallRow[] = [];
 
@@ -382,6 +400,16 @@ function collectDiagnosticsSupplement(
         loreTicksByTurn.set(parsed.turn, {
           activeLoreIds: parsed.activeLoreIds,
           activeRuleIds: parsed.activeRuleIds,
+          ...(parsed.triggerHits !== undefined ? { triggerHits: parsed.triggerHits } : {}),
+          ...(parsed.budgetUsedTokens !== undefined
+            ? { budgetUsedTokens: parsed.budgetUsedTokens }
+            : {}),
+          ...(parsed.budgetLimitTokens !== undefined
+            ? { budgetLimitTokens: parsed.budgetLimitTokens }
+            : {}),
+          ...(parsed.droppedByBudgetIds !== undefined
+            ? { droppedByBudgetIds: parsed.droppedByBudgetIds }
+            : {}),
         });
       }
     }
@@ -406,10 +434,7 @@ export function computeTurnCacheDiagnostics(
   calls: readonly LlmCallRow[],
   inheritedCount: number,
   compactionSeqs: readonly number[],
-  loreTicksByTurn: ReadonlyMap<
-    number,
-    { readonly activeLoreIds: readonly string[]; readonly activeRuleIds: readonly string[] }
-  >,
+  loreTicksByTurn: ReadonlyMap<number, LoreTickDiagnosticEntry>,
 ): readonly TurnCacheDiagnostic[] {
   const sortedCalls = [...calls].sort((a, b) => a.seq - b.seq);
   const firstOwnCallSeq =
@@ -455,6 +480,16 @@ export function computeTurnCacheDiagnostics(
       missAttribution,
       activatedLoreIds: loreTick?.activeLoreIds ?? [],
       activatedRuleIds: loreTick?.activeRuleIds ?? [],
+      ...(loreTick?.triggerHits !== undefined ? { triggerHits: loreTick.triggerHits } : {}),
+      ...(loreTick?.budgetUsedTokens !== undefined
+        ? { budgetUsedTokens: loreTick.budgetUsedTokens }
+        : {}),
+      ...(loreTick?.budgetLimitTokens !== undefined
+        ? { budgetLimitTokens: loreTick.budgetLimitTokens }
+        : {}),
+      ...(loreTick?.droppedByBudgetIds !== undefined
+        ? { droppedByBudgetIds: loreTick.droppedByBudgetIds }
+        : {}),
     });
   }
 
@@ -604,6 +639,175 @@ export class VirtualismBranchOrchestrator {
       return session;
     }
     return this.deps.sessions.get(parentId) ?? session;
+  }
+
+  private resolveLayerById(id: LayerId): PromptLayerDef | undefined {
+    const direct = this.deps.assets.getLayer?.(id);
+    if (direct !== undefined) {
+      return direct;
+    }
+
+    const scenarioIdRes = scenarioIdSchema.safeParse(id);
+    if (scenarioIdRes.success) {
+      const scenario = this.deps.assets.getScenario(scenarioIdRes.data);
+      if (scenario !== undefined) {
+        return scenarioToLayer(scenario);
+      }
+    }
+
+    const charIdRes = characterIdSchema.safeParse(id);
+    if (charIdRes.success) {
+      const character = this.deps.assets.getCharacter(charIdRes.data);
+      if (character !== undefined) {
+        return characterToLayer(character);
+      }
+    }
+
+    const worldIdRes = worldIdSchema.safeParse(id);
+    if (worldIdRes.success) {
+      const world = this.deps.assets.getWorld(worldIdRes.data);
+      if (world !== undefined) {
+        return worldToLayer(world);
+      }
+    }
+
+    const overlayIdRes = overlayIdSchema.safeParse(id);
+    if (overlayIdRes.success) {
+      const overlay = this.deps.assets.getOverlay(overlayIdRes.data);
+      if (overlay !== undefined) {
+        return overlayToLayer(overlay);
+      }
+    }
+
+    return undefined;
+  }
+
+  async previewLayerStack(
+    request: VirtualismRpcRequest<'layers/previewStack'>,
+    signal: AbortSignal,
+  ): Promise<VirtualismRpcResponse<'layers/previewStack'>> {
+    signal.throwIfAborted();
+
+    const baseLinearized = linearizeLayerIncludes(request.entryLayerIds, (id) =>
+      this.resolveLayerById(id),
+    );
+    const linearizedLayers: readonly PromptLayerDef[] =
+      request.draftTopLayer !== undefined
+        ? [...baseLinearized, request.draftTopLayer]
+        : baseLinearized;
+
+    const folded = foldLayerStack(linearizedLayers);
+    const primaryIdRaw =
+      request.entryLayerIds[0] ?? request.draftTopLayer?.id ?? 'layer-stack-preview';
+    const compiled = this.deps.prompts.compileLayerStackLock({
+      folded,
+      primaryScenarioId: parseScenarioId(primaryIdRaw),
+    });
+    if (!compiled.ok) {
+      throw new DomainError(compiled.error.code, compiled.error.message);
+    }
+
+    return {
+      linearizedLayers: [...linearizedLayers],
+      folded,
+      compiledTier0: compiled.payload.compiledTier0,
+      estimatedPrefixTokens: estimateTokenCount(compiled.payload.compiledTier0),
+    };
+  }
+
+  async probeTriggers(
+    request: VirtualismRpcRequest<'triggers/probe'>,
+    signal: AbortSignal,
+  ): Promise<VirtualismRpcResponse<'triggers/probe'>> {
+    signal.throwIfAborted();
+
+    let triggers: readonly ResolvedLayerTrigger[];
+    if (request.triggers !== undefined) {
+      triggers = request.triggers;
+    } else if (request.entryLayerIds !== undefined && request.entryLayerIds.length > 0) {
+      const linearized = linearizeLayerIncludes(request.entryLayerIds, (id) =>
+        this.resolveLayerById(id),
+      );
+      triggers = foldLayerStack(linearized).triggers;
+    } else {
+      triggers = [];
+    }
+
+    const probed = await this.deps.prompts.triggers.probe({
+      triggers,
+      queryText: request.queryText,
+      fullWorldState: request.worldState ?? {},
+      ...(request.turn !== undefined ? { turn: request.turn } : {}),
+      ...(request.maxTriggerTokens !== undefined
+        ? { maxTriggerTokens: request.maxTriggerTokens }
+        : {}),
+      signal,
+    });
+
+    return {
+      activeScorerIds: [...probed.activeScorerIds],
+      budgetUsedTokens: probed.budgetUsedTokens,
+      budgetLimitTokens: probed.budgetLimitTokens,
+      items: [...probed.items],
+    };
+  }
+
+  async createFromLayers(
+    request: VirtualismRpcRequest<'sessions/createFromLayers'>,
+    signal: AbortSignal,
+  ): Promise<VirtualismRpcResponse<'sessions/createFromLayers'>> {
+    signal.throwIfAborted();
+
+    const primaryLayerId = request.entryLayerIds[0];
+    if (primaryLayerId === undefined) {
+      throw new DomainError('INVALID_LAYER_STACK', 'At least one entryLayerId is required');
+    }
+
+    const linearized = linearizeLayerIncludes(request.entryLayerIds, (id) =>
+      this.resolveLayerById(id),
+    );
+    const folded = foldLayerStack(linearized);
+
+    const compiled = this.deps.prompts.compileLayerStackLock({
+      folded,
+      primaryScenarioId: parseScenarioId(primaryLayerId),
+      ...(request.openingId !== undefined ? { openingId: request.openingId } : {}),
+    });
+    if (!compiled.ok) {
+      throw new DomainError(compiled.error.code, compiled.error.message);
+    }
+
+    const sessionId = mintSessionId();
+    const agentOptions = this.buildLiveAgentOptions();
+    const sessionCwd = this.resolveDefaultSessionCwd();
+    await mkdir(sessionCwd, { recursive: true });
+
+    await this.deps.agents.create({
+      sessionId,
+      ...(agentOptions !== undefined ? { agentOptions } : {}),
+      meta: { cwd: sessionCwd },
+      signal,
+      setup: (agentCtx, agent) => {
+        VirtualismBranchOrchestrator.maybeInstallModelSelection(agentCtx);
+        appendPluginRecord(agent.session, PLUGIN_RECORD_TYPES.scenarioLock, compiled.payload);
+      },
+    });
+
+    const nowMs = Date.now();
+    this.deps.db.withTransaction((db) => {
+      db.prepare(
+        `INSERT INTO branch_nodes (session_id, lineage_root_id, parent_session_id, fork_turn, fork_anchor_seq, created_at_ms)
+         VALUES (?, ?, NULL, 0, 0, ?)`,
+      ).run(sessionId, sessionId, nowMs);
+    });
+
+    return {
+      sessionId,
+      primaryLayerId,
+      layerOrder: [...folded.layerOrder],
+      mode: compiled.payload.mode,
+      activeToolNames: [...folded.activeToolNames],
+    };
   }
 
   async createFromScenario(

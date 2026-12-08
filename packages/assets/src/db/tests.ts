@@ -52,13 +52,16 @@ describe('VirtualismDatabase & VirtualismDbService', () => {
       expect(tables).toContain('characters');
       expect(tables).toContain('scenarios');
       expect(tables).toContain('local_overlays');
+      expect(tables).toContain('prompt_layers');
       expect(tables).toContain('staged_code_bundles');
 
       const migrations = db.db
-        .prepare('SELECT module_id, version FROM schema_migrations WHERE module_id = ?')
+        .prepare(
+          'SELECT module_id, version FROM schema_migrations WHERE module_id = ? ORDER BY version ASC',
+        )
         .all('assets');
-      expect(migrations).toHaveLength(1);
-      expect(migrations[0]?.['version']).toBe(1);
+      expect(migrations).toHaveLength(2);
+      expect(migrations.map((row) => row['version'])).toEqual([1, 2]);
     } finally {
       db.close();
     }

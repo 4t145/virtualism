@@ -8,17 +8,25 @@ import {
   characterIdSchema,
   invariant,
   isPlainObject,
+  type JsonObject,
   jsonObjectSchema,
   jsonValueSchema,
+  type LayerId,
   type LoreTickPayload,
+  layerIdSchema,
   type NarrativeSegment,
   PLUGIN_RECORD_TYPES,
+  type ResolvedLayerTrigger,
+  resolvedLayerTriggerSchema,
   type ScenarioLockPayload,
   type StickyEntryTimer,
   scenarioIdSchema,
   sessionIdSchema,
   sessionSeqSchema,
   stateContractDefSchema,
+  type TriggerHitTelemetry,
+  triggerHitTelemetrySchema,
+  type VirtualismCoreToolName,
   worldDefSchema,
 } from '@virtualism/shared';
 import type { TrackedEphemeralTail } from './tail-elision.ts';
@@ -206,6 +214,81 @@ export function parseScenarioLockPayload(raw: unknown): ScenarioLockPayload | un
     enableGenerativeA2UI = true;
   }
 
+  let layerOrder: readonly LayerId[] | undefined;
+  if (raw['layerOrder'] !== undefined) {
+    if (!Array.isArray(raw['layerOrder'])) {
+      return undefined;
+    }
+    const parsedLayers: LayerId[] = [];
+    for (const item of raw['layerOrder']) {
+      const idRes = layerIdSchema.safeParse(item);
+      if (!idRes.success) {
+        return undefined;
+      }
+      parsedLayers.push(idRes.data);
+    }
+    layerOrder = parsedLayers;
+  }
+
+  let capabilities: Readonly<Record<string, true | JsonObject>> | undefined;
+  if (raw['capabilities'] !== undefined) {
+    if (!isPlainObject(raw['capabilities'])) {
+      return undefined;
+    }
+    const parsedCaps: Record<string, true | JsonObject> = {};
+    for (const [capKey, capVal] of Object.entries(raw['capabilities'])) {
+      if (capVal === true) {
+        parsedCaps[capKey] = true;
+      } else {
+        const objRes = jsonObjectSchema.safeParse(capVal);
+        if (!objRes.success) {
+          return undefined;
+        }
+        parsedCaps[capKey] = objRes.data;
+      }
+    }
+    capabilities = parsedCaps;
+  }
+
+  let hasStateTracking: boolean | undefined;
+  if (raw['hasStateTracking'] !== undefined) {
+    if (typeof raw['hasStateTracking'] !== 'boolean') {
+      return undefined;
+    }
+    hasStateTracking = raw['hasStateTracking'];
+  }
+
+  let triggersSnapshot: readonly ResolvedLayerTrigger[] | undefined;
+  if (raw['triggersSnapshot'] !== undefined) {
+    if (!Array.isArray(raw['triggersSnapshot'])) {
+      return undefined;
+    }
+    const parsedTriggers: ResolvedLayerTrigger[] = [];
+    for (const rawTrig of raw['triggersSnapshot']) {
+      const trigRes = resolvedLayerTriggerSchema.safeParse(rawTrig);
+      if (!trigRes.success) {
+        return undefined;
+      }
+      parsedTriggers.push(trigRes.data);
+    }
+    triggersSnapshot = parsedTriggers;
+  }
+
+  let activeToolNames: readonly VirtualismCoreToolName[] | undefined;
+  if (raw['activeToolNames'] !== undefined) {
+    if (!Array.isArray(raw['activeToolNames'])) {
+      return undefined;
+    }
+    const parsedTools: VirtualismCoreToolName[] = [];
+    for (const toolName of raw['activeToolNames']) {
+      if (toolName !== 'commit_turn_effects' && toolName !== 'resolve_mechanic') {
+        return undefined;
+      }
+      parsedTools.push(toolName);
+    }
+    activeToolNames = parsedTools;
+  }
+
   return {
     schemaVersion: 1,
     scenarioId: scenarioIdRes.data,
@@ -217,6 +300,11 @@ export function parseScenarioLockPayload(raw: unknown): ScenarioLockPayload | un
     ...(selectedOpening !== undefined ? { selectedOpening } : {}),
     ...(roomParentSessionId !== undefined ? { roomParentSessionId } : {}),
     ...(enableGenerativeA2UI !== undefined ? { enableGenerativeA2UI } : {}),
+    ...(layerOrder !== undefined ? { layerOrder } : {}),
+    ...(capabilities !== undefined ? { capabilities } : {}),
+    ...(hasStateTracking !== undefined ? { hasStateTracking } : {}),
+    ...(triggersSnapshot !== undefined ? { triggersSnapshot } : {}),
+    ...(activeToolNames !== undefined ? { activeToolNames } : {}),
     mode,
     tailPlacement: 'after-user',
   };
@@ -276,7 +364,57 @@ export function parseLoreTickPayload(raw: unknown): LoreTickPayload | undefined 
   if (activeLoreIds === undefined || activeRuleIds === undefined || stickyTimers === undefined) {
     return undefined;
   }
-  return { turn, activeLoreIds, activeRuleIds, stickyTimers };
+
+  let triggerHits: readonly TriggerHitTelemetry[] | undefined;
+  if (raw['triggerHits'] !== undefined) {
+    if (!Array.isArray(raw['triggerHits'])) {
+      return undefined;
+    }
+    const parsedHits: TriggerHitTelemetry[] = [];
+    for (const item of raw['triggerHits']) {
+      const hitRes = triggerHitTelemetrySchema.safeParse(item);
+      if (!hitRes.success) {
+        return undefined;
+      }
+      parsedHits.push(hitRes.data);
+    }
+    triggerHits = parsedHits;
+  }
+
+  let budgetUsedTokens: number | undefined;
+  if (raw['budgetUsedTokens'] !== undefined) {
+    if (!isNonNegativeInt(raw['budgetUsedTokens'])) {
+      return undefined;
+    }
+    budgetUsedTokens = raw['budgetUsedTokens'];
+  }
+
+  let budgetLimitTokens: number | undefined;
+  if (raw['budgetLimitTokens'] !== undefined) {
+    if (!isNonNegativeInt(raw['budgetLimitTokens'])) {
+      return undefined;
+    }
+    budgetLimitTokens = raw['budgetLimitTokens'];
+  }
+
+  let droppedByBudgetIds: readonly string[] | undefined;
+  if (raw['droppedByBudgetIds'] !== undefined) {
+    droppedByBudgetIds = parseStringArray(raw['droppedByBudgetIds']);
+    if (droppedByBudgetIds === undefined) {
+      return undefined;
+    }
+  }
+
+  return {
+    turn,
+    activeLoreIds,
+    activeRuleIds,
+    stickyTimers,
+    ...(triggerHits !== undefined ? { triggerHits } : {}),
+    ...(budgetUsedTokens !== undefined ? { budgetUsedTokens } : {}),
+    ...(budgetLimitTokens !== undefined ? { budgetLimitTokens } : {}),
+    ...(droppedByBudgetIds !== undefined ? { droppedByBudgetIds } : {}),
+  };
 }
 
 function parseLoreProjectionState(raw: unknown): LoreProjectionState | undefined {

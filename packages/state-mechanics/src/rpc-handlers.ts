@@ -11,6 +11,24 @@ export function registerStateMechanicsRpcHandlers(
 ): () => void {
   const disposers: Array<() => void> = [
     rpc.register(
+      'layers/previewStack',
+      VIRTUALISM_RPC_SCHEMAS['layers/previewStack'].request,
+      VIRTUALISM_RPC_SCHEMAS['layers/previewStack'].response,
+      (req, signal) => orchestrator.previewLayerStack(req, signal),
+    ),
+    rpc.register(
+      'triggers/probe',
+      VIRTUALISM_RPC_SCHEMAS['triggers/probe'].request,
+      VIRTUALISM_RPC_SCHEMAS['triggers/probe'].response,
+      (req, signal) => orchestrator.probeTriggers(req, signal),
+    ),
+    rpc.register(
+      'sessions/createFromLayers',
+      VIRTUALISM_RPC_SCHEMAS['sessions/createFromLayers'].request,
+      VIRTUALISM_RPC_SCHEMAS['sessions/createFromLayers'].response,
+      (req, signal) => orchestrator.createFromLayers(req, signal),
+    ),
+    rpc.register(
       'sessions/createFromScenario',
       VIRTUALISM_RPC_SCHEMAS['sessions/createFromScenario'].request,
       VIRTUALISM_RPC_SCHEMAS['sessions/createFromScenario'].response,

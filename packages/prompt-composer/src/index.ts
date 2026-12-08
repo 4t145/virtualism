@@ -33,16 +33,20 @@ import {
   elideTrackedEphemeralTailsInOpenStep,
 } from './tail-elision.ts';
 import {
+  type CompileLayerStackLockInput,
   type CompileScenarioLockInput,
   type CompileScenarioLockResult,
+  compileLayerStackLock,
   compileScenarioLock,
 } from './tier0-compiler.ts';
+import { VirtualismTriggersService } from './trigger-engine.ts';
 
 export { AhoCorasickAutomaton, normalizeForLoreMatch } from './lore-engine/aho-corasick.ts';
 export {
   buildEphemeralContextXml,
   collectScenarioRuleBlocks,
   DEFAULT_LORE_SCAN_WINDOW_TURNS,
+  type EphemeralContextEntry,
   type EphemeralContextInput,
   type EvaluateLoreInput,
   type EvaluateLoreOutcome,
@@ -68,10 +72,12 @@ export {
   type TrackedEphemeralTail,
 } from './tail-elision.ts';
 export {
+  type CompileLayerStackLockInput,
   type CompileScenarioLockInput,
   type CompileScenarioLockResult,
   type CompileTier0Input,
   type CompileTier0Result,
+  compileLayerStackLock,
   compileScenarioLock,
   compileTier0Xml,
   DYNAMIC_MACRO_PATTERN,
@@ -83,6 +89,26 @@ export {
   type Tier0MacroValidationResult,
   validateTier0StaticMacros,
 } from './tier0-compiler.ts';
+export {
+  Bm25TriggerScorer,
+  BUILTIN_BM25_SCORER_ID,
+  DEFAULT_MAX_TRIGGER_TOKENS,
+  DEFAULT_RRF_K,
+  DEFAULT_TRIGGER_ENTER_THRESHOLD,
+  DEFAULT_TRIGGER_KEEP_THRESHOLD,
+  DEFAULT_TRIGGER_SCORER_TIMEOUT_MS,
+  type EvaluateTriggersInput,
+  type EvaluateTriggersOutcome,
+  estimateTokenCount,
+  MAX_TRIGGER_RECURSION_DEPTH,
+  type ProbeTriggersInput,
+  type ProbeTriggersOutcome,
+  type TriggerScorer,
+  type TriggerScorerCandidate,
+  type TriggerScorerHit,
+  type TriggerScorerInput,
+  VirtualismTriggersService,
+} from './trigger-engine.ts';
 
 export const PACKAGE_NAME = '@virtualism/prompt-composer' as const;
 
@@ -217,6 +243,7 @@ export class VirtualismPromptsService extends Service {
   private scenarioHandle: ProjectionHandle<ScenarioProjectionState> | undefined;
   private loreHandle: ProjectionHandle<LoreProjectionState> | undefined;
   private tailTrackerHandle: ProjectionHandle<TailTrackerProjectionState> | undefined;
+  private triggersService: VirtualismTriggersService | undefined;
 
   private readonly pendingChildLocks = new Map<SessionId, ScenarioLockPayload>();
   private worldStateReader: WorldStateSnapshotReader | undefined;
@@ -226,6 +253,7 @@ export class VirtualismPromptsService extends Service {
   }
 
   protected async [Service.init](): Promise<void> {
+    this.triggersService = new VirtualismTriggersService(this.ctx);
     this.scenarioHandle = await this.ctx.sessionProjections.register(virtualismScenarioProjection);
     this.loreHandle = await this.ctx.sessionProjections.register(virtualismLoreProjection);
     this.tailTrackerHandle = await this.ctx.sessionProjections.register(
@@ -267,31 +295,91 @@ export class VirtualismPromptsService extends Service {
         signal.throwIfAborted();
 
         const turnTexts = extractTurnTexts(lock, committedEvents, turn, downstream.messages);
-        const previousTimers = this.loreStateOf(agent.session).stickyTimers;
-        const loreEntries = lock.worldSnapshot?.loreEntries ?? [];
-        const ruleBlocks = collectScenarioRuleBlocks(lock);
+        const loreState = this.loreStateOf(agent.session);
+        const previousTimers = loreState.stickyTimers;
+        const includeCurrentState = lock.hasStateTracking !== false;
 
-        const loreOutcome = evaluateLoreAndRules({
-          turn,
-          loreEntries,
-          ruleBlocks,
-          fullWorldState: authoritative.worldState,
-          turnTexts,
-          previousTimers,
-        });
+        let xml: string;
+        if (lock.triggersSnapshot !== undefined) {
+          const triggerOutcome = await this.triggers.evaluate({
+            turn,
+            triggers: lock.triggersSnapshot,
+            fullWorldState: authoritative.worldState,
+            turnTexts,
+            previousTimers,
+            previousActiveIds: [...loreState.activeLoreIds, ...loreState.activeRuleIds],
+            signal,
+          });
+          signal.throwIfAborted();
 
-        appendPluginRecord(agent.session, PLUGIN_RECORD_TYPES.loreTick, loreOutcome.tickPayload);
+          appendPluginRecord(
+            agent.session,
+            PLUGIN_RECORD_TYPES.loreTick,
+            triggerOutcome.tickPayload,
+          );
 
-        const xml = buildEphemeralContextXml({
-          turn,
-          activeLoreEntries: loreOutcome.activeLoreEntries,
-          activeRules: loreOutcome.activeRules,
-          pendingSummaries: authoritative.pendingSummaries,
-          fullWorldState: authoritative.worldState,
-          ...(lock.mergedStateContract !== undefined
-            ? { stateContract: lock.mergedStateContract }
-            : {}),
-        });
+          // Zero-State Clean Tail: pure conversation sessions without state tracking emit zero
+          // <ephemeral_context> noise on turns where no triggers or UI summaries fired.
+          if (
+            !includeCurrentState &&
+            triggerOutcome.activeLoreTriggers.length === 0 &&
+            triggerOutcome.activeRuleTriggers.length === 0 &&
+            authoritative.pendingSummaries.length === 0
+          ) {
+            return downstream;
+          }
+
+          xml = buildEphemeralContextXml({
+            turn,
+            activeLoreEntries: triggerOutcome.activeLoreTriggers,
+            activeRules: triggerOutcome.activeRuleTriggers,
+            pendingSummaries: authoritative.pendingSummaries,
+            fullWorldState: authoritative.worldState,
+            includeCurrentState,
+            ...(lock.mergedStateContract !== undefined
+              ? { stateContract: lock.mergedStateContract }
+              : {}),
+          });
+        } else {
+          const loreEntries = lock.worldSnapshot?.loreEntries ?? [];
+          const ruleBlocks = collectScenarioRuleBlocks(lock);
+
+          const loreOutcome = evaluateLoreAndRules({
+            turn,
+            loreEntries,
+            ruleBlocks,
+            fullWorldState: authoritative.worldState,
+            turnTexts,
+            previousTimers,
+          });
+
+          appendPluginRecord(agent.session, PLUGIN_RECORD_TYPES.loreTick, loreOutcome.tickPayload);
+
+          if (
+            !includeCurrentState &&
+            loreOutcome.activeLoreEntries.length === 0 &&
+            loreOutcome.activeRules.length === 0 &&
+            authoritative.pendingSummaries.length === 0
+          ) {
+            return downstream;
+          }
+
+          xml = buildEphemeralContextXml({
+            turn,
+            activeLoreEntries: loreOutcome.activeLoreEntries,
+            activeRules: loreOutcome.activeRules,
+            pendingSummaries: authoritative.pendingSummaries,
+            fullWorldState: authoritative.worldState,
+            includeCurrentState,
+            ...(lock.mergedStateContract !== undefined
+              ? { stateContract: lock.mergedStateContract }
+              : {}),
+          });
+        }
+
+        if (xml.length === 0) {
+          return downstream;
+        }
 
         const ephemeralTailMessage = createEphemeralTailMessage(turn, xml);
         return {
@@ -349,6 +437,16 @@ export class VirtualismPromptsService extends Service {
     return this.tailTrackerHandle;
   }
 
+  get triggers(): VirtualismTriggersService {
+    if (this.triggersService === undefined) {
+      throw new DomainError(
+        'PROMPTS_NOT_INITIALIZED',
+        'VirtualismPromptsService triggers service is not initialized',
+      );
+    }
+    return this.triggersService;
+  }
+
   scenarioStateOf(session: Session): ScenarioProjectionState {
     return this.requireScenarioHandle().stateOf(session);
   }
@@ -363,6 +461,10 @@ export class VirtualismPromptsService extends Service {
 
   compileScenarioLock(input: Readonly<CompileScenarioLockInput>): CompileScenarioLockResult {
     return compileScenarioLock(input);
+  }
+
+  compileLayerStackLock(input: Readonly<CompileLayerStackLockInput>): CompileScenarioLockResult {
+    return compileLayerStackLock(input);
   }
 
   /**

@@ -754,4 +754,97 @@ describe('commit_turn_effects and resolve_mechanic tools', () => {
       await ctx.fiber.dispose();
     }
   });
+
+  it('scopes toolRegistry emergently from activeToolNames while preserving unscoped knownNames', async () => {
+    const ctx = new Context();
+    await ctx.plugin(SessionStore).await();
+    await ctx.plugin(SessionProjectionRegistry).await();
+    await ctx.plugin(VirtualismPromptsService).await();
+    await ctx.plugin(VirtualismMechanicsRegistry).await();
+
+    const worldStateHandle = await ctx.sessionProjections.register(
+      createVirtualismWorldStateProjection(),
+    );
+    const tools = createVirtualismTools({
+      sessions: ctx.sessions,
+      prompts: ctx.virtualismPrompts,
+      mechanics: ctx.virtualismMechanics,
+      worldStateHandle,
+    });
+
+    const companionSession = makeInMemorySession(SessionId('sess-companion-zero-tools'));
+    const stateOnlySession = makeInMemorySession(SessionId('sess-state-only-tool'));
+    const detachCompanion = ctx.sessions.enter(companionSession);
+    ctx.sessions.announce(companionSession);
+    const detachStateOnly = ctx.sessions.enter(stateOnlySession);
+    ctx.sessions.announce(stateOnlySession);
+
+    try {
+      // Unscoped lookup always exposes both core tools for DSH system-prompt toolOrder validation
+      expect(tools.toolRegistry.getAll(undefined).map((t) => t.name)).toEqual([
+        COMMIT_TURN_EFFECTS_TOOL_NAME,
+        RESOLVE_MECHANIC_TOOL_NAME,
+      ]);
+
+      appendPluginRecord(companionSession, PLUGIN_RECORD_TYPES.scenarioLock, {
+        schemaVersion: 1,
+        scenarioId: parseScenarioId('lin-wan-companion'),
+        compiledTier0: 'Warm companion persona',
+        characterSnapshots: {},
+        initialWorldState: {},
+        hasStateTracking: false,
+        activeToolNames: [],
+        mode: 'dm',
+        tailPlacement: 'after-user',
+      });
+
+      appendPluginRecord(stateOnlySession, PLUGIN_RECORD_TYPES.scenarioLock, {
+        schemaVersion: 1,
+        scenarioId: parseScenarioId('state-only'),
+        compiledTier0: 'State tracking without mechanics',
+        characterSnapshots: {},
+        initialWorldState: { hp: 10 },
+        hasStateTracking: true,
+        activeToolNames: ['commit_turn_effects'],
+        mode: 'dm',
+        tailPlacement: 'after-user',
+      });
+
+      const companionRun = makeFakeToolRunContext(
+        ctx,
+        companionSession,
+        'tc-comp',
+        COMMIT_TURN_EFFECTS_TOOL_NAME,
+        {},
+      );
+      const stateOnlyRun = makeFakeToolRunContext(
+        ctx,
+        stateOnlySession,
+        'tc-state',
+        COMMIT_TURN_EFFECTS_TOOL_NAME,
+        {},
+      );
+
+      // Pure 1v1 Companion gets ZERO tools!
+      expect(tools.toolRegistry.getAll(companionRun.exec.agent)).toEqual([]);
+      expect(
+        tools.toolRegistry.get(COMMIT_TURN_EFFECTS_TOOL_NAME, companionRun.exec.agent),
+      ).toBeUndefined();
+      expect(
+        tools.toolRegistry.get(RESOLVE_MECHANIC_TOOL_NAME, companionRun.exec.agent),
+      ).toBeUndefined();
+
+      // State-only layer gets ONLY commit_turn_effects (no resolve_mechanic)
+      expect(tools.toolRegistry.getAll(stateOnlyRun.exec.agent).map((t) => t.name)).toEqual([
+        COMMIT_TURN_EFFECTS_TOOL_NAME,
+      ]);
+      expect(
+        tools.toolRegistry.get(RESOLVE_MECHANIC_TOOL_NAME, stateOnlyRun.exec.agent),
+      ).toBeUndefined();
+    } finally {
+      detachStateOnly();
+      detachCompanion();
+      await ctx.fiber.dispose();
+    }
+  });
 });
