@@ -845,6 +845,7 @@ describe('Virtualism full-stack Cordis + SQLite E2E narrative engine', () => {
           'branches/listSiblings',
           'branches/swipeTurn',
           'diagnostics/turnCache',
+          'models/setDefault',
           'overlays/delete',
           'overlays/list',
           'overlays/save',

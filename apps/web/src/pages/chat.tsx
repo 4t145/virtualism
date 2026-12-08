@@ -6,10 +6,11 @@ import {
   isPlainObject,
   type LocalActionPayload,
   PLUGIN_RECORD_TYPES,
+  type ScenarioDef,
   type ScenarioLockPayload,
   type TurnEffectsPayload,
 } from '@virtualism/shared';
-import { PanelLeft, PanelRight, Plus, RefreshCw } from 'lucide-react';
+import { Cpu, PanelLeft, PanelRight, Play, Plus, RefreshCw, SlidersHorizontal } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { z } from 'zod';
 import { createTurnStreamStore } from '../entities/narrative-turn.ts';
@@ -20,12 +21,54 @@ import {
 } from '../features/branch-navigation.ts';
 import { createSendTurnController } from '../features/send-turn.ts';
 import { formatFluentAttribute, formatFluentMessage } from '../shared/i18n.ts';
-import { Badge, Button, cn, useTavernShell } from '../shared/ui.ts';
+import {
+  Badge,
+  Button,
+  cn,
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectLabel,
+  SelectTrigger,
+  SelectValue,
+  useTavernShell,
+} from '../shared/ui.ts';
 import { ChatComposerWidget } from '../widgets/chat-composer.tsx';
 import { ChatThreadWidget } from '../widgets/chat-thread.tsx';
 import { StateInspectorWidget } from '../widgets/state-inspector.tsx';
 
+const DEFAULT_STARTER_SCENARIO_ID = 'mistport-dm-chronicle';
+const MODEL_ROUTE_DELIMITER = '::';
+
 const a2uiSurfacesMapSchema = z.record(z.string(), a2uiSurfaceSnapshotSchema);
+
+interface ChatModelCatalogSnapshot {
+  readonly defaultProvider: string;
+  readonly defaultModel: string;
+  readonly groups: ReadonlyArray<{
+    readonly id: string;
+    readonly name: string;
+    readonly models: ReadonlyArray<{ readonly id: string; readonly name: string }>;
+  }>;
+}
+
+function encodeModelRouteKey(provider: string, model: string): string {
+  return `${provider}${MODEL_ROUTE_DELIMITER}${model}`;
+}
+
+function decodeModelRouteKey(
+  encoded: string,
+): { readonly provider: string; readonly model: string } | undefined {
+  const idx = encoded.indexOf(MODEL_ROUTE_DELIMITER);
+  if (idx <= 0 || idx + MODEL_ROUTE_DELIMITER.length >= encoded.length) {
+    return undefined;
+  }
+  return {
+    provider: encoded.slice(0, idx),
+    model: encoded.slice(idx + MODEL_ROUTE_DELIMITER.length),
+  };
+}
 
 function parseA2UISurfaces(raw: unknown): Readonly<Record<string, A2UISurfaceSnapshot>> {
   const parsed = a2uiSurfacesMapSchema.safeParse(raw);
@@ -75,6 +118,10 @@ export function ChatPage() {
 
   const [sessions, setSessions] = useState<readonly SessionSummary[]>([]);
   const [loadingSessions, setLoadingSessions] = useState(false);
+  const [launchingScenario, setLaunchingScenario] = useState(false);
+  const [starterScenario, setStarterScenario] = useState<ScenarioDef | null>(null);
+  const [modelCatalog, setModelCatalog] = useState<ChatModelCatalogSnapshot | null>(null);
+  const [switchingModel, setSwitchingModel] = useState(false);
   const [showSessions, setShowSessions] = useState(true);
   const [showInspector, setShowInspector] = useState(true);
   const [isStreaming, setIsStreaming] = useState(false);
@@ -138,13 +185,50 @@ export function ChatPage() {
     [remote, setActiveSessionId],
   );
 
+  const refreshAuxiliaryCatalogs = useCallback(
+    async (signal?: AbortSignal): Promise<void> => {
+      const modelsNs: unknown = Reflect.get(remote, 'models');
+      const hasCatalog =
+        typeof modelsNs === 'object' &&
+        modelsNs !== null &&
+        typeof Reflect.get(modelsNs, 'catalog') === 'function';
+
+      const [modelsRes, assetsRes] = await Promise.all([
+        hasCatalog ? remote.models.catalog() : Promise.resolve(null),
+        rpc.call('assets/list', {}, signal),
+      ]);
+
+      if (modelsRes?.ok) {
+        setModelCatalog({
+          defaultProvider: modelsRes.value.default.provider,
+          defaultModel: modelsRes.value.default.model,
+          groups: modelsRes.value.groups.map((g) => ({
+            id: g.id,
+            name: g.name,
+            models: g.models.map((m) => ({ id: m.id, name: m.name })),
+          })),
+        });
+      }
+
+      if (assetsRes.ok) {
+        const preferred =
+          assetsRes.value.scenarios.find((s) => s.id === DEFAULT_STARTER_SCENARIO_ID) ??
+          assetsRes.value.scenarios[0] ??
+          null;
+        setStarterScenario(preferred);
+      }
+    },
+    [remote, rpc],
+  );
+
   useEffect(() => {
     const controller = new AbortController();
     void refreshSessions(controller.signal);
+    void refreshAuxiliaryCatalogs(controller.signal);
     return () => {
       controller.abort();
     };
-  }, [refreshSessions]);
+  }, [refreshSessions, refreshAuxiliaryCatalogs]);
 
   // Sync live session world state & A2UI surfaces into the shared slot bridge.
   useEffect(() => {
@@ -328,6 +412,96 @@ export function ChatPage() {
     };
   }, [activeSessionId, remote, turnStore, worldStateStore, branchStore, liveSession]);
 
+  const availableRouteKeys = useMemo(() => {
+    const keys = new Set<string>();
+    for (const group of modelCatalog?.groups ?? []) {
+      for (const model of group.models) {
+        keys.add(encodeModelRouteKey(group.id, model.id));
+      }
+    }
+    return keys;
+  }, [modelCatalog]);
+
+  const effectiveRouteKey = useMemo(() => {
+    if (timeline.selectedModel !== undefined) {
+      const sessionKey = encodeModelRouteKey(
+        timeline.selectedModel.provider,
+        timeline.selectedModel.model,
+      );
+      if (availableRouteKeys.has(sessionKey)) {
+        return sessionKey;
+      }
+    }
+    if (modelCatalog !== null) {
+      const defaultKey = encodeModelRouteKey(
+        modelCatalog.defaultProvider,
+        modelCatalog.defaultModel,
+      );
+      if (availableRouteKeys.has(defaultKey)) {
+        return defaultKey;
+      }
+      const firstGroup = modelCatalog.groups[0];
+      const firstModel = firstGroup?.models[0];
+      if (firstGroup !== undefined && firstModel !== undefined) {
+        return encodeModelRouteKey(firstGroup.id, firstModel.id);
+      }
+    }
+    return '';
+  }, [timeline.selectedModel, modelCatalog, availableRouteKeys]);
+
+  const handleSwitchModel = async (encodedRoute: string): Promise<void> => {
+    const decoded = decodeModelRouteKey(encodedRoute);
+    if (decoded === undefined) {
+      return;
+    }
+    setSwitchingModel(true);
+    try {
+      if (activeSessionId !== undefined) {
+        const res = await remote.session.selectModel({
+          sessionId: activeSessionId,
+          provider: decoded.provider,
+          model: decoded.model,
+        });
+        if (res.ok) {
+          await refreshAuxiliaryCatalogs();
+        }
+      } else {
+        const res = await rpc.call('models/setDefault', {
+          provider: decoded.provider,
+          model: decoded.model,
+        });
+        if (res.ok) {
+          await refreshAuxiliaryCatalogs();
+        }
+      }
+    } finally {
+      setSwitchingModel(false);
+    }
+  };
+
+  const handleQuickStartStarterScenario = async (): Promise<void> => {
+    if (starterScenario === null) {
+      setActivePanel('library');
+      return;
+    }
+    setLaunchingScenario(true);
+    try {
+      const openingId = starterScenario.openings[0]?.id;
+      const res = await rpc.call('sessions/createFromScenario', {
+        scenarioId: starterScenario.id,
+        ...(openingId !== undefined ? { openingId } : {}),
+      });
+      if (res.ok) {
+        setActiveSessionId(res.value.sessionId);
+        await refreshSessions();
+      }
+    } finally {
+      setLaunchingScenario(false);
+    }
+  };
+
+  const hasRoutableModels = availableRouteKeys.size > 0;
+
   const stageContent = (
     <div className="flex min-h-0 flex-1 overflow-hidden">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -337,7 +511,67 @@ export function ChatPage() {
           branchStore={branchStore}
           isStreaming={isStreaming}
           headerActions={
-            <div className="flex items-center gap-1">
+            <div className="flex items-center gap-1.5">
+              {hasRoutableModels && modelCatalog !== null ? (
+                <div className="flex items-center gap-1">
+                  <Select
+                    value={effectiveRouteKey}
+                    disabled={switchingModel || isStreaming}
+                    onValueChange={(val) => {
+                      void handleSwitchModel(val);
+                    }}
+                  >
+                    <SelectTrigger
+                      aria-label={formatFluentAttribute(
+                        l10n,
+                        'chat-page-model-switcher',
+                        'aria-label',
+                      )}
+                      className="h-8 w-auto min-w-40 max-w-60 px-2.5 py-1 text-xs"
+                    >
+                      <Cpu
+                        className="h-3.5 w-3.5 shrink-0 text-accent-primary"
+                        aria-hidden="true"
+                      />
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {modelCatalog.groups.map((group) => (
+                        <SelectGroup key={group.id}>
+                          <SelectLabel>{group.name}</SelectLabel>
+                          {group.models.map((model) => (
+                            <SelectItem
+                              key={encodeModelRouteKey(group.id, model.id)}
+                              value={encodeModelRouteKey(group.id, model.id)}
+                            >
+                              {`${group.name} · ${model.name}`}
+                            </SelectItem>
+                          ))}
+                        </SelectGroup>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    aria-label={formatFluentAttribute(
+                      l10n,
+                      'chat-page-open-model-settings',
+                      'aria-label',
+                    )}
+                    title={formatFluentAttribute(l10n, 'chat-page-open-model-settings', 'title')}
+                    onClick={() => setActivePanel('settings')}
+                  >
+                    <SlidersHorizontal className="h-4 w-4" aria-hidden="true" />
+                  </Button>
+                </div>
+              ) : (
+                <Button variant="outline" size="sm" onClick={() => setActivePanel('settings')}>
+                  <Cpu className="h-3.5 w-3.5 text-accent-primary" aria-hidden="true" />
+                  <span>{formatFluentMessage(l10n, 'chat-page-configure-models')}</span>
+                </Button>
+              )}
+
               <Button
                 variant="ghost"
                 size="icon"
@@ -392,6 +626,7 @@ export function ChatPage() {
                 aria-label={formatFluentMessage(l10n, 'common-action-refresh')}
                 onClick={() => {
                   void refreshSessions();
+                  void refreshAuxiliaryCatalogs();
                 }}
               >
                 <RefreshCw
@@ -412,11 +647,36 @@ export function ChatPage() {
 
           <div className="min-h-0 flex-1 overflow-y-auto p-2">
             {sessions.length === 0 ? (
-              <div className="space-y-3 rounded-lg border border-border-subtle bg-surface-canvas p-4 text-center">
+              <div className="space-y-2.5 rounded-lg border border-border-subtle bg-surface-canvas p-4 text-center">
                 <p className="text-xs text-fg-muted">
                   {formatFluentMessage(l10n, 'chat-page-sessions-empty')}
                 </p>
-                <Button variant="default" size="sm" onClick={() => setActivePanel('library')}>
+                {starterScenario !== null && (
+                  <Button
+                    variant="default"
+                    size="sm"
+                    className="w-full"
+                    disabled={launchingScenario}
+                    onClick={() => {
+                      void handleQuickStartStarterScenario();
+                    }}
+                  >
+                    <Play className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span className="truncate">
+                      {launchingScenario
+                        ? formatFluentMessage(l10n, 'chat-page-launching-scenario')
+                        : formatFluentMessage(l10n, 'chat-page-launch-default-scenario', {
+                            title: starterScenario.title,
+                          })}
+                    </span>
+                  </Button>
+                )}
+                <Button
+                  variant={starterScenario !== null ? 'outline' : 'default'}
+                  size="sm"
+                  className="w-full"
+                  onClick={() => setActivePanel('library')}
+                >
                   {formatFluentMessage(l10n, 'chat-page-new-from-library')}
                 </Button>
               </div>

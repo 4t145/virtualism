@@ -439,6 +439,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       ctx.provide('remote.session', {});
       ctx.provide('remote.settings', {});
       ctx.provide('remote.models', {});
+      ctx.provide('remote.llm', {});
       ctx.provide('remote.credentials', {});
       ctx.provide('remote.account', {});
       ctx.provide('remote.pluginManager', {});
@@ -839,7 +840,27 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       const remoteNamespaces: Record<string, Record<string, unknown>> = {
         session: sessionRemote,
         settings: {},
-        models: {},
+        models: {
+          catalog: async () => ({
+            ok: true,
+            value: {
+              default: { provider: 'google', model: 'gemini-2.5-pro' },
+              routableProviders: ['google'],
+              groups: [
+                {
+                  id: 'google',
+                  name: 'Google AI Studio',
+                  models: [{ id: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro' }],
+                },
+              ],
+              failures: [],
+            },
+          }),
+        },
+        llm: {
+          listProviders: async () => ({ ok: true, value: [] }),
+          listConfigurableProviders: async () => ({ ok: true, value: [] }),
+        },
         credentials: {},
         account: {},
         pluginManager: {},
@@ -856,7 +877,8 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       ctx.provide('remote', cordisLikeRemote);
       ctx.provide('remote.session', sessionRemote);
       ctx.provide('remote.settings', {});
-      ctx.provide('remote.models', {});
+      ctx.provide('remote.models', remoteNamespaces['models']);
+      ctx.provide('remote.llm', remoteNamespaces['llm']);
       ctx.provide('remote.credentials', {});
       ctx.provide('remote.account', {});
       ctx.provide('remote.pluginManager', {});

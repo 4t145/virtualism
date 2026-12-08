@@ -456,7 +456,7 @@ export class VirtualismRoomCoordinator {
     );
 
     try {
-      const agentOptions = this.currentModelSelection();
+      const agentOptions = parentRoomAgent.model.current() ?? this.currentModelSelection();
       const activation = await this.deps.subagents.startActivation({
         provider: 'spawn',
         parent: parentRoomAgent,
@@ -490,11 +490,13 @@ export class VirtualismRoomCoordinator {
   }
 
   private async runExistingActorTurn(params: {
+    readonly parentRoomAgent: Agent;
     readonly childId: SessionId;
     readonly transcriptXml: string;
     readonly signal: AbortSignal;
   }): Promise<{ readonly replyText: string; readonly checkpointSeq: SessionSeq }> {
-    const { childId, transcriptXml, signal } = params;
+    const { parentRoomAgent, childId, transcriptXml, signal } = params;
+    const desiredModel = parentRoomAgent.model.current() ?? this.currentModelSelection();
     const message = createUserMessage({
       content: [{ type: 'text', text: transcriptXml }],
       source: { kind: 'user' },
@@ -504,6 +506,9 @@ export class VirtualismRoomCoordinator {
     if (liveAgent !== undefined) {
       if (liveAgent.status !== 'idle') {
         await waitForAgentIdleWithSignal(liveAgent, signal);
+      }
+      if (desiredModel !== undefined) {
+        liveAgent.model.select(desiredModel);
       }
       const prevSeq = liveAgent.session.seq;
       liveAgent.followup(message);
@@ -515,13 +520,16 @@ export class VirtualismRoomCoordinator {
       return { replyText, checkpointSeq };
     }
 
-    const agentOptions = this.currentModelSelection();
+    const agentOptions = desiredModel;
     const resumed = await this.deps.agents.resume({
       resumeSessionId: childId,
       ...(agentOptions !== undefined ? { agentOptions } : {}),
       signal,
     });
     try {
+      if (desiredModel !== undefined) {
+        resumed.agent.model.select(desiredModel);
+      }
       const prevSeq = resumed.agent.session.seq;
       resumed.agent.followup(message);
       await waitForAgentIdleWithSignal(resumed.agent, signal);
@@ -645,6 +653,7 @@ export class VirtualismRoomCoordinator {
         checkpointSeq = activated.checkpointSeq;
       } else {
         const continued = await this.runExistingActorTurn({
+          parentRoomAgent,
           childId: existingChildId,
           transcriptXml,
           signal,

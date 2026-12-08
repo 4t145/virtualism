@@ -46,6 +46,12 @@ export function registerStateMechanicsRpcHandlers(
       VIRTUALISM_RPC_SCHEMAS['diagnostics/turnCache'].response,
       (req, signal) => orchestrator.diagnosticsTurnCache(req, signal),
     ),
+    rpc.register(
+      'models/setDefault',
+      VIRTUALISM_RPC_SCHEMAS['models/setDefault'].request,
+      VIRTUALISM_RPC_SCHEMAS['models/setDefault'].response,
+      (req, signal) => orchestrator.setDefaultModel(req, signal),
+    ),
   ];
 
   return () => {

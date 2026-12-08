@@ -3,6 +3,7 @@ export {
   type NarrativeTimelineSnapshot,
   type NarrativeTurn,
   type NarrativeTurnStatus,
+  type SelectedModelRoute,
   type TimelineEventLike,
   type TurnReasoningEntry,
   type TurnStreamStore,

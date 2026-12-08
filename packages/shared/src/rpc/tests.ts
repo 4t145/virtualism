@@ -26,8 +26,27 @@ describe('rpc contracts and structural service faces', () => {
     ]);
   });
 
-  it('validates all 13 /virtualism RPC request and response schemas', () => {
-    expect(Object.keys(VIRTUALISM_RPC_SCHEMAS)).toHaveLength(13);
+  it('validates all 14 /virtualism RPC request and response schemas', () => {
+    expect(Object.keys(VIRTUALISM_RPC_SCHEMAS)).toHaveLength(14);
+
+    expect(
+      VIRTUALISM_RPC_SCHEMAS['models/setDefault'].request.parse({
+        provider: 'google',
+        model: 'gemini-2.5-pro',
+      }),
+    ).toEqual({
+      provider: 'google',
+      model: 'gemini-2.5-pro',
+    });
+    expect(
+      VIRTUALISM_RPC_SCHEMAS['models/setDefault'].response.parse({
+        provider: 'google',
+        model: 'gemini-2.5-pro',
+      }),
+    ).toEqual({
+      provider: 'google',
+      model: 'gemini-2.5-pro',
+    });
 
     expect(VIRTUALISM_RPC_SCHEMAS['assets/list'].request.parse({})).toEqual({});
     expect(

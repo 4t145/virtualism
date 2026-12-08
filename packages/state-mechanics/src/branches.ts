@@ -96,6 +96,10 @@ export interface BranchOrchestratorDeps {
   readonly sessionQuery: Context['sessionQuery'];
   readonly agentDefaultModel?: AgentDefaultModelConfig;
   readonly getAgentDefaultModel?: () => AgentDefaultModelConfig | undefined;
+  readonly validateModelSelection?: (selection: {
+    readonly provider: string;
+    readonly model: string;
+  }) => Promise<void>;
   readonly prompts: VirtualismPromptsService;
   readonly worldStateHandle: ProjectionHandle<WorldStateProjectionState>;
   /** Override `<sessionsRoot>` holding `.segments/sessions.sqlite`; defaults to `dshHomePath('sessions')`. */
@@ -457,6 +461,7 @@ export function computeTurnCacheDiagnostics(
 export class VirtualismBranchOrchestrator {
   private readonly deps: Readonly<BranchOrchestratorDeps>;
   private multiActorRoomForkHook: MultiActorRoomForkHook | undefined;
+  private defaultModelOverride: ReturnType<AgentDefaultModelConfig['currentSelection']> | undefined;
 
   constructor(deps: Readonly<BranchOrchestratorDeps>) {
     this.deps = deps;
@@ -484,7 +489,53 @@ export class VirtualismBranchOrchestrator {
     | ReturnType<AgentDefaultModelConfig['currentSelection']>
     | undefined {
     const modelConfig = this.deps.getAgentDefaultModel?.() ?? this.deps.agentDefaultModel;
-    return modelConfig?.currentSelection();
+    return this.defaultModelOverride ?? modelConfig?.currentSelection();
+  }
+
+  async setDefaultModel(
+    request: VirtualismRpcRequest<'models/setDefault'>,
+    signal: AbortSignal,
+  ): Promise<VirtualismRpcResponse<'models/setDefault'>> {
+    signal.throwIfAborted();
+    if (this.deps.validateModelSelection !== undefined) {
+      await this.deps.validateModelSelection({
+        provider: request.provider,
+        model: request.model,
+      });
+    }
+    signal.throwIfAborted();
+
+    const selection: ReturnType<AgentDefaultModelConfig['currentSelection']> = {
+      provider: request.provider,
+      model: request.model,
+      ...(request.reasoningEffort !== undefined
+        ? {
+            reasoningEffort: request.reasoningEffort as NonNullable<
+              ReturnType<AgentDefaultModelConfig['currentSelection']>['reasoningEffort']
+            >,
+          }
+        : {}),
+    };
+    this.defaultModelOverride = selection;
+
+    const modelConfig = this.deps.getAgentDefaultModel?.() ?? this.deps.agentDefaultModel;
+    if (modelConfig !== undefined) {
+      await modelConfig.saveSelection(selection);
+      // Clear local override once durable configEditor/agentDefaultModel updates settle,
+      // unless running in a profileless test harness where saveSelection is a no-op.
+      const persisted = modelConfig.currentSelection();
+      if (persisted.provider === selection.provider && persisted.model === selection.model) {
+        this.defaultModelOverride = undefined;
+      }
+    }
+
+    return {
+      provider: request.provider,
+      model: request.model,
+      ...(request.reasoningEffort !== undefined
+        ? { reasoningEffort: request.reasoningEffort }
+        : {}),
+    };
   }
 
   private getBranchNode(sessionId: SessionId): BranchNodeRow | undefined {

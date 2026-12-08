@@ -775,11 +775,18 @@ describe('branches DAG, nested swipes, local actions, and turn cache diagnostics
         'branches/listSiblings',
         'branches/swipeTurn',
         'diagnostics/turnCache',
+        'models/setDefault',
         'sessions/createFromScenario',
         'sessions/submitLocalAction',
       ]);
 
       const signal = new AbortController().signal;
+      const defaultModelRes = await rpcRegistry.dispatch(
+        'models/setDefault',
+        { provider: 'google', model: 'gemini-2.5-pro' },
+        signal,
+      );
+      expect(defaultModelRes).toEqual({ provider: 'google', model: 'gemini-2.5-pro' });
       const createdRaw = await rpcRegistry.dispatch(
         'sessions/createFromScenario',
         { scenarioId: h.scenarioId },

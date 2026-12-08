@@ -510,6 +510,24 @@ export const VIRTUALISM_RPC_SCHEMAS = {
       actorChildSessions: z.record(z.string(), sessionIdSchema),
     }),
   },
+  'models/setDefault': {
+    request: z
+      .object({
+        provider: z.string().min(1),
+        model: z.string().min(1),
+        reasoningEffort: z.string().min(1).optional(),
+      })
+      .transform((raw) => ({
+        provider: raw.provider,
+        model: raw.model,
+        ...(raw.reasoningEffort !== undefined ? { reasoningEffort: raw.reasoningEffort } : {}),
+      })),
+    response: z.object({
+      provider: z.string().min(1),
+      model: z.string().min(1),
+      reasoningEffort: z.string().min(1).optional(),
+    }),
+  },
 } as const;
 
 export type VirtualismRpcEndpoint = keyof typeof VIRTUALISM_RPC_SCHEMAS;

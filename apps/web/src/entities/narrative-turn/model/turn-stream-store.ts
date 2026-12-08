@@ -46,12 +46,19 @@ export interface NarrativeTurn {
   readonly errorMessage?: string;
 }
 
+export interface SelectedModelRoute {
+  readonly provider: string;
+  readonly model: string;
+  readonly reasoningEffort?: string;
+}
+
 export interface NarrativeTimelineSnapshot {
   readonly turns: readonly NarrativeTurn[];
   readonly characters: Readonly<Record<string, CharacterDef>>;
   readonly actorChildSessions: Readonly<Record<string, SessionId>>;
   readonly scenarioId?: ScenarioId;
   readonly worldTitle?: string;
+  readonly selectedModel?: SelectedModelRoute;
   readonly mode: 'dm' | 'multi-agent';
   readonly revision: number;
 }
@@ -245,6 +252,7 @@ export function createTurnStreamStore(): TurnStreamStore {
   let actorChildSessions: Record<string, SessionId> = {};
   let scenarioId: ScenarioId | undefined;
   let worldTitle: string | undefined;
+  let selectedModel: SelectedModelRoute | undefined;
   let mode: 'dm' | 'multi-agent' = 'dm';
   let revision = 0;
 
@@ -284,6 +292,7 @@ export function createTurnStreamStore(): TurnStreamStore {
       actorChildSessions: { ...actorChildSessions },
       ...(scenarioId !== undefined ? { scenarioId } : {}),
       ...(worldTitle !== undefined ? { worldTitle } : {}),
+      ...(selectedModel !== undefined ? { selectedModel } : {}),
       mode,
       revision,
     });
@@ -329,6 +338,49 @@ export function createTurnStreamStore(): TurnStreamStore {
     }
 
     switch (event.type) {
+      case 'model/selection': {
+        const provider = data['provider'];
+        const model = data['model'];
+        const effort = data['reasoningEffort'];
+        if (
+          typeof provider !== 'string' ||
+          provider.length === 0 ||
+          typeof model !== 'string' ||
+          model.length === 0
+        ) {
+          return false;
+        }
+        selectedModel = {
+          provider,
+          model,
+          ...(typeof effort === 'string' && effort.length > 0 ? { reasoningEffort: effort } : {}),
+        };
+        return true;
+      }
+
+      case 'request/header': {
+        const header = isPlainObject(data['header']) ? data['header'] : undefined;
+        const config =
+          header !== undefined && isPlainObject(header['config']) ? header['config'] : undefined;
+        const provider = config?.['provider'];
+        const model = config?.['model'];
+        const effort = config?.['reasoningEffort'];
+        if (
+          typeof provider !== 'string' ||
+          provider.length === 0 ||
+          typeof model !== 'string' ||
+          model.length === 0
+        ) {
+          return false;
+        }
+        selectedModel = {
+          provider,
+          model,
+          ...(typeof effort === 'string' && effort.length > 0 ? { reasoningEffort: effort } : {}),
+        };
+        return true;
+      }
+
       case 'turn/start': {
         const turn = data['turn'];
         if (typeof turn !== 'number' || !Number.isInteger(turn) || turn < 0) {
@@ -642,6 +694,7 @@ export function createTurnStreamStore(): TurnStreamStore {
       actorChildSessions = {};
       scenarioId = undefined;
       worldTitle = undefined;
+      selectedModel = undefined;
       mode = 'dm';
       revision = 0;
       store.set(initialSnapshot);

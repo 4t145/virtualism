@@ -149,6 +149,19 @@ export class VirtualismStateService extends Service {
       sessions: this.ctx.sessions,
       sessionQuery: this.ctx.sessionQuery,
       getAgentDefaultModel: () => this.ctx.get('agentDefaultModel'),
+      validateModelSelection: async (selection) => {
+        const llm: unknown = this.ctx.get('llm');
+        if (
+          typeof llm === 'object' &&
+          llm !== null &&
+          typeof Reflect.get(llm, 'resolveCallConfig') === 'function'
+        ) {
+          const resolveFn = Reflect.get(llm, 'resolveCallConfig') as (
+            sel: Readonly<{ provider: string; model: string }>,
+          ) => Promise<unknown>;
+          await resolveFn.call(llm, selection);
+        }
+      },
       prompts: this.ctx.virtualismPrompts,
       worldStateHandle,
       ...(this.pluginConfig.sessionsRoot !== undefined
