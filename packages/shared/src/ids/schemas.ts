@@ -7,10 +7,12 @@ import {
   type CharacterId,
   type JsonObject,
   type JsonValue,
+  type LayerId,
   type OverlayId,
   parseCasAssetUri,
   parseCasSha256,
   parseCharacterId,
+  parseLayerId,
   parseOverlayId,
   parseScenarioId,
   parseThemeId,
@@ -55,6 +57,11 @@ export const overlayIdSchema: z.ZodType<OverlayId> = z
   .string()
   .refine((raw) => SLUG_ID_PATTERN.test(raw.trim()), 'Invalid OverlayId')
   .transform((raw) => parseOverlayId(raw));
+
+export const layerIdSchema: z.ZodType<LayerId> = z
+  .string()
+  .refine((raw) => SLUG_ID_PATTERN.test(raw.trim()), 'Invalid LayerId')
+  .transform((raw) => parseLayerId(raw));
 
 export const themeIdSchema: z.ZodType<ThemeId> = z
   .string()

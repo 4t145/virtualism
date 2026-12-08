@@ -559,6 +559,7 @@ export const overlayPatchDefSchema: z.ZodType<OverlayPatchDef> = z.object({
 export const virtualismPackageExtSchema: z.ZodType<VirtualismPackageExt> = z
   .object({
     schemaVersion: z.literal(1),
+    layers: z.array(z.string().min(1)).optional(),
     worlds: z.array(z.string().min(1)).optional(),
     characters: z.array(z.string().min(1)).optional(),
     scenarios: z.array(z.string().min(1)).optional(),
@@ -569,6 +570,7 @@ export const virtualismPackageExtSchema: z.ZodType<VirtualismPackageExt> = z
   .transform(
     (raw): VirtualismPackageExt => ({
       schemaVersion: 1,
+      ...(raw.layers !== undefined ? { layers: raw.layers } : {}),
       ...(raw.worlds !== undefined ? { worlds: raw.worlds } : {}),
       ...(raw.characters !== undefined ? { characters: raw.characters } : {}),
       ...(raw.scenarios !== undefined ? { scenarios: raw.scenarios } : {}),

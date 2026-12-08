@@ -26,8 +26,8 @@ describe('rpc contracts and structural service faces', () => {
     ]);
   });
 
-  it('validates all 14 /virtualism RPC request and response schemas', () => {
-    expect(Object.keys(VIRTUALISM_RPC_SCHEMAS)).toHaveLength(14);
+  it('validates all 20 /virtualism RPC request and response schemas', () => {
+    expect(Object.keys(VIRTUALISM_RPC_SCHEMAS)).toHaveLength(20);
 
     expect(
       VIRTUALISM_RPC_SCHEMAS['models/setDefault'].request.parse({

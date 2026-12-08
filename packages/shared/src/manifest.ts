@@ -250,6 +250,7 @@ export interface OverlayPatchDef {
 /** Standard top-level `"virtualism"` manifest extension inside `package.json`. */
 export interface VirtualismPackageExt {
   readonly schemaVersion: 1;
+  readonly layers?: readonly string[];
   readonly worlds?: readonly string[];
   readonly characters?: readonly string[];
   readonly scenarios?: readonly string[];

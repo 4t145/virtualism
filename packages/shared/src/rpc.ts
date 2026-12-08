@@ -4,6 +4,7 @@ import {
   casSha256Schema,
   characterIdSchema,
   jsonObjectSchema,
+  layerIdSchema,
   overlayIdSchema,
   scenarioIdSchema,
   sessionIdSchema,
@@ -13,12 +14,19 @@ import type {
   CasSha256,
   CharacterId,
   JsonObject,
+  LayerId,
   OverlayId,
   ScenarioId,
   SessionId,
   SessionSeq,
   WorldId,
 } from './ids.ts';
+import {
+  foldedLayerCompositionSchema,
+  promptLayerDefSchema,
+  resolvedLayerTriggerSchema,
+} from './layer/schemas.ts';
+import type { PromptLayerDef, ResolvedLayerTrigger, VirtualismCoreToolName } from './layer.ts';
 import {
   characterDefSchema,
   overlayPatchDefSchema,
@@ -67,6 +75,16 @@ export interface ScenarioLockPayload {
   readonly roomParentSessionId?: SessionId;
   /** True when generative A2UI surfaces (`<a2ui_catalog>` and `commit_turn_effects.a2ui`) are enabled for this scenario. */
   readonly enableGenerativeA2UI?: boolean;
+  /** Phase 5 linearized bottom-to-top Layer Stack order locked at session creation. */
+  readonly layerOrder?: readonly LayerId[];
+  /** Phase 5 folded active Cordis capabilities for this session scope. */
+  readonly capabilities?: Readonly<Record<string, true | JsonObject>>;
+  /** Phase 5 flag indicating whether folded layers declared non-empty state tracking. */
+  readonly hasStateTracking?: boolean;
+  /** Phase 5 unified ephemeral triggers locked for this session. */
+  readonly triggersSnapshot?: readonly ResolvedLayerTrigger[];
+  /** Phase 5 core tools emerging from active capabilities and state contract (`[]` for pure companion chat). */
+  readonly activeToolNames?: readonly VirtualismCoreToolName[];
   readonly mode: 'dm' | 'multi-agent';
   readonly tailPlacement: 'after-user';
 }
@@ -76,11 +94,38 @@ export interface StickyEntryTimer {
   readonly cooldownUntilTurn: number;
 }
 
+export interface TriggerHitTelemetry {
+  readonly id: string;
+  readonly channel: 'lore' | 'rule';
+  readonly pinned: boolean;
+  readonly score: number;
+  readonly matchedBy: readonly string[];
+  readonly estimatedTokens: number;
+}
+
+export interface TriggerProbeItemResult {
+  readonly id: string;
+  readonly channel: 'lore' | 'rule';
+  readonly guardPassed: boolean;
+  readonly inCooldown: boolean;
+  readonly pinned: boolean;
+  readonly score: number;
+  readonly matchedBy: readonly string[];
+  readonly estimatedTokens: number;
+  readonly selected: boolean;
+  readonly droppedByBudget: boolean;
+  readonly contentPreview: string;
+}
+
 export interface LoreTickPayload {
   readonly turn: number;
   readonly activeLoreIds: readonly string[];
   readonly activeRuleIds: readonly string[];
   readonly stickyTimers: Readonly<Record<string, StickyEntryTimer>>;
+  readonly triggerHits?: readonly TriggerHitTelemetry[];
+  readonly budgetUsedTokens?: number;
+  readonly budgetLimitTokens?: number;
+  readonly droppedByBudgetIds?: readonly string[];
 }
 
 export interface TurnEffectsPayload {
@@ -145,6 +190,10 @@ export interface TurnCacheDiagnostic {
   readonly missAttribution: CacheMissAttribution;
   readonly activatedLoreIds: readonly string[];
   readonly activatedRuleIds: readonly string[];
+  readonly triggerHits?: readonly TriggerHitTelemetry[];
+  readonly budgetUsedTokens?: number;
+  readonly budgetLimitTokens?: number;
+  readonly droppedByBudgetIds?: readonly string[];
 }
 
 export interface PendingCodeTrustSummary {
@@ -225,6 +274,7 @@ export interface VirtualismRpcRegistryFace {
 }
 
 export interface AssetCatalogSnapshot {
+  readonly layers?: readonly PromptLayerDef[];
   readonly worlds: readonly WorldDef[];
   readonly characters: readonly CharacterDef[];
   readonly scenarios: readonly ScenarioDef[];
@@ -234,7 +284,7 @@ export interface AssetCatalogSnapshot {
 
 export interface ExportBundleRequest {
   readonly format: 'vtavern' | 'polyglot-poster';
-  readonly targetKind: 'world' | 'character' | 'scenario';
+  readonly targetKind: 'layer' | 'world' | 'character' | 'scenario';
   readonly targetId: string;
   readonly coverPngBase64?: string;
   readonly sourceUrl?: string;
@@ -249,6 +299,10 @@ export interface ExportBundleResponse {
 
 export interface VirtualismAssetsServiceFace {
   listAssets(): AssetCatalogSnapshot;
+  getLayer?(id: LayerId): PromptLayerDef | undefined;
+  listLayers?(): readonly PromptLayerDef[];
+  saveLayer?(layer: Readonly<PromptLayerDef>): PromptLayerDef;
+  deleteLayer?(id: LayerId): boolean;
   getWorld(id: WorldId): WorldDef | undefined;
   getCharacter(id: CharacterId): CharacterDef | undefined;
   getScenario(id: ScenarioId): ScenarioDef | undefined;
@@ -308,20 +362,70 @@ const cacheMissAttributionSchema: z.ZodType<CacheMissAttribution> = z.enum([
   'normal-incremental',
 ]);
 
-export const turnCacheDiagnosticSchema: z.ZodType<TurnCacheDiagnostic> = z.object({
-  turn: z.number().int().nonnegative(),
-  step: z.number().int().nonnegative(),
-  provider: z.string(),
-  model: z.string(),
-  inputTokens: z.number().int().nonnegative(),
-  cacheReadTokens: z.number().int().nonnegative(),
-  cacheWriteTokens: z.number().int().nonnegative(),
-  outputTokens: z.number().int().nonnegative(),
-  reasoningTokens: z.number().int().nonnegative(),
-  missAttribution: cacheMissAttributionSchema,
-  activatedLoreIds: z.array(z.string()),
-  activatedRuleIds: z.array(z.string()),
+export const triggerHitTelemetrySchema: z.ZodType<TriggerHitTelemetry> = z.object({
+  id: z.string().min(1),
+  channel: z.enum(['lore', 'rule']),
+  pinned: z.boolean(),
+  score: z.number().finite(),
+  matchedBy: z.array(z.string()),
+  estimatedTokens: z.number().int().nonnegative(),
 });
+
+export const triggerProbeItemResultSchema: z.ZodType<TriggerProbeItemResult> = z.object({
+  id: z.string().min(1),
+  channel: z.enum(['lore', 'rule']),
+  guardPassed: z.boolean(),
+  inCooldown: z.boolean(),
+  pinned: z.boolean(),
+  score: z.number().finite(),
+  matchedBy: z.array(z.string()),
+  estimatedTokens: z.number().int().nonnegative(),
+  selected: z.boolean(),
+  droppedByBudget: z.boolean(),
+  contentPreview: z.string(),
+});
+
+export const turnCacheDiagnosticSchema: z.ZodType<TurnCacheDiagnostic> = z
+  .object({
+    turn: z.number().int().nonnegative(),
+    step: z.number().int().nonnegative(),
+    provider: z.string(),
+    model: z.string(),
+    inputTokens: z.number().int().nonnegative(),
+    cacheReadTokens: z.number().int().nonnegative(),
+    cacheWriteTokens: z.number().int().nonnegative(),
+    outputTokens: z.number().int().nonnegative(),
+    reasoningTokens: z.number().int().nonnegative(),
+    missAttribution: cacheMissAttributionSchema,
+    activatedLoreIds: z.array(z.string()),
+    activatedRuleIds: z.array(z.string()),
+    triggerHits: z.array(triggerHitTelemetrySchema).optional(),
+    budgetUsedTokens: z.number().int().nonnegative().optional(),
+    budgetLimitTokens: z.number().int().nonnegative().optional(),
+    droppedByBudgetIds: z.array(z.string()).optional(),
+  })
+  .transform(
+    (raw): TurnCacheDiagnostic => ({
+      turn: raw.turn,
+      step: raw.step,
+      provider: raw.provider,
+      model: raw.model,
+      inputTokens: raw.inputTokens,
+      cacheReadTokens: raw.cacheReadTokens,
+      cacheWriteTokens: raw.cacheWriteTokens,
+      outputTokens: raw.outputTokens,
+      reasoningTokens: raw.reasoningTokens,
+      missAttribution: raw.missAttribution,
+      activatedLoreIds: raw.activatedLoreIds,
+      activatedRuleIds: raw.activatedRuleIds,
+      ...(raw.triggerHits !== undefined ? { triggerHits: raw.triggerHits } : {}),
+      ...(raw.budgetUsedTokens !== undefined ? { budgetUsedTokens: raw.budgetUsedTokens } : {}),
+      ...(raw.budgetLimitTokens !== undefined ? { budgetLimitTokens: raw.budgetLimitTokens } : {}),
+      ...(raw.droppedByBudgetIds !== undefined
+        ? { droppedByBudgetIds: raw.droppedByBudgetIds }
+        : {}),
+    }),
+  );
 
 const branchSiblingInfoSchema: z.ZodType<BranchSiblingInfo> = z.object({
   sessionId: sessionIdSchema,
@@ -344,13 +448,25 @@ const emptyRequestSchema = z.object({}).default({});
 export const VIRTUALISM_RPC_SCHEMAS = {
   'assets/list': {
     request: emptyRequestSchema,
-    response: z.object({
-      worlds: z.array(worldDefSchema),
-      characters: z.array(characterDefSchema),
-      scenarios: z.array(scenarioDefSchema),
-      overlays: z.array(overlayPatchDefSchema),
-      pendingCodeTrust: z.array(pendingCodeTrustSummarySchema),
-    }),
+    response: z
+      .object({
+        layers: z.array(promptLayerDefSchema).optional(),
+        worlds: z.array(worldDefSchema),
+        characters: z.array(characterDefSchema),
+        scenarios: z.array(scenarioDefSchema),
+        overlays: z.array(overlayPatchDefSchema),
+        pendingCodeTrust: z.array(pendingCodeTrustSummarySchema),
+      })
+      .transform(
+        (raw): AssetCatalogSnapshot => ({
+          ...(raw.layers !== undefined ? { layers: raw.layers } : {}),
+          worlds: raw.worlds,
+          characters: raw.characters,
+          scenarios: raw.scenarios,
+          overlays: raw.overlays,
+          pendingCodeTrust: raw.pendingCodeTrust,
+        }),
+      ),
   },
   'assets/approveCodeTrust': {
     request: z.object({
@@ -373,7 +489,7 @@ export const VIRTUALISM_RPC_SCHEMAS = {
     request: z
       .object({
         format: z.enum(['vtavern', 'polyglot-poster']),
-        targetKind: z.enum(['world', 'character', 'scenario']),
+        targetKind: z.enum(['layer', 'world', 'character', 'scenario']),
         targetId: z.string().min(1),
         coverPngBase64: z.string().min(1).optional(),
         sourceUrl: z.string().url().optional(),
@@ -415,6 +531,89 @@ export const VIRTUALISM_RPC_SCHEMAS = {
     response: z.object({
       deleted: z.boolean(),
       overlayId: overlayIdSchema,
+    }),
+  },
+  'layers/list': {
+    request: emptyRequestSchema,
+    response: z.object({
+      layers: z.array(promptLayerDefSchema),
+    }),
+  },
+  'layers/save': {
+    request: z.object({
+      layer: promptLayerDefSchema,
+    }),
+    response: z.object({
+      layer: promptLayerDefSchema,
+    }),
+  },
+  'layers/delete': {
+    request: z.object({
+      layerId: layerIdSchema,
+    }),
+    response: z.object({
+      deleted: z.boolean(),
+      layerId: layerIdSchema,
+    }),
+  },
+  'layers/previewStack': {
+    request: z
+      .object({
+        entryLayerIds: z.array(layerIdSchema),
+        draftTopLayer: promptLayerDefSchema.optional(),
+      })
+      .transform((raw) => ({
+        entryLayerIds: raw.entryLayerIds,
+        ...(raw.draftTopLayer !== undefined ? { draftTopLayer: raw.draftTopLayer } : {}),
+      })),
+    response: z.object({
+      linearizedLayers: z.array(promptLayerDefSchema),
+      folded: foldedLayerCompositionSchema,
+      compiledTier0: z.string(),
+      estimatedPrefixTokens: z.number().int().nonnegative(),
+    }),
+  },
+  'triggers/probe': {
+    request: z
+      .object({
+        entryLayerIds: z.array(layerIdSchema).optional(),
+        triggers: z.array(resolvedLayerTriggerSchema).optional(),
+        queryText: z.string(),
+        worldState: jsonObjectSchema.optional(),
+        turn: z.number().int().positive().optional(),
+        maxTriggerTokens: z.number().int().positive().optional(),
+      })
+      .transform((raw) => ({
+        ...(raw.entryLayerIds !== undefined ? { entryLayerIds: raw.entryLayerIds } : {}),
+        ...(raw.triggers !== undefined ? { triggers: raw.triggers } : {}),
+        queryText: raw.queryText,
+        ...(raw.worldState !== undefined ? { worldState: raw.worldState } : {}),
+        ...(raw.turn !== undefined ? { turn: raw.turn } : {}),
+        ...(raw.maxTriggerTokens !== undefined ? { maxTriggerTokens: raw.maxTriggerTokens } : {}),
+      })),
+    response: z.object({
+      activeScorerIds: z.array(z.string()),
+      budgetUsedTokens: z.number().int().nonnegative(),
+      budgetLimitTokens: z.number().int().positive(),
+      items: z.array(triggerProbeItemResultSchema),
+    }),
+  },
+  'sessions/createFromLayers': {
+    request: z
+      .object({
+        entryLayerIds: z.array(layerIdSchema).min(1),
+        openingId: z.string().min(1).optional(),
+      })
+      .transform((raw) => ({
+        entryLayerIds: raw.entryLayerIds,
+        ...(raw.openingId !== undefined ? { openingId: raw.openingId } : {}),
+      })),
+    response: z.object({
+      sessionId: sessionIdSchema,
+      primaryLayerId: layerIdSchema,
+      layerOrder: z.array(layerIdSchema),
+      mode: z.enum(['dm', 'multi-agent']),
+      activeToolNames: z.array(z.enum(['commit_turn_effects', 'resolve_mechanic'])),
     }),
   },
   'sessions/createFromScenario': {

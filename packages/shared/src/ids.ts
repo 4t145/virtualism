@@ -35,6 +35,7 @@ declare const WorldIdBrand: unique symbol;
 declare const CharacterIdBrand: unique symbol;
 declare const ScenarioIdBrand: unique symbol;
 declare const OverlayIdBrand: unique symbol;
+declare const LayerIdBrand: unique symbol;
 declare const ThemeIdBrand: unique symbol;
 declare const CasSha256Brand: unique symbol;
 
@@ -42,6 +43,7 @@ export type WorldId = string & { readonly [WorldIdBrand]: true };
 export type CharacterId = string & { readonly [CharacterIdBrand]: true };
 export type ScenarioId = string & { readonly [ScenarioIdBrand]: true };
 export type OverlayId = string & { readonly [OverlayIdBrand]: true };
+export type LayerId = string & { readonly [LayerIdBrand]: true };
 export type ThemeId = string & { readonly [ThemeIdBrand]: true };
 export type CasSha256 = string & { readonly [CasSha256Brand]: true };
 export type CasAssetUri = `cas://sha256/${CasSha256}`;
@@ -105,6 +107,14 @@ export function parseScenarioId(raw: string): ScenarioId {
  */
 export function parseOverlayId(raw: string): OverlayId {
   return parseSlug(raw, 'INVALID_OVERLAY_ID', 'overlay') as OverlayId;
+}
+
+/**
+ * Parses and brands a `LayerId` matching `SLUG_ID_PATTERN`.
+ * @throws {DomainError} `INVALID_LAYER_ID`
+ */
+export function parseLayerId(raw: string): LayerId {
+  return parseSlug(raw, 'INVALID_LAYER_ID', 'layer') as LayerId;
 }
 
 /**
