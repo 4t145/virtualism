@@ -7,6 +7,8 @@
     "pnpm": ">=10.0.0"
   },
   "scripts": {
+    "start": "node ./scripts/start-web.mjs",
+    "start:build": "pnpm run build && node ./scripts/start-web.mjs",
     "build": "tsc -b && node ./scripts/build-client-bundle.mjs",
     "typecheck": "tsc -b",
     "lint": "biome check . && node ./scripts/verify-architecture.mjs",

@@ -92,6 +92,16 @@
   disabled: true
 - id: open-in-app
   disabled: true
+- id: mcp-account
+  disabled: true
+- id: mcp-manager
+  disabled: true
+- id: session-log-download
+  disabled: true
+- id: message-quotes
+  disabled: true
+- id: directory-picker
+  disabled: true
 
 # Disable default coding-oriented dsh-web-app UI shell and sidebars
 # Retained microkernel rows: client-hmr, modules, connection, authentication-token, file-upload,

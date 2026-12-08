@@ -6,6 +6,7 @@ node_modules/
 lib/
 dist/
 *.tsbuildinfo
+profiles/*/cordis.yml
 
 # Test & Coverage Artifacts
 coverage/
