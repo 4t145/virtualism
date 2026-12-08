@@ -65,6 +65,8 @@ export interface ScenarioLockPayload {
   };
   /** Phase 4 multi-agent child sessions link to their parent room session for shared public state. */
   readonly roomParentSessionId?: SessionId;
+  /** True when generative A2UI surfaces (`<a2ui_catalog>` and `commit_turn_effects.a2ui`) are enabled for this scenario. */
+  readonly enableGenerativeA2UI?: boolean;
   readonly mode: 'dm' | 'multi-agent';
   readonly tailPlacement: 'after-user';
 }

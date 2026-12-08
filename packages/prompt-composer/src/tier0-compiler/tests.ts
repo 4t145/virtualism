@@ -1,4 +1,5 @@
 import {
+  a2uiProtocolMessageSchema,
   type CharacterDef,
   type OverlayPatchDef,
   parseCasAssetUri,
@@ -295,7 +296,67 @@ describe('tier0-compiler', () => {
 
     expect(res.payload.compiledTier0).not.toContain('<world_axioms>');
     expect(res.payload.compiledTier0).not.toContain('<a2ui_catalog>');
+    expect(res.payload.compiledTier0.toLowerCase()).not.toContain('a2ui');
+    expect(res.payload.enableGenerativeA2UI).toBeUndefined();
     expect(res.payload.compiledTier0).not.toContain('<player_persona');
     expect(res.payload.compiledTier0).not.toContain('<opening_scene');
+  });
+
+  it('includes a complete, schema-validated <a2ui_catalog> example when enableGenerativeA2UI is true', () => {
+    const elena = makeCharacter('elena', 'Elena', 'Clockmaker.');
+    const scenario: ScenarioDef = {
+      id: parseScenarioId('a2ui-full'),
+      version: '1.0.0',
+      title: 'A2UI Full',
+      mode: 'dm',
+      characterIds: [elena.id],
+      openings: [],
+      options: { enableGenerativeA2UI: true },
+    };
+    const res = compileScenarioLock({
+      scenario,
+      characters: { [elena.id]: elena },
+    });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+
+    expect(res.payload.enableGenerativeA2UI).toBe(true);
+    const xml = res.payload.compiledTier0;
+    for (const componentName of [
+      'Card',
+      'Row',
+      'Column',
+      'Grid',
+      'Tabs',
+      'Collapsible',
+      'Separator',
+      'Text',
+      'Badge',
+      'StatBar',
+      'KeyValueList',
+      'Button',
+      'TextField',
+      'Slider',
+      'Select',
+      'Switch',
+    ]) {
+      expect(xml).toContain(`- ${componentName}:`);
+    }
+
+    const exampleStart = xml.indexOf('4. Minimal Valid Inline Choice Card Example:\n');
+    const catalogEnd = xml.indexOf('\n</a2ui_catalog>');
+    expect(exampleStart).toBeGreaterThan(0);
+    expect(catalogEnd).toBeGreaterThan(exampleStart);
+
+    const exampleJson = xml
+      .slice(exampleStart + '4. Minimal Valid Inline Choice Card Example:\n'.length, catalogEnd)
+      .trim();
+    const parsedArray: unknown = JSON.parse(exampleJson);
+    expect(Array.isArray(parsedArray)).toBe(true);
+    if (!Array.isArray(parsedArray)) return;
+    expect(parsedArray.length).toBeGreaterThanOrEqual(2);
+    for (const msg of parsedArray) {
+      expect(a2uiProtocolMessageSchema.safeParse(msg).success).toBe(true);
+    }
   });
 });

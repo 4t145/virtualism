@@ -133,14 +133,7 @@ export class VirtualismStateService extends Service {
       worldStateHandle,
     });
 
-    this.ctx.effect(() => {
-      const disposeCommit = this.ctx.tools.register(tools.commitTurnEffectsTool);
-      const disposeMechanic = this.ctx.tools.register(tools.resolveMechanicTool);
-      return () => {
-        disposeMechanic();
-        disposeCommit();
-      };
-    });
+    this.ctx.effect(() => this.ctx.tools.include(tools.toolRegistry));
 
     const orchestrator = new VirtualismBranchOrchestrator({
       db: this.ctx.virtualismDb,

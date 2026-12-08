@@ -1,3 +1,4 @@
+import type { Agent } from '@deepseek-ai/dsh-agent';
 import type { ToolCallBlock } from '@deepseek-ai/dsh-llm';
 import { extractTextContent } from '@deepseek-ai/dsh-llm/message';
 import type { Session, SessionStore } from '@deepseek-ai/dsh-session';
@@ -7,6 +8,7 @@ import {
   defineTool,
   ToolContextUnavailableError,
   type ToolDefinition,
+  type ToolRegistry,
 } from '@deepseek-ai/dsh-tools';
 import type { VirtualismPromptsService } from '@virtualism/prompt-composer';
 import {
@@ -67,8 +69,12 @@ export interface VirtualismToolsDeps {
 
 export interface VirtualismToolsBundle {
   readonly commitTurnEffectsTool: ToolDefinition;
+  readonly commitTurnEffectsStateOnlyTool: ToolDefinition;
   readonly resolveMechanicTool: ToolDefinition;
+  readonly toolRegistry: Pick<ToolRegistry, 'get' | 'getAll'>;
 }
+
+type ToolViewerScope = Parameters<ToolRegistry['get']>[1];
 
 interface StepAssistantInspection {
   readonly hasSiblingNonCommitTools: boolean;
@@ -156,153 +162,300 @@ function resolveAuthoritativeStateSession(
   return deps.sessions.get(parentId) ?? session;
 }
 
+function isAgentScope(scope: ToolViewerScope): scope is Pick<Agent, 'session'> {
+  if (typeof scope !== 'object' || scope === null || !('session' in scope)) {
+    return false;
+  }
+  const candidate: unknown = Reflect.get(scope, 'session');
+  return typeof candidate === 'object' && candidate !== null && 'id' in candidate;
+}
+
+function isGenerativeA2UIEnabledForScope(
+  deps: Readonly<VirtualismToolsDeps>,
+  scope: ToolViewerScope,
+): boolean {
+  if (!isAgentScope(scope)) {
+    return false;
+  }
+  const stateSession = resolveAuthoritativeStateSession(deps, scope.session);
+  return deps.prompts.scenarioStateOf(stateSession)?.enableGenerativeA2UI === true;
+}
+
+const STATE_MERGE_PARAMETER_SPEC = {
+  type: 'object',
+  additionalProperties: true,
+  description:
+    'Partial state tree homomorphic to <current_state>: objects and keyed collections merge recursively, `null` deletes a key, and `{"$delta": N}` adds/subtracts numbers with automatic clamping.',
+} as const;
+
+const A2UI_COMPONENT_NODE_SPEC = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    id: {
+      type: 'string',
+      required: true,
+      description: 'Unique component node identifier within this surface.',
+    },
+    component: {
+      type: 'string',
+      required: true,
+      description:
+        'Catalog component name from <a2ui_catalog> (Card, Row, Column, Grid, Tabs, Collapsible, Separator, Text, Badge, StatBar, KeyValueList, Button, TextField, Slider, Select, Switch).',
+    },
+    props: {
+      type: 'object',
+      additionalProperties: true,
+      description:
+        'Component props object matching <a2ui_catalog> (e.g. Text {"content":"..."}, Button {"label":"...","action":{"mode":"turn","actionId":"...","playerPrompt":"..."}}).',
+    },
+    children: {
+      type: 'array',
+      description: 'Ordered child component node ids rendered inside layout containers.',
+      items: { type: 'string' },
+    },
+  },
+} as const;
+
+const A2UI_MESSAGE_ITEM_SPEC = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    type: {
+      type: 'string',
+      required: true,
+      enum: ['createSurface', 'updateComponents', 'updateDataModel', 'deleteSurface'],
+      description: 'A2UI surface protocol message kind.',
+    },
+    surfaceId: {
+      type: 'string',
+      required: true,
+      description: 'Stable surface identifier.',
+    },
+    slot: {
+      type: 'string',
+      enum: ['inline', 'hud', 'modal'],
+      description:
+        'Required when type is createSurface: "inline" (in current turn), "hud" (right sidebar), or "modal" (dialog).',
+    },
+    anchorTurn: {
+      type: 'integer',
+      description:
+        'Optional turn number for createSurface (defaults automatically to the current turn when slot is "inline").',
+    },
+    rootId: {
+      type: 'string',
+      description: 'Required when type is updateComponents: id of the root node inside components.',
+    },
+    components: {
+      type: 'array',
+      description: 'Required when type is updateComponents: list of component DAG nodes.',
+      items: A2UI_COMPONENT_NODE_SPEC,
+    },
+    mergeData: {
+      type: 'object',
+      additionalProperties: true,
+      description:
+        'Required when type is updateDataModel: partial JSON object merged into surface dataModel.',
+    },
+  },
+} as const;
+
+const COMMIT_OUTPUT_SPEC = {
+  schema: {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      ok: { type: 'boolean', required: true },
+      notes: { type: 'array', items: { type: 'string' } },
+      awaitingNarrative: { type: 'boolean' },
+    },
+  },
+  render: (_args: unknown, value: unknown) => [
+    { type: 'text' as const, text: JSON.stringify(value) },
+  ],
+} as const;
+
 /**
  * Creates the dual-mode `commit_turn_effects` (Yield/Continuation) and `resolve_mechanic`
  * (Loop) tools bound to an isolated per-service dependency set.
+ *
+ * `toolRegistry` enforces an all-or-nothing A2UI contract per session:
+ * - Scenarios with `enableGenerativeA2UI === true` receive the full typed `a2ui` protocol schema.
+ * - Scenarios without `enableGenerativeA2UI` receive the pure `stateMerge`-only schema with zero A2UI exposure.
  */
 export function createVirtualismTools(deps: Readonly<VirtualismToolsDeps>): VirtualismToolsBundle {
   const emptyProseContinuations = new WeakMap<Session, { turn: number; count: number }>();
+
+  async function executeCommitTurnEffects(
+    args: {
+      readonly stateMerge?: Readonly<Record<string, unknown>>;
+      readonly a2ui?: readonly unknown[];
+    },
+    exec: Parameters<ToolDefinition['execute']>[1],
+    options: { readonly allowA2UI: boolean },
+  ): Promise<{
+    ok: boolean;
+    notes?: string[];
+    awaitingNarrative?: boolean;
+  }> {
+    exec.signal.throwIfAborted();
+    if (exec.agent === undefined) {
+      throw new ToolContextUnavailableError(
+        `${COMMIT_TURN_EFFECTS_TOOL_NAME} requires an active agent`,
+      );
+    }
+
+    const session = exec.agent.session;
+    const stateSession = resolveAuthoritativeStateSession(deps, session);
+    const tracker = deps.prompts.tailTrackerStateOf(session);
+    const hasOpenStep = tracker.openTurn !== null && tracker.openStep !== null;
+    const openTurn = tracker.openTurn ?? 1;
+    const openStep = tracker.openStep ?? 1;
+
+    const currentState = deps.worldStateHandle.stateOf(stateSession);
+    const scenarioLock = deps.prompts.scenarioStateOf(stateSession);
+    const contract = currentState.contract ?? scenarioLock?.mergedStateContract;
+
+    const notes: string[] = [];
+    let nextWorldState: JsonObject = currentState.worldState;
+    let deltaApplied: JsonObject | undefined;
+
+    if (args.stateMerge !== undefined) {
+      const parsedDelta = jsonObjectSchema.safeParse(args.stateMerge);
+      if (!parsedDelta.success) {
+        notes.push('invalid_state_merge_payload');
+      } else {
+        deltaApplied = parsedDelta.data;
+        const mergeOutcome = mergeWorldState(currentState.worldState, deltaApplied, contract, {
+          allowSecretWrites: false,
+        });
+        nextWorldState = mergeOutcome.nextState;
+        notes.push(...mergeOutcome.reconciledNotes);
+      }
+    }
+
+    let nextSurfaces: Readonly<Record<string, A2UISurfaceSnapshot>> = currentState.a2uiSurfaces;
+    if (options.allowA2UI && args.a2ui !== undefined && args.a2ui.length > 0) {
+      const validMessages: A2UIProtocolMessage[] = [];
+      for (let idx = 0; idx < args.a2ui.length; idx += 1) {
+        const parsedMsg = a2uiProtocolMessageSchema.safeParse(args.a2ui[idx]);
+        if (parsedMsg.success) {
+          const msg = parsedMsg.data;
+          const normalizedMsg: A2UIProtocolMessage =
+            msg.type === 'createSurface' && msg.slot === 'inline' && msg.anchorTurn === undefined
+              ? { ...msg, anchorTurn: openTurn }
+              : msg;
+          validMessages.push(normalizedMsg);
+        } else {
+          notes.push(`a2ui_invalid_message:${idx}`);
+        }
+      }
+      if (validMessages.length > 0) {
+        const a2uiOutcome = applyA2UIMessages(currentState.a2uiSurfaces, validMessages);
+        nextSurfaces = a2uiOutcome.surfaces;
+        notes.push(...a2uiOutcome.reconciledNotes);
+      }
+    }
+
+    appendPluginRecord(stateSession, PLUGIN_RECORD_TYPES.turnEffects, {
+      turn: openTurn,
+      step: openStep,
+      callId: exec.callId,
+      ...(deltaApplied !== undefined ? { deltaApplied } : {}),
+      ...(notes.length > 0 ? { reconciledNotes: notes } : {}),
+      worldState: nextWorldState,
+      a2uiSurfaces: nextSurfaces,
+      pendingSummaries: [],
+    });
+
+    const inspection = await inspectLatestStepAssistantMessage(
+      session,
+      tracker.openTurn,
+      tracker.openStep,
+    );
+    exec.signal.throwIfAborted();
+
+    // 1. Sibling non-commit tools (e.g., resolve_mechanic) require a follow-up step.
+    if (inspection.hasSiblingNonCommitTools) {
+      return {
+        ok: true,
+        ...(notes.length > 0 ? { notes } : {}),
+      };
+    }
+
+    const prevCont = emptyProseContinuations.get(session);
+    const continuationCount = prevCont?.turn === openTurn ? prevCont.count : 0;
+
+    // 2. Visible narrative prose present OR empty-prose continuation budget exhausted -> Yield!
+    if (inspection.hasVisibleProse || continuationCount >= MAX_EMPTY_PROSE_CONTINUATIONS) {
+      if (hasOpenStep && tracker.activeTails.length > 0) {
+        deps.prompts.elideEphemeralTailsInOpenStep(session, {
+          beforeTurnExclusive: openTurn + 1,
+          openTurn,
+          openStep,
+        });
+      }
+      emptyProseContinuations.delete(session);
+      exec.concludeTurn();
+      return {
+        ok: true,
+        ...(notes.length > 0 ? { notes } : {}),
+      };
+    }
+
+    // 3. First empty-prose commit in this turn: keep merged state and wake model to write prose.
+    emptyProseContinuations.set(session, {
+      turn: openTurn,
+      count: continuationCount + 1,
+    });
+    return {
+      ok: true,
+      ...(notes.length > 0 ? { notes } : {}),
+      awaitingNarrative: true,
+    };
+  }
+
+  const commitTurnEffectsStateOnlyTool = defineTool({
+    name: COMMIT_TURN_EFFECTS_TOOL_NAME,
+    description:
+      'Merge partial public state updates at the END of your narrative response. Always emit your narrative <narration>/<speech> content first before calling this tool in the same response. Omit this tool if no state changed.',
+    parameters: {
+      stateMerge: STATE_MERGE_PARAMETER_SPEC,
+    },
+    output: COMMIT_OUTPUT_SPEC,
+    execute(args, exec) {
+      return executeCommitTurnEffects(
+        { ...(args.stateMerge !== undefined ? { stateMerge: args.stateMerge } : {}) },
+        exec,
+        { allowA2UI: false },
+      );
+    },
+  });
 
   const commitTurnEffectsTool = defineTool({
     name: COMMIT_TURN_EFFECTS_TOOL_NAME,
     description:
       'Merge partial public state updates or optional A2UI surface messages at the END of your narrative response. Always emit your narrative <narration>/<speech> content first before calling this tool in the same response. Omit this tool if no state or UI changed.',
     parameters: {
-      stateMerge: {
-        type: 'object',
-        additionalProperties: true,
-        description:
-          'Partial state tree homomorphic to <current_state>: objects and keyed collections merge recursively, `null` deletes a key, and `{"$delta": N}` adds/subtracts numbers with automatic clamping.',
-      },
+      stateMerge: STATE_MERGE_PARAMETER_SPEC,
       a2ui: {
         type: 'array',
-        description: 'Optional A2UI surface protocol messages when custom dynamic UI is required.',
-        items: { type: 'json' },
+        description:
+          'Optional A2UI surface protocol messages conforming strictly to <a2ui_catalog>. Emit createSurface before updateComponents or updateDataModel.',
+        items: A2UI_MESSAGE_ITEM_SPEC,
       },
     },
-    output: {
-      schema: {
-        type: 'object',
-        additionalProperties: false,
-        properties: {
-          ok: { type: 'boolean', required: true },
-          notes: { type: 'array', items: { type: 'string' } },
-          awaitingNarrative: { type: 'boolean' },
+    output: COMMIT_OUTPUT_SPEC,
+    execute(args, exec) {
+      return executeCommitTurnEffects(
+        {
+          ...(args.stateMerge !== undefined ? { stateMerge: args.stateMerge } : {}),
+          ...(args.a2ui !== undefined ? { a2ui: args.a2ui } : {}),
         },
-      },
-      render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
-    },
-    async execute(args, exec) {
-      exec.signal.throwIfAborted();
-      if (exec.agent === undefined) {
-        throw new ToolContextUnavailableError(
-          `${COMMIT_TURN_EFFECTS_TOOL_NAME} requires an active agent`,
-        );
-      }
-
-      const session = exec.agent.session;
-      const stateSession = resolveAuthoritativeStateSession(deps, session);
-      const tracker = deps.prompts.tailTrackerStateOf(session);
-      const hasOpenStep = tracker.openTurn !== null && tracker.openStep !== null;
-      const openTurn = tracker.openTurn ?? 1;
-      const openStep = tracker.openStep ?? 1;
-
-      const currentState = deps.worldStateHandle.stateOf(stateSession);
-      const scenarioLock = deps.prompts.scenarioStateOf(stateSession);
-      const contract = currentState.contract ?? scenarioLock?.mergedStateContract;
-
-      const notes: string[] = [];
-      let nextWorldState: JsonObject = currentState.worldState;
-      let deltaApplied: JsonObject | undefined;
-
-      if (args.stateMerge !== undefined) {
-        const parsedDelta = jsonObjectSchema.safeParse(args.stateMerge);
-        if (!parsedDelta.success) {
-          notes.push('invalid_state_merge_payload');
-        } else {
-          deltaApplied = parsedDelta.data;
-          const mergeOutcome = mergeWorldState(currentState.worldState, deltaApplied, contract, {
-            allowSecretWrites: false,
-          });
-          nextWorldState = mergeOutcome.nextState;
-          notes.push(...mergeOutcome.reconciledNotes);
-        }
-      }
-
-      let nextSurfaces: Readonly<Record<string, A2UISurfaceSnapshot>> = currentState.a2uiSurfaces;
-      if (args.a2ui !== undefined && args.a2ui.length > 0) {
-        const validMessages: A2UIProtocolMessage[] = [];
-        for (let idx = 0; idx < args.a2ui.length; idx += 1) {
-          const parsedMsg = a2uiProtocolMessageSchema.safeParse(args.a2ui[idx]);
-          if (parsedMsg.success) {
-            validMessages.push(parsedMsg.data);
-          } else {
-            notes.push(`a2ui_invalid_message:${idx}`);
-          }
-        }
-        if (validMessages.length > 0) {
-          const a2uiOutcome = applyA2UIMessages(currentState.a2uiSurfaces, validMessages);
-          nextSurfaces = a2uiOutcome.surfaces;
-          notes.push(...a2uiOutcome.reconciledNotes);
-        }
-      }
-
-      appendPluginRecord(stateSession, PLUGIN_RECORD_TYPES.turnEffects, {
-        turn: openTurn,
-        step: openStep,
-        callId: exec.callId,
-        ...(deltaApplied !== undefined ? { deltaApplied } : {}),
-        ...(notes.length > 0 ? { reconciledNotes: notes } : {}),
-        worldState: nextWorldState,
-        a2uiSurfaces: nextSurfaces,
-        pendingSummaries: [],
-      });
-
-      const inspection = await inspectLatestStepAssistantMessage(
-        session,
-        tracker.openTurn,
-        tracker.openStep,
+        exec,
+        { allowA2UI: true },
       );
-      exec.signal.throwIfAborted();
-
-      // 1. Sibling non-commit tools (e.g., resolve_mechanic) require a follow-up step.
-      if (inspection.hasSiblingNonCommitTools) {
-        return {
-          ok: true,
-          ...(notes.length > 0 ? { notes } : {}),
-        };
-      }
-
-      const prevCont = emptyProseContinuations.get(session);
-      const continuationCount = prevCont?.turn === openTurn ? prevCont.count : 0;
-
-      // 2. Visible narrative prose present OR empty-prose continuation budget exhausted -> Yield!
-      if (inspection.hasVisibleProse || continuationCount >= MAX_EMPTY_PROSE_CONTINUATIONS) {
-        if (hasOpenStep && tracker.activeTails.length > 0) {
-          deps.prompts.elideEphemeralTailsInOpenStep(session, {
-            beforeTurnExclusive: openTurn + 1,
-            openTurn,
-            openStep,
-          });
-        }
-        emptyProseContinuations.delete(session);
-        exec.concludeTurn();
-        return {
-          ok: true,
-          ...(notes.length > 0 ? { notes } : {}),
-        };
-      }
-
-      // 3. First empty-prose commit in this turn: keep merged state and wake model to write prose.
-      emptyProseContinuations.set(session, {
-        turn: openTurn,
-        count: continuationCount + 1,
-      });
-      return {
-        ok: true,
-        ...(notes.length > 0 ? { notes } : {}),
-        awaitingNarrative: true,
-      };
     },
   });
 
@@ -402,8 +555,30 @@ export function createVirtualismTools(deps: Readonly<VirtualismToolsDeps>): Virt
     },
   });
 
+  const resolveCommitTool = (scope?: ToolViewerScope): ToolDefinition =>
+    isGenerativeA2UIEnabledForScope(deps, scope)
+      ? commitTurnEffectsTool
+      : commitTurnEffectsStateOnlyTool;
+
+  const toolRegistry: Pick<ToolRegistry, 'get' | 'getAll'> = {
+    get(name, scope) {
+      if (name === COMMIT_TURN_EFFECTS_TOOL_NAME) {
+        return resolveCommitTool(scope);
+      }
+      if (name === RESOLVE_MECHANIC_TOOL_NAME) {
+        return resolveMechanicTool;
+      }
+      return undefined;
+    },
+    getAll(scope) {
+      return [resolveCommitTool(scope), resolveMechanicTool];
+    },
+  };
+
   return {
     commitTurnEffectsTool,
+    commitTurnEffectsStateOnlyTool,
     resolveMechanicTool,
+    toolRegistry,
   };
 }

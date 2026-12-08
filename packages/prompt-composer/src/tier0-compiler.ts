@@ -73,25 +73,75 @@ export type CompileScenarioLockResult =
   | { readonly ok: true; readonly payload: ScenarioLockPayload }
   | { readonly ok: false; readonly error: Tier0CompileError };
 
-const NARRATIVE_PROTOCOL_BLOCK = `<narrative_protocol>
+function renderNarrativeProtocolBlock(enableGenerativeA2UI: boolean): string {
+  const commitRule = enableGenerativeA2UI
+    ? '- Call commit_turn_effects at the end of your response ONLY when public world state or A2UI surfaces changed; omit it on pure narrative turns.'
+    : '- Call commit_turn_effects at the end of your response ONLY when public world state changed; omit it on pure narrative turns.';
+
+  return `<narrative_protocol>
 Output immersive interactive narrative using canonical XML segments:
 - Use <narration>...</narration> for scene description, action, and environmental storytelling.
 - Use <speech char="character_id" emotion="mood">...</speech> for in-character dialogue.
 Tool discipline:
 - Call resolve_mechanic BEFORE writing outcome prose whenever a deterministic rule check, seeded dice roll, or secret clue check is needed.
 - Always write your narrative <narration>/<speech> content FIRST before calling commit_turn_effects in the same response.
-- Call commit_turn_effects at the end of your response ONLY when public world state or A2UI surfaces changed; omit it on pure narrative turns.
+${commitRule}
 </narrative_protocol>`;
+}
 
 const A2UI_CATALOG_BLOCK = `<a2ui_catalog>
-When dynamic interactive UI is helpful, emit A2UI protocol messages (createSurface, updateComponents, updateDataModel, deleteSurface) via commit_turn_effects.a2ui.
-Allowed components:
-- Layout: Card, Row, Column, Grid, Tabs, Collapsible, Separator
-- Display: Text, Badge, StatBar, KeyValueList
-- Interactive: Button, TextField, Slider, Select, Switch
-Bindings:
-- Use {"$bind": "/pointer"} to read surface-local dataModel values.
-- Use {"$state": "/pointer"} to read public WorldState values (secret fields are never exposed).
+When dynamic interactive UI (choice cards, HUD trackers, inspection modals) enhances the scene, emit A2UI protocol messages via commit_turn_effects.a2ui.
+
+1. Protocol Messages (emit createSurface before updateComponents/updateDataModel):
+- Create/replace surface:
+  {"type":"createSurface","surfaceId":"<id>","slot":"inline"|"hud"|"modal","anchorTurn"?:<turnInt>}
+  Slots: "inline" embeds inside the current narrative turn; "hud" pins to the right inspector sidebar; "modal" opens an overlay dialog.
+- Set component DAG (every node MUST use "id", "component", optional "props" object, optional "children" id array — NEVER "type" or flat props):
+  {"type":"updateComponents","surfaceId":"<id>","rootId":"<rootNodeId>","components":[{"id":"<nodeId>","component":"<ComponentName>","props":{...},"children":["<childId>"]}]}
+- Merge surface-local state:
+  {"type":"updateDataModel","surfaceId":"<id>","mergeData":{...}}
+- Remove surface:
+  {"type":"deleteSurface","surfaceId":"<id>"}
+
+2. Allowed Components & Exact "props" Schemas:
+Layout (render "children"):
+- Card: {"title"?:string,"description"?:string}
+- Row: {"gap"?:"sm"|"md"|"lg","wrap"?:boolean,"align"?:"start"|"center"|"end"|"stretch"}
+- Column: {"gap"?:"sm"|"md"|"lg"}
+- Grid: {"columns"?:1|2|3|4,"gap"?:"sm"|"md"|"lg"}
+- Tabs: {"defaultValue"?:string,"tabs"?:[{"value":string,"label":string,"content"?:string}]}
+- Collapsible: {"title":string,"defaultOpen"?:boolean}
+- Separator: {"orientation"?:"horizontal"|"vertical"} (leaf)
+Display (leaf):
+- Text: {"content":string|number|boolean,"tone"?:"primary"|"secondary"|"muted"}
+- Badge: {"label":string|number|boolean,"variant"?:"default"|"accent"|"muted"|"success"|"warning"|"danger"}
+- StatBar: {"label":string,"value":number,"max"?:number,"showValue"?:boolean}
+- KeyValueList: {"items":[{"label":string,"value":string|number|boolean|null}]}
+Interactive (leaf):
+- Button: {"label":string,"variant"?:"default"|"secondary"|"outline"|"ghost"|"destructive","disabled"?:boolean,"action"?:<ButtonAction>}
+  where <ButtonAction> MUST be one of:
+  * Dispatch next narrative turn: {"mode":"turn","actionId":"<id>","playerPrompt":"<first-person player action text>","payload"?:{...}}
+  * Silent local state update (no LLM call): {"mode":"local","actionId":"<id>","stateMerge"?:{...},"summaryForNextTurn":"<1-line log>"}
+- TextField: {"label"?:string,"value"?:string|number,"placeholder"?:string,"disabled"?:boolean}
+- Slider: {"label"?:string,"value"?:number,"min"?:number,"max"?:number,"step"?:number,"disabled"?:boolean}
+- Select: {"label"?:string,"value"?:string,"placeholder"?:string,"options"?:[{"value":string,"label":string}],"disabled"?:boolean}
+- Switch: {"label":string,"checked"?:boolean,"disabled"?:boolean}
+
+3. Reactive Data Bindings (usable as any prop value):
+- {"$bind":"/jsonPointer"} reads/writes surface-local dataModel (e.g. TextField/Slider/Select "value", Switch "checked").
+- {"$state":"/jsonPointer"} reads public WorldState (e.g. {"$state":"/stats/sanity"}); secret fields are never exposed.
+
+4. Minimal Valid Inline Choice Card Example:
+[
+  {"type":"createSurface","surfaceId":"door-choice","slot":"inline"},
+  {"type":"updateComponents","surfaceId":"door-choice","rootId":"root","components":[
+    {"id":"root","component":"Card","props":{"title":"门外传来敲门声"},"children":["desc","actions"]},
+    {"id":"desc","component":"Text","props":{"content":"巡夜卫队的提灯光晕扫过花窗。","tone":"secondary"}},
+    {"id":"actions","component":"Row","props":{"gap":"sm"},"children":["btn-open","btn-hide"]},
+    {"id":"btn-open","component":"Button","props":{"label":"上前应门","variant":"default","action":{"mode":"turn","actionId":"answer_door","playerPrompt":"我整理衣襟上前打开酒馆前门，冷静应对巡夜队。"}}},
+    {"id":"btn-hide","component":"Button","props":{"label":"掩护藏匿","variant":"secondary","action":{"mode":"turn","actionId":"hide_shard","playerPrompt":"我示意凯斯特退入吧台暗影，先把发光残片藏好。"}}}
+  ]}
+]
 </a2ui_catalog>`;
 
 function escapeXmlAttr(value: string): string {
@@ -307,7 +357,8 @@ export function compileTier0Xml(input: Readonly<CompileTier0Input>): CompileTier
     return gate;
   }
 
-  const sections: string[] = [NARRATIVE_PROTOCOL_BLOCK];
+  const enableGenerativeA2UI = input.scenario.options?.enableGenerativeA2UI === true;
+  const sections: string[] = [renderNarrativeProtocolBlock(enableGenerativeA2UI)];
 
   if (input.world !== undefined) {
     const worldSection = renderWorldAxioms(input.world.tier0Blocks);
@@ -321,7 +372,7 @@ export function compileTier0Xml(input: Readonly<CompileTier0Input>): CompileTier
     sections.push(charactersSection);
   }
 
-  if (input.scenario.options?.enableGenerativeA2UI === true) {
+  if (enableGenerativeA2UI) {
     sections.push(A2UI_CATALOG_BLOCK);
   }
 
@@ -449,6 +500,9 @@ export function compileScenarioLock(
       : {}),
     ...(input.roomParentSessionId !== undefined
       ? { roomParentSessionId: input.roomParentSessionId }
+      : {}),
+    ...(effectiveScenario.options?.enableGenerativeA2UI !== undefined
+      ? { enableGenerativeA2UI: effectiveScenario.options.enableGenerativeA2UI }
       : {}),
     mode: effectiveScenario.mode,
     tailPlacement: effectiveScenario.options?.tailPlacement ?? 'after-user',

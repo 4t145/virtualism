@@ -602,4 +602,156 @@ describe('commit_turn_effects and resolve_mechanic tools', () => {
       await ctx.fiber.dispose();
     }
   });
+
+  it('enforces all-or-nothing A2UI tool schema exposure per session and auto-anchors inline surfaces to openTurn', async () => {
+    const ctx = new Context();
+    await ctx.plugin(SessionStore).await();
+    await ctx.plugin(SessionProjectionRegistry).await();
+    await ctx.plugin(VirtualismPromptsService).await();
+    await ctx.plugin(VirtualismMechanicsRegistry).await();
+
+    const worldStateHandle = await ctx.sessionProjections.register(
+      createVirtualismWorldStateProjection(),
+    );
+    const tools = createVirtualismTools({
+      sessions: ctx.sessions,
+      prompts: ctx.virtualismPrompts,
+      mechanics: ctx.virtualismMechanics,
+      worldStateHandle,
+    });
+
+    const plainSession = makeInMemorySession(SessionId('sess-no-a2ui'));
+    const richSession = makeInMemorySession(SessionId('sess-with-a2ui'));
+    const detachPlain = ctx.sessions.enter(plainSession);
+    ctx.sessions.announce(plainSession);
+    const detachRich = ctx.sessions.enter(richSession);
+    ctx.sessions.announce(richSession);
+
+    try {
+      appendPluginRecord(plainSession, PLUGIN_RECORD_TYPES.scenarioLock, {
+        schemaVersion: 1,
+        scenarioId: parseScenarioId('plain-case'),
+        compiledTier0: 'Plain Tier 0',
+        characterSnapshots: {},
+        initialWorldState: {},
+        mode: 'dm',
+        tailPlacement: 'after-user',
+      });
+      appendPluginRecord(richSession, PLUGIN_RECORD_TYPES.scenarioLock, {
+        schemaVersion: 1,
+        scenarioId: parseScenarioId('rich-case'),
+        compiledTier0: 'Rich Tier 0\n<a2ui_catalog></a2ui_catalog>',
+        characterSnapshots: {},
+        initialWorldState: {},
+        enableGenerativeA2UI: true,
+        mode: 'dm',
+        tailPlacement: 'after-user',
+      });
+
+      const plainRun = makeFakeToolRunContext(
+        ctx,
+        plainSession,
+        'tc-plain',
+        COMMIT_TURN_EFFECTS_TOOL_NAME,
+        {},
+      );
+      const richRun = makeFakeToolRunContext(
+        ctx,
+        richSession,
+        'tc-rich',
+        COMMIT_TURN_EFFECTS_TOOL_NAME,
+        {},
+      );
+
+      const plainCommitTool = tools.toolRegistry.get(
+        COMMIT_TURN_EFFECTS_TOOL_NAME,
+        plainRun.exec.agent,
+      );
+      const richCommitTool = tools.toolRegistry.get(
+        COMMIT_TURN_EFFECTS_TOOL_NAME,
+        richRun.exec.agent,
+      );
+
+      expect(plainCommitTool).toBe(tools.commitTurnEffectsStateOnlyTool);
+      expect(richCommitTool).toBe(tools.commitTurnEffectsTool);
+
+      expect(plainCommitTool?.description.toLowerCase()).not.toContain('a2ui');
+      const plainProps = plainCommitTool?.parameters['properties'];
+      const richProps = richCommitTool?.parameters['properties'];
+      expect(
+        Object.keys(typeof plainProps === 'object' && plainProps !== null ? plainProps : {}),
+      ).toEqual(['stateMerge']);
+      expect(
+        Object.keys(typeof richProps === 'object' && richProps !== null ? richProps : {}),
+      ).toEqual(['stateMerge', 'a2ui']);
+
+      // Auto-anchor inline surface to openTurn = 2 when anchorTurn is omitted by model
+      richSession.append('turn/start', { turn: 2 });
+      richSession.append('step/start', { turn: 2, step: 1 });
+      richSession.append(
+        'assistant/message',
+        {
+          turn: 2,
+          step: 1,
+          message: createAssistantMessage({
+            content: [
+              { type: 'text', text: '<narration>Knocking at the door.</narration>' },
+              {
+                type: 'tool-call',
+                id: 'tc-rich' as ToolCallId,
+                name: COMMIT_TURN_EFFECTS_TOOL_NAME,
+                arguments: '{}',
+              },
+            ],
+            source: { provider: 'mock', model: 'mock' },
+          }),
+          stream: [],
+        },
+        { surfaceOp: 'append' },
+      );
+
+      await tools.commitTurnEffectsTool.execute(
+        {
+          a2ui: [
+            { type: 'createSurface', surfaceId: 'door-choice', slot: 'inline' },
+            {
+              type: 'updateComponents',
+              surfaceId: 'door-choice',
+              rootId: 'root',
+              components: [
+                {
+                  id: 'root',
+                  component: 'Card',
+                  props: { title: 'Choice' },
+                  children: ['btn-1'],
+                },
+                {
+                  id: 'btn-1',
+                  component: 'Button',
+                  props: {
+                    label: 'Open door',
+                    action: {
+                      mode: 'turn',
+                      actionId: 'open',
+                      playerPrompt: 'I open the door.',
+                    },
+                  },
+                },
+              ],
+            },
+          ],
+        },
+        richRun.exec,
+      );
+
+      const snapshot = worldStateHandle.stateOf(richSession).a2uiSurfaces['door-choice'];
+      expect(snapshot?.slot).toBe('inline');
+      expect(snapshot?.anchorTurn).toBe(2);
+      expect(snapshot?.rootId).toBe('root');
+    } finally {
+      detachRich();
+      detachPlain();
+      await ctx.fiber.dispose();
+    }
+  });
 });

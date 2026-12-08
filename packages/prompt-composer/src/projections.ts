@@ -196,6 +196,16 @@ export function parseScenarioLockPayload(raw: unknown): ScenarioLockPayload | un
     roomParentSessionId = parentRes.data;
   }
 
+  let enableGenerativeA2UI: boolean | undefined;
+  if (raw['enableGenerativeA2UI'] !== undefined) {
+    if (typeof raw['enableGenerativeA2UI'] !== 'boolean') {
+      return undefined;
+    }
+    enableGenerativeA2UI = raw['enableGenerativeA2UI'];
+  } else if (compiledTier0.includes('<a2ui_catalog>')) {
+    enableGenerativeA2UI = true;
+  }
+
   return {
     schemaVersion: 1,
     scenarioId: scenarioIdRes.data,
@@ -206,6 +216,7 @@ export function parseScenarioLockPayload(raw: unknown): ScenarioLockPayload | un
     initialWorldState: initialWorldStateRes.data,
     ...(selectedOpening !== undefined ? { selectedOpening } : {}),
     ...(roomParentSessionId !== undefined ? { roomParentSessionId } : {}),
+    ...(enableGenerativeA2UI !== undefined ? { enableGenerativeA2UI } : {}),
     mode,
     tailPlacement: 'after-user',
   };
