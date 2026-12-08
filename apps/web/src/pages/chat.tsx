@@ -10,7 +10,7 @@ import {
   type TurnEffectsPayload,
 } from '@virtualism/shared';
 import { PanelLeft, PanelRight, Plus, RefreshCw } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { z } from 'zod';
 import { createTurnStreamStore } from '../entities/narrative-turn.ts';
 import { createWorldStateDiffStore } from '../entities/world-state.ts';
@@ -82,11 +82,21 @@ export function ChatPage() {
     {},
   );
 
+  const activeSessionIdRef = useRef(activeSessionId);
+  activeSessionIdRef.current = activeSessionId;
+
   const turnStore = useMemo(() => createTurnStreamStore(), []);
   const worldStateStore = useMemo(() => createWorldStateDiffStore(), []);
   const sendController = useMemo(
-    () => createSendTurnController(remote.session, rpc),
-    [remote.session, rpc],
+    () =>
+      createSendTurnController(
+        {
+          prompt: (...args) => remote.session.prompt(...args),
+          cancel: (...args) => remote.session.cancel(...args),
+        },
+        rpc,
+      ),
+    [remote, rpc],
   );
   const branchStore = useMemo(
     () =>
@@ -117,7 +127,7 @@ export function ChatPage() {
         const res = await remote.session.list({}, signal);
         if (res.ok) {
           setSessions(res.value.items);
-          if (activeSessionId === undefined && res.value.items[0] !== undefined) {
+          if (activeSessionIdRef.current === undefined && res.value.items[0] !== undefined) {
             setActiveSessionId(res.value.items[0].sessionId);
           }
         }
@@ -125,7 +135,7 @@ export function ChatPage() {
         setLoadingSessions(false);
       }
     },
-    [remote.session, activeSessionId, setActiveSessionId],
+    [remote, setActiveSessionId],
   );
 
   useEffect(() => {
@@ -316,7 +326,7 @@ export function ChatPage() {
     return () => {
       abortController.abort();
     };
-  }, [activeSessionId, remote.session, turnStore, worldStateStore, branchStore, liveSession]);
+  }, [activeSessionId, remote, turnStore, worldStateStore, branchStore, liveSession]);
 
   const stageContent = (
     <div className="flex min-h-0 flex-1 overflow-hidden">

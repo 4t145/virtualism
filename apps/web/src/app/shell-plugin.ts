@@ -43,6 +43,7 @@ export const inject = [
   'remote.credentials',
   'remote.account',
   'remote.pluginManager',
+  'remote.pluginMarket',
 ] as const;
 
 interface SessionScopeRetainer {
@@ -142,6 +143,11 @@ export function apply(ctx: Context): void {
   });
 
   const rpc = createTavernRpcClient(readClientConnectionRpc(ctx));
+  // Capture Cordis service proxies once in apply(ctx) rather than inside the React
+  // render callback: Cordis service getters return a fresh Proxy on every property
+  // access, which would otherwise invalidate downstream React hook dependency arrays.
+  const remote = ctx.remote;
+  const localeRuntime = ctx.locale;
 
   ctx.slots.register(
     {
@@ -155,8 +161,8 @@ export function apply(ctx: Context): void {
         a2ui: a2uiService,
         liveSession,
         rpc,
-        remote: ctx.remote,
-        localeRuntime: ctx.locale,
+        remote,
+        localeRuntime,
         navigationStore,
         renderSlot,
         SessionProvider,

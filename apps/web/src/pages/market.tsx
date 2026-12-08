@@ -192,14 +192,14 @@ export function MarketPage() {
       if (indexesRes.ok) {
         setIndexes(indexesRes.value);
         const firstUrl = indexesRes.value[0]?.url;
-        if (firstUrl !== undefined && selectedIndexUrl.length === 0) {
-          setSelectedIndexUrl(firstUrl);
+        if (firstUrl !== undefined) {
+          setSelectedIndexUrl((prev) => (prev.length === 0 ? firstUrl : prev));
         }
       }
     } finally {
       setLoading(false);
     }
-  }, [remote.pluginManager, remote.pluginMarket, selectedIndexUrl.length]);
+  }, [remote]);
 
   const runSearch = useCallback(
     async (url: string, queryText: string): Promise<void> => {
@@ -225,7 +225,7 @@ export function MarketPage() {
         setLoading(false);
       }
     },
-    [remote.pluginMarket],
+    [remote],
   );
 
   useEffect(() => {

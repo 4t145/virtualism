@@ -101,7 +101,7 @@ export function SettingsPage() {
     } finally {
       setLoading(false);
     }
-  }, [remote.account, remote.credentials, remote.models, remote.settings]);
+  }, [remote]);
 
   useEffect(() => {
     void loadSettingsState();

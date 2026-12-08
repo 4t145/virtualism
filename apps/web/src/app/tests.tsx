@@ -442,6 +442,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       ctx.provide('remote.credentials', {});
       ctx.provide('remote.account', {});
       ctx.provide('remote.pluginManager', {});
+      ctx.provide('remote.pluginMarket', {});
     });
     await baseFork;
 
@@ -762,6 +763,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
     });
 
     const bootSessionId = SessionId('sess-real-boot');
+    let sessionListCalls = 0;
     const baseFork = rootCtx.plugin((ctx) => {
       ctx.provide('uiSession', {});
       ctx.provide('sessions', {
@@ -803,19 +805,22 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         },
       });
       const sessionRemote = {
-        list: async () => ({
-          ok: true,
-          value: {
-            items: [
-              {
-                sessionId: bootSessionId,
-                running: false,
-                projections: { values: { title: 'Lantern Inn Adventure' } },
-              },
-            ],
-            hasMore: false,
-          },
-        }),
+        list: async () => {
+          sessionListCalls += 1;
+          return {
+            ok: true,
+            value: {
+              items: [
+                {
+                  sessionId: bootSessionId,
+                  running: false,
+                  projections: { values: { title: 'Lantern Inn Adventure' } },
+                },
+              ],
+              hasMore: false,
+            },
+          };
+        },
         follow: (_args: unknown, signal?: AbortSignal) => ({
           async *[Symbol.asyncIterator]() {
             await new Promise<void>((resolve) => {
@@ -828,13 +833,34 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
           },
         }),
       };
-      ctx.provide('remote', { session: sessionRemote });
+      // Mirror Cordis v4 dotted-service proxy behavior: every read of `remote.<namespace>`
+      // returns a fresh Proxy object so any page putting `remote.session` in React hook deps
+      // immediately triggers an infinite re-render loop (React #185).
+      const remoteNamespaces: Record<string, Record<string, unknown>> = {
+        session: sessionRemote,
+        settings: {},
+        models: {},
+        credentials: {},
+        account: {},
+        pluginManager: {},
+        pluginMarket: {},
+      };
+      const cordisLikeRemote = new Proxy(remoteNamespaces, {
+        get(target, prop) {
+          if (typeof prop === 'string' && Object.hasOwn(target, prop)) {
+            return new Proxy(target[prop] ?? {}, {});
+          }
+          return Reflect.get(target, prop);
+        },
+      });
+      ctx.provide('remote', cordisLikeRemote);
       ctx.provide('remote.session', sessionRemote);
       ctx.provide('remote.settings', {});
       ctx.provide('remote.models', {});
       ctx.provide('remote.credentials', {});
       ctx.provide('remote.account', {});
       ctx.provide('remote.pluginManager', {});
+      ctx.provide('remote.pluginMarket', {});
     });
     await baseFork.await();
 
@@ -848,6 +874,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         await waitFor(() => {
           expect(view.getByText('Lantern Inn Adventure')).toBeTruthy();
         });
+        expect(sessionListCalls).toBe(1);
         expect(retainedScopes.has(bootSessionId)).toBe(true);
         // Proves real renderSessionArea + <SessionProvider session={activeSessionScopeTarget}> mounted the active session stage!
         expect(view.getByPlaceholderText(/Describe your action/i)).toBeTruthy();
