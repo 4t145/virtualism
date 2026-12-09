@@ -2,6 +2,7 @@
 chat-page-sessions-title = Sessions
 chat-page-sessions-empty = No active sessions yet. Quick-start a 1v1 companion, a story module, or browse the Layer Library.
 chat-page-launch-companion = Chat with "{ $title }"
+chat-page-launch-dnd = D&D 5e "{ $title }"
 chat-page-launch-default-scenario = Quick Start "{ $title }"
 chat-page-launch-identity = 0-Layer Pure Chat (Identity)
 chat-page-launching-scenario = Launching session...

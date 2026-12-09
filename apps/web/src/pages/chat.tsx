@@ -20,6 +20,7 @@ import {
   Play,
   Plus,
   RefreshCw,
+  Swords,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { z } from 'zod';
@@ -38,6 +39,7 @@ import { ChatThreadWidget } from '../widgets/chat-thread.tsx';
 import { StateInspectorWidget } from '../widgets/state-inspector.tsx';
 
 const DEFAULT_STARTER_COMPANION_ID = 'lin-wan-companion';
+const DEFAULT_STARTER_DND_RECIPE_ID = 'dnd-campaign-sunken-citadel';
 const DEFAULT_STARTER_SCENARIO_ID = 'mistport-dm-chronicle';
 
 const a2uiSurfacesMapSchema = z.record(z.string(), a2uiSurfaceSnapshotSchema);
@@ -103,6 +105,7 @@ export function ChatPage() {
   const [loadingSessions, setLoadingSessions] = useState(false);
   const [launchingId, setLaunchingId] = useState<string | null>(null);
   const [starterCompanionLayer, setStarterCompanionLayer] = useState<PromptLayerDef | null>(null);
+  const [starterDndLayer, setStarterDndLayer] = useState<PromptLayerDef | null>(null);
   const [starterStoryLayer, setStarterStoryLayer] = useState<PromptLayerDef | null>(null);
   const [modelCatalog, setModelCatalog] = useState<ChatModelCatalogSnapshot | null>(null);
   const [showSessions, setShowSessions] = useState(true);
@@ -215,11 +218,16 @@ export function ChatPage() {
         availableLayers.find((layer) => layer.id === DEFAULT_STARTER_COMPANION_ID) ??
         availableLayers.find((layer) => layer.archetype === 'persona') ??
         null;
+      const dndRecipe =
+        availableLayers.find((layer) => layer.id === DEFAULT_STARTER_DND_RECIPE_ID) ??
+        availableLayers.find((layer) => layer.archetype === 'recipe') ??
+        null;
       const story =
         availableLayers.find((layer) => layer.id === DEFAULT_STARTER_SCENARIO_ID) ??
         availableLayers.find((layer) => layer.archetype === 'story') ??
         null;
       setStarterCompanionLayer(companion);
+      setStarterDndLayer(dndRecipe);
       setStarterStoryLayer(story);
     },
     [remote, rpc],
@@ -625,6 +633,26 @@ export function ChatPage() {
                         ? formatFluentMessage(l10n, 'chat-page-launching-scenario')
                         : formatFluentMessage(l10n, 'chat-page-launch-companion', {
                             title: starterCompanionLayer.title,
+                          })}
+                    </span>
+                  </Button>
+                )}
+                {starterDndLayer !== null && (
+                  <Button
+                    variant={starterCompanionLayer !== null ? 'secondary' : 'default'}
+                    size="sm"
+                    className="w-full"
+                    disabled={launchingId !== null}
+                    onClick={() => {
+                      void handleQuickStartLayer(starterDndLayer);
+                    }}
+                  >
+                    <Swords className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span className="truncate">
+                      {launchingId === starterDndLayer.id
+                        ? formatFluentMessage(l10n, 'chat-page-launching-scenario')
+                        : formatFluentMessage(l10n, 'chat-page-launch-dnd', {
+                            title: starterDndLayer.title,
                           })}
                     </span>
                   </Button>

@@ -499,19 +499,20 @@ export function createVirtualismTools(deps: Readonly<VirtualismToolsDeps>): Virt
   const resolveMechanicTool = defineTool({
     name: RESOLVE_MECHANIC_TOOL_NAME,
     description:
-      'Execute a deterministic rule check, seeded dice roll, secret clue verification, or long-term memory recall BEFORE writing the outcome narrative.',
+      'Execute a deterministic rule check, seeded dice roll, D&D 5e ability/skill/saving-throw check, D&D 5e weapon/spell attack & damage roll, secret clue verification, or long-term memory recall BEFORE writing the outcome narrative.',
     parameters: {
       mechanicId: {
         type: 'string',
         required: true,
         description:
-          'Registered mechanic identifier (e.g. "dice_check", "reveal_secret", "recall_memory").',
+          'Registered mechanic identifier: "dice_check", "dnd_ability_check", "dnd_attack_roll", "reveal_secret", or "recall_memory".',
       },
       params: {
         type: 'object',
         additionalProperties: true,
         required: true,
-        description: 'Mechanic-specific arguments.',
+        description:
+          'Mechanic-specific arguments. For "dnd_ability_check": {ability:"str"|"dex"|"con"|"int"|"wis"|"cha", skill?, proficient?:"none"|"proficient"|"expertise", abilityScore?, proficiencyBonus?, bonus?, dc?, mode?:"normal"|"advantage"|"disadvantage"}. For "dnd_attack_roll": {attacker, target?, weaponOrSpell, attackBonus?|ability?, proficient?, targetAc, damageDice (e.g."1d8+3"), damageType?, mode?}. For "dice_check": {sides?, count?, modifier?, statPath?, dc?, mode?}. For "reveal_secret": {secretPath, conditionExpr?}.',
       },
     },
     output: {

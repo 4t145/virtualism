@@ -25,6 +25,11 @@ import {
   parsePngChunks,
   readVirtualismRefFromPng,
   STARTER_COMPANION_LAYER_ID,
+  STARTER_DND_CAMPAIGN_RECIPE_ID,
+  STARTER_DND_RULES_LAYER_ID,
+  STARTER_DND_SERAPHINA_LAYER_ID,
+  STARTER_DND_WIZARD_LAYER_ID,
+  STARTER_DND_WORLD_LAYER_ID,
   VirtualismAssetsService,
 } from '../packages/assets/src/index.ts';
 import LiteraryCompactionEngine, {
@@ -2298,6 +2303,183 @@ describe('Virtualism full-stack Cordis + SQLite E2E narrative engine', () => {
         expect(
           afterDisposeProbe.items.find((i) => i.id === 'memory:rooftop-sketchbook')?.selected,
         ).toBe(false);
+      } finally {
+        await host.dispose();
+      }
+    });
+  });
+
+  it('launches D&D 5e Sunken Star-Citadel recipe, fires combat/bestiary triggers, swaps PC layers, and resolves d20 mechanics against live worldState', async () => {
+    await withTempWorkspace('vt-e2e-dnd5e-', async (tempDir) => {
+      const host = await bootFullStackHost({
+        rootTempDir: tempDir,
+        seedStarterPack: false,
+        responder: () => ({ text: '<narration>ok</narration>' }),
+      });
+      const signal = new AbortController().signal;
+
+      try {
+        const assetsService = host.ctx.virtualismAssets;
+        expect(assetsService).toBeInstanceOf(VirtualismAssetsService);
+        if (!(assetsService instanceof VirtualismAssetsService)) {
+          throw new Error('Expected VirtualismAssetsService instance');
+        }
+        await ensureStarterPackSeeded(assetsService, signal);
+
+        // 1. Launch D&D 5e recipe with the Round 1 bridge ambush opening
+        const ambushSessionRes = await host.rpc(
+          'sessions/createFromLayers',
+          {
+            entryLayerIds: [STARTER_DND_CAMPAIGN_RECIPE_ID],
+            openingId: 'opening-bridge-ambush',
+          },
+          signal,
+        );
+        expect(ambushSessionRes.activeToolNames).toEqual([
+          'commit_turn_effects',
+          'render_a2ui',
+          'resolve_mechanic',
+        ]);
+
+        const ambushSession = host.ctx.sessions.get(ambushSessionRes.sessionId);
+        expect(ambushSession).toBeDefined();
+        if (ambushSession === undefined) {
+          throw new Error('Expected ambush session to be active');
+        }
+        const ambushState = host.ctx.virtualismState.worldStateOf(ambushSession).worldState;
+        expect(ambushState['pc']).toMatchObject({ name: '瓦伦', hp: 28, ac: 18 });
+        expect(ambushState['combat']).toMatchObject({ active: true, round: 1, zone: '坍塌吊桥' });
+
+        // 2. Hybrid trigger probe fires combat loop + goblin bestiary while keeping boss dormant
+        const probeRes = await host.rpc(
+          'triggers/probe',
+          {
+            entryLayerIds: [STARTER_DND_CAMPAIGN_RECIPE_ID],
+            queryText: '我冲向断桥上的哥布林斥候，准备先解决高处的短弓手！',
+            worldState: ambushState,
+            turn: 1,
+          },
+          signal,
+        );
+        expect(probeRes.items.find((i) => i.id === 'rule:dnd-combat-loop')?.selected).toBe(true);
+        expect(probeRes.items.find((i) => i.id === 'bestiary:goblin-ambushers')?.selected).toBe(
+          true,
+        );
+        expect(probeRes.items.find((i) => i.id === 'bestiary:sir-vaelgor-boss')?.selected).toBe(
+          false,
+        );
+        expect(probeRes.items.find((i) => i.id === 'rule:dnd-death-save')?.selected).toBe(false);
+
+        // Probing the boss room wakes Sir Vaelgor stat block cleanly
+        const bossProbeRes = await host.rpc(
+          'triggers/probe',
+          {
+            entryLayerIds: [STARTER_DND_CAMPAIGN_RECIPE_ID],
+            queryText: '我们踏入幽影圣坛，骸骨骑士沃尔加斯自王座起身。',
+            worldState: ambushState,
+            turn: 2,
+          },
+          signal,
+        );
+        expect(bossProbeRes.items.find((i) => i.id === 'bestiary:sir-vaelgor-boss')?.selected).toBe(
+          true,
+        );
+
+        // Probing the rune corridor wakes the puzzle/secret trigger
+        const runeProbeRes = await host.rpc(
+          'triggers/probe',
+          {
+            entryLayerIds: [STARTER_DND_CAMPAIGN_RECIPE_ID],
+            queryText: '我凑近回廊石碑，仔细辨认上面发光的星界符文铭文。',
+            worldState: ambushState,
+            turn: 3,
+          },
+          signal,
+        );
+        expect(
+          runeProbeRes.items.find((i) => i.id === 'dungeon:star-rune-corridor')?.selected,
+        ).toBe(true);
+
+        // 3. Hot-swap Paladin -> Lyra Wizard and run dnd_ability_check & dnd_attack_roll against live worldState
+        const wizardSessionRes = await host.rpc(
+          'sessions/createFromLayers',
+          {
+            entryLayerIds: [
+              STARTER_DND_RULES_LAYER_ID,
+              STARTER_DND_WORLD_LAYER_ID,
+              STARTER_DND_SERAPHINA_LAYER_ID,
+              STARTER_DND_WIZARD_LAYER_ID,
+            ],
+          },
+          signal,
+        );
+        const wizardSession = host.ctx.sessions.get(wizardSessionRes.sessionId);
+        expect(wizardSession).toBeDefined();
+        if (wizardSession === undefined) {
+          throw new Error('Expected wizard session to be active');
+        }
+        const wizardState = host.ctx.virtualismState.worldStateOf(wizardSession).worldState;
+        expect(wizardState['pc']).toMatchObject({
+          name: '莱拉',
+          hp: 20,
+          ac: 15,
+          spellSlots1: 4,
+        });
+
+        const arcanaCheck = await host.ctx.virtualismMechanics.invoke(
+          'dnd_ability_check',
+          {
+            ability: 'int',
+            skill: '奥秘 Arcana',
+            proficient: 'expertise',
+            dc: 13,
+          },
+          {
+            session: wizardSession,
+            stateSession: wizardSession,
+            turn: 1,
+            step: 1,
+            callIndex: 0,
+            callId: 'dnd-e2e-check',
+            worldState: wizardState,
+            signal,
+          },
+        );
+        expect(arcanaCheck.ok).toBe(true);
+        if (arcanaCheck.ok) {
+          expect(arcanaCheck.data['abilityScore']).toBe(17);
+          expect(arcanaCheck.data['abilityMod']).toBe(3);
+          expect(arcanaCheck.data['appliedProfBonus']).toBe(4);
+        }
+
+        const fireBolt = await host.ctx.virtualismMechanics.invoke(
+          'dnd_attack_roll',
+          {
+            attacker: '莱拉',
+            target: '哥布林斥候甲',
+            weaponOrSpell: '火焰箭',
+            ability: 'int',
+            proficient: true,
+            targetAc: 13,
+            damageDice: '1d10',
+            damageType: '火焰',
+          },
+          {
+            session: wizardSession,
+            stateSession: wizardSession,
+            turn: 1,
+            step: 1,
+            callIndex: 1,
+            callId: 'dnd-e2e-atk',
+            worldState: wizardState,
+            signal,
+          },
+        );
+        expect(fireBolt.ok).toBe(true);
+        if (fireBolt.ok) {
+          expect(fireBolt.data['attackBonus']).toBe(5);
+          expect(fireBolt.data['valid']).toBe(true);
+        }
       } finally {
         await host.dispose();
       }

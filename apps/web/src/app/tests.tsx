@@ -371,6 +371,155 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
     i18nCtrl.dispose();
   });
 
+  it('renders MechanicRollCard for dnd_ability_check and dnd_attack_roll via Fluent in en-US and zh-CN', () => {
+    const i18nCtrl = createTavernI18nService({ initialLocale: 'en-US' });
+    const disposeSlices = registerBuiltInSliceI18nResources(i18nCtrl.service);
+
+    const { rerender } = render(
+      <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+        <div>
+          <MechanicRollCard
+            invocation={{
+              callId: 'dnd-1',
+              name: 'resolve_mechanic',
+              argumentsRaw:
+                '{"mechanicId":"dnd_ability_check","params":{"ability":"int","skill":"Arcana","dc":13,"mode":"advantage"}}',
+              status: 'success',
+              resultJson: {
+                mechanicId: 'dnd_ability_check',
+                ok: true,
+                valid: true,
+                ability: 'int',
+                skill: 'Arcana',
+                mode: 'advantage',
+                d20Rolls: [9, 17],
+                keptD20: 17,
+                abilityScore: 17,
+                abilityMod: 3,
+                proficiency: 'expertise',
+                appliedProfBonus: 4,
+                bonus: 0,
+                total: 24,
+                dc: 13,
+                outcome: 'success',
+              },
+            }}
+          />
+          <MechanicRollCard
+            invocation={{
+              callId: 'dnd-2',
+              name: 'resolve_mechanic',
+              argumentsRaw:
+                '{"mechanicId":"dnd_attack_roll","params":{"attacker":"Valen","target":"Sir Vaelgor","weaponOrSpell":"Longsword + Divine Smite","targetAc":16,"damageDice":"3d8+3"}}',
+              status: 'success',
+              resultJson: {
+                mechanicId: 'dnd_attack_roll',
+                ok: true,
+                valid: true,
+                attacker: 'Valen',
+                target: 'Sir Vaelgor',
+                weaponOrSpell: 'Longsword + Divine Smite',
+                mode: 'normal',
+                d20Rolls: [20],
+                keptD20: 20,
+                attackBonus: 5,
+                toHitTotal: 25,
+                targetAc: 16,
+                hitOutcome: 'critical_hit',
+                damageFormula: '6d8+3',
+                damageRolls: [6, 5, 7, 4, 8, 3],
+                damageModifier: 3,
+                damageTotal: 36,
+                damageType: 'Radiant',
+              },
+            }}
+          />
+        </div>
+      </LocalizationProvider>,
+    );
+
+    expect(screen.getByText('D&D Ability Check')).toBeTruthy();
+    expect(screen.getByText('INT · Arcana')).toBeTruthy();
+    expect(screen.getByText('Advantage')).toBeTruthy();
+    expect(screen.getByText('Total 24')).toBeTruthy();
+    expect(screen.getByText('DC 13')).toBeTruthy();
+    expect(screen.getByText('D&D Attack Roll')).toBeTruthy();
+    expect(screen.getByText('Valen · Longsword + Divine Smite → Sir Vaelgor')).toBeTruthy();
+    expect(screen.getByText('To Hit 25 vs AC 16')).toBeTruthy();
+    expect(screen.getByText('Critical Hit! (Nat 20)')).toBeTruthy();
+    expect(screen.getByText('Deals 36 Radiant damage')).toBeTruthy();
+
+    i18nCtrl.service.setLocale('zh-CN');
+    rerender(
+      <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+        <div>
+          <MechanicRollCard
+            invocation={{
+              callId: 'dnd-1-zh',
+              name: 'resolve_mechanic',
+              argumentsRaw: '{}',
+              status: 'success',
+              resultJson: {
+                mechanicId: 'dnd_ability_check',
+                ok: true,
+                valid: true,
+                ability: 'con',
+                skill: '死亡豁免检定',
+                mode: 'normal',
+                d20Rolls: [20],
+                keptD20: 20,
+                abilityScore: 14,
+                abilityMod: 2,
+                proficiency: 'none',
+                appliedProfBonus: 0,
+                bonus: 0,
+                total: 22,
+                dc: 10,
+                outcome: 'critical_success',
+              },
+            }}
+          />
+          <MechanicRollCard
+            invocation={{
+              callId: 'dnd-2-zh',
+              name: 'resolve_mechanic',
+              argumentsRaw: '{}',
+              status: 'success',
+              resultJson: {
+                mechanicId: 'dnd_attack_roll',
+                ok: true,
+                valid: true,
+                attacker: '瓦伦',
+                target: '哥布林伏击者',
+                weaponOrSpell: '长剑',
+                mode: 'normal',
+                d20Rolls: [1],
+                keptD20: 1,
+                attackBonus: 5,
+                toHitTotal: 6,
+                targetAc: 13,
+                hitOutcome: 'critical_miss',
+                damageFormula: '1d8+3',
+                damageRolls: [],
+                damageModifier: 3,
+                damageTotal: 0,
+                damageType: '挥砍',
+              },
+            }}
+          />
+        </div>
+      </LocalizationProvider>,
+    );
+
+    expect(screen.getByText('D&D 属性检定')).toBeTruthy();
+    expect(screen.getByText('大成功 (Nat 20)')).toBeTruthy();
+    expect(screen.getByText('D&D 攻击检定')).toBeTruthy();
+    expect(screen.getByText('失手 (Nat 1)')).toBeTruthy();
+
+    disposeSlices();
+    i18nCtrl.dispose();
+  });
+
   it('validates /virtualism RPC calls with Zod schemas and resolves CAS URLs safely', async () => {
     const validSha = parseCasSha256('f'.repeat(64));
     expect(resolveCasAssetUrl(formatCasAssetUri(validSha))).toBe(

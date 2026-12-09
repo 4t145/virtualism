@@ -14,6 +14,32 @@ import {
 } from '@virtualism/shared';
 import { strToU8, zipSync } from 'fflate';
 import type { ArchiveImportOutcome, VirtualismAssetsService } from './service.ts';
+import {
+  buildDndCampaignRecipeLayer,
+  buildDndPaladinLayer,
+  buildDndRulesLayer,
+  buildDndSeraphinaLayer,
+  buildDndWizardLayer,
+  buildDndWorldLayer,
+  SERAPHINA_AVATAR_SVG,
+  STARTER_DND_CAMPAIGN_RECIPE_ID,
+  STARTER_DND_PALADIN_LAYER_ID,
+  STARTER_DND_RULES_LAYER_ID,
+  STARTER_DND_SERAPHINA_LAYER_ID,
+  STARTER_DND_WIZARD_LAYER_ID,
+  STARTER_DND_WORLD_LAYER_ID,
+  STARTER_SERAPHINA_ID,
+} from './starter-pack/dnd-sunken-citadel.ts';
+
+export {
+  STARTER_DND_CAMPAIGN_RECIPE_ID,
+  STARTER_DND_PALADIN_LAYER_ID,
+  STARTER_DND_RULES_LAYER_ID,
+  STARTER_DND_SERAPHINA_LAYER_ID,
+  STARTER_DND_WIZARD_LAYER_ID,
+  STARTER_DND_WORLD_LAYER_ID,
+  STARTER_SERAPHINA_ID,
+};
 
 export const STARTER_PACKAGE_NAME = '@virtualism/starter-mistport' as const;
 export const STARTER_PACKAGE_VERSION = '1.0.0' as const;
@@ -526,18 +552,27 @@ function buildCompanionLayer(): RawPromptLayerDef {
 
 /**
  * Builds an in-memory canonical `.vtavern` ZIP bundle containing the built-in 1v1 Companion
- * layer (`lin-wan-companion`) plus the Mistport starter world, two SVG-illustrated characters,
- * a DM scenario, and a Multi-Actor room scenario.
+ * layer (`lin-wan-companion`), the modular 5-layer + recipe D&D 5e SRD 5.1 campaign
+ * (`dnd-campaign-sunken-citadel`), plus the Mistport starter world, two SVG-illustrated
+ * characters, a DM scenario, and a Multi-Actor room scenario.
  */
 export function buildStarterPackArchiveBytes(): Uint8Array {
   const pkgManifest = {
     name: STARTER_PACKAGE_NAME,
     version: STARTER_PACKAGE_VERSION,
     description:
-      'Virtualism built-in starter pack (1v1 Companion Layer & Mistport Lantern DM/Multi-Actor)',
+      'Virtualism built-in starter pack (1v1 Companion, D&D 5e Sunken Star-Citadel Campaign & Mistport Lantern)',
     virtualism: {
       schemaVersion: 1,
-      layers: ['./layers/lin-wan-companion.json'],
+      layers: [
+        './layers/lin-wan-companion.json',
+        './layers/dnd-5e-srd-rules.json',
+        './layers/dnd-pc-valen-paladin.json',
+        './layers/dnd-pc-lyra-wizard.json',
+        './layers/dnd-companion-seraphina.json',
+        './layers/dnd-world-sunken-citadel.json',
+        './layers/dnd-campaign-sunken-citadel.json',
+      ],
       worlds: ['worlds/mistport-lantern.json'],
       characters: ['characters/elena.json', 'characters/kester.json'],
       scenarios: ['scenarios/mistport-dm-chronicle.json', 'scenarios/mistport-multi-room.json'],
@@ -548,7 +583,20 @@ export function buildStarterPackArchiveBytes(): Uint8Array {
     {
       'package.json': strToU8(JSON.stringify(pkgManifest, null, 2)),
       'layers/media/lin-wan.svg': strToU8(LIN_WAN_AVATAR_SVG),
+      'layers/media/seraphina.svg': strToU8(SERAPHINA_AVATAR_SVG),
       'layers/lin-wan-companion.json': strToU8(JSON.stringify(buildCompanionLayer(), null, 2)),
+      'layers/dnd-5e-srd-rules.json': strToU8(JSON.stringify(buildDndRulesLayer(), null, 2)),
+      'layers/dnd-pc-valen-paladin.json': strToU8(JSON.stringify(buildDndPaladinLayer(), null, 2)),
+      'layers/dnd-pc-lyra-wizard.json': strToU8(JSON.stringify(buildDndWizardLayer(), null, 2)),
+      'layers/dnd-companion-seraphina.json': strToU8(
+        JSON.stringify(buildDndSeraphinaLayer(), null, 2),
+      ),
+      'layers/dnd-world-sunken-citadel.json': strToU8(
+        JSON.stringify(buildDndWorldLayer(), null, 2),
+      ),
+      'layers/dnd-campaign-sunken-citadel.json': strToU8(
+        JSON.stringify(buildDndCampaignRecipeLayer(), null, 2),
+      ),
       'characters/media/elena.svg': strToU8(ELENA_AVATAR_SVG),
       'characters/media/kester.svg': strToU8(KESTER_AVATAR_SVG),
       'worlds/mistport-lantern.json': strToU8(JSON.stringify(buildStarterWorld(), null, 2)),
@@ -564,9 +612,13 @@ export function buildStarterPackArchiveBytes(): Uint8Array {
 }
 
 /**
- * Idempotently seeds the built-in Mistport + Lin Wan starter pack into `VirtualismAssetsService`
- * through the canonical `.vtavern` fast-data import pipeline whenever the catalog currently
- * has zero scenarios and zero native prompt layers. Existing user catalogs are left untouched.
+ * Idempotently seeds the built-in Mistport + Lin Wan + D&D 5e starter pack into
+ * `VirtualismAssetsService` through the canonical `.vtavern` fast-data import pipeline whenever:
+ * 1. The catalog is completely empty (zero scenarios and zero native prompt layers), OR
+ * 2. The catalog already contains an earlier built-in Mistport seed (`mistport-dm-chronicle`)
+ *    but is missing the newer built-in D&D 5e campaign recipe (`dnd-campaign-sunken-citadel`).
+ *
+ * Custom non-starter user catalogs are left untouched.
  */
 export async function ensureStarterPackSeeded(
   assets: VirtualismAssetsService,
@@ -574,7 +626,12 @@ export async function ensureStarterPackSeeded(
 ): Promise<ArchiveImportOutcome | null> {
   signal.throwIfAborted();
   const current = assets.listAssets();
-  if (current.scenarios.length > 0 || assets.layers.listNative().length > 0) {
+  const isEmptyCatalog = current.scenarios.length === 0 && assets.layers.listNative().length === 0;
+  const needsBuiltInUpgrade =
+    assets.getScenario(STARTER_DM_SCENARIO_ID) !== undefined &&
+    assets.getLayer(STARTER_DND_CAMPAIGN_RECIPE_ID) === undefined;
+
+  if (!isEmptyCatalog && !needsBuiltInUpgrade) {
     return null;
   }
   const archiveBytes = buildStarterPackArchiveBytes();
