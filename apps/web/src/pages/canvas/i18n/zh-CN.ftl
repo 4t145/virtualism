@@ -1,3 +1,3 @@
 # Canvas page localization (zh-CN)
-canvas-title = 提示词组合器
-canvas-subtitle = 编排层栈、实时透视编译前缀与触发召回，并将常用搭配保存为专属配方
+canvas-title = 几何图层工坊
+canvas-subtitle = 在 Z × X × T 三轴空间内原位创作图层、自由叠放组合栈、透视二维原语矩阵与实时运行泳道

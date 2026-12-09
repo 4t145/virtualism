@@ -94,10 +94,14 @@ export function TavernRootProviders({
         ? { activeSessionScopeTarget: navSnap.activeSessionScopeTarget }
         : {}),
       setActiveSessionId: fallbackNavStore.setActiveSessionId,
+      ...(navSnap.canvasIntent !== undefined ? { canvasIntent: navSnap.canvasIntent } : {}),
       ...(navSnap.canvasLayerStack !== undefined
         ? { canvasLayerStack: navSnap.canvasLayerStack }
         : {}),
       ...(navSnap.canvasRecipeId !== undefined ? { canvasRecipeId: navSnap.canvasRecipeId } : {}),
+      openCanvasNewLayer: fallbackNavStore.openCanvasNewLayer,
+      openCanvasEditLayer: fallbackNavStore.openCanvasEditLayer,
+      openCanvasPushLayer: fallbackNavStore.openCanvasPushLayer,
       openCanvasWithStack: fallbackNavStore.openCanvasWithStack,
       openCanvasWithRecipe: fallbackNavStore.openCanvasWithRecipe,
       renderSlot,

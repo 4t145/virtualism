@@ -1,7 +1,7 @@
 import type { LayerId, SessionId } from '@virtualism/shared';
 import type { TavernMainPanelId, TavernSettingsSectionId } from '../shared/slots.ts';
 import { createObservableStore, type ObservableSnapshot } from '../shared/store.ts';
-import type { TavernSessionScopeTarget } from '../shared/ui.ts';
+import type { CanvasNavigationIntent, TavernSessionScopeTarget } from '../shared/ui.ts';
 
 export interface RetainedSessionScopeHandle {
   readonly target: TavernSessionScopeTarget;
@@ -14,12 +14,16 @@ export interface ShellNavigationSnapshot {
   readonly activeSettingsSection: TavernSettingsSectionId;
   readonly activeSessionId: SessionId | undefined;
   readonly activeSessionScopeTarget?: TavernSessionScopeTarget;
+  readonly canvasIntent?: CanvasNavigationIntent;
   readonly canvasLayerStack?: readonly LayerId[];
   readonly canvasRecipeId?: LayerId;
 }
 
 export interface ShellNavigationStore extends ObservableSnapshot<ShellNavigationSnapshot> {
   setActivePanel(panel: TavernMainPanelId): void;
+  openCanvasNewLayer(): void;
+  openCanvasEditLayer(layerId: LayerId): void;
+  openCanvasPushLayer(layerId: LayerId): void;
   openCanvasWithStack(layerIds: readonly LayerId[]): void;
   openCanvasWithRecipe(recipeId: LayerId): void;
   openSettings(section?: TavernSettingsSectionId): void;
@@ -52,6 +56,7 @@ export function createShellNavigationStore(
   const retainSessionScope = options?.retainSessionScope;
   let heldScope: RetainedSessionScopeHandle | undefined;
   let disposed = false;
+  let intentSeq = 0;
 
   const store = createObservableStore<ShellNavigationSnapshot>({
     activePanel: initialPanel,
@@ -96,16 +101,61 @@ export function createShellNavigationStore(
       });
     },
 
+    openCanvasNewLayer(): void {
+      if (disposed) {
+        return;
+      }
+      const { canvasRecipeId: _r, canvasLayerStack: _s, ...rest } = store.getSnapshot();
+      intentSeq += 1;
+      store.set({
+        ...rest,
+        activePanel: 'canvas',
+        previousWorkspacePanel: 'canvas',
+        canvasIntent: { kind: 'create-layer', seq: intentSeq },
+      });
+    },
+
+    openCanvasEditLayer(layerId: LayerId): void {
+      if (disposed) {
+        return;
+      }
+      const { canvasRecipeId: _r, canvasLayerStack: _s, ...rest } = store.getSnapshot();
+      intentSeq += 1;
+      store.set({
+        ...rest,
+        activePanel: 'canvas',
+        previousWorkspacePanel: 'canvas',
+        canvasIntent: { kind: 'edit-layer', layerId, seq: intentSeq },
+      });
+    },
+
+    openCanvasPushLayer(layerId: LayerId): void {
+      if (disposed) {
+        return;
+      }
+      const { canvasRecipeId: _r, ...rest } = store.getSnapshot();
+      intentSeq += 1;
+      store.set({
+        ...rest,
+        activePanel: 'canvas',
+        previousWorkspacePanel: 'canvas',
+        canvasIntent: { kind: 'push-to-stack', layerId, seq: intentSeq },
+      });
+    },
+
     openCanvasWithStack(layerIds: readonly LayerId[]): void {
       if (disposed) {
         return;
       }
       const { canvasRecipeId: _clearedRecipe, ...rest } = store.getSnapshot();
+      const copied = [...layerIds];
+      intentSeq += 1;
       store.set({
         ...rest,
         activePanel: 'canvas',
         previousWorkspacePanel: 'canvas',
-        canvasLayerStack: [...layerIds],
+        canvasLayerStack: copied,
+        canvasIntent: { kind: 'set-stack', layerIds: copied, seq: intentSeq },
       });
     },
 
@@ -114,11 +164,13 @@ export function createShellNavigationStore(
         return;
       }
       const { canvasLayerStack: _clearedStack, ...rest } = store.getSnapshot();
+      intentSeq += 1;
       store.set({
         ...rest,
         activePanel: 'canvas',
         previousWorkspacePanel: 'canvas',
         canvasRecipeId: recipeId,
+        canvasIntent: { kind: 'edit-recipe', recipeId, seq: intentSeq },
       });
     },
 
@@ -188,6 +240,7 @@ export function createShellNavigationStore(
         activeSettingsSection: prev.activeSettingsSection,
         activeSessionId: sessionId,
         ...(target !== undefined ? { activeSessionScopeTarget: target } : {}),
+        ...(prev.canvasIntent !== undefined ? { canvasIntent: prev.canvasIntent } : {}),
         ...(prev.canvasLayerStack !== undefined ? { canvasLayerStack: prev.canvasLayerStack } : {}),
         ...(prev.canvasRecipeId !== undefined ? { canvasRecipeId: prev.canvasRecipeId } : {}),
       });

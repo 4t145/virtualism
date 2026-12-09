@@ -1,30 +1,26 @@
 # Library page localization (en-US)
-library-title = Prompt Layer Shelf
-library-subtitle = Homogeneous Layer Monoid: launch any layer in one click, compose arbitrary multi-layer stacks, or start a 0-layer Identity chat
+library-title = Layer Shelf
+library-subtitle = Launch standalone playable experiences in one click, or open modular layer bricks in the Geometric Layer Studio for authoring and stacking
+library-action-new-layer = New Layer
 library-action-identity-chat = 0-Layer Pure Chat (Id)
-library-open-canvas = Open Composer
-library-filter-all = All ({ $count })
-library-filter-recipe = My Recipes ({ $count })
-library-filter-persona = Companion & Persona ({ $count })
-library-filter-story = Story Modules ({ $count })
-library-filter-lore-rules = Lore & Rules ({ $count })
-library-filter-tweak = Tweaks ({ $count })
+library-open-canvas = Open Layer Studio
 
-library-stack-tray-title =
+library-filter-all = All ({ $count })
+library-filter-playable = Playable ({ $count })
+library-filter-bricks = Modular Bricks ({ $count })
+library-filter-persona = Personas ({ $count })
+library-filter-world-rules = Worlds & Rules ({ $count })
+library-filter-tweak-recipe = Tweaks & Recipes ({ $count })
+
+library-section-playable-title = Playable Experiences
+library-section-playable-desc = Complete standalone experiences ready to launch directly, or open in the Layer Studio to edit and compose further.
+library-section-bricks-title = Modular Layer Bricks
+library-section-bricks-desc = Reusable personas, worlds, rulesets, and patches designed for in-place authoring and multi-layer stacking in the Studio.
+library-section-count =
     { $count ->
-        [one] Active Composition Stack (1 layer · Top wins)
-       *[other] Active Composition Stack ({ $count } layers · Top wins)
+        [one] 1 item
+       *[other] { $count } items
     }
-library-stack-tray-summary = Folded: { $sections } sections · { $triggers } triggers · { $tools } tools
-library-stack-move-earlier =
-    .aria-label = Move toward stack bottom (lower precedence)
-    .title = Move lower
-library-stack-move-later =
-    .aria-label = Move toward stack top (higher precedence)
-    .title = Move higher (overrides earlier layers)
-library-stack-open-canvas = Open in Composer
-library-stack-launch-btn = Start Chat from Stack
-library-stack-clear-btn = Clear Stack
 
 library-archetype-persona = Persona
 library-archetype-story = Story
@@ -34,18 +30,35 @@ library-archetype-preset = Preset
 library-archetype-tweak = Tweak
 library-archetype-recipe = Recipe
 
+library-badge-playable = Playable
+library-badge-brick = Brick
+
+library-prim-sections = Sections
+library-prim-triggers = Triggers
+library-prim-state = State
+library-prim-capabilities = Caps
+library-prim-includes =
+    { $count ->
+        [one] Includes 1 layer
+       *[other] Includes { $count } layers
+    }
+library-prim-count-active = { $label } · { $count }
+library-prim-count-mixed = { $label } · +{ $add }/-{ $remove }
+library-prim-count-cutout = { $label } · ✕{ $remove }
+library-prim-transparent = { $label } ·
+
 library-layer-pure-chat = Natural Markdown · 0 Tools
 library-layer-drama-tools = Drama XML · { $tools } Tools
 library-layer-markdown-tools = Natural Markdown · { $tools } Tools
 library-layer-multi-actor = Multi-Actor Room
-library-layer-stats = Sections: { $sections } · Triggers: { $triggers } · Deps: { $includes }
 library-layer-includes-list = Includes: { $deps }
-library-layer-stack-add = Add to Stack
-library-layer-stack-pos = In Stack #{ $order }
-library-layer-inspect-canvas = Open in Composer
-library-layer-edit-recipe = Edit Recipe
-library-layer-start-chat = Start Chat
-library-empty-layers = No prompt layers match this filter yet. Drop a .vtavern or Polyglot PNG bundle above to import.
+
+library-action-start-experience = Start Experience
+library-action-edit-in-studio = Edit in Studio
+library-action-edit-layer = Edit Layer
+library-action-push-to-stack = Stack in Studio
+
+library-empty-layers = No prompt layers match this filter yet. Create a new layer or drop a .vtavern / Polyglot PNG bundle above.
 library-pending-trust-banner =
     { $count ->
         [one] 1 executable plugin package awaiting security approval

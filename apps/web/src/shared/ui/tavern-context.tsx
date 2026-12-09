@@ -23,6 +23,13 @@ import type { TavernThemeService, TavernThemeSnapshot } from '../theme.ts';
 export type TavernRenderSlotFn = PropsRenderSlots<TavernChildSlotKey>['renderSlot'];
 export type TavernSessionScopeTarget = SessionAreaProps['session'];
 
+export type CanvasNavigationIntent =
+  | { readonly kind: 'create-layer'; readonly seq: number }
+  | { readonly kind: 'edit-layer'; readonly layerId: LayerId; readonly seq: number }
+  | { readonly kind: 'push-to-stack'; readonly layerId: LayerId; readonly seq: number }
+  | { readonly kind: 'set-stack'; readonly layerIds: readonly LayerId[]; readonly seq: number }
+  | { readonly kind: 'edit-recipe'; readonly recipeId: LayerId; readonly seq: number };
+
 export interface TavernShellContextValue {
   readonly theme: TavernThemeService;
   readonly i18n: TavernI18nService;
@@ -42,8 +49,12 @@ export interface TavernShellContextValue {
   readonly activeSessionId: SessionId | undefined;
   readonly activeSessionScopeTarget?: TavernSessionScopeTarget;
   readonly setActiveSessionId: (sessionId: SessionId | undefined) => void;
+  readonly canvasIntent?: CanvasNavigationIntent;
   readonly canvasLayerStack?: readonly LayerId[];
   readonly canvasRecipeId?: LayerId;
+  readonly openCanvasNewLayer?: () => void;
+  readonly openCanvasEditLayer?: (layerId: LayerId) => void;
+  readonly openCanvasPushLayer?: (layerId: LayerId) => void;
   readonly openCanvasWithStack?: (layerIds: readonly LayerId[]) => void;
   readonly openCanvasWithRecipe?: (recipeId: LayerId) => void;
   readonly renderSlot: TavernRenderSlotFn;

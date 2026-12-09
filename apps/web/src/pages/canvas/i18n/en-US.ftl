@@ -1,3 +1,3 @@
 # Canvas page localization (en-US)
-canvas-title = Prompt Composer
-canvas-subtitle = Compose prompt layers, inspect compiled prefixes and trigger retrieval live, and save reusable recipes
+canvas-title = Geometric Layer Studio
+canvas-subtitle = Author layers in-place across all 4 orthogonal primitives, compose stacks along Z × X × T, and inspect live runtime projection

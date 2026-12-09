@@ -1,26 +1,22 @@
 # Library page localization (zh-CN)
-library-title = 提示词层包书架
-library-subtitle = 一切皆平权 Layer：一键单层开聊、任意多层压栈组合、零层单位元纯净直连，支持 .vtavern 与双栖海报 PNG 导入导出
+library-title = 图层书架
+library-subtitle = 可独立开局作品即点即玩，模块化图层积木送入几何图层工坊自由编排与精调，支持 .vtavern 与双栖海报 PNG 导入导出
+library-action-new-layer = 新建图层
 library-action-identity-chat = 零层纯净对话 (Id)
-library-open-canvas = 前往组合器
-library-filter-all = 全部 ({ $count })
-library-filter-recipe = 我的配方 ({ $count })
-library-filter-persona = 陪伴与角色 ({ $count })
-library-filter-story = 复合剧场 ({ $count })
-library-filter-lore-rules = 世界设定与规则 ({ $count })
-library-filter-tweak = 微调补丁 ({ $count })
+library-open-canvas = 前往图层工坊
 
-library-stack-tray-title = 当前组合层栈（共 { $count } 层 · 栈顶优先覆盖）
-library-stack-tray-summary = 合并后前缀 { $sections } 段 · 触发 { $triggers } 条 · 工具 { $tools } 个
-library-stack-move-earlier =
-    .aria-label = 移向栈底（降低覆盖优先级）
-    .title = 移向栈底
-library-stack-move-later =
-    .aria-label = 移向栈顶（提高覆盖优先级）
-    .title = 移向栈顶（优先覆盖）
-library-stack-open-canvas = 送入组合器精调
-library-stack-launch-btn = 以组合层栈开聊
-library-stack-clear-btn = 清空组合栈
+library-filter-all = 全部 ({ $count })
+library-filter-playable = 可开局作品 ({ $count })
+library-filter-bricks = 模块化积木 ({ $count })
+library-filter-persona = 角色与陪伴 ({ $count })
+library-filter-world-rules = 世界与规则 ({ $count })
+library-filter-tweak-recipe = 补丁与配方 ({ $count })
+
+library-section-playable-title = 可独立开局作品
+library-section-playable-desc = 包含完整叙事舞台、角色或开局序幕的成品体验，点击「开始体验」即可直接入戏，也可送入工坊继续改造或二次叠层。
+library-section-bricks-title = 模块化图层积木
+library-section-bricks-desc = 可复用的角色卡、世界设定、规则引擎与微调补丁，可在工坊中原位编辑或作为半透明胶片叠入任意组合栈。
+library-section-count = { $count } 项
 
 library-archetype-persona = 角色陪伴
 library-archetype-story = 复合剧场
@@ -28,20 +24,33 @@ library-archetype-lore = 世界设定
 library-archetype-rules = 规则指令
 library-archetype-preset = 风格预设
 library-archetype-tweak = 微调补丁
-library-archetype-recipe = 我的配方
+library-archetype-recipe = 配方成品
+
+library-badge-playable = 可开局
+library-badge-brick = 图层积木
+
+library-prim-sections = 段落
+library-prim-triggers = 触发
+library-prim-state = 状态
+library-prim-capabilities = 能力
+library-prim-includes = 引用 { $count } 层
+library-prim-count-active = { $label } · { $count }
+library-prim-count-mixed = { $label } · +{ $add }/-{ $remove }
+library-prim-count-cutout = { $label } · ✕{ $remove }
+library-prim-transparent = { $label } ·
 
 library-layer-pure-chat = 自然 Markdown · 0 工具
 library-layer-drama-tools = 戏剧 XML · { $tools } 工具
 library-layer-markdown-tools = 自然 Markdown · { $tools } 工具
 library-layer-multi-actor = 多智能体剧场
-library-layer-stats = 前缀 { $sections } · 触发 { $triggers } · 依赖 { $includes }
 library-layer-includes-list = 依赖引入：{ $deps }
-library-layer-stack-add = 入栈组合
-library-layer-stack-pos = 已在栈 #{ $order }
-library-layer-inspect-canvas = 送入组合器
-library-layer-edit-recipe = 编辑配方
-library-layer-start-chat = 直接开聊
-library-empty-layers = 当前分类暂无可用层包，拖入 .vtavern 或双栖海报 PNG 即可导入。
+
+library-action-start-experience = 开始体验
+library-action-edit-in-studio = 在工坊编辑
+library-action-edit-layer = 编辑图层
+library-action-push-to-stack = 叠入工坊栈
+
+library-empty-layers = 当前分类暂无可用图层，点击「新建图层」或拖入 .vtavern / 双栖海报 PNG 即可添加。
 library-pending-trust-banner = 有 { $count } 个待审批的可执行插件包
 library-pending-trust-review = 审查权限
 library-opening-select-label = 选择开局序幕

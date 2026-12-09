@@ -7,15 +7,20 @@ import { Button, useTavernShell } from '../shared/ui.ts';
 import { PromptLanesBoardWidget } from '../widgets/prompt-lanes-board.tsx';
 
 /**
- * Prompt Composer Studio workspace: owns the two-pane Layer Algebra workbench
- * (saved recipes, homogeneous active stack, filterable layer catalog, three-lane
- * observability stage, spacious Trigger Probe lab, and compiled Tier 0 prefix preview).
- * Conversation KV Cache observability lives exclusively in `ChatPage`'s right inspector.
+ * Geometric Layer Studio workspace (`Z × X × T`): owns the 3-column Layer Algebra IDE
+ * supporting both full in-place single-layer authoring across all 4 primitives and
+ * multi-layer stack composition (`∑` Folded Projection + 2D Film Matrix + Runtime Lanes).
  */
 export function CanvasPage() {
   const { l10n } = useLocalization();
-  const { rpc, setActiveSessionId, setActivePanel, canvasLayerStack, canvasRecipeId } =
-    useTavernShell();
+  const {
+    rpc,
+    setActiveSessionId,
+    setActivePanel,
+    canvasIntent,
+    canvasLayerStack,
+    canvasRecipeId,
+  } = useTavernShell();
   const [layers, setLayers] = useState<readonly PromptLayerDef[]>([]);
   const [loading, setLoading] = useState(false);
 
@@ -49,9 +54,9 @@ export function CanvasPage() {
   }, [loadLayers]);
 
   return (
-    <div className="flex h-full min-h-0 flex-col overflow-y-auto bg-surface-canvas p-5 text-fg-primary">
-      <div className="mx-auto flex w-full max-w-[1520px] flex-col gap-4">
-        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border-subtle pb-3.5">
+    <div className="flex h-full min-h-0 flex-col overflow-y-auto bg-surface-canvas p-4 text-fg-primary">
+      <div className="mx-auto flex w-full max-w-[1720px] flex-col gap-3.5">
+        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border-subtle pb-3">
           <div className="space-y-0.5">
             <h1 className="text-lg font-semibold tracking-tight text-fg-primary">
               {formatFluentMessage(l10n, 'canvas-title')}
@@ -78,6 +83,7 @@ export function CanvasPage() {
 
         <PromptLanesBoardWidget
           layers={layers}
+          {...(canvasIntent !== undefined ? { navigationIntent: canvasIntent } : {})}
           {...(canvasLayerStack !== undefined ? { initialEntryStack: canvasLayerStack } : {})}
           {...(canvasRecipeId !== undefined ? { initialRecipeId: canvasRecipeId } : {})}
           onSavedLayer={() => {

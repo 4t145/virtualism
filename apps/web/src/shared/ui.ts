@@ -72,6 +72,7 @@ export { Slider } from './ui/slider.tsx';
 export { Switch } from './ui/switch.tsx';
 export { Tabs, TabsContent, TabsList, TabsTrigger } from './ui/tabs.tsx';
 export {
+  type CanvasNavigationIntent,
   type TavernRenderSlotFn,
   type TavernSessionScopeTarget,
   type TavernShellContextValue,

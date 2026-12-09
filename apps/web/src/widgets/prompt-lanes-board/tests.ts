@@ -1,11 +1,28 @@
 import {
   BUILTIN_CAPABILITY_IDS,
   type PromptLayerDef,
+  parseCharacterId,
   parseLayerId,
   promptLayerDefSchema,
+  readCastCapability,
+  readOpeningsCapability,
   SLUG_ID_PATTERN,
 } from '@virtualism/shared';
 import { describe, expect, it } from 'vitest';
+import { matchesCatalogFilter } from './model/archetypes.ts';
+import {
+  buildMultiActorCapabilityConfig,
+  filterPublicWorldState,
+  readMultiActorMaxTurns,
+  setCastPlayerPersonaInConfig,
+  upsertCastActorInConfig,
+  upsertOpeningInConfig,
+} from './model/capability-editors.ts';
+import {
+  buildCollapsibleStackTree,
+  buildFilmMatrixRows,
+  wouldCreateIncludeCycle,
+} from './model/geometric-matrix.ts';
 import {
   createLayerAlgebraStore,
   deriveLayerSlugId,
@@ -292,5 +309,251 @@ describe('widgets/prompt-lanes-board layer-algebra-store', () => {
     // Removing the edited recipe from catalog clears editingRecipe cleanly
     store.removeCatalogLayer(selfCyclicRecipe.id);
     expect(store.getSnapshot().editingRecipe).toBeUndefined();
+  });
+
+  it('computes 2D (Layer × 4-Primitive) Film Matrix operators (●, ◐, ✕, ·), collapsible DAG trees, cycle guards, and 100% algebraic closure for recipes', () => {
+    const baseLayer: PromptLayerDef = {
+      id: parseLayerId('world-base'),
+      version: '1.0.0',
+      title: 'World Base',
+      archetype: 'lore',
+      sections: {
+        'world:tone': { order: 10, content: 'Foggy coast.' },
+        'world:rules': { order: 20, content: 'Stay indoors after dusk.' },
+      },
+      triggers: {
+        'lore:bell': { anchors: ['bell'], content: 'The bell rings thrice.' },
+      },
+      state: {
+        fieldsPatch: {
+          trust: { kind: 'integer', min: 0, max: 100 },
+          secretCode: { kind: 'string', visibility: 'secret' },
+        },
+        initialStateMerge: { trust: 10, secretCode: 'HIDDEN' },
+      },
+      capabilities: {
+        [BUILTIN_CAPABILITY_IDS.dramaXml]: true,
+        [BUILTIN_CAPABILITY_IDS.mechanics]: true,
+      },
+    };
+
+    const patchRecipe: PromptLayerDef = {
+      id: parseLayerId('noir-recipe'),
+      version: '1.0.0',
+      title: 'Noir Recipe',
+      archetype: 'recipe',
+      playable: true,
+      includes: [baseLayer.id],
+      sections: {
+        'world:tone': { mode: 'append', content: 'Neon rain reflects on brass.' },
+        'world:rules': null,
+      },
+      triggers: {
+        'lore:bell': { cue: 'Midnight harbor chime' },
+      },
+      state: {
+        initialStateMerge: { trust: 25 },
+      },
+      capabilities: {
+        [BUILTIN_CAPABILITY_IDS.mechanics]: false,
+      },
+    };
+
+    const wrapperRecipe: PromptLayerDef = {
+      id: parseLayerId('grand-campaign'),
+      version: '1.0.0',
+      title: 'Grand Campaign',
+      archetype: 'recipe',
+      includes: [patchRecipe.id],
+    };
+
+    // 100% Algebraic Closure: recipes are NEVER excluded from the 'all' catalog filter
+    expect(matchesCatalogFilter(patchRecipe, 'all')).toBe(true);
+    expect(matchesCatalogFilter(patchRecipe, 'recipe')).toBe(true);
+
+    // 2D Film Matrix rows (ordered Top -> Bottom)
+    const rows = buildFilmMatrixRows([baseLayer, patchRecipe, wrapperRecipe]);
+    expect(rows.map((r) => r.layerId)).toEqual([wrapperRecipe.id, patchRecipe.id, baseLayer.id]);
+
+    // wrapperRecipe is transparent across all 4 planes
+    expect(rows[0]?.cells.sections.primaryOperator).toBe('transparent');
+    expect(rows[0]?.cells.triggers.primaryOperator).toBe('transparent');
+    expect(rows[0]?.cells.state.primaryOperator).toBe('transparent');
+    expect(rows[0]?.cells.capabilities.primaryOperator).toBe('transparent');
+
+    // patchRecipe blends `world:tone` (append) & cuts out `world:rules` (null), blends trigger, blends state, cuts out mechanics
+    expect(rows[1]?.cells.sections).toMatchObject({
+      primaryOperator: 'blend',
+      opaqueCount: 0,
+      blendCount: 1,
+      cutoutCount: 1,
+    });
+    expect(rows[1]?.cells.triggers).toMatchObject({
+      primaryOperator: 'blend',
+      blendCount: 1,
+    });
+    expect(rows[1]?.cells.state).toMatchObject({
+      primaryOperator: 'blend',
+      blendCount: 1,
+    });
+    expect(rows[1]?.cells.capabilities).toMatchObject({
+      primaryOperator: 'cutout',
+      cutoutCount: 1,
+    });
+
+    // baseLayer inserts opaquely across all 4 primitives
+    expect(rows[2]?.cells.sections).toMatchObject({ primaryOperator: 'opaque', opaqueCount: 2 });
+    expect(rows[2]?.cells.capabilities).toMatchObject({
+      primaryOperator: 'opaque',
+      opaqueCount: 2,
+    });
+
+    // Collapsible DAG tree preserves nested recipes
+    const byId = new Map<PromptLayerDef['id'], PromptLayerDef>([
+      [baseLayer.id, baseLayer],
+      [patchRecipe.id, patchRecipe],
+      [wrapperRecipe.id, wrapperRecipe],
+    ]);
+    const tree = buildCollapsibleStackTree([wrapperRecipe.id], byId, [
+      baseLayer,
+      patchRecipe,
+      wrapperRecipe,
+    ]);
+    expect(tree).toHaveLength(1);
+    expect(tree[0]?.layerId).toBe(wrapperRecipe.id);
+    expect(tree[0]?.children[0]?.layerId).toBe(patchRecipe.id);
+    expect(tree[0]?.children[0]?.children[0]?.layerId).toBe(baseLayer.id);
+
+    // Transitive cycle detection prevents baseLayer from including wrapperRecipe
+    expect(wouldCreateIncludeCycle(baseLayer.id, wrapperRecipe.id, byId)).toBe(true);
+    expect(wouldCreateIncludeCycle(baseLayer.id, baseLayer.id, byId)).toBe(true);
+    expect(wouldCreateIncludeCycle(wrapperRecipe.id, baseLayer.id, byId)).toBe(false);
+
+    // Secret state masking strips visibility: 'secret' fields for Lane 2 preview
+    const store = createLayerAlgebraStore();
+    store.loadCatalog([baseLayer, patchRecipe, wrapperRecipe], [wrapperRecipe.id]);
+    const publicState = filterPublicWorldState(
+      store.getSnapshot().folded.initialWorldState,
+      store.getSnapshot().folded.stateContract,
+    );
+    expect(publicState).toEqual({ trust: 25 });
+  });
+
+  it('authors a brand-new layer from scratch across all 4 primitives + dynamic cast/openings/multi-actor capability configs', () => {
+    const store = createLayerAlgebraStore();
+    store.loadCatalog([loreLayer, storyLayer], [storyLayer.id]);
+
+    // Create new layer from scratch
+    store.startCreateNewLayer();
+    expect(store.getSnapshot().focus.kind).toBe('layer');
+    expect(store.getSnapshot().activeLayerEditor?.isNew).toBe(true);
+
+    // Updating title auto-derives valid slug ID
+    store.updateDraftMeta({
+      title: '星海茶馆',
+      archetype: 'story',
+      playable: true,
+      summary: 'A quiet orbital teahouse.',
+    });
+    const derivedId = store.getSnapshot().activeLayerEditor?.draft.id;
+    expect(derivedId).toBeDefined();
+    expect(derivedId?.startsWith('story-')).toBe(true);
+
+    // 1. Sections (+ Tier 0 dynamic macro gate + null cutout mask)
+    expect(store.upsertDraftSection('bad:clock', { content: 'Now {{time}}' })).toBe(false);
+    expect(store.getSnapshot().gateRejection?.kind).toBe('has-dynamic-macro');
+    expect(
+      store.upsertDraftSection('scene:premise', {
+        order: 100,
+        title: 'Premise',
+        mode: 'replace',
+        content: 'Warm jasmine steam drifts past the viewport.',
+      }),
+    ).toBe(true);
+    store.maskDraftSection('world:tone');
+    expect(store.getSnapshot().activeLayerEditor?.draft.sections?.['world:tone']).toBeNull();
+
+    // 2. Triggers
+    store.upsertDraftTrigger('mem-starlight', {
+      channel: 'lore',
+      anchors: ['starlight', 'tea'],
+      cue: 'Memories of orbital tea service',
+      lifecycle: { stickyTurns: 2, cooldownTurns: 1 },
+      content: 'The brass kettle was forged on Ceres.',
+    });
+
+    // 3. State -> emergently activates `commit_turn_effects`
+    expect(store.getSnapshot().activeLayerPreview?.folded.activeToolNames).toEqual([]);
+    store.upsertDraftStateField('warmth', {
+      kind: 'integer',
+      visibility: 'public',
+      min: 0,
+      max: 100,
+      description: 'Teahouse warmth',
+    });
+    store.setDraftInitialStateMerge({ warmth: 75 });
+    expect(store.getSnapshot().activeLayerPreview?.folded.activeToolNames).toEqual([
+      'commit_turn_effects',
+    ]);
+
+    // 4. Includes (cycle-safe) & Dynamic Capabilities (cast, openings, multi-actor)
+    expect(store.addDraftInclude(loreLayer.id)).toBe(true);
+    store.setDraftCapabilityMode(BUILTIN_CAPABILITY_IDS.cast, 'enable');
+    const ariaId = parseCharacterId('aria');
+    let castCfg = upsertCastActorInConfig(
+      store.getSnapshot().activeLayerEditor?.draft.capabilities?.[BUILTIN_CAPABILITY_IDS.cast],
+      {
+        id: ariaId,
+        name: 'Aria',
+        aliases: ['Host'],
+        presentation: { accentHue: 185 },
+      },
+    );
+    castCfg = setCastPlayerPersonaInConfig(castCfg, {
+      name: 'Traveler',
+      description: 'Weary pilot seeking tea',
+    });
+    store.setDraftCapabilityConfig(BUILTIN_CAPABILITY_IDS.cast, castCfg);
+
+    store.setDraftCapabilityMode(BUILTIN_CAPABILITY_IDS.openings, 'enable');
+    const openingsCfg = upsertOpeningInConfig(
+      store.getSnapshot().activeLayerEditor?.draft.capabilities?.[BUILTIN_CAPABILITY_IDS.openings],
+      {
+        id: 'open-arrival',
+        order: 10,
+        title: 'Docking at Dusk',
+        segments: [
+          { kind: 'narration', id: 's1', markdown: 'The airlock sighs open.', closed: true },
+        ],
+      },
+    );
+    store.setDraftCapabilityConfig(BUILTIN_CAPABILITY_IDS.openings, openingsCfg);
+
+    store.setDraftCapabilityMode(BUILTIN_CAPABILITY_IDS.multiActor, 'enable');
+    store.setDraftCapabilityConfig(
+      BUILTIN_CAPABILITY_IDS.multiActor,
+      buildMultiActorCapabilityConfig(undefined, 3),
+    );
+
+    const draft = store.getSnapshot().activeLayerEditor?.draft;
+    expect(draft).toBeDefined();
+    expect(promptLayerDefSchema.safeParse(draft).success).toBe(true);
+    expect(readCastCapability(draft?.capabilities).actors[ariaId]?.name).toBe('Aria');
+    expect(readCastCapability(draft?.capabilities).playerPersona?.name).toBe('Traveler');
+    expect(readOpeningsCapability(draft?.capabilities)).toHaveLength(1);
+    expect(readMultiActorMaxTurns(draft?.capabilities)).toBe(3);
+
+    // Preview & Launch RPC payloads pass includes + draftTopLayer for unsaved layers
+    const rpcPayload = store.getPreviewRpcPayload();
+    expect(rpcPayload.entryLayerIds).toEqual([loreLayer.id]);
+    expect(rpcPayload.draftTopLayer?.id).toBe(draft?.id);
+
+    // Applying saved layer marks editor clean and adds to catalog
+    if (draft !== undefined) {
+      store.applySavedLayer(draft);
+    }
+    expect(store.getSnapshot().activeLayerEditor?.isNew).toBe(false);
+    expect(store.getSnapshot().activeLayerEditor?.isDirty).toBe(false);
+    expect(store.getPreviewRpcPayload()).toEqual({ entryLayerIds: [draft?.id] });
   });
 });
