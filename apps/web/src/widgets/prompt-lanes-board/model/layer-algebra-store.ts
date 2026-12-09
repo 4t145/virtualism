@@ -1,8 +1,6 @@
 import {
   BUILTIN_CAPABILITY_IDS,
   type CapabilityConfigValue,
-  type CharacterDef,
-  characterToLayer,
   DomainError,
   type FoldedLayerComposition,
   foldLayerStack,
@@ -12,14 +10,9 @@ import {
   type LayerSectionPatch,
   type LayerTriggerPatch,
   linearizeLayerIncludes,
-  type OverlayPatchDef,
-  overlayToLayer,
   type PromptLayerDef,
   parseLayerId,
-  type ScenarioDef,
-  scenarioToLayer,
-  type WorldDef,
-  worldToLayer,
+  readOpeningsCapability,
 } from '@virtualism/shared';
 import { createObservableStore, type ObservableSnapshot } from '../../../shared/store.ts';
 
@@ -163,17 +156,10 @@ export interface LayerFoldError {
   readonly message: string;
 }
 
-export interface LegacyAssetsLiftingInput {
-  readonly worlds?: readonly WorldDef[];
-  readonly characters?: readonly CharacterDef[];
-  readonly scenarios?: readonly ScenarioDef[];
-  readonly overlays?: readonly OverlayPatchDef[];
-}
-
 export interface DraftTweakState {
   readonly sections: Readonly<Record<string, LayerSectionPatch | null>>;
   readonly triggers: Readonly<Record<string, LayerTriggerPatch | null>>;
-  readonly capabilities: Readonly<Record<string, CapabilityConfigValue>>;
+  readonly capabilities: Readonly<Record<string, CapabilityConfigValue | null>>;
 }
 
 export interface EditingRecipeMeta {
@@ -297,39 +283,10 @@ export function estimateFoldedPrefixTokens(folded: Readonly<FoldedLayerCompositi
   if (Object.hasOwn(folded.capabilities, BUILTIN_CAPABILITY_IDS.a2ui)) {
     chars += 520;
   }
-  if (folded.openings.length > 0) {
+  if (readOpeningsCapability(folded.capabilities).length > 0) {
     chars += 80;
   }
   return chars > 0 ? Math.ceil(chars / 3.5) : 0;
-}
-
-/**
- * Lifts legacy `WorldDef`, `CharacterDef`, `ScenarioDef`, and `OverlayPatchDef` assets
- * into homogeneous `PromptLayerDef` instances using `@virtualism/shared` canonical adapters.
- */
-export function synthesizeLayersFromLegacyAssets(
-  input: Readonly<LegacyAssetsLiftingInput>,
-): readonly PromptLayerDef[] {
-  const byId = new Map<LayerId, PromptLayerDef>();
-  const register = (layer: PromptLayerDef): void => {
-    if (!byId.has(layer.id)) {
-      byId.set(layer.id, layer);
-    }
-  };
-
-  for (const world of input.worlds ?? []) {
-    register(worldToLayer(world));
-  }
-  for (const character of input.characters ?? []) {
-    register(characterToLayer(character));
-  }
-  for (const scenario of input.scenarios ?? []) {
-    register(scenarioToLayer(scenario));
-  }
-  for (const overlay of input.overlays ?? []) {
-    register(overlayToLayer(overlay));
-  }
-  return [...byId.values()];
 }
 
 function hasAnyDraftChanges(draft: Readonly<DraftTweakState>): boolean {
@@ -852,7 +809,7 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
       const baseFolded =
         prev.linearizedLayers.length > 0 ? foldLayerStack(prev.linearizedLayers) : EMPTY_FOLDED;
       const baseActive = Object.hasOwn(baseFolded.capabilities, capabilityId);
-      const nextCaps: Record<string, CapabilityConfigValue> = {
+      const nextCaps: Record<string, CapabilityConfigValue | null> = {
         ...prev.draftTweak.capabilities,
       };
       if (enabled === baseActive) {
@@ -1007,9 +964,6 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
           ? { capabilities: prev.draftTweak.capabilities }
           : {}),
         ...(existing?.state !== undefined ? { state: existing.state } : {}),
-        ...(existing?.openings !== undefined ? { openings: existing.openings } : {}),
-        ...(existing?.actors !== undefined ? { actors: existing.actors } : {}),
-        ...(existing?.playerPersona !== undefined ? { playerPersona: existing.playerPersona } : {}),
       };
     },
   };

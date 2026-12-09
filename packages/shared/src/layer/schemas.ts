@@ -1,35 +1,29 @@
 import { z } from 'zod';
-import {
-  casAssetUriSchema,
-  characterIdSchema,
-  jsonObjectSchema,
-  layerIdSchema,
-} from '../ids/schemas.ts';
-import { type CharacterId, DomainError, type JsonObject } from '../ids.ts';
+import { characterIdSchema, jsonObjectSchema, layerIdSchema } from '../ids/schemas.ts';
+import { DomainError, type JsonObject } from '../ids.ts';
 import type {
   CapabilityConfigValue,
+  CastActorProfile,
   FoldedLayerComposition,
-  LayerActorProfile,
   LayerArchetype,
+  LayerOpeningDef,
   LayerProvenanceEntry,
   LayerProvenanceReport,
   LayerSectionPatch,
   LayerTriggerPatch,
   PlayerPersonaDef,
   PromptLayerDef,
-  RawLayerActorProfile,
-  RawPromptLayerDef,
   ResolvedLayerSection,
   ResolvedLayerTrigger,
   SecondaryAnchorsDef,
   TriggerLifecycleDef,
 } from '../layer.ts';
 import {
-  scenarioOpeningDefSchema,
+  characterPresentationSchema,
+  narrativeSegmentSchema,
   stateContractDefSchema,
   stateContractPatchDefSchema,
 } from '../manifest/schemas.ts';
-import type { CharacterPresentationDef, RawCharacterPresentationDef } from '../manifest.ts';
 
 export const layerArchetypeSchema: z.ZodType<LayerArchetype> = z.enum([
   'persona',
@@ -123,57 +117,15 @@ const activeCapabilityValueSchema: z.ZodType<true | JsonObject> = z.union([
   jsonObjectSchema,
 ]);
 
-const voiceSchema = z
-  .object({
-    providerId: z.string().min(1).optional(),
-    voiceId: z.string().min(1).optional(),
-  })
-  .transform((raw) => ({
-    ...(raw.providerId !== undefined ? { providerId: raw.providerId } : {}),
-    ...(raw.voiceId !== undefined ? { voiceId: raw.voiceId } : {}),
-  }));
-
-const casPresentationSchema: z.ZodType<CharacterPresentationDef> = z
-  .object({
-    avatar: casAssetUriSchema,
-    sprites: z.record(z.string().min(1), casAssetUriSchema).optional(),
-    accentHue: z.number().min(0).max(360).optional(),
-    voice: voiceSchema.optional(),
-  })
-  .transform(
-    (raw): CharacterPresentationDef => ({
-      avatar: raw.avatar,
-      ...(raw.sprites !== undefined ? { sprites: raw.sprites } : {}),
-      ...(raw.accentHue !== undefined ? { accentHue: raw.accentHue } : {}),
-      ...(raw.voice !== undefined ? { voice: raw.voice } : {}),
-    }),
-  );
-
-const rawPresentationSchema: z.ZodType<RawCharacterPresentationDef> = z
-  .object({
-    avatar: z.string().min(1),
-    sprites: z.record(z.string().min(1), z.string().min(1)).optional(),
-    accentHue: z.number().min(0).max(360).optional(),
-    voice: voiceSchema.optional(),
-  })
-  .transform(
-    (raw): RawCharacterPresentationDef => ({
-      avatar: raw.avatar,
-      ...(raw.sprites !== undefined ? { sprites: raw.sprites } : {}),
-      ...(raw.accentHue !== undefined ? { accentHue: raw.accentHue } : {}),
-      ...(raw.voice !== undefined ? { voice: raw.voice } : {}),
-    }),
-  );
-
-export const layerActorProfileSchema: z.ZodType<LayerActorProfile> = z
+export const castActorProfileSchema: z.ZodType<CastActorProfile> = z
   .object({
     id: characterIdSchema,
     name: z.string().min(1),
     aliases: z.array(z.string().min(1)).optional(),
-    presentation: casPresentationSchema,
+    presentation: characterPresentationSchema,
   })
   .transform(
-    (raw): LayerActorProfile => ({
+    (raw): CastActorProfile => ({
       id: raw.id,
       name: raw.name,
       ...(raw.aliases !== undefined ? { aliases: raw.aliases } : {}),
@@ -181,23 +133,7 @@ export const layerActorProfileSchema: z.ZodType<LayerActorProfile> = z
     }),
   );
 
-export const rawLayerActorProfileSchema: z.ZodType<RawLayerActorProfile> = z
-  .object({
-    id: characterIdSchema,
-    name: z.string().min(1),
-    aliases: z.array(z.string().min(1)).optional(),
-    presentation: rawPresentationSchema,
-  })
-  .transform(
-    (raw): RawLayerActorProfile => ({
-      id: raw.id,
-      name: raw.name,
-      ...(raw.aliases !== undefined ? { aliases: raw.aliases } : {}),
-      presentation: raw.presentation,
-    }),
-  );
-
-const playerPersonaSchema: z.ZodType<PlayerPersonaDef> = z
+export const playerPersonaSchema: z.ZodType<PlayerPersonaDef> = z
   .object({
     name: z.string().min(1),
     description: z.string().optional(),
@@ -209,26 +145,23 @@ const playerPersonaSchema: z.ZodType<PlayerPersonaDef> = z
     }),
   );
 
-const openingsPatchSchema = z
+export const layerOpeningDefSchema: z.ZodType<LayerOpeningDef> = z
   .object({
-    upsert: z.array(scenarioOpeningDefSchema).optional(),
-    removeIds: z.array(z.string().min(1)).optional(),
+    id: z.string().min(1),
+    order: z.number().finite().optional(),
+    title: z.string().min(1),
+    segments: z.array(narrativeSegmentSchema),
+    stateOverrides: jsonObjectSchema.optional(),
   })
-  .transform((raw) => ({
-    ...(raw.upsert !== undefined ? { upsert: raw.upsert } : {}),
-    ...(raw.removeIds !== undefined ? { removeIds: raw.removeIds } : {}),
-  }));
-
-function normalizeActorsRecord<T extends { readonly id: CharacterId }>(
-  rawActors: Readonly<Record<string, T | null>>,
-): Readonly<Record<CharacterId, T | null>> {
-  const out: Record<CharacterId, T | null> = {};
-  for (const [rawKey, val] of Object.entries(rawActors)) {
-    const parsedKey = characterIdSchema.parse(rawKey);
-    out[parsedKey] = val;
-  }
-  return out;
-}
+  .transform(
+    (raw): LayerOpeningDef => ({
+      id: raw.id,
+      ...(raw.order !== undefined ? { order: raw.order } : {}),
+      title: raw.title,
+      segments: raw.segments,
+      ...(raw.stateOverrides !== undefined ? { stateOverrides: raw.stateOverrides } : {}),
+    }),
+  );
 
 export const promptLayerDefSchema: z.ZodType<PromptLayerDef> = z
   .object({
@@ -237,14 +170,12 @@ export const promptLayerDefSchema: z.ZodType<PromptLayerDef> = z
     title: z.string().min(1),
     summary: z.string().optional(),
     archetype: layerArchetypeSchema.optional(),
+    playable: z.boolean().optional(),
     includes: z.array(layerIdSchema).optional(),
     sections: z.record(z.string().min(1), layerSectionPatchSchema.nullable()).optional(),
     triggers: z.record(z.string().min(1), layerTriggerPatchSchema.nullable()).optional(),
     state: stateContractPatchDefSchema.optional(),
-    capabilities: z.record(z.string().min(1), capabilityConfigValueSchema).optional(),
-    openings: openingsPatchSchema.optional(),
-    actors: z.record(z.string().min(1), layerActorProfileSchema.nullable()).optional(),
-    playerPersona: playerPersonaSchema.nullable().optional(),
+    capabilities: z.record(z.string().min(1), capabilityConfigValueSchema.nullable()).optional(),
   })
   .transform(
     (raw): PromptLayerDef => ({
@@ -253,48 +184,12 @@ export const promptLayerDefSchema: z.ZodType<PromptLayerDef> = z
       title: raw.title,
       ...(raw.summary !== undefined ? { summary: raw.summary } : {}),
       ...(raw.archetype !== undefined ? { archetype: raw.archetype } : {}),
+      ...(raw.playable !== undefined ? { playable: raw.playable } : {}),
       ...(raw.includes !== undefined ? { includes: raw.includes } : {}),
       ...(raw.sections !== undefined ? { sections: raw.sections } : {}),
       ...(raw.triggers !== undefined ? { triggers: raw.triggers } : {}),
       ...(raw.state !== undefined ? { state: raw.state } : {}),
       ...(raw.capabilities !== undefined ? { capabilities: raw.capabilities } : {}),
-      ...(raw.openings !== undefined ? { openings: raw.openings } : {}),
-      ...(raw.actors !== undefined ? { actors: normalizeActorsRecord(raw.actors) } : {}),
-      ...(raw.playerPersona !== undefined ? { playerPersona: raw.playerPersona } : {}),
-    }),
-  );
-
-export const rawPromptLayerDefSchema: z.ZodType<RawPromptLayerDef> = z
-  .object({
-    id: layerIdSchema,
-    version: z.string().min(1),
-    title: z.string().min(1),
-    summary: z.string().optional(),
-    archetype: layerArchetypeSchema.optional(),
-    includes: z.array(layerIdSchema).optional(),
-    sections: z.record(z.string().min(1), layerSectionPatchSchema.nullable()).optional(),
-    triggers: z.record(z.string().min(1), layerTriggerPatchSchema.nullable()).optional(),
-    state: stateContractPatchDefSchema.optional(),
-    capabilities: z.record(z.string().min(1), capabilityConfigValueSchema).optional(),
-    openings: openingsPatchSchema.optional(),
-    actors: z.record(z.string().min(1), rawLayerActorProfileSchema.nullable()).optional(),
-    playerPersona: playerPersonaSchema.nullable().optional(),
-  })
-  .transform(
-    (raw): RawPromptLayerDef => ({
-      id: raw.id,
-      version: raw.version,
-      title: raw.title,
-      ...(raw.summary !== undefined ? { summary: raw.summary } : {}),
-      ...(raw.archetype !== undefined ? { archetype: raw.archetype } : {}),
-      ...(raw.includes !== undefined ? { includes: raw.includes } : {}),
-      ...(raw.sections !== undefined ? { sections: raw.sections } : {}),
-      ...(raw.triggers !== undefined ? { triggers: raw.triggers } : {}),
-      ...(raw.state !== undefined ? { state: raw.state } : {}),
-      ...(raw.capabilities !== undefined ? { capabilities: raw.capabilities } : {}),
-      ...(raw.openings !== undefined ? { openings: raw.openings } : {}),
-      ...(raw.actors !== undefined ? { actors: normalizeActorsRecord(raw.actors) } : {}),
-      ...(raw.playerPersona !== undefined ? { playerPersona: raw.playerPersona } : {}),
     }),
   );
 
@@ -378,17 +273,10 @@ export const foldedLayerCompositionSchema: z.ZodType<FoldedLayerComposition> = z
     hasStateTracking: z.boolean(),
     capabilities: z.record(z.string().min(1), activeCapabilityValueSchema),
     activeToolNames: z.array(z.enum(['commit_turn_effects', 'render_a2ui', 'resolve_mechanic'])),
-    openings: z.array(scenarioOpeningDefSchema),
-    actors: z.record(z.string().min(1), layerActorProfileSchema),
-    playerPersona: playerPersonaSchema.optional(),
     provenance: layerProvenanceReportSchema,
   })
-  .transform((raw): FoldedLayerComposition => {
-    const typedActors: Record<CharacterId, LayerActorProfile> = {};
-    for (const [k, v] of Object.entries(raw.actors)) {
-      typedActors[characterIdSchema.parse(k)] = v;
-    }
-    return {
+  .transform(
+    (raw): FoldedLayerComposition => ({
       layerOrder: raw.layerOrder,
       sections: raw.sections,
       triggers: raw.triggers,
@@ -397,25 +285,13 @@ export const foldedLayerCompositionSchema: z.ZodType<FoldedLayerComposition> = z
       hasStateTracking: raw.hasStateTracking,
       capabilities: raw.capabilities,
       activeToolNames: raw.activeToolNames,
-      openings: raw.openings,
-      actors: typedActors,
-      ...(raw.playerPersona !== undefined ? { playerPersona: raw.playerPersona } : {}),
       provenance: raw.provenance,
-    };
-  });
+    }),
+  );
 
 /** @throws {DomainError} `INVALID_LAYER_DEF` */
 export function parsePromptLayerDef(raw: unknown): PromptLayerDef {
   const result = promptLayerDefSchema.safeParse(raw);
-  if (!result.success) {
-    throw new DomainError('INVALID_LAYER_DEF', result.error.message, { cause: result.error });
-  }
-  return result.data;
-}
-
-/** @throws {DomainError} `INVALID_LAYER_DEF` */
-export function parseRawPromptLayerDef(raw: unknown): RawPromptLayerDef {
-  const result = rawPromptLayerDefSchema.safeParse(raw);
   if (!result.success) {
     throw new DomainError('INVALID_LAYER_DEF', result.error.message, { cause: result.error });
   }

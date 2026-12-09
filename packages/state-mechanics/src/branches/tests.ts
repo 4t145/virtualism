@@ -28,18 +28,16 @@ import SessionStore, {
 } from '@deepseek-ai/dsh-session-store';
 import VirtualismPromptsService from '@virtualism/prompt-composer';
 import {
-  type CharacterDef,
+  BUILTIN_CAPABILITY_IDS,
+  type LayerId,
   PLUGIN_RECORD_TYPES,
+  type PromptLayerDef,
   parseCasAssetUri,
   parseCharacterId,
   parseLayerId,
-  parseScenarioId,
-  parseWorldId,
-  type ScenarioDef,
   type SqliteDatabaseFace,
   type VirtualismAssetsServiceFace,
   type VirtualismDbServiceFace,
-  type WorldDef,
 } from '@virtualism/shared';
 import { describe, expect, it } from 'vitest';
 import { VirtualismBranchOrchestrator } from '../branches.ts';
@@ -246,62 +244,86 @@ async function makeTestHarness(sessionsRoot?: string) {
   >();
   const detachers: Array<() => void> = [];
 
-  const worldId = parseWorldId('clockwork');
+  const clockworkId = parseLayerId('clockwork');
+  const elenaLayerId = parseLayerId('elena');
+  const scenarioLayerId = parseLayerId('fog-mystery');
   const elenaId = parseCharacterId('elena');
-  const scenarioId = parseScenarioId('fog-mystery');
   const avatar = parseCasAssetUri(
     'cas://sha256/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
   );
 
-  const world: WorldDef = {
-    id: worldId,
+  const clockworkLayer: PromptLayerDef = {
+    id: clockworkId,
     version: '1.0.0',
     title: 'Clockwork',
-    tier0Blocks: [{ id: 'law-1', order: 1, content: 'Steam rules.' }],
-    loreEntries: [],
-    ruleBlocks: [],
-    stateContract: {
-      fields: {
+    archetype: 'lore',
+    playable: false,
+    sections: {
+      'world:law-1': { order: 1, content: 'Steam rules.' },
+    },
+    state: {
+      fieldsPatch: {
         hp: { kind: 'integer', min: 0, max: 20 },
         secretKey: { kind: 'string', visibility: 'secret' },
       },
-      initialState: { hp: 10, secretKey: 'hidden' },
+      initialStateMerge: { hp: 10, secretKey: 'hidden' },
     },
   };
 
-  const elena: CharacterDef = {
-    id: elenaId,
+  const elenaLayer: PromptLayerDef = {
+    id: elenaLayerId,
     version: '1.0.0',
-    name: 'Elena',
-    persona: { coreIdentity: 'Detective.' },
-    presentation: { avatar },
+    title: 'Elena',
+    archetype: 'persona',
+    playable: false,
+    sections: {
+      'persona:elena': { order: 200, actor: elenaId, content: 'Detective.' },
+    },
+    capabilities: {
+      [BUILTIN_CAPABILITY_IDS.cast]: {
+        actors: {
+          [elenaId]: {
+            id: elenaId,
+            name: 'Elena',
+            presentation: { avatar },
+          },
+        },
+      },
+    },
   };
 
-  const scenario: ScenarioDef = {
-    id: scenarioId,
+  const scenarioLayer: PromptLayerDef = {
+    id: scenarioLayerId,
     version: '1.0.0',
     title: 'Fog Mystery',
-    mode: 'dm',
-    worldId,
-    characterIds: [elenaId],
-    openings: [],
+    archetype: 'recipe',
+    playable: true,
+    includes: [clockworkId, elenaLayerId],
+    capabilities: {
+      [BUILTIN_CAPABILITY_IDS.dramaXml]: true,
+      [BUILTIN_CAPABILITY_IDS.mechanics]: true,
+    },
   };
+
+  const layersById = new Map<LayerId, PromptLayerDef>([
+    [clockworkId, clockworkLayer],
+    [elenaLayerId, elenaLayer],
+    [scenarioLayerId, scenarioLayer],
+  ]);
 
   const assets: VirtualismAssetsServiceFace = {
     listAssets: () => ({
-      worlds: [world],
-      characters: [elena],
-      scenarios: [scenario],
-      overlays: [],
+      packages: [],
+      layers: [...layersById.values()],
       pendingCodeTrust: [],
     }),
-    getWorld: (id) => (id === worldId ? world : undefined),
-    getCharacter: (id) => (id === elenaId ? elena : undefined),
-    getScenario: (id) => (id === scenarioId ? scenario : undefined),
-    getOverlay: () => undefined,
-    listOverlays: () => [],
-    saveOverlay: (o) => o,
-    deleteOverlay: () => false,
+    getLayer: (id) => layersById.get(id),
+    listLayers: () => [...layersById.values()],
+    saveLayer: (layer) => {
+      layersById.set(layer.id, layer);
+      return layer;
+    },
+    deleteLayer: (id) => layersById.delete(id),
     readCasAsset: async () => undefined,
     approveCodeTrust: async (stagingId) => ({ stagingId, status: 'rejected' }),
     exportBundle: async () => {
@@ -443,7 +465,7 @@ async function makeTestHarness(sessionsRoot?: string) {
     fakeAgents,
     fakeSessionQuery,
     agentsBySessionId,
-    scenarioId,
+    scenarioLayerId,
     sessionsRoot,
     cleanup: async () => {
       for (const detach of detachers) {
@@ -505,7 +527,10 @@ describe('branches DAG, nested swipes, local actions, and turn cache diagnostics
       });
 
       const signal = new AbortController().signal;
-      const created = await orchestrator.createFromScenario({ scenarioId: h.scenarioId }, signal);
+      const created = await orchestrator.createFromLayers(
+        { entryLayerIds: [h.scenarioLayerId] },
+        signal,
+      );
       const rootId = created.sessionId;
       const rootSession = h.ctx.sessions.get(rootId);
       expect(rootSession).toBeDefined();
@@ -796,7 +821,6 @@ describe('branches DAG, nested swipes, local actions, and turn cache diagnostics
         'layers/previewStack',
         'models/setDefault',
         'sessions/createFromLayers',
-        'sessions/createFromScenario',
         'sessions/submitLocalAction',
         'triggers/probe',
       ]);
@@ -804,7 +828,7 @@ describe('branches DAG, nested swipes, local actions, and turn cache diagnostics
       // Verify layers/previewStack, triggers/probe, and sessions/createFromLayers end-to-end via RPC
       const preview = await orchestrator.previewLayerStack(
         {
-          entryLayerIds: [parseLayerId(h.scenarioId)],
+          entryLayerIds: [h.scenarioLayerId],
           draftTopLayer: {
             id: parseLayerId('draft-tweak'),
             version: '1.0.0',
@@ -846,10 +870,10 @@ describe('branches DAG, nested swipes, local actions, and turn cache diagnostics
       expect(probeRes.items.find((i) => i.id === 'mem:rain')?.selected).toBe(true);
 
       const fromLayers = await orchestrator.createFromLayers(
-        { entryLayerIds: [parseLayerId(h.scenarioId)] },
+        { entryLayerIds: [h.scenarioLayerId] },
         new AbortController().signal,
       );
-      expect(fromLayers.primaryLayerId).toBe(parseLayerId(h.scenarioId));
+      expect(fromLayers.primaryLayerId).toBe(h.scenarioLayerId);
       expect(fromLayers.layerOrder).toEqual([
         parseLayerId('clockwork'),
         parseLayerId('elena'),
@@ -870,7 +894,7 @@ describe('branches DAG, nested swipes, local actions, and turn cache diagnostics
       // Unsaved inline `draftTopLayer` stacked atop existing layers launches faithfully without requiring prior save
       const withDraftTop = await orchestrator.createFromLayers(
         {
-          entryLayerIds: [parseLayerId(h.scenarioId)],
+          entryLayerIds: [h.scenarioLayerId],
           draftTopLayer: {
             id: parseLayerId('canvas-draft-tweak'),
             version: '1.0.0',
@@ -886,7 +910,7 @@ describe('branches DAG, nested swipes, local actions, and turn cache diagnostics
         },
         new AbortController().signal,
       );
-      expect(withDraftTop.primaryLayerId).toBe(parseLayerId(h.scenarioId));
+      expect(withDraftTop.primaryLayerId).toBe(h.scenarioLayerId);
       expect(withDraftTop.layerOrder).toEqual([
         parseLayerId('clockwork'),
         parseLayerId('elena'),
@@ -933,11 +957,11 @@ describe('branches DAG, nested swipes, local actions, and turn cache diagnostics
       );
       expect(defaultModelRes).toEqual({ provider: 'google', model: 'gemini-2.5-pro' });
       const createdRaw = await rpcRegistry.dispatch(
-        'sessions/createFromScenario',
-        { scenarioId: h.scenarioId },
+        'sessions/createFromLayers',
+        { entryLayerIds: [h.scenarioLayerId] },
         signal,
       );
-      expect(createdRaw).toMatchObject({ scenarioId: h.scenarioId, mode: 'dm' });
+      expect(createdRaw).toMatchObject({ primaryLayerId: h.scenarioLayerId, mode: 'dm' });
       const createdId = (createdRaw as { sessionId: SessionId }).sessionId;
       const rootSession = h.ctx.sessions.get(createdId);
       expect(rootSession).toBeDefined();
@@ -982,7 +1006,10 @@ describe('branches DAG, nested swipes, local actions, and turn cache diagnostics
       });
 
       const signal = new AbortController().signal;
-      const created = await orchestrator.createFromScenario({ scenarioId: h.scenarioId }, signal);
+      const created = await orchestrator.createFromLayers(
+        { entryLayerIds: [h.scenarioLayerId] },
+        signal,
+      );
       const roomId = created.sessionId;
       const roomSession = h.ctx.sessions.get(roomId);
       expect(roomSession).toBeDefined();

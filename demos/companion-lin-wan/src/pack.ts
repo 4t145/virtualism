@@ -1,10 +1,11 @@
 import type { ArchiveImportOutcome, VirtualismAssetsService } from '@virtualism/assets';
 import {
+  BUILTIN_CAPABILITY_IDS,
   type CharacterId,
   type LayerId,
+  type PromptLayerDef,
   parseCharacterId,
   parseLayerId,
-  type RawPromptLayerDef,
 } from '@virtualism/shared';
 import { strToU8, zipSync } from 'fflate';
 
@@ -21,7 +22,7 @@ const LIN_WAN_AVATAR_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0
   <path d="M54 24 Q64 16 74 24" fill="none" stroke="#ffd9b3" stroke-width="3" stroke-linecap="round" />
 </svg>`;
 
-function buildCompanionLayer(): RawPromptLayerDef {
+function buildCompanionLayer(): PromptLayerDef {
   return {
     id: DEMO_COMPANION_LAYER_ID,
     version: DEMO_COMPANION_PACKAGE_VERSION,
@@ -29,15 +30,39 @@ function buildCompanionLayer(): RawPromptLayerDef {
     summary:
       '零工具、零状态表、零 XML 仪式感的纯粹 1v1 中文陪伴对话。自然语境触发的深夜记忆随话题温柔浮现。',
     archetype: 'persona',
-    capabilities: {},
-    actors: {
-      [DEMO_LIN_WAN_ID]: {
-        id: DEMO_LIN_WAN_ID,
-        name: '林晚',
-        aliases: ['晚晚', 'Lin Wan'],
-        presentation: {
-          avatar: 'media/lin-wan.svg',
-          accentHue: 24,
+    playable: true,
+    capabilities: {
+      [BUILTIN_CAPABILITY_IDS.cast]: {
+        actors: {
+          [DEMO_LIN_WAN_ID]: {
+            id: DEMO_LIN_WAN_ID,
+            name: '林晚',
+            aliases: ['晚晚', 'Lin Wan'],
+            presentation: {
+              avatar: './media/lin-wan.svg',
+              accentHue: 24,
+            },
+          },
+        },
+      },
+      [BUILTIN_CAPABILITY_IDS.openings]: {
+        items: {
+          'opening-midnight-cocoa': {
+            id: 'opening-midnight-cocoa',
+            order: 10,
+            title: '深夜客厅与刚温好的陶瓷杯',
+            segments: [
+              {
+                kind: 'speech',
+                id: 'lin-wan-open-1',
+                characterId: DEMO_LIN_WAN_ID,
+                attributes: { emotion: 'warm' },
+                markdown:
+                  '夜深啦，客厅只留了落地灯的一小圈暖光。我刚把陶瓷杯放在茶几上，先别急着刷手机了——今天过得怎么样？是想找人随便聊两句，还是单纯想坐着放空一会儿？',
+                closed: true,
+              },
+            ],
+          },
         },
       },
     },
@@ -84,25 +109,6 @@ function buildCompanionLayer(): RawPromptLayerDef {
         },
         channel: 'lore',
       },
-    },
-    openings: {
-      upsert: [
-        {
-          id: 'opening-midnight-cocoa',
-          title: '深夜客厅与刚温好的陶瓷杯',
-          segments: [
-            {
-              kind: 'speech',
-              id: 'lin-wan-open-1',
-              characterId: DEMO_LIN_WAN_ID,
-              attributes: { emotion: 'warm' },
-              markdown:
-                '夜深啦，客厅只留了落地灯的一小圈暖光。我刚把陶瓷杯放在茶几上，先别急着刷手机了——今天过得怎么样？是想找人随便聊两句，还是单纯想坐着放空一会儿？',
-              closed: true,
-            },
-          ],
-        },
-      ],
     },
   };
 }

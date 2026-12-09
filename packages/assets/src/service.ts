@@ -4,45 +4,26 @@ import { dirname, join } from 'node:path';
 import { type Context, Service } from '@deepseek-ai/cordis';
 import {
   type AssetCatalogSnapshot,
+  BUILTIN_CAPABILITY_IDS,
+  CAS_ASSET_URI_PREFIX,
+  type CasAssetUri,
   type CasSha256,
-  type CharacterDef,
-  type CharacterId,
-  characterIdSchema,
-  characterToLayer,
-  compareUtf16,
   DomainError,
   type ExportBundleRequest,
   type ExportBundleResponse,
   extractCasSha256,
+  type InstalledPackageSummary,
+  isPlainObject,
+  type JsonObject,
+  type JsonValue,
   type LayerId,
-  type OverlayableAssetBundle,
-  type OverlayId,
-  type OverlayPatchDef,
-  overlayIdSchema,
-  overlayToLayer,
   type PendingCodeTrustSummary,
   type PromptLayerDef,
+  parseCasAssetUri,
   parseCasSha256,
-  parseCharacterDef,
-  parseCharacterId,
   parseLayerId,
-  parseScenarioDef,
-  parseScenarioId,
-  parseWorldDef,
-  parseWorldId,
-  type RawCharacterDef,
-  type RawLayerActorProfile,
-  type RawPromptLayerDef,
-  type ScenarioDef,
-  type ScenarioId,
-  scenarioIdSchema,
-  scenarioToLayer,
   type VirtualismAssetsServiceFace,
   type VirtualismDbServiceFace,
-  type WorldDef,
-  type WorldId,
-  worldIdSchema,
-  worldToLayer,
 } from '@virtualism/shared';
 import { strToU8, zipSync } from 'fflate';
 import { PNG } from 'pngjs';
@@ -51,7 +32,6 @@ import { unpackSafeZip, type ZipGuardOptions } from './classifier/zip-guard.ts';
 import { BundleImportFlow, type SecurityViolation } from './classifier.ts';
 import { defaultVirtualismRootDir } from './db.ts';
 import { LayerStore } from './layer-store.ts';
-import { OverlayStore } from './overlay.ts';
 import { isPngBytes } from './polyglot/png-chunks.ts';
 import { decodePolyglotOrFallback, encodePolyglotPoster } from './polyglot.ts';
 
@@ -63,10 +43,6 @@ export type ArchiveImportOutcome =
       readonly version: string;
       readonly archiveSha256: CasSha256;
       readonly layerIds: readonly LayerId[];
-      readonly worldIds: readonly WorldId[];
-      readonly characterIds: readonly CharacterId[];
-      readonly scenarioIds: readonly ScenarioId[];
-      readonly overlayIds: readonly OverlayId[];
       readonly ingestedMediaCount: number;
     }
   | {
@@ -119,6 +95,20 @@ function requireRowNumber(row: Record<string, unknown>, column: string): number 
   return value;
 }
 
+function requireRowTrack(
+  row: Record<string, unknown>,
+  column: string,
+): 'fast-data' | 'full-cordis' {
+  const value = requireRowString(row, column);
+  if (value !== 'fast-data' && value !== 'full-cordis') {
+    throw new DomainError(
+      'ASSETS_ROW_CORRUPT',
+      `Unexpected package track "${value}" in SQLite row`,
+    );
+  }
+  return value;
+}
+
 function parseStringArrayJson(rawJson: string, label: string): readonly string[] {
   const parsed: unknown = JSON.parse(rawJson);
   if (!Array.isArray(parsed) || !parsed.every((item) => typeof item === 'string')) {
@@ -145,14 +135,13 @@ function createDefaultPosterCoverPng(): Uint8Array {
 }
 
 /**
- * Unified facade for Virtualism asset catalog CRUD, dual-track bundle import/staging,
- * CAS media retrieval, overlay folding, and `.vtavern` / Polyglot PNG+ZIP export.
+ * Unified facade for Virtualism pure-layer asset catalog CRUD, dual-track bundle import/staging,
+ * CAS media retrieval, and `.vtavern` / Polyglot PNG+ZIP export.
  */
 export class VirtualismAssetsService extends Service implements VirtualismAssetsServiceFace {
   readonly rootDir: string;
   readonly cas: CasStore;
   readonly layers: LayerStore;
-  readonly overlays: OverlayStore;
   private readonly database: VirtualismDbServiceFace;
   private readonly stagingDir: string;
 
@@ -162,68 +151,32 @@ export class VirtualismAssetsService extends Service implements VirtualismAssets
     this.rootDir = options.rootDir ?? defaultVirtualismRootDir();
     this.cas = options.cas ?? new CasStore({ rootDir: this.rootDir });
     this.layers = new LayerStore(this.database);
-    this.overlays = new OverlayStore(this.database);
     this.stagingDir = join(this.rootDir, 'staging');
   }
 
-  private buildUnifiedLayers(
-    worlds: readonly WorldDef[],
-    characters: readonly CharacterDef[],
-    scenarios: readonly ScenarioDef[],
-    overlays: readonly OverlayPatchDef[],
-  ): readonly PromptLayerDef[] {
-    const byId = new Map<LayerId, PromptLayerDef>();
+  private listInstalledPackages(): readonly InstalledPackageSummary[] {
+    const rows = this.database.db
+      .prepare(
+        `SELECT package_id, package_name, version, track, archive_sha256, source_url, installed_at_ms
+         FROM asset_packages
+         ORDER BY installed_at_ms ASC, package_id ASC`,
+      )
+      .all();
 
-    for (const nativeLayer of this.layers.listNative()) {
-      byId.set(nativeLayer.id, nativeLayer);
-    }
-    for (const scenario of scenarios) {
-      const lifted = scenarioToLayer(scenario);
-      if (!byId.has(lifted.id)) {
-        byId.set(lifted.id, lifted);
-      }
-    }
-    for (const character of characters) {
-      const lifted = characterToLayer(character);
-      if (!byId.has(lifted.id)) {
-        byId.set(lifted.id, lifted);
-      }
-    }
-    for (const world of worlds) {
-      const lifted = worldToLayer(world);
-      if (!byId.has(lifted.id)) {
-        byId.set(lifted.id, lifted);
-      }
-    }
-    for (const overlay of overlays) {
-      const lifted = overlayToLayer(overlay);
-      if (!byId.has(lifted.id)) {
-        byId.set(lifted.id, lifted);
-      }
-    }
-
-    return [...byId.values()].sort((a, b) => compareUtf16(a.id, b.id));
-  }
-
-  private listRawWorlds(): readonly WorldDef[] {
-    return this.database.db
-      .prepare('SELECT def_json FROM worlds ORDER BY id ASC')
-      .all()
-      .map((row) => parseWorldDef(JSON.parse(requireRowString(row, 'def_json'))));
-  }
-
-  private listRawCharacters(): readonly CharacterDef[] {
-    return this.database.db
-      .prepare('SELECT def_json FROM characters ORDER BY id ASC')
-      .all()
-      .map((row) => parseCharacterDef(JSON.parse(requireRowString(row, 'def_json'))));
-  }
-
-  private listRawScenarios(): readonly ScenarioDef[] {
-    return this.database.db
-      .prepare('SELECT def_json FROM scenarios ORDER BY id ASC')
-      .all()
-      .map((row) => parseScenarioDef(JSON.parse(requireRowString(row, 'def_json'))));
+    return rows.map((row): InstalledPackageSummary => {
+      const rawSource = row['source_url'];
+      const sourceUrl =
+        typeof rawSource === 'string' && rawSource.trim().length > 0 ? rawSource : undefined;
+      return {
+        packageId: requireRowString(row, 'package_id'),
+        packageName: requireRowString(row, 'package_name'),
+        version: requireRowString(row, 'version'),
+        track: requireRowTrack(row, 'track'),
+        archiveSha256: parseCasSha256(requireRowString(row, 'archive_sha256')),
+        ...(sourceUrl !== undefined ? { sourceUrl } : {}),
+        installedAtMs: requireRowNumber(row, 'installed_at_ms'),
+      };
+    });
   }
 
   listAssets(): AssetCatalogSnapshot {
@@ -236,11 +189,8 @@ export class VirtualismAssetsService extends Service implements VirtualismAssets
       )
       .all();
 
-    const worlds = this.listRawWorlds();
-    const characters = this.listRawCharacters();
-    const scenarios = this.listRawScenarios();
-    const overlays = this.overlays.list();
-    const layers = this.buildUnifiedLayers(worlds, characters, scenarios, overlays);
+    const packages = this.listInstalledPackages();
+    const layers = this.layers.listNative();
     const pendingCodeTrust: PendingCodeTrustSummary[] = pendingRows.map((row) => ({
       stagingId: requireRowString(row, 'staging_id'),
       packageName: requireRowString(row, 'package_name'),
@@ -257,63 +207,18 @@ export class VirtualismAssetsService extends Service implements VirtualismAssets
     }));
 
     return {
+      packages,
       layers,
-      worlds,
-      characters,
-      scenarios,
-      overlays,
       pendingCodeTrust,
     };
   }
 
   listLayers(): readonly PromptLayerDef[] {
-    return this.buildUnifiedLayers(
-      this.listRawWorlds(),
-      this.listRawCharacters(),
-      this.listRawScenarios(),
-      this.overlays.list(),
-    );
+    return this.layers.listNative();
   }
 
   getLayer(id: LayerId): PromptLayerDef | undefined {
-    const nativeLayer = this.layers.getNative(id);
-    if (nativeLayer !== undefined) {
-      return nativeLayer;
-    }
-
-    const scenarioIdRes = scenarioIdSchema.safeParse(id);
-    if (scenarioIdRes.success) {
-      const scenario = this.getScenario(scenarioIdRes.data);
-      if (scenario !== undefined) {
-        return scenarioToLayer(scenario);
-      }
-    }
-
-    const charIdRes = characterIdSchema.safeParse(id);
-    if (charIdRes.success) {
-      const character = this.getCharacter(charIdRes.data);
-      if (character !== undefined) {
-        return characterToLayer(character);
-      }
-    }
-
-    const worldIdRes = worldIdSchema.safeParse(id);
-    if (worldIdRes.success) {
-      const world = this.getWorld(worldIdRes.data);
-      if (world !== undefined) {
-        return worldToLayer(world);
-      }
-    }
-
-    const overlayIdRes = overlayIdSchema.safeParse(id);
-    if (overlayIdRes.success) {
-      const overlay = this.getOverlay(overlayIdRes.data);
-      if (overlay !== undefined) {
-        return overlayToLayer(overlay);
-      }
-    }
-
-    return undefined;
+    return this.layers.getNative(id);
   }
 
   saveLayer(layer: Readonly<PromptLayerDef>): PromptLayerDef {
@@ -322,53 +227,6 @@ export class VirtualismAssetsService extends Service implements VirtualismAssets
 
   deleteLayer(id: LayerId): boolean {
     return this.layers.delete(id);
-  }
-
-  getWorld(id: WorldId): WorldDef | undefined {
-    const row = this.database.db.prepare('SELECT def_json FROM worlds WHERE id = ?').get(id);
-    if (row === undefined) {
-      return undefined;
-    }
-    return parseWorldDef(JSON.parse(requireRowString(row, 'def_json')));
-  }
-
-  getCharacter(id: CharacterId): CharacterDef | undefined {
-    const row = this.database.db.prepare('SELECT def_json FROM characters WHERE id = ?').get(id);
-    if (row === undefined) {
-      return undefined;
-    }
-    return parseCharacterDef(JSON.parse(requireRowString(row, 'def_json')));
-  }
-
-  getScenario(id: ScenarioId): ScenarioDef | undefined {
-    const row = this.database.db.prepare('SELECT def_json FROM scenarios WHERE id = ?').get(id);
-    if (row === undefined) {
-      return undefined;
-    }
-    return parseScenarioDef(JSON.parse(requireRowString(row, 'def_json')));
-  }
-
-  getOverlay(id: OverlayId): OverlayPatchDef | undefined {
-    return this.overlays.get(id);
-  }
-
-  listOverlays(): readonly OverlayPatchDef[] {
-    return this.overlays.list();
-  }
-
-  saveOverlay(overlay: Readonly<OverlayPatchDef>): OverlayPatchDef {
-    return this.overlays.save(overlay);
-  }
-
-  deleteOverlay(id: OverlayId): boolean {
-    return this.overlays.delete(id);
-  }
-
-  resolveOverlays(
-    base: Readonly<OverlayableAssetBundle>,
-    overlayIds?: readonly OverlayId[],
-  ): OverlayableAssetBundle {
-    return this.overlays.resolveBundle(base, overlayIds);
   }
 
   async readCasAsset(
@@ -465,77 +323,8 @@ export class VirtualismAssetsService extends Service implements VirtualismAssets
           nowMs,
         );
 
-      const upsertWorld = txDb.prepare(
-        `INSERT INTO worlds (id, package_id, version, title, def_json, updated_at_ms)
-         VALUES (?, ?, ?, ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET
-           package_id = excluded.package_id,
-           version = excluded.version,
-           title = excluded.title,
-           def_json = excluded.def_json,
-           updated_at_ms = excluded.updated_at_ms`,
-      );
-      for (const world of ingested.worlds) {
-        upsertWorld.run(
-          world.id,
-          packageId,
-          world.version,
-          world.title,
-          JSON.stringify(world),
-          nowMs,
-        );
-      }
-
-      const upsertChar = txDb.prepare(
-        `INSERT INTO characters (id, package_id, version, name, def_json, updated_at_ms)
-         VALUES (?, ?, ?, ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET
-           package_id = excluded.package_id,
-           version = excluded.version,
-           name = excluded.name,
-           def_json = excluded.def_json,
-           updated_at_ms = excluded.updated_at_ms`,
-      );
-      for (const character of ingested.characters) {
-        upsertChar.run(
-          character.id,
-          packageId,
-          character.version,
-          character.name,
-          JSON.stringify(character),
-          nowMs,
-        );
-      }
-
-      const upsertScenario = txDb.prepare(
-        `INSERT INTO scenarios (id, package_id, version, title, mode, def_json, updated_at_ms)
-         VALUES (?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET
-           package_id = excluded.package_id,
-           version = excluded.version,
-           title = excluded.title,
-           mode = excluded.mode,
-           def_json = excluded.def_json,
-           updated_at_ms = excluded.updated_at_ms`,
-      );
-      for (const scenario of ingested.scenarios) {
-        upsertScenario.run(
-          scenario.id,
-          packageId,
-          scenario.version,
-          scenario.title,
-          scenario.mode,
-          JSON.stringify(scenario),
-          nowMs,
-        );
-      }
-
       for (const layer of ingested.layers) {
         this.layers.save(layer, { packageId });
-      }
-
-      for (const overlay of ingested.overlays) {
-        this.overlays.save(overlay, { packageId });
       }
     });
 
@@ -546,10 +335,6 @@ export class VirtualismAssetsService extends Service implements VirtualismAssets
       version: ingested.version,
       archiveSha256: ingested.archiveSha256,
       layerIds: ingested.layers.map((l) => l.id),
-      worldIds: ingested.worlds.map((w) => w.id),
-      characterIds: ingested.characters.map((c) => c.id),
-      scenarioIds: ingested.scenarios.map((s) => s.id),
-      overlayIds: ingested.overlays.map((o) => o.id),
       ingestedMediaCount: ingested.ingestedMediaUris.length,
     };
   }
@@ -683,8 +468,9 @@ export class VirtualismAssetsService extends Service implements VirtualismAssets
   }
 
   /**
-   * Exports a world, character, or scenario with all referenced CAS blobs packed under
-   * `assets/<sha256>.<ext>` into a self-contained `.vtavern` ZIP or `PNG+ZIP` Polyglot poster.
+   * Exports a `PromptLayerDef` and its transitive `includes` DAG closure, packing all
+   * referenced CAS blobs inside `capabilities.cast.actors[*].presentation.{avatar, sprites[*]}`
+   * under `assets/<sha256>.<ext>` into a self-contained `.vtavern` ZIP or `PNG+ZIP` Polyglot poster.
    * @throws {DomainError} `ASSET_NOT_FOUND` | `CAS_ASSET_MISSING`
    */
   async exportBundle(
@@ -693,68 +479,28 @@ export class VirtualismAssetsService extends Service implements VirtualismAssets
   ): Promise<ExportBundleResponse> {
     signal.throwIfAborted();
 
-    const layersToExport: PromptLayerDef[] = [];
-    const worlds: WorldDef[] = [];
-    const characters: CharacterDef[] = [];
-    const scenarios: ScenarioDef[] = [];
-    let bundleVersion = '1.0.0';
-
-    if (request.targetKind === 'layer') {
-      const rootLayerId = parseLayerId(request.targetId);
-      const rootLayer = this.getLayer(rootLayerId);
-      if (rootLayer === undefined) {
-        throw new DomainError('ASSET_NOT_FOUND', `Layer "${request.targetId}" not found`);
-      }
-      bundleVersion = rootLayer.version;
-      const visited = new Set<LayerId>();
-      const collectLayerDeps = (layer: PromptLayerDef): void => {
-        if (visited.has(layer.id)) {
-          return;
-        }
-        visited.add(layer.id);
-        for (const depId of layer.includes ?? []) {
-          const dep = this.getLayer(depId);
-          if (dep !== undefined) {
-            collectLayerDeps(dep);
-          }
-        }
-        layersToExport.push(layer);
-      };
-      collectLayerDeps(rootLayer);
-    } else if (request.targetKind === 'world') {
-      const world = this.getWorld(parseWorldId(request.targetId));
-      if (world === undefined) {
-        throw new DomainError('ASSET_NOT_FOUND', `World "${request.targetId}" not found`);
-      }
-      worlds.push(world);
-      bundleVersion = world.version;
-    } else if (request.targetKind === 'character') {
-      const character = this.getCharacter(parseCharacterId(request.targetId));
-      if (character === undefined) {
-        throw new DomainError('ASSET_NOT_FOUND', `Character "${request.targetId}" not found`);
-      }
-      characters.push(character);
-      bundleVersion = character.version;
-    } else {
-      const scenario = this.getScenario(parseScenarioId(request.targetId));
-      if (scenario === undefined) {
-        throw new DomainError('ASSET_NOT_FOUND', `Scenario "${request.targetId}" not found`);
-      }
-      scenarios.push(scenario);
-      bundleVersion = scenario.version;
-      if (scenario.worldId !== undefined) {
-        const linkedWorld = this.getWorld(scenario.worldId);
-        if (linkedWorld !== undefined) {
-          worlds.push(linkedWorld);
-        }
-      }
-      for (const charId of scenario.characterIds) {
-        const linkedChar = this.getCharacter(charId);
-        if (linkedChar !== undefined) {
-          characters.push(linkedChar);
-        }
-      }
+    const rootLayerId = parseLayerId(request.targetId);
+    const rootLayer = this.getLayer(rootLayerId);
+    if (rootLayer === undefined) {
+      throw new DomainError('ASSET_NOT_FOUND', `Layer "${request.targetId}" not found`);
     }
+
+    const layersToExport: PromptLayerDef[] = [];
+    const visited = new Set<LayerId>();
+    const collectLayerDeps = (layer: PromptLayerDef): void => {
+      if (visited.has(layer.id)) {
+        return;
+      }
+      visited.add(layer.id);
+      for (const depId of layer.includes ?? []) {
+        const dep = this.getLayer(depId);
+        if (dep !== undefined) {
+          collectLayerDeps(dep);
+        }
+      }
+      layersToExport.push(layer);
+    };
+    collectLayerDeps(rootLayer);
 
     const zipFiles: Record<string, Uint8Array> = {};
     const packedAssets = new Map<
@@ -762,7 +508,7 @@ export class VirtualismAssetsService extends Service implements VirtualismAssets
       { readonly archivePath: string; readonly bytes: Uint8Array; readonly mimeType: string }
     >();
 
-    const packCasUri = async (uri: `cas://sha256/${CasSha256}`): Promise<string> => {
+    const packCasUri = async (uri: CasAssetUri): Promise<string> => {
       signal.throwIfAborted();
       const sha256 = extractCasSha256(uri);
       const existing = packedAssets.get(sha256);
@@ -787,125 +533,89 @@ export class VirtualismAssetsService extends Service implements VirtualismAssets
       return archivePath;
     };
 
-    const layerPaths: string[] = [];
-    for (const layer of layersToExport) {
-      let exportedActors: Record<CharacterId, RawLayerActorProfile | null> | undefined;
-      if (layer.actors !== undefined) {
-        exportedActors = {};
-        for (const [rawKey, actorVal] of Object.entries(layer.actors)) {
-          if (!Object.hasOwn(layer.actors, rawKey)) {
-            continue;
-          }
-          const actorKey = parseCharacterId(rawKey);
-          if (actorVal === null) {
-            exportedActors[actorKey] = null;
-            continue;
-          }
-          if (actorVal === undefined) {
-            continue;
-          }
-          const avatarAssetPath = await packCasUri(actorVal.presentation.avatar);
-          let exportedSprites: Record<string, string> | undefined;
-          if (actorVal.presentation.sprites !== undefined) {
-            exportedSprites = {};
-            for (const [emotion, spriteUri] of Object.entries(actorVal.presentation.sprites)) {
-              const spriteAssetPath = await packCasUri(spriteUri);
-              exportedSprites[emotion] = `../${spriteAssetPath}`;
-            }
-          }
-          exportedActors[actorKey] = {
-            id: actorVal.id,
-            name: actorVal.name,
-            ...(actorVal.aliases !== undefined ? { aliases: actorVal.aliases } : {}),
-            presentation: {
-              avatar: `../${avatarAssetPath}`,
-              ...(exportedSprites !== undefined ? { sprites: exportedSprites } : {}),
-              ...(actorVal.presentation.accentHue !== undefined
-                ? { accentHue: actorVal.presentation.accentHue }
-                : {}),
-              ...(actorVal.presentation.voice !== undefined
-                ? { voice: actorVal.presentation.voice }
-                : {}),
-            },
-          };
-        }
+    const rewriteLayerForExport = async (layer: PromptLayerDef): Promise<PromptLayerDef> => {
+      const rawCast = layer.capabilities?.[BUILTIN_CAPABILITY_IDS.cast];
+      if (!isPlainObject(rawCast) || !isPlainObject(rawCast['actors'])) {
+        return layer;
       }
 
-      const { actors: _origActors, ...layerRest } = layer;
-      const exportedLayer: RawPromptLayerDef = {
-        ...layerRest,
-        ...(exportedActors !== undefined ? { actors: exportedActors } : {}),
-      };
+      const rawActors = rawCast['actors'];
+      const exportedActors: Record<string, JsonValue> = {};
+      for (const [actorKey, actorVal] of Object.entries(rawActors)) {
+        if (!Object.hasOwn(rawActors, actorKey)) {
+          continue;
+        }
+        if (actorVal === null || !isPlainObject(actorVal)) {
+          exportedActors[actorKey] = actorVal as JsonValue;
+          continue;
+        }
+        const rawPresentation = actorVal['presentation'];
+        if (!isPlainObject(rawPresentation)) {
+          exportedActors[actorKey] = actorVal as JsonObject;
+          continue;
+        }
 
+        const nextPresentation: Record<string, JsonValue> = {
+          ...(rawPresentation as JsonObject),
+        };
+        if (
+          typeof rawPresentation['avatar'] === 'string' &&
+          rawPresentation['avatar'].startsWith(CAS_ASSET_URI_PREFIX)
+        ) {
+          const assetPath = await packCasUri(parseCasAssetUri(rawPresentation['avatar']));
+          nextPresentation['avatar'] = `../${assetPath}`;
+        }
+
+        const rawSprites = rawPresentation['sprites'];
+        if (isPlainObject(rawSprites)) {
+          const nextSprites: Record<string, JsonValue> = {};
+          for (const [emotion, spriteVal] of Object.entries(rawSprites)) {
+            if (!Object.hasOwn(rawSprites, emotion)) {
+              continue;
+            }
+            if (typeof spriteVal === 'string' && spriteVal.startsWith(CAS_ASSET_URI_PREFIX)) {
+              const spritePath = await packCasUri(parseCasAssetUri(spriteVal));
+              nextSprites[emotion] = `../${spritePath}`;
+            } else {
+              nextSprites[emotion] = spriteVal as JsonValue;
+            }
+          }
+          nextPresentation['sprites'] = nextSprites;
+        }
+
+        exportedActors[actorKey] = {
+          ...(actorVal as JsonObject),
+          presentation: nextPresentation,
+        };
+      }
+
+      const nextCast: JsonObject = {
+        ...(rawCast as JsonObject),
+        actors: exportedActors,
+      };
+      return {
+        ...layer,
+        capabilities: {
+          ...layer.capabilities,
+          [BUILTIN_CAPABILITY_IDS.cast]: nextCast,
+        },
+      };
+    };
+
+    const layerPaths: string[] = [];
+    for (const layer of layersToExport) {
+      const exportedLayer = await rewriteLayerForExport(layer);
       const rel = `layers/${layer.id}.json`;
       layerPaths.push(`./${rel}`);
       zipFiles[rel] = strToU8(JSON.stringify(exportedLayer, null, 2));
     }
 
-    const worldPaths: string[] = [];
-    for (const world of worlds) {
-      const rel = `worlds/${world.id}.json`;
-      worldPaths.push(`./${rel}`);
-      zipFiles[rel] = strToU8(JSON.stringify(world, null, 2));
-    }
-
-    const characterPaths: string[] = [];
-    for (const character of characters) {
-      const avatarAssetPath = await packCasUri(character.presentation.avatar);
-      let exportedSprites: Record<string, string> | undefined;
-      if (character.presentation.sprites !== undefined) {
-        exportedSprites = {};
-        for (const [emotion, spriteUri] of Object.entries(character.presentation.sprites)) {
-          const spriteAssetPath = await packCasUri(spriteUri);
-          exportedSprites[emotion] = `../${spriteAssetPath}`;
-        }
-      }
-
-      const exportedChar: RawCharacterDef = {
-        id: character.id,
-        version: character.version,
-        name: character.name,
-        ...(character.aliases !== undefined ? { aliases: character.aliases } : {}),
-        persona: character.persona,
-        ...(character.dynamicTraits !== undefined
-          ? { dynamicTraits: character.dynamicTraits }
-          : {}),
-        ...(character.stateExtension !== undefined
-          ? { stateExtension: character.stateExtension }
-          : {}),
-        presentation: {
-          avatar: `../${avatarAssetPath}`,
-          ...(exportedSprites !== undefined ? { sprites: exportedSprites } : {}),
-          ...(character.presentation.accentHue !== undefined
-            ? { accentHue: character.presentation.accentHue }
-            : {}),
-          ...(character.presentation.voice !== undefined
-            ? { voice: character.presentation.voice }
-            : {}),
-        },
-      };
-
-      const rel = `characters/${character.id}.json`;
-      characterPaths.push(`./${rel}`);
-      zipFiles[rel] = strToU8(JSON.stringify(exportedChar, null, 2));
-    }
-
-    const scenarioPaths: string[] = [];
-    for (const scenario of scenarios) {
-      const rel = `scenarios/${scenario.id}.json`;
-      scenarioPaths.push(`./${rel}`);
-      zipFiles[rel] = strToU8(JSON.stringify(scenario, null, 2));
-    }
-
     const packageJson = {
-      name: `@virtualism-export/${request.targetKind}-${request.targetId}`,
-      version: bundleVersion,
+      name: `@virtualism-export/layer-${rootLayerId}`,
+      version: rootLayer.version,
       virtualism: {
         schemaVersion: 1 as const,
-        ...(layerPaths.length > 0 ? { layers: layerPaths } : {}),
-        ...(worldPaths.length > 0 ? { worlds: worldPaths } : {}),
-        ...(characterPaths.length > 0 ? { characters: characterPaths } : {}),
-        ...(scenarioPaths.length > 0 ? { scenarios: scenarioPaths } : {}),
+        layers: layerPaths,
         ...(request.sourceUrl !== undefined ? { sourceUrl: request.sourceUrl } : {}),
       },
     };
@@ -916,7 +626,7 @@ export class VirtualismAssetsService extends Service implements VirtualismAssets
     if (request.format === 'vtavern') {
       const sha256 = computeSha256(zipBytes);
       return {
-        fileName: `${request.targetKind}-${request.targetId}.vtavern`,
+        fileName: `layer-${rootLayerId}.vtavern`,
         mimeType: 'application/zip',
         bytesBase64: Buffer.from(zipBytes).toString('base64'),
         sha256,
@@ -938,7 +648,7 @@ export class VirtualismAssetsService extends Service implements VirtualismAssets
     });
 
     return {
-      fileName: `${request.targetKind}-${request.targetId}.png`,
+      fileName: `layer-${rootLayerId}.png`,
       mimeType: 'image/png',
       bytesBase64: Buffer.from(encoded.polyglotBytes).toString('base64'),
       sha256: computeSha256(encoded.polyglotBytes),

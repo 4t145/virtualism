@@ -20,6 +20,7 @@ import type {
 } from '@deepseek-ai/dsh-subagent';
 import type { VirtualismPromptsService } from '@virtualism/prompt-composer';
 import {
+  assertNever,
   BUILTIN_CAPABILITY_IDS,
   type CharacterDef,
   type CharacterId,
@@ -27,13 +28,15 @@ import {
   type FoldedLayerComposition,
   foldLayerStack,
   isPlainObject,
+  type JsonObject,
+  type NarrativeSegment,
   PLUGIN_RECORD_TYPES,
   type PromptLayerDef,
   parseCharacterId,
+  parseLayerId,
   type RoomTranscriptEntry,
   type RoomTurnPayload,
   type RoomVisibility,
-  type ScenarioDef,
   type ScenarioLockPayload,
   type VirtualismAssetsServiceFace,
   type VirtualismRpcRequest,
@@ -76,8 +79,7 @@ export interface BuildSingleActorLockInput {
   readonly parentLock: Readonly<ScenarioLockPayload>;
   readonly parentRoomSessionId: SessionId;
   readonly character: Readonly<CharacterDef>;
-  readonly scenarioDef?: Readonly<ScenarioDef>;
-  /** Optional folded layer composition resolved from `parentLock.layerOrder` for layer-composed rooms. */
+  /** Folded layer composition resolved from `parentLock.layerOrder` for layer-composed rooms. */
   readonly foldedLayer?: Readonly<FoldedLayerComposition>;
   readonly prompts: VirtualismPromptsService;
 }
@@ -145,6 +147,62 @@ export function sanitizeSubagentActorName(charId: CharacterId): string {
   return safe.slice(0, MAX_SUBAGENT_NAME_LENGTH);
 }
 
+function serializeNarrativeSegment(segment: NarrativeSegment): JsonObject {
+  switch (segment.kind) {
+    case 'narration':
+      return {
+        kind: segment.kind,
+        id: segment.id,
+        markdown: segment.markdown,
+        closed: segment.closed,
+      };
+    case 'speech':
+      return {
+        kind: segment.kind,
+        id: segment.id,
+        characterId: segment.characterId,
+        attributes: { ...segment.attributes },
+        markdown: segment.markdown,
+        closed: segment.closed,
+      };
+    default:
+      return assertNever(segment);
+  }
+}
+
+function buildCastCapabilityForActor(character: Readonly<CharacterDef>): JsonObject {
+  const presentation: Record<string, string | number | JsonObject> = {};
+  if (character.presentation.avatar !== undefined) {
+    presentation['avatar'] = character.presentation.avatar;
+  }
+  if (character.presentation.sprites !== undefined) {
+    presentation['sprites'] = { ...character.presentation.sprites };
+  }
+  if (character.presentation.accentHue !== undefined) {
+    presentation['accentHue'] = character.presentation.accentHue;
+  }
+  if (character.presentation.voice !== undefined) {
+    const voice: Record<string, string> = {};
+    if (character.presentation.voice.providerId !== undefined) {
+      voice['providerId'] = character.presentation.voice.providerId;
+    }
+    if (character.presentation.voice.voiceId !== undefined) {
+      voice['voiceId'] = character.presentation.voice.voiceId;
+    }
+    presentation['voice'] = voice;
+  }
+
+  const actorProfile: Record<string, string | readonly string[] | JsonObject> = {
+    id: character.id,
+    name: character.name,
+    presentation,
+  };
+  if (character.aliases !== undefined) {
+    actorProfile['aliases'] = [...character.aliases];
+  }
+  return { actors: { [character.id]: actorProfile } };
+}
+
 /**
  * Builds an actor-exclusive single-character `ScenarioLockPayload` for Tier 0 pre-binding.
  * Only world axioms and `character`'s persona are compiled into `compiledTier0`; the parent
@@ -156,7 +214,7 @@ export function sanitizeSubagentActorName(charId: CharacterId): string {
 export function buildSingleActorScenarioLock(
   input: Readonly<BuildSingleActorLockInput>,
 ): ScenarioLockPayload {
-  const { parentLock, parentRoomSessionId, character, scenarioDef, foldedLayer, prompts } = input;
+  const { parentLock, parentRoomSessionId, character, foldedLayer, prompts } = input;
 
   const filteredTriggersSnapshot =
     parentLock.triggersSnapshot !== undefined
@@ -165,104 +223,77 @@ export function buildSingleActorScenarioLock(
         )
       : undefined;
 
-  if (foldedLayer !== undefined) {
-    const compiledFromLayers = prompts.compileLayerStackLock({
-      folded: foldedLayer,
-      primaryScenarioId: parentLock.scenarioId,
-      actorFilter: character.id,
-      roomParentSessionId: parentRoomSessionId,
-      ...(parentLock.selectedOpening !== undefined
-        ? { openingId: parentLock.selectedOpening.id }
-        : {}),
-    });
-    if (!compiledFromLayers.ok) {
-      throw new DomainError(compiledFromLayers.error.code, compiledFromLayers.error.message);
-    }
-    return {
-      ...compiledFromLayers.payload,
-      ...(parentLock.mergedStateContract !== undefined
-        ? { mergedStateContract: parentLock.mergedStateContract }
-        : {}),
-      initialWorldState: parentLock.initialWorldState,
-      roomParentSessionId: parentRoomSessionId,
-      ...(filteredTriggersSnapshot !== undefined
-        ? { triggersSnapshot: filteredTriggersSnapshot }
-        : {}),
-      ...(parentLock.capabilities !== undefined ? { capabilities: parentLock.capabilities } : {}),
-      ...(parentLock.hasStateTracking !== undefined
-        ? { hasStateTracking: parentLock.hasStateTracking }
-        : {}),
-      ...(parentLock.activeToolNames !== undefined
-        ? { activeToolNames: parentLock.activeToolNames }
-        : {}),
-      ...(parentLock.layerOrder !== undefined ? { layerOrder: parentLock.layerOrder } : {}),
-      ...(parentLock.enableGenerativeA2UI !== undefined
-        ? { enableGenerativeA2UI: parentLock.enableGenerativeA2UI }
-        : {}),
-    };
-  }
-
-  const singleActorScenario: ScenarioDef = {
-    id: parentLock.scenarioId,
-    version: scenarioDef?.version ?? '1.0.0',
-    title: scenarioDef?.title ?? parentLock.scenarioId,
-    mode: 'multi-agent',
-    ...(parentLock.worldSnapshot !== undefined ? { worldId: parentLock.worldSnapshot.id } : {}),
-    characterIds: [character.id],
-    ...(scenarioDef?.playerPersona !== undefined
-      ? { playerPersona: scenarioDef.playerPersona }
-      : {}),
-    openings:
-      parentLock.selectedOpening !== undefined
-        ? [
-            {
+  const openingsCap: JsonObject | undefined =
+    parentLock.selectedOpening !== undefined
+      ? {
+          items: {
+            [parentLock.selectedOpening.id]: {
               id: parentLock.selectedOpening.id,
               title: parentLock.selectedOpening.title,
-              segments: parentLock.selectedOpening.segments,
+              segments: parentLock.selectedOpening.segments.map(serializeNarrativeSegment),
             },
-          ]
-        : [],
-    options: {
-      ...(scenarioDef?.options ?? {}),
-      ...(parentLock.enableGenerativeA2UI !== undefined
-        ? { enableGenerativeA2UI: parentLock.enableGenerativeA2UI }
-        : {}),
-      tailPlacement: parentLock.tailPlacement,
-    },
-  };
+          },
+        }
+      : undefined;
 
-  const compiled = prompts.compileScenarioLock({
-    scenario: singleActorScenario,
-    ...(parentLock.worldSnapshot !== undefined ? { world: parentLock.worldSnapshot } : {}),
-    characters: { [character.id]: character },
+  const effectiveFolded: Readonly<FoldedLayerComposition> =
+    foldedLayer ??
+    foldLayerStack([
+      {
+        id: parseLayerId(parentLock.scenarioId),
+        version: '1.0.0',
+        title: character.name,
+        ...(character.persona.coreIdentity.length > 0
+          ? {
+              sections: {
+                [`persona:${character.id}`]: {
+                  order: 300,
+                  actor: character.id,
+                  content: character.persona.coreIdentity,
+                },
+              },
+            }
+          : {}),
+        capabilities: {
+          ...(parentLock.capabilities ?? {}),
+          [BUILTIN_CAPABILITY_IDS.multiActor]:
+            parentLock.capabilities?.[BUILTIN_CAPABILITY_IDS.multiActor] ?? true,
+          [BUILTIN_CAPABILITY_IDS.cast]: buildCastCapabilityForActor(character),
+          ...(openingsCap !== undefined ? { [BUILTIN_CAPABILITY_IDS.openings]: openingsCap } : {}),
+        },
+      },
+    ]);
+
+  const compiledFromLayers = prompts.compileLayerStackLock({
+    folded: effectiveFolded,
+    primaryScenarioId: parentLock.scenarioId,
+    actorFilter: character.id,
+    roomParentSessionId: parentRoomSessionId,
     ...(parentLock.selectedOpening !== undefined
       ? { openingId: parentLock.selectedOpening.id }
       : {}),
-    roomParentSessionId: parentRoomSessionId,
   });
-
-  if (!compiled.ok) {
-    throw new DomainError(compiled.error.code, compiled.error.message);
+  if (!compiledFromLayers.ok) {
+    throw new DomainError(compiledFromLayers.error.code, compiledFromLayers.error.message);
   }
-
   return {
-    ...compiled.payload,
+    ...compiledFromLayers.payload,
     ...(parentLock.mergedStateContract !== undefined
       ? { mergedStateContract: parentLock.mergedStateContract }
       : {}),
     initialWorldState: parentLock.initialWorldState,
     roomParentSessionId: parentRoomSessionId,
-    ...(parentLock.layerOrder !== undefined ? { layerOrder: parentLock.layerOrder } : {}),
+    ...(filteredTriggersSnapshot !== undefined
+      ? { triggersSnapshot: filteredTriggersSnapshot }
+      : {}),
     ...(parentLock.capabilities !== undefined ? { capabilities: parentLock.capabilities } : {}),
     ...(parentLock.hasStateTracking !== undefined
       ? { hasStateTracking: parentLock.hasStateTracking }
       : {}),
-    ...(filteredTriggersSnapshot !== undefined
-      ? { triggersSnapshot: filteredTriggersSnapshot }
-      : {}),
     ...(parentLock.activeToolNames !== undefined
       ? { activeToolNames: parentLock.activeToolNames }
       : {}),
+    ...(parentLock.layerOrder !== undefined ? { layerOrder: parentLock.layerOrder } : {}),
     ...(parentLock.enableGenerativeA2UI !== undefined
       ? { enableGenerativeA2UI: parentLock.enableGenerativeA2UI }
       : {}),
@@ -339,27 +370,12 @@ async function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promi
   }
 }
 
-function resolveRosterOrder(
-  lock: Readonly<ScenarioLockPayload>,
-  scenarioDef: Readonly<ScenarioDef> | undefined,
-): readonly CharacterId[] {
-  if (scenarioDef !== undefined) {
-    const ordered: CharacterId[] = [];
-    for (const charId of scenarioDef.characterIds) {
-      if (Object.hasOwn(lock.characterSnapshots, charId)) {
-        ordered.push(charId);
-      }
-    }
-    if (ordered.length > 0) {
-      return ordered;
-    }
-  }
-
-  const fallback: CharacterId[] = [];
+function resolveRosterOrder(lock: Readonly<ScenarioLockPayload>): readonly CharacterId[] {
+  const roster: CharacterId[] = [];
   for (const key of Object.keys(lock.characterSnapshots)) {
-    fallback.push(parseCharacterId(key));
+    roster.push(parseCharacterId(key));
   }
-  return fallback;
+  return roster;
 }
 
 /**
@@ -490,7 +506,6 @@ export class VirtualismRoomCoordinator {
     readonly parentRoomAgent: Agent;
     readonly parentRoomSession: Session;
     readonly parentLock: Readonly<ScenarioLockPayload>;
-    readonly scenarioDef: Readonly<ScenarioDef> | undefined;
     readonly character: Readonly<CharacterDef>;
     readonly transcriptXml: string;
     readonly signal: AbortSignal;
@@ -499,21 +514,14 @@ export class VirtualismRoomCoordinator {
     readonly replyText: string;
     readonly checkpointSeq: SessionSeq;
   }> {
-    const {
-      parentRoomAgent,
-      parentRoomSession,
-      parentLock,
-      scenarioDef,
-      character,
-      transcriptXml,
-      signal,
-    } = params;
+    const { parentRoomAgent, parentRoomSession, parentLock, character, transcriptXml, signal } =
+      params;
 
     const childId = SessionId(`vt-actor-${character.id}-${randomUUID()}`);
     let foldedLayer: FoldedLayerComposition | undefined;
     if (parentLock.layerOrder !== undefined && parentLock.layerOrder.length > 0) {
       const assets = this.currentAssets();
-      if (assets?.getLayer !== undefined) {
+      if (assets !== undefined) {
         const resolvedLayers: PromptLayerDef[] = [];
         for (const layerId of parentLock.layerOrder) {
           const found = assets.getLayer(layerId);
@@ -531,7 +539,6 @@ export class VirtualismRoomCoordinator {
       parentLock,
       parentRoomSessionId: parentRoomSession.id,
       character,
-      ...(scenarioDef !== undefined ? { scenarioDef } : {}),
       ...(foldedLayer !== undefined ? { foldedLayer } : {}),
       prompts: this.deps.prompts,
     });
@@ -657,8 +664,7 @@ export class VirtualismRoomCoordinator {
       );
     }
 
-    const scenarioDef = this.currentAssets()?.getScenario(lock.scenarioId);
-    const characterIds = resolveRosterOrder(lock, scenarioDef);
+    const characterIds = resolveRosterOrder(lock);
 
     // Snapshot room state before any await inside the exclusive room queue.
     const roomState = this.deps.roomHandle.stateOf(parentRoomSession);
@@ -666,11 +672,10 @@ export class VirtualismRoomCoordinator {
     const visibility: RoomVisibility = request.visibility ?? 'public';
 
     const multiActorCap = lock.capabilities?.[BUILTIN_CAPABILITY_IDS.multiActor];
-    const capMaxActors =
-      isPlainObject(multiActorCap) && typeof multiActorCap['maxActorsPerPlayerTurn'] === 'number'
-        ? multiActorCap['maxActorsPerPlayerTurn']
-        : undefined;
-    const effectiveMaxActors = scenarioDef?.options?.maxActorsPerPlayerTurn ?? capMaxActors;
+    const rawMaxActors = isPlainObject(multiActorCap)
+      ? (multiActorCap['maxActorsPerTurn'] ?? multiActorCap['maxActorsPerPlayerTurn'])
+      : undefined;
+    const effectiveMaxActors = typeof rawMaxActors === 'number' ? rawMaxActors : undefined;
 
     const selected = selectRoomSpeakers({
       characterIds,
@@ -734,7 +739,6 @@ export class VirtualismRoomCoordinator {
           parentRoomAgent,
           parentRoomSession,
           parentLock: lock,
-          scenarioDef,
           character,
           transcriptXml,
           signal,

@@ -8,10 +8,9 @@ import {
   parseCasAssetUri,
   parseCasSha256,
   parseCharacterId,
-  parseOverlayId,
+  parseLayerId,
   parseScenarioId,
   parseThemeId,
-  parseWorldId,
   SessionId,
   SessionSeq,
 } from '../ids.ts';
@@ -20,21 +19,20 @@ const VALID_HEX = 'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8
 
 describe('ids', () => {
   it('parses and trims valid slug branded IDs', () => {
-    expect(parseWorldId('  eldoria.v1_alpha-01  ')).toBe('eldoria.v1_alpha-01');
+    expect(parseLayerId('  eldoria.v1_alpha-01  ')).toBe('eldoria.v1_alpha-01');
     expect(parseCharacterId('elena')).toBe('elena');
     expect(parseScenarioId('0-intro')).toBe('0-intro');
-    expect(parseOverlayId('local.headcanon_1')).toBe('local.headcanon_1');
     expect(parseThemeId('obsidian')).toBe('obsidian');
-    expect(parseWorldId('a'.repeat(64))).toBe('a'.repeat(64));
+    expect(parseLayerId('a'.repeat(64))).toBe('a'.repeat(64));
   });
 
   it('rejects malformed slug IDs with specific DomainError codes', () => {
     const cases: ReadonlyArray<readonly [() => unknown, string]> = [
-      [() => parseWorldId(''), 'INVALID_WORLD_ID'],
-      [() => parseWorldId('UpperCase'), 'INVALID_WORLD_ID'],
+      [() => parseLayerId(''), 'INVALID_LAYER_ID'],
+      [() => parseLayerId('UpperCase'), 'INVALID_LAYER_ID'],
       [() => parseCharacterId('-leading-dash'), 'INVALID_CHARACTER_ID'],
       [() => parseScenarioId('a'.repeat(65)), 'INVALID_SCENARIO_ID'],
-      [() => parseOverlayId('../escape'), 'INVALID_OVERLAY_ID'],
+      [() => parseLayerId('../escape'), 'INVALID_LAYER_ID'],
       [() => parseThemeId('bad space'), 'INVALID_THEME_ID'],
     ];
 

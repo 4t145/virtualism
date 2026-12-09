@@ -286,9 +286,7 @@ export function createTurnStreamStore(): TurnStreamStore {
       mode = event.data.mode;
       characters = { ...event.data.characterSnapshots };
       const characterList = Object.values(characters);
-      worldTitle =
-        event.data.worldSnapshot?.title ??
-        (characterList.length === 1 ? characterList[0]?.name : undefined);
+      worldTitle = characterList.length === 1 ? characterList[0]?.name : undefined;
       dramaXmlEnabled =
         event.data.capabilities === undefined
           ? true

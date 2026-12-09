@@ -4,10 +4,7 @@ import { RefreshCw } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { formatFluentMessage } from '../shared/i18n.ts';
 import { Button, useTavernShell } from '../shared/ui.ts';
-import {
-  PromptLanesBoardWidget,
-  synthesizeLayersFromLegacyAssets,
-} from '../widgets/prompt-lanes-board.tsx';
+import { PromptLanesBoardWidget } from '../widgets/prompt-lanes-board.tsx';
 
 /**
  * Prompt Composer Studio workspace: owns the two-pane Layer Algebra workbench
@@ -34,18 +31,7 @@ export function CanvasPage() {
 
         const assetsRes = await rpc.call('assets/list', {}, signal);
         if (assetsRes.ok) {
-          if (assetsRes.value.layers !== undefined && assetsRes.value.layers.length > 0) {
-            setLayers(assetsRes.value.layers);
-          } else {
-            setLayers(
-              synthesizeLayersFromLegacyAssets({
-                worlds: assetsRes.value.worlds,
-                characters: assetsRes.value.characters,
-                scenarios: assetsRes.value.scenarios,
-                overlays: assetsRes.value.overlays,
-              }),
-            );
-          }
+          setLayers(assetsRes.value.layers);
         }
       } finally {
         setLoading(false);

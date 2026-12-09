@@ -471,10 +471,8 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
           return {
             ok: true,
             value: {
-              worlds: [],
-              characters: [],
-              scenarios: [],
-              overlays: [],
+              packages: [],
+              layers: [],
               pendingCodeTrust: [],
             },
           };
@@ -489,7 +487,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
     const okRes = await rpcClient.call('assets/list', {});
     expect(okRes.ok).toBe(true);
 
-    const badRes = await rpcClient.call('overlays/list', {});
+    const badRes = await rpcClient.call('layers/list', {});
     expect(badRes.ok).toBe(false);
     if (!badRes.ok) {
       expect(badRes.error.code).toBe('INVALID_RPC_RESPONSE');
@@ -1044,10 +1042,8 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
           return {
             ok: true,
             value: {
-              worlds: [],
-              characters: [],
-              scenarios: [],
-              overlays: [],
+              packages: [],
+              layers: [],
               pendingCodeTrust: [],
             },
           };
@@ -1255,10 +1251,8 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
           return {
             ok: true,
             value: {
-              worlds: [],
-              characters: [],
-              scenarios: [],
-              overlays: [],
+              packages: [],
+              layers: [],
               pendingCodeTrust: [],
             },
           };
@@ -1507,11 +1501,8 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
           return {
             ok: true,
             value: {
+              packages: [],
               layers: [loreDep, storyEntry],
-              worlds: [],
-              characters: [],
-              scenarios: [],
-              overlays: [],
               pendingCodeTrust: [],
             },
           };
@@ -1880,11 +1871,8 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
           return {
             ok: true,
             value: {
+              packages: [],
               layers: [],
-              worlds: [],
-              characters: [],
-              scenarios: [],
-              overlays: [],
               pendingCodeTrust: [],
             },
           };
@@ -1954,7 +1942,6 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
                       schemaVersion: 1,
                       scenarioId: 'mistport-dm-chronicle',
                       mode: 'dm',
-                      worldSnapshot: { title: 'Mistport Harbor' },
                       characterSnapshots: {
                         [elenaId]: {
                           id: elenaId,
@@ -2198,11 +2185,8 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
           return {
             ok: true,
             value: {
+              packages: [],
               layers: [companionLayer, tweakLayer],
-              worlds: [],
-              characters: [],
-              scenarios: [],
-              overlays: [],
               pendingCodeTrust: [],
             },
           };
@@ -2333,11 +2317,8 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
           return {
             ok: true,
             value: {
+              packages: [],
               layers: [...storedLayers],
-              worlds: [],
-              characters: [],
-              scenarios: [],
-              overlays: [],
               pendingCodeTrust: [],
             },
           };
@@ -2586,14 +2567,16 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         version: '1.0.0',
         title: 'Aria Quiet Tea',
         archetype: 'persona',
-        openings: {
-          upsert: [
-            {
-              id: 'open-aria',
-              title: 'Tea House',
-              segments: [{ kind: 'narration', id: 'n1', markdown: 'Steam rises.', closed: true }],
+        capabilities: {
+          [BUILTIN_CAPABILITY_IDS.openings]: {
+            items: {
+              'open-aria': {
+                id: 'open-aria',
+                title: 'Tea House',
+                segments: [{ kind: 'narration', id: 'n1', markdown: 'Steam rises.', closed: true }],
+              },
             },
-          ],
+          },
         },
       },
       {
@@ -2628,11 +2611,8 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
           return {
             ok: true,
             value: {
+              packages: [],
               layers: syntheticLayers,
-              worlds: [],
-              characters: [],
-              scenarios: [],
-              overlays: [],
               pendingCodeTrust: [],
             },
           };

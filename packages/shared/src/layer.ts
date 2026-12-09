@@ -1,36 +1,35 @@
+import { characterIdSchema, jsonObjectSchema } from './ids/schemas.ts';
 import {
   type CharacterId,
   compareUtf16,
   DomainError,
   isPlainObject,
   type JsonObject,
+  type JsonValue,
   type LayerId,
   parseLayerId,
 } from './ids.ts';
 import {
-  applyKeyedListPatch,
-  type CharacterDef,
-  type CharacterPersonaDef,
   type CharacterPresentationDef,
-  type KeyedListPatch,
+  characterPresentationSchema,
   mergeStateContract,
-  type OverlayPatchDef,
-  type RawCharacterPresentationDef,
-  type ScenarioDef,
-  type ScenarioOpeningDef,
+  narrativeSegmentSchema,
   type StateContractDef,
   type StateContractPatchDef,
-  type WorldDef,
 } from './manifest.ts';
+import type { NarrativeSegment } from './narrative-xml.ts';
 
 export const DEFAULT_LAYER_SECTION_ORDER = 500;
 export const DEFAULT_LAYER_TRIGGER_ORDER = 500;
+export const DEFAULT_LAYER_OPENING_ORDER = 500;
 
 export const BUILTIN_CAPABILITY_IDS = {
   dramaXml: 'drama-xml',
   mechanics: 'mechanics',
   a2ui: 'a2ui',
   multiActor: 'multi-actor',
+  cast: 'cast',
+  openings: 'openings',
 } as const;
 
 export type BuiltinCapabilityId =
@@ -105,23 +104,33 @@ export interface ResolvedLayerTrigger {
 
 export type CapabilityConfigValue = boolean | JsonObject;
 
-export interface LayerActorProfile {
+export interface CastActorProfile {
   readonly id: CharacterId;
   readonly name: string;
   readonly aliases?: readonly string[];
   readonly presentation: CharacterPresentationDef;
 }
 
-export interface RawLayerActorProfile {
-  readonly id: CharacterId;
-  readonly name: string;
-  readonly aliases?: readonly string[];
-  readonly presentation: RawCharacterPresentationDef;
-}
-
 export interface PlayerPersonaDef {
   readonly name: string;
   readonly description?: string;
+}
+
+export interface CastCapabilityData {
+  readonly actors: Readonly<Record<CharacterId, CastActorProfile>>;
+  readonly playerPersona?: PlayerPersonaDef;
+}
+
+export interface LayerOpeningDef {
+  readonly id: string;
+  readonly order?: number;
+  readonly title: string;
+  readonly segments: readonly NarrativeSegment[];
+  readonly stateOverrides?: JsonObject;
+}
+
+export interface OpeningsCapabilityConfig {
+  readonly items?: Readonly<Record<string, LayerOpeningDef | null>>;
 }
 
 export interface PromptLayerDef {
@@ -130,19 +139,12 @@ export interface PromptLayerDef {
   readonly title: string;
   readonly summary?: string;
   readonly archetype?: LayerArchetype;
+  readonly playable?: boolean;
   readonly includes?: readonly LayerId[];
   readonly sections?: Readonly<Record<string, LayerSectionPatch | null>>;
   readonly triggers?: Readonly<Record<string, LayerTriggerPatch | null>>;
   readonly state?: StateContractPatchDef;
-  readonly capabilities?: Readonly<Record<string, CapabilityConfigValue>>;
-  readonly openings?: KeyedListPatch<ScenarioOpeningDef>;
-  readonly actors?: Readonly<Record<CharacterId, LayerActorProfile | null>>;
-  readonly playerPersona?: PlayerPersonaDef | null;
-}
-
-/** Pre-CAS on-disk layer representation before relative actor media paths are rewritten to `CasAssetUri`. */
-export interface RawPromptLayerDef extends Omit<PromptLayerDef, 'actors'> {
-  readonly actors?: Readonly<Record<CharacterId, RawLayerActorProfile | null>>;
+  readonly capabilities?: Readonly<Record<string, CapabilityConfigValue | null>>;
 }
 
 export type LayerProvenanceAction =
@@ -186,10 +188,27 @@ export interface FoldedLayerComposition {
   readonly capabilities: Readonly<Record<string, true | JsonObject>>;
   /** Core tools emerging strictly from active capabilities and state contract (`[]` for pure 1v1 companion chat). */
   readonly activeToolNames: readonly VirtualismCoreToolName[];
-  readonly openings: readonly ScenarioOpeningDef[];
-  readonly actors: Readonly<Record<CharacterId, LayerActorProfile>>;
-  readonly playerPersona?: PlayerPersonaDef;
   readonly provenance: LayerProvenanceReport;
+}
+
+export interface LayerPrimitiveCounts {
+  readonly sectionsUpsert: number;
+  readonly sectionsRemove: number;
+  readonly triggersUpsert: number;
+  readonly triggersRemove: number;
+  readonly stateFields: number;
+  readonly capabilitiesEnable: number;
+  readonly capabilitiesDisable: number;
+  readonly includes: number;
+}
+
+export interface LayerPrimitiveInspection {
+  readonly hasSections: boolean;
+  readonly hasTriggers: boolean;
+  readonly hasState: boolean;
+  readonly hasCapabilities: boolean;
+  readonly hasIncludes: boolean;
+  readonly counts: LayerPrimitiveCounts;
 }
 
 /**
@@ -283,18 +302,50 @@ function recordProvenance(
 }
 
 /**
- * Folds an ordered bottom-to-top stack `[L_1, ..., L_n]` under the Layer Monoid algebra,
- * tracking full per-item provenance lineage and deriving emergent tool requirements.
+ * Pure RFC 7396 recursive JSON Merge Patch for domain-agnostic capability config folding:
+ * `null` property values delete nested keys; plain objects merge recursively; arrays and
+ * primitives replace atomically.
+ */
+function mergeJsonMergePatch(
+  target: Readonly<JsonObject>,
+  patch: Readonly<JsonObject>,
+): JsonObject {
+  const next: Record<string, JsonValue> = {};
+  for (const [k, v] of Object.entries(target)) {
+    if (!FORBIDDEN_KEYS.has(k) && Object.hasOwn(target, k)) {
+      next[k] = v;
+    }
+  }
+  for (const [k, v] of Object.entries(patch)) {
+    if (FORBIDDEN_KEYS.has(k) || !Object.hasOwn(patch, k)) {
+      continue;
+    }
+    if (v === null) {
+      delete next[k];
+      continue;
+    }
+    if (isPlainObject(v)) {
+      const prevVal = next[k];
+      const baseObj: JsonObject = isPlainObject(prevVal) ? (prevVal as JsonObject) : {};
+      next[k] = mergeJsonMergePatch(baseObj, v as JsonObject);
+    } else {
+      next[k] = v;
+    }
+  }
+  return next;
+}
+
+/**
+ * Folds an ordered bottom-to-top stack `[L_1, ..., L_n]` under the 4-primitive Layer Monoid
+ * algebra (`sections`, `triggers`, `state`, `capabilities`), tracking full per-item provenance
+ * lineage and deriving emergent tool requirements.
  */
 export function foldLayerStack(orderedLayers: readonly PromptLayerDef[]): FoldedLayerComposition {
   const sectionMap = new Map<string, ResolvedLayerSection>();
   const triggerMap = new Map<string, ResolvedLayerTrigger>();
   const activeCaps: Record<string, true | JsonObject> = {};
-  const actorsMap: Record<CharacterId, LayerActorProfile> = {};
 
   let stateAcc: StateContractDef | undefined;
-  let openingsAcc: readonly ScenarioOpeningDef[] = [];
-  let playerPersonaAcc: PlayerPersonaDef | undefined;
 
   const sectionProv: Record<string, LayerProvenanceEntry> = {};
   const triggerProv: Record<string, LayerProvenanceEntry> = {};
@@ -430,55 +481,33 @@ export function foldLayerStack(orderedLayers: readonly PromptLayerDef[]): Folded
       stateAcc = mergeStateContract(stateAcc, layer.state);
     }
 
-    // 4. Fold Cordis capability activations/suppressions
+    // 4. Universal homomorphic RFC-7396 capability folding
     if (layer.capabilities !== undefined) {
       for (const [capId, capVal] of Object.entries(layer.capabilities)) {
         if (FORBIDDEN_KEYS.has(capId) || !Object.hasOwn(layer.capabilities, capId)) {
           continue;
         }
-        if (capVal === false) {
+        if (capVal === false || capVal === null) {
           delete activeCaps[capId];
           recordProvenance(capProv, capId, layer.id, 'remove', false);
           continue;
         }
         const prev = activeCaps[capId];
         if (capVal === true) {
-          activeCaps[capId] = prev !== undefined ? prev : true;
+          activeCaps[capId] = isPlainObject(prev) ? prev : true;
+          recordProvenance(
+            capProv,
+            capId,
+            layer.id,
+            prev === undefined ? 'insert' : 'replace',
+            true,
+          );
         } else if (isPlainObject(capVal)) {
-          activeCaps[capId] =
-            prev !== undefined && prev !== true ? { ...prev, ...capVal } : { ...capVal };
-        }
-        recordProvenance(capProv, capId, layer.id, prev === undefined ? 'insert' : 'patch', true);
-      }
-    }
-
-    // 5. Fold openings, actor visual profiles, and player persona
-    if (layer.openings !== undefined) {
-      openingsAcc = applyKeyedListPatch(openingsAcc, layer.openings);
-    }
-
-    if (layer.actors !== undefined) {
-      for (const [, actorVal] of Object.entries(layer.actors)) {
-        if (actorVal === undefined) {
-          continue;
-        }
-        if (actorVal !== null) {
-          actorsMap[actorVal.id] = actorVal;
+          const baseObj: JsonObject = isPlainObject(prev) ? prev : {};
+          activeCaps[capId] = mergeJsonMergePatch(baseObj, capVal);
+          recordProvenance(capProv, capId, layer.id, prev === undefined ? 'insert' : 'patch', true);
         }
       }
-      for (const [rawActorKey, actorVal] of Object.entries(layer.actors)) {
-        if (
-          !FORBIDDEN_KEYS.has(rawActorKey) &&
-          Object.hasOwn(layer.actors, rawActorKey) &&
-          actorVal === null
-        ) {
-          Reflect.deleteProperty(actorsMap, rawActorKey);
-        }
-      }
-    }
-
-    if (layer.playerPersona !== undefined) {
-      playerPersonaAcc = layer.playerPersona === null ? undefined : layer.playerPersona;
     }
   }
 
@@ -500,6 +529,7 @@ export function foldLayerStack(orderedLayers: readonly PromptLayerDef[]): Folded
   // - `commit_turn_effects` emerges strictly from non-empty world state tracking
   // - `render_a2ui` emerges strictly from `a2ui` capability
   // - `resolve_mechanic` emerges strictly from `mechanics` capability
+  // (`cast` and `openings` capabilities never inject LLM tools.)
   const activeToolNames: VirtualismCoreToolName[] = [];
   if (hasNonEmptyState) {
     activeToolNames.push('commit_turn_effects');
@@ -520,9 +550,6 @@ export function foldLayerStack(orderedLayers: readonly PromptLayerDef[]): Folded
     hasStateTracking: hasNonEmptyState,
     capabilities: activeCaps,
     activeToolNames,
-    openings: openingsAcc,
-    actors: actorsMap,
-    ...(playerPersonaAcc !== undefined ? { playerPersona: playerPersonaAcc } : {}),
     provenance: {
       sections: sectionProv,
       triggers: triggerProv,
@@ -533,339 +560,262 @@ export function foldLayerStack(orderedLayers: readonly PromptLayerDef[]): Folded
 }
 
 // ---------------------------------------------------------------------------
-// Canonical Lifting Adapters (World / Character / Scenario / Overlay -> Layer)
+// Typed Capability Readers & Geometric Primitive Inspection Helpers
 // ---------------------------------------------------------------------------
 
-export function worldSectionKey(worldId: string, blockId: string): string {
-  return `world:${worldId}:${blockId}`;
-}
-
-export function characterPersonaSectionKey(characterId: string): string {
-  return `character:${characterId}`;
-}
-
-export function loreTriggerKey(entryId: string): string {
-  return `lore:${entryId}`;
-}
-
-export function ruleTriggerKey(ruleId: string): string {
-  return `rule:${ruleId}`;
-}
-
-export function characterTraitTriggerKey(characterId: string, traitId: string): string {
-  return `trait:${characterId}:${traitId}`;
-}
-
-function formatCharacterPersonaText(persona: Readonly<CharacterPersonaDef>): string {
-  const parts: string[] = [persona.coreIdentity];
-  if (persona.speechStyle !== undefined && persona.speechStyle.length > 0) {
-    parts.push(`Speech style: ${persona.speechStyle}`);
-  }
-  if (persona.dialogueExamples !== undefined && persona.dialogueExamples.length > 0) {
-    const formattedExamples = persona.dialogueExamples
-      .map((dialog) => dialog.map((line) => `${line.speaker}: ${line.text}`).join('\n'))
-      .join('\n---\n');
-    parts.push(`Dialogue examples:\n${formattedExamples}`);
-  }
-  return parts.join('\n\n');
-}
-
-export function worldToLayer(
-  world: Readonly<WorldDef>,
-  options?: Readonly<{ layerId?: LayerId }>,
-): PromptLayerDef {
-  const sections: Record<string, LayerSectionPatch> = {};
-  for (const block of world.tier0Blocks) {
-    sections[worldSectionKey(world.id, block.id)] = {
-      order: 200 + block.order,
-      ...(block.title !== undefined ? { title: block.title } : {}),
-      content: block.content,
-    };
+/**
+ * Extracts validated `actors` and optional `playerPersona` from `capabilities['cast']`.
+ * Tolerates partial/unfolded patch objects by ignoring incomplete entries safely.
+ */
+export function readCastCapability(
+  capabilities?: Readonly<Record<string, CapabilityConfigValue | null>>,
+): CastCapabilityData {
+  const rawCast = capabilities?.[BUILTIN_CAPABILITY_IDS.cast];
+  if (!isPlainObject(rawCast)) {
+    return { actors: {} };
   }
 
-  const triggers: Record<string, LayerTriggerPatch> = {};
-  for (const entry of world.loreEntries) {
-    triggers[loreTriggerKey(entry.id)] = {
-      order: entry.order,
-      content: entry.content,
-      ...(entry.trigger.keywords !== undefined ? { anchors: entry.trigger.keywords } : {}),
-      ...(entry.trigger.secondary !== undefined
-        ? { secondaryAnchors: entry.trigger.secondary }
-        : {}),
-      ...(entry.trigger.when !== undefined ? { guard: entry.trigger.when } : {}),
-      ...(entry.trigger.scanWindowTurns !== undefined
-        ? { scanWindowTurns: entry.trigger.scanWindowTurns }
-        : {}),
-      ...(entry.trigger.allowRecursion !== undefined
-        ? { allowRecursion: entry.trigger.allowRecursion }
-        : {}),
-      ...(entry.lifecycle !== undefined ? { lifecycle: entry.lifecycle } : {}),
-      channel: 'lore',
-    };
-  }
-  for (const rule of world.ruleBlocks) {
-    triggers[ruleTriggerKey(rule.id)] = {
-      order: rule.order,
-      content: rule.content,
-      guard: rule.when,
-      channel: 'rule',
-    };
-  }
-
-  return {
-    id: options?.layerId ?? parseLayerId(world.id),
-    version: world.version,
-    title: world.title,
-    ...(world.summary !== undefined ? { summary: world.summary } : {}),
-    archetype: 'lore',
-    ...(Object.keys(sections).length > 0 ? { sections } : {}),
-    ...(Object.keys(triggers).length > 0 ? { triggers } : {}),
-    ...(world.stateContract !== undefined
-      ? {
-          state: {
-            fieldsPatch: world.stateContract.fields,
-            initialStateMerge: world.stateContract.initialState,
-          },
-        }
-      : {}),
-  };
-}
-
-export function characterToLayer(
-  character: Readonly<CharacterDef>,
-  options?: Readonly<{ layerId?: LayerId; sectionOrder?: number }>,
-): PromptLayerDef {
-  const sections: Record<string, LayerSectionPatch> = {
-    [characterPersonaSectionKey(character.id)]: {
-      order: options?.sectionOrder ?? 300,
-      title: character.name,
-      content: formatCharacterPersonaText(character.persona),
-      actor: character.id,
-    },
-  };
-
-  const triggers: Record<string, LayerTriggerPatch> = {};
-  for (const trait of character.dynamicTraits ?? []) {
-    triggers[characterTraitTriggerKey(character.id, trait.id)] = {
-      order: trait.order,
-      content: trait.content,
-      guard: trait.when,
-      channel: 'rule',
-      actor: character.id,
-    };
-  }
-
-  return {
-    id: options?.layerId ?? parseLayerId(character.id),
-    version: character.version,
-    title: character.name,
-    archetype: 'persona',
-    sections,
-    ...(Object.keys(triggers).length > 0 ? { triggers } : {}),
-    ...(character.stateExtension !== undefined
-      ? {
-          state: {
-            fieldsPatch: character.stateExtension.fields,
-            initialStateMerge: character.stateExtension.initialState,
-          },
-        }
-      : {}),
-    actors: {
-      [character.id]: {
-        id: character.id,
-        name: character.name,
-        ...(character.aliases !== undefined ? { aliases: character.aliases } : {}),
-        presentation: character.presentation,
-      },
-    },
-  };
-}
-
-export function scenarioToLayer(
-  scenario: Readonly<ScenarioDef>,
-  options?: Readonly<{
-    layerId?: LayerId;
-    worldLayerId?: LayerId;
-    characterLayerIds?: readonly LayerId[];
-  }>,
-): PromptLayerDef {
-  const includes: LayerId[] = [];
-  if (scenario.worldId !== undefined) {
-    includes.push(options?.worldLayerId ?? parseLayerId(scenario.worldId));
-  }
-  const charLayerIds =
-    options?.characterLayerIds ?? scenario.characterIds.map((c) => parseLayerId(c));
-  for (const cid of charLayerIds) {
-    if (!includes.includes(cid)) {
-      includes.push(cid);
-    }
-  }
-
-  const capabilities: Record<string, CapabilityConfigValue> = {
-    [BUILTIN_CAPABILITY_IDS.dramaXml]: true,
-    [BUILTIN_CAPABILITY_IDS.mechanics]: true,
-  };
-  if (scenario.options?.enableGenerativeA2UI === true) {
-    capabilities[BUILTIN_CAPABILITY_IDS.a2ui] = true;
-  }
-  if (scenario.mode === 'multi-agent') {
-    capabilities[BUILTIN_CAPABILITY_IDS.multiActor] =
-      scenario.options?.maxActorsPerPlayerTurn !== undefined
-        ? { maxActorsPerPlayerTurn: scenario.options.maxActorsPerPlayerTurn }
-        : true;
-  }
-
-  return {
-    id: options?.layerId ?? parseLayerId(scenario.id),
-    version: scenario.version,
-    title: scenario.title,
-    archetype: 'story',
-    ...(includes.length > 0 ? { includes } : {}),
-    capabilities,
-    ...(scenario.openings.length > 0 ? { openings: { upsert: scenario.openings } } : {}),
-    ...(scenario.playerPersona !== undefined ? { playerPersona: scenario.playerPersona } : {}),
-  };
-}
-
-export function overlayToLayer(
-  overlay: Readonly<OverlayPatchDef>,
-  options?: Readonly<{ layerId?: LayerId }>,
-): PromptLayerDef {
-  const sections: Record<string, LayerSectionPatch | null> = {};
-  const triggers: Record<string, LayerTriggerPatch | null> = {};
-  const capabilities: Record<string, CapabilityConfigValue> = {};
-  let stateAcc: StateContractPatchDef | undefined;
-  let openingsPatch: KeyedListPatch<ScenarioOpeningDef> | undefined;
-  let playerPersona: PlayerPersonaDef | undefined;
-
-  for (const patch of overlay.patches) {
-    if (patch.targetKind === 'world') {
-      for (const removeId of patch.tier0Blocks?.removeIds ?? []) {
-        sections[worldSectionKey(patch.targetId, removeId)] = null;
+  const actors: Record<CharacterId, CastActorProfile> = {};
+  const rawActors = rawCast['actors'];
+  if (isPlainObject(rawActors)) {
+    for (const [rawKey, rawVal] of Object.entries(rawActors)) {
+      if (
+        FORBIDDEN_KEYS.has(rawKey) ||
+        !Object.hasOwn(rawActors, rawKey) ||
+        !isPlainObject(rawVal)
+      ) {
+        continue;
       }
-      for (const block of patch.tier0Blocks?.upsert ?? []) {
-        sections[worldSectionKey(patch.targetId, block.id)] = {
-          order: 200 + block.order,
-          ...(block.title !== undefined ? { title: block.title } : {}),
-          content: block.content,
-        };
+      const rawId = rawVal['id'] !== undefined ? rawVal['id'] : rawKey;
+      const idRes = characterIdSchema.safeParse(rawId);
+      const nameVal = rawVal['name'];
+      if (!idRes.success || typeof nameVal !== 'string' || nameVal.trim().length === 0) {
+        continue;
       }
-      for (const removeId of patch.loreEntries?.removeIds ?? []) {
-        triggers[loreTriggerKey(removeId)] = null;
-      }
-      for (const entry of patch.loreEntries?.upsert ?? []) {
-        triggers[loreTriggerKey(entry.id)] = {
-          order: entry.order,
-          content: entry.content,
-          ...(entry.trigger.keywords !== undefined ? { anchors: entry.trigger.keywords } : {}),
-          ...(entry.trigger.secondary !== undefined
-            ? { secondaryAnchors: entry.trigger.secondary }
-            : {}),
-          ...(entry.trigger.when !== undefined ? { guard: entry.trigger.when } : {}),
-          ...(entry.trigger.scanWindowTurns !== undefined
-            ? { scanWindowTurns: entry.trigger.scanWindowTurns }
-            : {}),
-          ...(entry.trigger.allowRecursion !== undefined
-            ? { allowRecursion: entry.trigger.allowRecursion }
-            : {}),
-          ...(entry.lifecycle !== undefined ? { lifecycle: entry.lifecycle } : {}),
-          channel: 'lore',
-        };
-      }
-      for (const removeId of patch.ruleBlocks?.removeIds ?? []) {
-        triggers[ruleTriggerKey(removeId)] = null;
-      }
-      for (const rule of patch.ruleBlocks?.upsert ?? []) {
-        triggers[ruleTriggerKey(rule.id)] = {
-          order: rule.order,
-          content: rule.content,
-          guard: rule.when,
-          channel: 'rule',
-        };
-      }
-      if (patch.stateContract !== undefined) {
-        const merged = mergeStateContract(
-          stateAcc !== undefined
-            ? {
-                fields: Object.fromEntries(
-                  Object.entries(stateAcc.fieldsPatch ?? {}).flatMap(([k, v]) =>
-                    v !== null && v !== undefined ? [[k, v]] : [],
-                  ),
-                ),
-                initialState: stateAcc.initialStateMerge ?? {},
-              }
-            : undefined,
-          patch.stateContract,
+
+      let aliases: readonly string[] | undefined;
+      if (Array.isArray(rawVal['aliases'])) {
+        const filtered = rawVal['aliases'].filter(
+          (item): item is string => typeof item === 'string' && item.length > 0,
         );
-        stateAcc = {
-          fieldsPatch: {
-            ...(stateAcc?.fieldsPatch ?? {}),
-            ...(patch.stateContract.fieldsPatch ?? {}),
-          },
-          ...(merged !== undefined ? { initialStateMerge: merged.initialState } : {}),
-        };
+        aliases = filtered;
       }
-    } else if (patch.targetKind === 'character') {
-      if (patch.personaPatch?.coreIdentity !== undefined) {
-        sections[characterPersonaSectionKey(patch.targetId)] = {
-          ...(patch.name !== undefined ? { title: patch.name } : {}),
-          content: patch.personaPatch.coreIdentity,
-          actor: patch.targetId,
-        };
+
+      const rawPres = rawVal['presentation'];
+      const presRes =
+        rawPres === undefined
+          ? { success: true as const, data: {} as CharacterPresentationDef }
+          : characterPresentationSchema.safeParse(rawPres);
+      if (!presRes.success) {
+        continue;
       }
-      for (const removeId of patch.dynamicTraits?.removeIds ?? []) {
-        triggers[characterTraitTriggerKey(patch.targetId, removeId)] = null;
-      }
-      for (const trait of patch.dynamicTraits?.upsert ?? []) {
-        triggers[characterTraitTriggerKey(patch.targetId, trait.id)] = {
-          order: trait.order,
-          content: trait.content,
-          guard: trait.when,
-          channel: 'rule',
-          actor: patch.targetId,
-        };
-      }
-      if (patch.stateExtension !== undefined) {
-        stateAcc = {
-          fieldsPatch: {
-            ...(stateAcc?.fieldsPatch ?? {}),
-            ...(patch.stateExtension.fieldsPatch ?? {}),
-          },
-          ...(patch.stateExtension.initialStateMerge !== undefined
-            ? {
-                initialStateMerge: {
-                  ...(stateAcc?.initialStateMerge ?? {}),
-                  ...patch.stateExtension.initialStateMerge,
-                },
-              }
-            : stateAcc?.initialStateMerge !== undefined
-              ? { initialStateMerge: stateAcc.initialStateMerge }
-              : {}),
-        };
-      }
-    } else {
-      if (patch.optionsPatch?.enableGenerativeA2UI !== undefined) {
-        capabilities[BUILTIN_CAPABILITY_IDS.a2ui] = patch.optionsPatch.enableGenerativeA2UI;
-      }
-      if (patch.openings !== undefined) {
-        openingsPatch = patch.openings;
-      }
-      if (patch.playerPersona !== undefined) {
-        playerPersona = patch.playerPersona;
-      }
+
+      actors[idRes.data] = {
+        id: idRes.data,
+        name: nameVal,
+        ...(aliases !== undefined ? { aliases } : {}),
+        presentation: presRes.data,
+      };
+    }
+  }
+
+  let playerPersona: PlayerPersonaDef | undefined;
+  const rawPersona = rawCast['playerPersona'];
+  if (isPlainObject(rawPersona)) {
+    const nameVal = rawPersona['name'];
+    if (typeof nameVal === 'string' && nameVal.trim().length > 0) {
+      const descVal = rawPersona['description'];
+      playerPersona = {
+        name: nameVal,
+        ...(typeof descVal === 'string' ? { description: descVal } : {}),
+      };
     }
   }
 
   return {
-    id: options?.layerId ?? parseLayerId(overlay.id),
-    version: overlay.version,
-    title: overlay.title,
-    archetype: 'tweak',
-    ...(Object.keys(sections).length > 0 ? { sections } : {}),
-    ...(Object.keys(triggers).length > 0 ? { triggers } : {}),
-    ...(stateAcc !== undefined ? { state: stateAcc } : {}),
-    ...(Object.keys(capabilities).length > 0 ? { capabilities } : {}),
-    ...(openingsPatch !== undefined ? { openings: openingsPatch } : {}),
+    actors,
     ...(playerPersona !== undefined ? { playerPersona } : {}),
+  };
+}
+
+/**
+ * Extracts validated `LayerOpeningDef[]` from `capabilities['openings'].items`,
+ * deterministically ordered by `(order ?? 500) ASC, compareUtf16(a.id, b.id) ASC`.
+ */
+export function readOpeningsCapability(
+  capabilities?: Readonly<Record<string, CapabilityConfigValue | null>>,
+): readonly LayerOpeningDef[] {
+  const rawOpenings = capabilities?.[BUILTIN_CAPABILITY_IDS.openings];
+  if (!isPlainObject(rawOpenings)) {
+    return [];
+  }
+  const rawItems = rawOpenings['items'];
+  if (!isPlainObject(rawItems)) {
+    return [];
+  }
+
+  const parsed: LayerOpeningDef[] = [];
+  for (const [rawKey, rawVal] of Object.entries(rawItems)) {
+    if (FORBIDDEN_KEYS.has(rawKey) || !Object.hasOwn(rawItems, rawKey) || !isPlainObject(rawVal)) {
+      continue;
+    }
+    const rawId = rawVal['id'] !== undefined ? rawVal['id'] : rawKey;
+    const rawTitle = rawVal['title'];
+    const rawSegments = rawVal['segments'];
+    if (
+      typeof rawId !== 'string' ||
+      rawId.trim().length === 0 ||
+      typeof rawTitle !== 'string' ||
+      rawTitle.trim().length === 0 ||
+      !Array.isArray(rawSegments)
+    ) {
+      continue;
+    }
+
+    const segments: NarrativeSegment[] = [];
+    let validSegments = true;
+    for (const seg of rawSegments) {
+      const segRes = narrativeSegmentSchema.safeParse(seg);
+      if (!segRes.success) {
+        validSegments = false;
+        break;
+      }
+      segments.push(segRes.data);
+    }
+    if (!validSegments) {
+      continue;
+    }
+
+    const rawOrder = rawVal['order'];
+    const order = typeof rawOrder === 'number' && Number.isFinite(rawOrder) ? rawOrder : undefined;
+
+    let stateOverrides: JsonObject | undefined;
+    if (rawVal['stateOverrides'] !== undefined) {
+      const stateRes = jsonObjectSchema.safeParse(rawVal['stateOverrides']);
+      if (!stateRes.success) {
+        continue;
+      }
+      stateOverrides = stateRes.data;
+    }
+
+    parsed.push({
+      id: rawId,
+      ...(order !== undefined ? { order } : {}),
+      title: rawTitle,
+      segments,
+      ...(stateOverrides !== undefined ? { stateOverrides } : {}),
+    });
+  }
+
+  return parsed.sort((a, b) => {
+    const orderA = a.order ?? DEFAULT_LAYER_OPENING_ORDER;
+    const orderB = b.order ?? DEFAULT_LAYER_OPENING_ORDER;
+    return orderA !== orderB ? orderA - orderB : compareUtf16(a.id, b.id);
+  });
+}
+
+/**
+ * Determines whether a layer is directly launchable as a standalone playable experience.
+ * Respects explicit `layer.playable` first; otherwise returns true for `recipe` / `story`
+ * archetypes or layers providing non-empty `capabilities.openings`.
+ */
+export function isPlayableLayer(
+  layer: Readonly<PromptLayerDef>,
+  foldedCapabilities?: Readonly<Record<string, CapabilityConfigValue | null>>,
+): boolean {
+  if (typeof layer.playable === 'boolean') {
+    return layer.playable;
+  }
+  if (layer.archetype === 'recipe' || layer.archetype === 'story') {
+    return true;
+  }
+  return readOpeningsCapability(foldedCapabilities ?? layer.capabilities).length > 0;
+}
+
+/**
+ * Computes geometric primitive occupancy & mutation counts for a `PromptLayerDef`
+ * (driving uniform 4-primitive badges in Library & Prompt Studio UI).
+ */
+export function inspectLayerPrimitives(layer: Readonly<PromptLayerDef>): LayerPrimitiveInspection {
+  let sectionsUpsert = 0;
+  let sectionsRemove = 0;
+  if (layer.sections !== undefined) {
+    for (const [k, v] of Object.entries(layer.sections)) {
+      if (FORBIDDEN_KEYS.has(k) || !Object.hasOwn(layer.sections, k)) {
+        continue;
+      }
+      if (v === null) {
+        sectionsRemove += 1;
+      } else {
+        sectionsUpsert += 1;
+      }
+    }
+  }
+
+  let triggersUpsert = 0;
+  let triggersRemove = 0;
+  if (layer.triggers !== undefined) {
+    for (const [k, v] of Object.entries(layer.triggers)) {
+      if (FORBIDDEN_KEYS.has(k) || !Object.hasOwn(layer.triggers, k)) {
+        continue;
+      }
+      if (v === null) {
+        triggersRemove += 1;
+      } else {
+        triggersUpsert += 1;
+      }
+    }
+  }
+
+  const stateFieldKeys = new Set<string>();
+  if (layer.state?.fieldsPatch !== undefined) {
+    for (const k of Object.keys(layer.state.fieldsPatch)) {
+      if (!FORBIDDEN_KEYS.has(k) && Object.hasOwn(layer.state.fieldsPatch, k)) {
+        stateFieldKeys.add(k);
+      }
+    }
+  }
+  if (layer.state?.initialStateMerge !== undefined) {
+    for (const k of Object.keys(layer.state.initialStateMerge)) {
+      if (!FORBIDDEN_KEYS.has(k) && Object.hasOwn(layer.state.initialStateMerge, k)) {
+        stateFieldKeys.add(k);
+      }
+    }
+  }
+  const stateFields = stateFieldKeys.size;
+
+  let capabilitiesEnable = 0;
+  let capabilitiesDisable = 0;
+  if (layer.capabilities !== undefined) {
+    for (const [k, v] of Object.entries(layer.capabilities)) {
+      if (FORBIDDEN_KEYS.has(k) || !Object.hasOwn(layer.capabilities, k)) {
+        continue;
+      }
+      if (v === false || v === null) {
+        capabilitiesDisable += 1;
+      } else {
+        capabilitiesEnable += 1;
+      }
+    }
+  }
+
+  const includes = layer.includes?.length ?? 0;
+
+  return {
+    hasSections: sectionsUpsert + sectionsRemove > 0,
+    hasTriggers: triggersUpsert + triggersRemove > 0,
+    hasState: stateFields > 0,
+    hasCapabilities: capabilitiesEnable + capabilitiesDisable > 0,
+    hasIncludes: includes > 0,
+    counts: {
+      sectionsUpsert,
+      sectionsRemove,
+      triggersUpsert,
+      triggersRemove,
+      stateFields,
+      capabilitiesEnable,
+      capabilitiesDisable,
+      includes,
+    },
   };
 }

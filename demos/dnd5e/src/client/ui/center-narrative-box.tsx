@@ -51,8 +51,12 @@ function resolvePortrait(
     emotion !== undefined && character.presentation.sprites !== undefined
       ? character.presentation.sprites[emotion]
       : undefined;
+  const target = sprite ?? character.presentation.avatar;
+  if (target === undefined) {
+    return undefined;
+  }
   try {
-    return resolveCasAssetUrl(sprite ?? character.presentation.avatar);
+    return resolveCasAssetUrl(target);
   } catch {
     return undefined;
   }

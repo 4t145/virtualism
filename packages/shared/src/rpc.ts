@@ -5,8 +5,6 @@ import {
   characterIdSchema,
   jsonObjectSchema,
   layerIdSchema,
-  overlayIdSchema,
-  scenarioIdSchema,
   sessionIdSchema,
   sessionSeqSchema,
 } from './ids/schemas.ts';
@@ -15,11 +13,9 @@ import type {
   CharacterId,
   JsonObject,
   LayerId,
-  OverlayId,
   ScenarioId,
   SessionId,
   SessionSeq,
-  WorldId,
 } from './ids.ts';
 import {
   foldedLayerCompositionSchema,
@@ -27,19 +23,7 @@ import {
   resolvedLayerTriggerSchema,
 } from './layer/schemas.ts';
 import type { PromptLayerDef, ResolvedLayerTrigger, VirtualismCoreToolName } from './layer.ts';
-import {
-  characterDefSchema,
-  overlayPatchDefSchema,
-  scenarioDefSchema,
-  worldDefSchema,
-} from './manifest/schemas.ts';
-import type {
-  CharacterDef,
-  OverlayPatchDef,
-  ScenarioDef,
-  StateContractDef,
-  WorldDef,
-} from './manifest.ts';
+import type { CharacterDef, StateContractDef } from './manifest.ts';
 import type { NarrativeSegment } from './narrative-xml.ts';
 
 export const VIRTUALISM_RPC_CHANNEL = '/virtualism' as const;
@@ -58,7 +42,6 @@ export interface ScenarioLockPayload {
   readonly schemaVersion: 1;
   readonly scenarioId: ScenarioId;
   readonly compiledTier0: string;
-  readonly worldSnapshot?: WorldDef;
   readonly characterSnapshots: Readonly<Record<CharacterId, CharacterDef>>;
   readonly mergedStateContract?: StateContractDef;
   readonly initialWorldState: JsonObject;
@@ -71,19 +54,19 @@ export interface ScenarioLockPayload {
     readonly title: string;
     readonly segments: readonly NarrativeSegment[];
   };
-  /** Phase 4 multi-agent child sessions link to their parent room session for shared public state. */
+  /** Multi-agent child sessions link to their parent room session for shared public state. */
   readonly roomParentSessionId?: SessionId;
-  /** True when generative A2UI surfaces (`<a2ui_catalog>` and `commit_turn_effects.a2ui`) are enabled for this scenario. */
+  /** True when generative A2UI surfaces (`<a2ui_catalog>` and `render_a2ui`) are enabled for this session. */
   readonly enableGenerativeA2UI?: boolean;
-  /** Phase 5 linearized bottom-to-top Layer Stack order locked at session creation. */
+  /** Linearized bottom-to-top Layer Stack order locked at session creation. */
   readonly layerOrder?: readonly LayerId[];
-  /** Phase 5 folded active Cordis capabilities for this session scope. */
+  /** Folded active Cordis capabilities for this session scope. */
   readonly capabilities?: Readonly<Record<string, true | JsonObject>>;
-  /** Phase 5 flag indicating whether folded layers declared non-empty state tracking. */
+  /** Flag indicating whether folded layers declared non-empty state tracking. */
   readonly hasStateTracking?: boolean;
-  /** Phase 5 unified ephemeral triggers locked for this session. */
+  /** Unified ephemeral triggers locked for this session. */
   readonly triggersSnapshot?: readonly ResolvedLayerTrigger[];
-  /** Phase 5 core tools emerging from active capabilities and state contract (`[]` for pure companion chat). */
+  /** Core tools emerging from active capabilities and state contract (`[]` for pure companion chat). */
   readonly activeToolNames?: readonly VirtualismCoreToolName[];
   readonly mode: 'dm' | 'multi-agent';
   readonly tailPlacement: 'after-user';
@@ -196,6 +179,16 @@ export interface TurnCacheDiagnostic {
   readonly droppedByBudgetIds?: readonly string[];
 }
 
+export interface InstalledPackageSummary {
+  readonly packageId: string;
+  readonly packageName: string;
+  readonly version: string;
+  readonly track: 'fast-data' | 'full-cordis';
+  readonly archiveSha256: CasSha256;
+  readonly sourceUrl?: string;
+  readonly installedAtMs: number;
+}
+
 export interface PendingCodeTrustSummary {
   readonly stagingId: string;
   readonly packageName: string;
@@ -214,7 +207,7 @@ export interface BranchSiblingInfo {
 }
 
 // ---------------------------------------------------------------------------
-// Narrow Structural Host Service Faces (Decouples Wave 2+ Parallel Packages)
+// Narrow Structural Host Service Faces
 // ---------------------------------------------------------------------------
 
 export type SqliteParamValue = null | number | bigint | string | Uint8Array;
@@ -274,18 +267,14 @@ export interface VirtualismRpcRegistryFace {
 }
 
 export interface AssetCatalogSnapshot {
-  readonly layers?: readonly PromptLayerDef[];
-  readonly worlds: readonly WorldDef[];
-  readonly characters: readonly CharacterDef[];
-  readonly scenarios: readonly ScenarioDef[];
-  readonly overlays: readonly OverlayPatchDef[];
+  readonly packages: readonly InstalledPackageSummary[];
+  readonly layers: readonly PromptLayerDef[];
   readonly pendingCodeTrust: readonly PendingCodeTrustSummary[];
 }
 
 export interface ExportBundleRequest {
   readonly format: 'vtavern' | 'polyglot-poster';
-  readonly targetKind: 'layer' | 'world' | 'character' | 'scenario';
-  readonly targetId: string;
+  readonly targetId: LayerId;
   readonly coverPngBase64?: string;
   readonly sourceUrl?: string;
 }
@@ -299,17 +288,10 @@ export interface ExportBundleResponse {
 
 export interface VirtualismAssetsServiceFace {
   listAssets(): AssetCatalogSnapshot;
-  getLayer?(id: LayerId): PromptLayerDef | undefined;
-  listLayers?(): readonly PromptLayerDef[];
-  saveLayer?(layer: Readonly<PromptLayerDef>): PromptLayerDef;
-  deleteLayer?(id: LayerId): boolean;
-  getWorld(id: WorldId): WorldDef | undefined;
-  getCharacter(id: CharacterId): CharacterDef | undefined;
-  getScenario(id: ScenarioId): ScenarioDef | undefined;
-  getOverlay(id: OverlayId): OverlayPatchDef | undefined;
-  listOverlays(): readonly OverlayPatchDef[];
-  saveOverlay(overlay: Readonly<OverlayPatchDef>): OverlayPatchDef;
-  deleteOverlay(id: OverlayId): boolean;
+  getLayer(id: LayerId): PromptLayerDef | undefined;
+  listLayers(): readonly PromptLayerDef[];
+  saveLayer(layer: Readonly<PromptLayerDef>): PromptLayerDef;
+  deleteLayer(id: LayerId): boolean;
   readCasAsset(
     sha256: CasSha256,
   ): Promise<{ readonly bytes: Uint8Array; readonly mimeType: string } | undefined>;
@@ -331,6 +313,28 @@ export interface VirtualismAssetsServiceFace {
 // ---------------------------------------------------------------------------
 // Complete `/virtualism` RPC Zod Schema Registry
 // ---------------------------------------------------------------------------
+
+const installedPackageSummarySchema: z.ZodType<InstalledPackageSummary> = z
+  .object({
+    packageId: z.string().min(1),
+    packageName: z.string().min(1),
+    version: z.string().min(1),
+    track: z.enum(['fast-data', 'full-cordis']),
+    archiveSha256: casSha256Schema,
+    sourceUrl: z.string().min(1).optional(),
+    installedAtMs: z.number().int().nonnegative(),
+  })
+  .transform(
+    (raw): InstalledPackageSummary => ({
+      packageId: raw.packageId,
+      packageName: raw.packageName,
+      version: raw.version,
+      track: raw.track,
+      archiveSha256: raw.archiveSha256,
+      ...(raw.sourceUrl !== undefined ? { sourceUrl: raw.sourceUrl } : {}),
+      installedAtMs: raw.installedAtMs,
+    }),
+  );
 
 const pendingCodeTrustSummarySchema: z.ZodType<PendingCodeTrustSummary> = z.object({
   stagingId: z.string().min(1),
@@ -450,20 +454,14 @@ export const VIRTUALISM_RPC_SCHEMAS = {
     request: emptyRequestSchema,
     response: z
       .object({
-        layers: z.array(promptLayerDefSchema).optional(),
-        worlds: z.array(worldDefSchema),
-        characters: z.array(characterDefSchema),
-        scenarios: z.array(scenarioDefSchema),
-        overlays: z.array(overlayPatchDefSchema),
+        packages: z.array(installedPackageSummarySchema),
+        layers: z.array(promptLayerDefSchema),
         pendingCodeTrust: z.array(pendingCodeTrustSummarySchema),
       })
       .transform(
         (raw): AssetCatalogSnapshot => ({
-          ...(raw.layers !== undefined ? { layers: raw.layers } : {}),
-          worlds: raw.worlds,
-          characters: raw.characters,
-          scenarios: raw.scenarios,
-          overlays: raw.overlays,
+          packages: raw.packages,
+          layers: raw.layers,
           pendingCodeTrust: raw.pendingCodeTrust,
         }),
       ),
@@ -489,15 +487,13 @@ export const VIRTUALISM_RPC_SCHEMAS = {
     request: z
       .object({
         format: z.enum(['vtavern', 'polyglot-poster']),
-        targetKind: z.enum(['layer', 'world', 'character', 'scenario']),
-        targetId: z.string().min(1),
+        targetId: layerIdSchema,
         coverPngBase64: z.string().min(1).optional(),
         sourceUrl: z.string().url().optional(),
       })
       .transform(
         (raw): ExportBundleRequest => ({
           format: raw.format,
-          targetKind: raw.targetKind,
           targetId: raw.targetId,
           ...(raw.coverPngBase64 !== undefined ? { coverPngBase64: raw.coverPngBase64 } : {}),
           ...(raw.sourceUrl !== undefined ? { sourceUrl: raw.sourceUrl } : {}),
@@ -508,29 +504,6 @@ export const VIRTUALISM_RPC_SCHEMAS = {
       mimeType: z.string().min(1),
       bytesBase64: z.string(),
       sha256: casSha256Schema,
-    }),
-  },
-  'overlays/list': {
-    request: emptyRequestSchema,
-    response: z.object({
-      overlays: z.array(overlayPatchDefSchema),
-    }),
-  },
-  'overlays/save': {
-    request: z.object({
-      overlay: overlayPatchDefSchema,
-    }),
-    response: z.object({
-      overlay: overlayPatchDefSchema,
-    }),
-  },
-  'overlays/delete': {
-    request: z.object({
-      overlayId: overlayIdSchema,
-    }),
-    response: z.object({
-      deleted: z.boolean(),
-      overlayId: overlayIdSchema,
     }),
   },
   'layers/list': {
@@ -616,24 +589,6 @@ export const VIRTUALISM_RPC_SCHEMAS = {
       layerOrder: z.array(layerIdSchema),
       mode: z.enum(['dm', 'multi-agent']),
       activeToolNames: z.array(z.enum(['commit_turn_effects', 'render_a2ui', 'resolve_mechanic'])),
-    }),
-  },
-  'sessions/createFromScenario': {
-    request: z
-      .object({
-        scenarioId: scenarioIdSchema,
-        openingId: z.string().min(1).optional(),
-        overlayIds: z.array(overlayIdSchema).optional(),
-      })
-      .transform((raw) => ({
-        scenarioId: raw.scenarioId,
-        ...(raw.openingId !== undefined ? { openingId: raw.openingId } : {}),
-        ...(raw.overlayIds !== undefined ? { overlayIds: raw.overlayIds } : {}),
-      })),
-    response: z.object({
-      sessionId: sessionIdSchema,
-      scenarioId: scenarioIdSchema,
-      mode: z.enum(['dm', 'multi-agent']),
     }),
   },
   'sessions/submitLocalAction': {

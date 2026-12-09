@@ -1,21 +1,15 @@
 import { posix } from 'node:path';
 import {
+  BUILTIN_CAPABILITY_IDS,
   CAS_ASSET_URI_PREFIX,
   type CasAssetUri,
-  type CharacterDef,
-  type CharacterId,
-  type CharacterPresentationDef,
   DomainError,
   isPlainObject,
-  type LayerActorProfile,
+  type JsonObject,
+  type JsonValue,
   type PromptLayerDef,
   parseCasAssetUri,
-  parseCharacterDef,
-  parseCharacterId,
   parsePromptLayerDef,
-  type RawCharacterDef,
-  type RawCharacterPresentationDef,
-  type RawPromptLayerDef,
 } from '@virtualism/shared';
 import { isAlias, isMap, isNode, parseDocument, visit } from 'yaml';
 
@@ -185,7 +179,7 @@ export function parseSafeStructuredText(archivePath: string, rawText: string): u
 }
 
 /**
- * Resolves a package-relative asset reference (e.g. `./sprites/smile.webp`) against a manifest's
+ * Resolves a package-relative asset reference (e.g. `./media/elena.svg`) against a manifest's
  * archive path while rejecting traversal outside the archive root, backslashes, and external URLs.
  * @throws {DomainError} `INVALID_MEDIA_REF`
  */
@@ -239,134 +233,128 @@ async function resolveSingleMediaRef(
   return ingestMedia(archivePath, signal);
 }
 
-async function rewritePresentationMedia(
+async function rewriteCastPresentationObject(
   ownerLabel: string,
-  presentation: Readonly<RawCharacterPresentationDef>,
+  rawPresentation: Readonly<JsonObject>,
   manifestArchivePath: string,
   ingestMedia: MediaIngestResolver,
   signal?: AbortSignal,
-): Promise<CharacterPresentationDef> {
+): Promise<JsonObject> {
   signal?.throwIfAborted();
+  const nextPresentation: Record<string, JsonValue> = { ...rawPresentation };
 
-  const avatar = await resolveSingleMediaRef(
-    manifestArchivePath,
-    presentation.avatar,
-    ingestMedia,
-    signal,
-  );
+  if (typeof rawPresentation['avatar'] === 'string') {
+    nextPresentation['avatar'] = await resolveSingleMediaRef(
+      manifestArchivePath,
+      rawPresentation['avatar'],
+      ingestMedia,
+      signal,
+    );
+  }
 
-  let sprites: Record<string, CasAssetUri> | undefined;
-  if (presentation.sprites !== undefined) {
-    sprites = {};
-    for (const [emotion, rawRef] of Object.entries(presentation.sprites)) {
+  const rawSprites = rawPresentation['sprites'];
+  if (isPlainObject(rawSprites)) {
+    const nextSprites: Record<string, JsonValue> = {};
+    for (const [emotion, rawRef] of Object.entries(rawSprites)) {
       if (FORBIDDEN_OBJECT_KEYS.has(emotion)) {
         throw new DomainError(
           'FORBIDDEN_OBJECT_KEY',
           `Forbidden sprite key "${emotion}" in ${ownerLabel}`,
         );
       }
-      sprites[emotion] = await resolveSingleMediaRef(
-        manifestArchivePath,
-        rawRef,
-        ingestMedia,
-        signal,
-      );
+      if (!Object.hasOwn(rawSprites, emotion)) {
+        continue;
+      }
+      if (typeof rawRef === 'string') {
+        nextSprites[emotion] = await resolveSingleMediaRef(
+          manifestArchivePath,
+          rawRef,
+          ingestMedia,
+          signal,
+        );
+      } else if (rawRef === null) {
+        nextSprites[emotion] = null;
+      }
     }
+    nextPresentation['sprites'] = nextSprites;
   }
 
-  return {
-    avatar,
-    ...(sprites !== undefined ? { sprites } : {}),
-    ...(presentation.accentHue !== undefined ? { accentHue: presentation.accentHue } : {}),
-    ...(presentation.voice !== undefined ? { voice: presentation.voice } : {}),
-  };
+  return nextPresentation;
 }
 
 /**
- * Rewrites `RawCharacterDef.presentation` relative archive media paths (`avatar` and `sprites`)
- * into canonical `cas://sha256/<hash>` URIs via `ingestMedia`, then validates the final `CharacterDef`.
+ * Rewrites relative archive media paths inside
+ * `layer.capabilities['cast'].actors[*].presentation.{avatar, sprites[*]}` into canonical
+ * `cas://sha256/<hash>` URIs via `ingestMedia`, then re-validates the final `PromptLayerDef`.
  */
-export async function rewriteCharacterPresentationMedia(
-  rawCharacter: Readonly<RawCharacterDef>,
-  manifestArchivePath: string,
-  ingestMedia: MediaIngestResolver,
-  signal?: AbortSignal,
-): Promise<CharacterDef> {
-  signal?.throwIfAborted();
-
-  const presentation = await rewritePresentationMedia(
-    `character "${rawCharacter.id}"`,
-    rawCharacter.presentation,
-    manifestArchivePath,
-    ingestMedia,
-    signal,
-  );
-
-  const rewritten: CharacterDef = {
-    id: rawCharacter.id,
-    version: rawCharacter.version,
-    name: rawCharacter.name,
-    ...(rawCharacter.aliases !== undefined ? { aliases: rawCharacter.aliases } : {}),
-    persona: rawCharacter.persona,
-    ...(rawCharacter.dynamicTraits !== undefined
-      ? { dynamicTraits: rawCharacter.dynamicTraits }
-      : {}),
-    ...(rawCharacter.stateExtension !== undefined
-      ? { stateExtension: rawCharacter.stateExtension }
-      : {}),
-    presentation,
-  };
-
-  return parseCharacterDef(rewritten);
-}
-
-/**
- * Rewrites relative archive media paths inside `RawPromptLayerDef.actors[*].presentation`
- * into canonical `cas://sha256/<hash>` URIs via `ingestMedia`, then validates the final `PromptLayerDef`.
- */
-export async function rewriteLayerActorsMedia(
-  rawLayer: Readonly<RawPromptLayerDef>,
+export async function rewriteLayerCastMedia(
+  layer: Readonly<PromptLayerDef>,
   manifestArchivePath: string,
   ingestMedia: MediaIngestResolver,
   signal?: AbortSignal,
 ): Promise<PromptLayerDef> {
   signal?.throwIfAborted();
 
-  let rewrittenActors: Record<CharacterId, LayerActorProfile | null> | undefined;
-  if (rawLayer.actors !== undefined) {
-    rewrittenActors = {};
-    for (const [rawActorKey, rawActor] of Object.entries(rawLayer.actors)) {
-      if (FORBIDDEN_OBJECT_KEYS.has(rawActorKey) || !Object.hasOwn(rawLayer.actors, rawActorKey)) {
-        continue;
-      }
-      const actorKey = parseCharacterId(rawActorKey);
-      if (rawActor === null) {
-        rewrittenActors[actorKey] = null;
-        continue;
-      }
-      if (rawActor === undefined) {
-        continue;
-      }
-      const presentation = await rewritePresentationMedia(
-        `layer "${rawLayer.id}" actor "${rawActor.id}"`,
-        rawActor.presentation,
-        manifestArchivePath,
-        ingestMedia,
-        signal,
-      );
-      rewrittenActors[actorKey] = {
-        id: rawActor.id,
-        name: rawActor.name,
-        ...(rawActor.aliases !== undefined ? { aliases: rawActor.aliases } : {}),
-        presentation,
-      };
-    }
+  const rawCast = layer.capabilities?.[BUILTIN_CAPABILITY_IDS.cast];
+  if (!isPlainObject(rawCast)) {
+    return parsePromptLayerDef(layer);
   }
 
-  const { actors: _rawActors, ...rest } = rawLayer;
+  const rawActors = rawCast['actors'];
+  if (!isPlainObject(rawActors)) {
+    return parsePromptLayerDef(layer);
+  }
+
+  const rewrittenActors: Record<string, JsonValue> = {};
+  for (const [rawActorKey, rawActor] of Object.entries(rawActors)) {
+    if (FORBIDDEN_OBJECT_KEYS.has(rawActorKey)) {
+      throw new DomainError(
+        'FORBIDDEN_OBJECT_KEY',
+        `Forbidden actor key "${rawActorKey}" in layer "${layer.id}"`,
+      );
+    }
+    if (!Object.hasOwn(rawActors, rawActorKey)) {
+      continue;
+    }
+    if (rawActor === null) {
+      rewrittenActors[rawActorKey] = null;
+      continue;
+    }
+    if (!isPlainObject(rawActor)) {
+      rewrittenActors[rawActorKey] = rawActor as JsonValue;
+      continue;
+    }
+
+    const rawPresentation = rawActor['presentation'];
+    if (!isPlainObject(rawPresentation)) {
+      rewrittenActors[rawActorKey] = rawActor as JsonObject;
+      continue;
+    }
+
+    const rewrittenPresentation = await rewriteCastPresentationObject(
+      `layer "${layer.id}" actor "${rawActorKey}"`,
+      rawPresentation as JsonObject,
+      manifestArchivePath,
+      ingestMedia,
+      signal,
+    );
+    rewrittenActors[rawActorKey] = {
+      ...(rawActor as JsonObject),
+      presentation: rewrittenPresentation,
+    };
+  }
+
+  const nextCast: JsonObject = {
+    ...(rawCast as JsonObject),
+    actors: rewrittenActors,
+  };
+
   const rewritten: PromptLayerDef = {
-    ...rest,
-    ...(rewrittenActors !== undefined ? { actors: rewrittenActors } : {}),
+    ...layer,
+    capabilities: {
+      ...layer.capabilities,
+      [BUILTIN_CAPABILITY_IDS.cast]: nextCast,
+    },
   };
 
   return parsePromptLayerDef(rewritten);

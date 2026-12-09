@@ -3,9 +3,9 @@ import {
   BUILTIN_CAPABILITY_IDS,
   type CharacterId,
   type LayerId,
+  type PromptLayerDef,
   parseCharacterId,
   parseLayerId,
-  type RawPromptLayerDef,
 } from '@virtualism/shared';
 import { strToU8, zipSync } from 'fflate';
 
@@ -32,7 +32,7 @@ export const SERAPHINA_AVATAR_SVG = `<svg xmlns="http://www.w3.org/2000/svg" vie
   <path d="M30 40 C20 56, 20 76, 30 92" fill="none" stroke="#6ee7b7" stroke-width="2.5" />
 </svg>`;
 
-export function buildDndRulesLayer(): RawPromptLayerDef {
+export function buildDndRulesLayer(): PromptLayerDef {
   return {
     id: DND5E_RULES_LAYER_ID,
     version: DND5E_DEMO_VERSION,
@@ -40,6 +40,7 @@ export function buildDndRulesLayer(): RawPromptLayerDef {
     summary:
       '基于 D&D 5e SRD 5.1 的地下城主裁决协议、同态角色与战斗状态契约、条件触发规则，以及实时 A2UI 角色面板与战术选择卡指引。',
     archetype: 'rules',
+    playable: false,
     capabilities: {
       [BUILTIN_CAPABILITY_IDS.dramaXml]: true,
       [BUILTIN_CAPABILITY_IDS.mechanics]: true,
@@ -243,7 +244,7 @@ export function buildDndRulesLayer(): RawPromptLayerDef {
   };
 }
 
-export function buildDndPaladinLayer(): RawPromptLayerDef {
+export function buildDndPaladinLayer(): PromptLayerDef {
   return {
     id: DND5E_PALADIN_LAYER_ID,
     version: DND5E_DEMO_VERSION,
@@ -251,10 +252,15 @@ export function buildDndPaladinLayer(): RawPromptLayerDef {
     summary:
       '三级人类晨曦之誓圣武士角色卡（HP 28 / AC 18 / STR 16 / CHA 16），擅长重甲前排、至圣斩爆发与圣疗援助，可在组合器中一键替换为法师角色卡。',
     archetype: 'preset',
-    playerPersona: {
-      name: '瓦伦 · 晨曦圣武士 (Lv.3)',
-      description:
-        '立下晨曦之誓的三级人类圣武士，身披精钢链甲、手持长剑与晨曦纹章盾，以坚定信念与光耀圣力庇护同行者。',
+    playable: false,
+    capabilities: {
+      [BUILTIN_CAPABILITY_IDS.cast]: {
+        playerPersona: {
+          name: '瓦伦 · 晨曦圣武士 (Lv.3)',
+          description:
+            '立下晨曦之誓的三级人类圣武士，身披精钢链甲、手持长剑与晨曦纹章盾，以坚定信念与光耀圣力庇护同行者。',
+        },
+      },
     },
     state: {
       initialStateMerge: {
@@ -303,7 +309,7 @@ export function buildDndPaladinLayer(): RawPromptLayerDef {
   };
 }
 
-export function buildDndWizardLayer(): RawPromptLayerDef {
+export function buildDndWizardLayer(): PromptLayerDef {
   return {
     id: DND5E_WIZARD_LAYER_ID,
     version: DND5E_DEMO_VERSION,
@@ -311,10 +317,15 @@ export function buildDndWizardLayer(): RawPromptLayerDef {
     summary:
       '可热插拔替换的三级精灵星象法师角色卡（HP 20 / AC 15 / INT 17 / 一环法术位 4），拥有奥秘专精、火焰箭、魔法飞弹、燃烧之手与护盾术。',
     archetype: 'preset',
-    playerPersona: {
-      name: '莱拉 · 星象法师 (Lv.3)',
-      description:
-        '钻研星界符文与元素塑能的三级高等精灵法师，身着法师护甲、手持星图法书与水晶奥术法器，擅长远程法术火力与奥秘解谜。',
+    playable: false,
+    capabilities: {
+      [BUILTIN_CAPABILITY_IDS.cast]: {
+        playerPersona: {
+          name: '莱拉 · 星象法师 (Lv.3)',
+          description:
+            '钻研星界符文与元素塑能的三级高等精灵法师，身着法师护甲、手持星图法书与水晶奥术法器，擅长远程法术火力与奥秘解谜。',
+        },
+      },
     },
     state: {
       initialStateMerge: {
@@ -363,7 +374,7 @@ export function buildDndWizardLayer(): RawPromptLayerDef {
   };
 }
 
-export function buildDndSeraphinaLayer(): RawPromptLayerDef {
+export function buildDndSeraphinaLayer(): PromptLayerDef {
   return {
     id: DND5E_SERAPHINA_LAYER_ID,
     version: DND5E_DEMO_VERSION,
@@ -371,19 +382,24 @@ export function buildDndSeraphinaLayer(): RawPromptLayerDef {
     summary:
       '敏锐果敢的幽暗地域巡林客（银月游侠）同行伙伴，擅长长弓远程火力掩护、陷阱侦察与遗迹向导，随信任度提升解锁隐藏身世支线。',
     archetype: 'persona',
-    actors: {
-      [DND5E_SERAPHINA_ID]: {
-        id: DND5E_SERAPHINA_ID,
-        name: '塞拉芬娜',
-        aliases: ['Seraphina', '银月游侠', '游侠'],
-        presentation: {
-          avatar: 'media/seraphina.svg',
-          sprites: {
-            calm: 'media/seraphina.svg',
-            alert: 'media/seraphina.svg',
-            serious: 'media/seraphina.svg',
+    playable: false,
+    capabilities: {
+      [BUILTIN_CAPABILITY_IDS.cast]: {
+        actors: {
+          [DND5E_SERAPHINA_ID]: {
+            id: DND5E_SERAPHINA_ID,
+            name: '塞拉芬娜',
+            aliases: ['Seraphina', '银月游侠', '游侠'],
+            presentation: {
+              avatar: './media/seraphina.svg',
+              sprites: {
+                calm: './media/seraphina.svg',
+                alert: './media/seraphina.svg',
+                serious: './media/seraphina.svg',
+              },
+              accentHue: 152,
+            },
           },
-          accentHue: 152,
         },
       },
     },
@@ -417,7 +433,7 @@ export function buildDndSeraphinaLayer(): RawPromptLayerDef {
   };
 }
 
-export function buildDndWorldLayer(): RawPromptLayerDef {
+export function buildDndWorldLayer(): PromptLayerDef {
   return {
     id: DND5E_WORLD_LAYER_ID,
     version: DND5E_DEMO_VERSION,
@@ -425,6 +441,7 @@ export function buildDndWorldLayer(): RawPromptLayerDef {
     summary:
       '三段式古典奇幻地下城模组：坍塌钟塔前庭、星界符文回廊与幽影圣坛。怪物图鉴与机关线索全部置于 Tier 2 混合触发层，保持 Prefix KV Cache 精炼高效。',
     archetype: 'lore',
+    playable: false,
     sections: {
       'world:citadel-overview': {
         order: 100,
@@ -507,7 +524,7 @@ export function buildDndWorldLayer(): RawPromptLayerDef {
   };
 }
 
-export function buildDndCampaignRecipeLayer(): RawPromptLayerDef {
+export function buildDndCampaignRecipeLayer(): PromptLayerDef {
   return {
     id: DND5E_CAMPAIGN_RECIPE_ID,
     version: DND5E_DEMO_VERSION,
@@ -515,95 +532,100 @@ export function buildDndCampaignRecipeLayer(): RawPromptLayerDef {
     summary:
       '开箱即玩的 4 层模块化 D&D 5e (SRD 5.1) 跑团配方：核心规则引擎 + 坠星圣坛地下城 + 银月游侠塞拉芬娜 + 瓦伦圣武士（可在组合器中一键切换为星象法师莱拉）。',
     archetype: 'recipe',
+    playable: true,
     includes: [
       DND5E_RULES_LAYER_ID,
       DND5E_WORLD_LAYER_ID,
       DND5E_SERAPHINA_LAYER_ID,
       DND5E_PALADIN_LAYER_ID,
     ],
-    openings: {
-      upsert: [
-        {
-          id: 'opening-citadel-gate',
-          title: '探索开局：火把照亮的坠星前庭',
-          stateOverrides: {
-            combat: {
-              active: false,
-              round: 0,
-              zone: '坍塌钟塔前庭',
-              enemies: {},
-            },
-            quest: {
-              stage: '钟塔前庭',
-            },
-          },
-          segments: [
-            {
-              kind: 'narration',
-              id: 'dnd-open-1-n1',
-              markdown:
-                '冷冽的裂谷夜风卷过半塌的钟塔拱门，手中的火把将潮湿青石墙上的星象浮雕照得明灭不定。前方三十步外是一座悬于深渊之上的古旧石制吊桥，桥对面幽暗的回廊深处隐约透出冰冷的星辉微光；桥头散落着尚未彻底凉透的营火余烬与几枚凌乱的尖爪脚印。',
-              closed: true,
-            },
-            {
-              kind: 'speech',
-              id: 'dnd-open-1-s1',
-              characterId: DND5E_SERAPHINA_ID,
-              attributes: { emotion: 'alert' },
-              markdown:
-                '嘘——先压低火把。桥墩阴影里有新鲜的哥布林箭羽，不会超过半小时。我们是先仔细侦察断桥暗处的埋伏，还是直接压上去试探他们的虚实？',
-              closed: true,
-            },
-          ],
-        },
-        {
-          id: 'opening-bridge-ambush',
-          title: '遭遇战开局：断桥上的哥布林冷箭！',
-          stateOverrides: {
-            combat: {
-              active: true,
-              round: 1,
-              zone: '坍塌吊桥',
-              enemies: {
-                goblin_1: {
-                  name: '哥布林斥候甲',
-                  hp: 9,
-                  maxHp: 9,
-                  ac: 13,
-                  note: '持短弓据守高处断柱',
-                },
-                goblin_2: {
-                  name: '哥布林刀手乙',
-                  hp: 9,
-                  maxHp: 9,
-                  ac: 13,
-                  note: '逼近桥头挥舞弯刀',
-                },
+    capabilities: {
+      [BUILTIN_CAPABILITY_IDS.openings]: {
+        items: {
+          'opening-citadel-gate': {
+            id: 'opening-citadel-gate',
+            order: 10,
+            title: '探索开局：火把照亮的坠星前庭',
+            stateOverrides: {
+              combat: {
+                active: false,
+                round: 0,
+                zone: '坍塌钟塔前庭',
+                enemies: {},
+              },
+              quest: {
+                stage: '钟塔前庭',
               },
             },
-            quest: {
-              stage: '断桥遭遇战',
-            },
+            segments: [
+              {
+                kind: 'narration',
+                id: 'dnd-open-1-n1',
+                markdown:
+                  '冷冽的裂谷夜风卷过半塌的钟塔拱门，手中的火把将潮湿青石墙上的星象浮雕照得明灭不定。前方三十步外是一座悬于深渊之上的古旧石制吊桥，桥对面幽暗的回廊深处隐约透出冰冷的星辉微光；桥头散落着尚未彻底凉透的营火余烬与几枚凌乱的尖爪脚印。',
+                closed: true,
+              },
+              {
+                kind: 'speech',
+                id: 'dnd-open-1-s1',
+                characterId: DND5E_SERAPHINA_ID,
+                attributes: { emotion: 'alert' },
+                markdown:
+                  '嘘——先压低火把。桥墩阴影里有新鲜的哥布林箭羽，不会超过半小时。我们是先仔细侦察断桥暗处的埋伏，还是直接压上去试探他们的虚实？',
+                closed: true,
+              },
+            ],
           },
-          segments: [
-            {
-              kind: 'narration',
-              id: 'dnd-open-2-n1',
-              markdown:
-                '“嗖——！”一支黑羽短箭贴着石栏擦出火花！刚踏上坍塌吊桥，断柱阴影与桥头碎石后便窜出两道绿皮身影。高处的哥布林斥候正再度搭箭瞄准，另一名手持锈蚀弯刀的哥布林刀手则怪叫着朝桥头猛扑而来——**战斗第一轮（Round 1）打响！**',
-              closed: true,
+          'opening-bridge-ambush': {
+            id: 'opening-bridge-ambush',
+            order: 20,
+            title: '遭遇战开局：断桥上的哥布林冷箭！',
+            stateOverrides: {
+              combat: {
+                active: true,
+                round: 1,
+                zone: '坍塌吊桥',
+                enemies: {
+                  goblin_1: {
+                    name: '哥布林斥候甲',
+                    hp: 9,
+                    maxHp: 9,
+                    ac: 13,
+                    note: '持短弓据守高处断柱',
+                  },
+                  goblin_2: {
+                    name: '哥布林刀手乙',
+                    hp: 9,
+                    maxHp: 9,
+                    ac: 13,
+                    note: '逼近桥头挥舞弯刀',
+                  },
+                },
+              },
+              quest: {
+                stage: '断桥遭遇战',
+              },
             },
-            {
-              kind: 'speech',
-              id: 'dnd-open-2-s1',
-              characterId: DND5E_SERAPHINA_ID,
-              attributes: { emotion: 'serious' },
-              markdown: '高处那个交给我牵制，你挡住桥头冲上来的刀手——准备迎战！',
-              closed: true,
-            },
-          ],
+            segments: [
+              {
+                kind: 'narration',
+                id: 'dnd-open-2-n1',
+                markdown:
+                  '“嗖——！”一支黑羽短箭贴着石栏擦出火花！刚踏上坍塌吊桥，断柱阴影与桥头碎石后便窜出两道绿皮身影。高处的哥布林斥候正再度搭箭瞄准，另一名手持锈蚀弯刀的哥布林刀手则怪叫着朝桥头猛扑而来——**战斗第一轮（Round 1）打响！**',
+                closed: true,
+              },
+              {
+                kind: 'speech',
+                id: 'dnd-open-2-s1',
+                characterId: DND5E_SERAPHINA_ID,
+                attributes: { emotion: 'serious' },
+                markdown: '高处那个交给我牵制，你挡住桥头冲上来的刀手——准备迎战！',
+                closed: true,
+              },
+            ],
+          },
         },
-      ],
+      },
     },
   };
 }

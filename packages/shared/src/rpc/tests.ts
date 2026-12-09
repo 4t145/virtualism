@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
-import { parseCasSha256, SessionId, SessionSeq } from '../ids.ts';
+import { parseCasSha256, parseLayerId, SessionSeq } from '../ids.ts';
 import {
   PLUGIN_RECORD_TYPES,
   type SqliteDatabaseFace,
@@ -26,8 +26,8 @@ describe('rpc contracts and structural service faces', () => {
     ]);
   });
 
-  it('validates all 20 /virtualism RPC request and response schemas', () => {
-    expect(Object.keys(VIRTUALISM_RPC_SCHEMAS)).toHaveLength(20);
+  it('validates all 16 /virtualism RPC request and response schemas', () => {
+    expect(Object.keys(VIRTUALISM_RPC_SCHEMAS)).toHaveLength(16);
 
     expect(
       VIRTUALISM_RPC_SCHEMAS['models/setDefault'].request.parse({
@@ -51,17 +51,31 @@ describe('rpc contracts and structural service faces', () => {
     expect(VIRTUALISM_RPC_SCHEMAS['assets/list'].request.parse({})).toEqual({});
     expect(
       VIRTUALISM_RPC_SCHEMAS['assets/list'].response.parse({
-        worlds: [],
-        characters: [],
-        scenarios: [],
-        overlays: [],
+        packages: [
+          {
+            packageId: '@demo/pack@1.0.0:0123456789ab',
+            packageName: '@demo/pack',
+            version: '1.0.0',
+            track: 'fast-data',
+            archiveSha256: VALID_HEX,
+            installedAtMs: 1700000000000,
+          },
+        ],
+        layers: [],
         pendingCodeTrust: [],
       }),
     ).toEqual({
-      worlds: [],
-      characters: [],
-      scenarios: [],
-      overlays: [],
+      packages: [
+        {
+          packageId: '@demo/pack@1.0.0:0123456789ab',
+          packageName: '@demo/pack',
+          version: '1.0.0',
+          track: 'fast-data',
+          archiveSha256: parseCasSha256(VALID_HEX),
+          installedAtMs: 1700000000000,
+        },
+      ],
+      layers: [],
       pendingCodeTrust: [],
     });
 
@@ -86,61 +100,27 @@ describe('rpc contracts and structural service faces', () => {
     expect(
       VIRTUALISM_RPC_SCHEMAS['assets/exportBundle'].request.parse({
         format: 'polyglot-poster',
-        targetKind: 'character',
         targetId: 'elena',
         sourceUrl: 'https://example.com/elena.png',
       }),
     ).toEqual({
       format: 'polyglot-poster',
-      targetKind: 'character',
-      targetId: 'elena',
+      targetId: parseLayerId('elena'),
       sourceUrl: 'https://example.com/elena.png',
     });
     expect(
       VIRTUALISM_RPC_SCHEMAS['assets/exportBundle'].response.parse({
-        fileName: 'elena.png',
+        fileName: 'layer-elena.png',
         mimeType: 'image/png',
         bytesBase64: 'iVBORw0KGgo=',
         sha256: VALID_HEX,
       }),
     ).toEqual({
-      fileName: 'elena.png',
+      fileName: 'layer-elena.png',
       mimeType: 'image/png',
       bytesBase64: 'iVBORw0KGgo=',
       sha256: parseCasSha256(VALID_HEX),
     });
-
-    expect(VIRTUALISM_RPC_SCHEMAS['overlays/list'].request.parse({})).toEqual({});
-    expect(VIRTUALISM_RPC_SCHEMAS['overlays/list'].response.parse({ overlays: [] })).toEqual({
-      overlays: [],
-    });
-
-    const sampleOverlay = {
-      id: 'local-1',
-      version: '1.0.0',
-      title: 'Local',
-      priority: 1,
-      patches: [],
-    };
-    expect(
-      VIRTUALISM_RPC_SCHEMAS['overlays/save'].request.parse({ overlay: sampleOverlay }).overlay.id,
-    ).toBe('local-1');
-    expect(
-      VIRTUALISM_RPC_SCHEMAS['overlays/delete'].request.parse({ overlayId: 'local-1' }).overlayId,
-    ).toBe('local-1');
-
-    const createReq = VIRTUALISM_RPC_SCHEMAS['sessions/createFromScenario'].request.parse({
-      scenarioId: 'spire-arrival',
-      overlayIds: ['local-1'],
-    });
-    expect(createReq.scenarioId).toBe('spire-arrival');
-    expect(
-      VIRTUALISM_RPC_SCHEMAS['sessions/createFromScenario'].response.parse({
-        sessionId: 'sess-1',
-        scenarioId: 'spire-arrival',
-        mode: 'dm',
-      }).sessionId,
-    ).toBe(SessionId('sess-1'));
 
     expect(
       VIRTUALISM_RPC_SCHEMAS['sessions/submitLocalAction'].request.parse({

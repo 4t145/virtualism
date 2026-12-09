@@ -77,6 +77,9 @@ function resolveNumericMax(
 }
 
 function resolveCharacterAvatar(character: CharacterDef): string | undefined {
+  if (character.presentation.avatar === undefined) {
+    return undefined;
+  }
   try {
     return resolveCasAssetUrl(character.presentation.avatar);
   } catch {

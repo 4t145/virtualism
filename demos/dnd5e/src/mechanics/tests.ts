@@ -20,6 +20,8 @@ import {
   linearizeLayerIncludes,
   mergeWorldState,
   projectPublicStateView,
+  readCastCapability,
+  readOpeningsCapability,
 } from '@virtualism/shared';
 import {
   createSeededDiceRoller,
@@ -400,22 +402,31 @@ describe('@virtualism/demo-dnd5e host mechanics & campaign pack', () => {
       expect(first?.kind).toBe('imported-fast');
 
       expect(assets.getLayer(DND5E_RULES_LAYER_ID)?.archetype).toBe('rules');
+      expect(assets.getLayer(DND5E_RULES_LAYER_ID)?.playable).toBe(false);
       expect(assets.getLayer(DND5E_PALADIN_LAYER_ID)?.archetype).toBe('preset');
+      expect(assets.getLayer(DND5E_PALADIN_LAYER_ID)?.playable).toBe(false);
       expect(assets.getLayer(DND5E_WIZARD_LAYER_ID)?.archetype).toBe('preset');
+      expect(assets.getLayer(DND5E_WIZARD_LAYER_ID)?.playable).toBe(false);
       expect(assets.getLayer(DND5E_SERAPHINA_LAYER_ID)?.archetype).toBe('persona');
+      expect(assets.getLayer(DND5E_SERAPHINA_LAYER_ID)?.playable).toBe(false);
       expect(assets.getLayer(DND5E_WORLD_LAYER_ID)?.archetype).toBe('lore');
+      expect(assets.getLayer(DND5E_WORLD_LAYER_ID)?.playable).toBe(false);
       expect(assets.getLayer(DND5E_CAMPAIGN_RECIPE_ID)?.archetype).toBe('recipe');
+      expect(assets.getLayer(DND5E_CAMPAIGN_RECIPE_ID)?.playable).toBe(true);
 
-      const seraphinaActor =
-        assets.getLayer(DND5E_SERAPHINA_LAYER_ID)?.actors?.[DND5E_SERAPHINA_ID];
+      const seraphinaActor = readCastCapability(
+        assets.getLayer(DND5E_SERAPHINA_LAYER_ID)?.capabilities,
+      ).actors[DND5E_SERAPHINA_ID];
       expect(seraphinaActor).toBeDefined();
-      if (seraphinaActor !== undefined && seraphinaActor !== null) {
+      if (seraphinaActor?.presentation.avatar !== undefined) {
         expect(seraphinaActor.presentation.accentHue).toBe(152);
         const cas = await assets.readCasAsset(
           extractCasSha256(seraphinaActor.presentation.avatar),
           signal,
         );
         expect(cas?.mimeType).toBe('image/svg+xml');
+      } else {
+        throw new Error('Expected Seraphina CAS avatar');
       }
 
       const orderedPaladin = linearizeLayerIncludes([DND5E_CAMPAIGN_RECIPE_ID], (id) =>
@@ -457,7 +468,9 @@ describe('@virtualism/demo-dnd5e host mechanics & campaign pack', () => {
         }
       }
 
-      const ambushOpening = foldedPaladin.openings.find((o) => o.id === 'opening-bridge-ambush');
+      const ambushOpening = readOpeningsCapability(foldedPaladin.capabilities).find(
+        (o) => o.id === 'opening-bridge-ambush',
+      );
       expect(ambushOpening?.stateOverrides).toBeDefined();
       if (ambushOpening?.stateOverrides !== undefined) {
         const ambushState = mergeWorldState(
@@ -484,7 +497,7 @@ describe('@virtualism/demo-dnd5e host mechanics & campaign pack', () => {
         (id) => assets.getLayer(id),
       );
       const foldedWizard = foldLayerStack(orderedWizard);
-      expect(foldedWizard.playerPersona?.name).toContain('莱拉');
+      expect(readCastCapability(foldedWizard.capabilities).playerPersona?.name).toContain('莱拉');
       expect(foldedWizard.initialWorldState['pc']).toMatchObject({
         name: '莱拉',
         hp: 20,

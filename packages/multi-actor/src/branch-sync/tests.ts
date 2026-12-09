@@ -21,14 +21,16 @@ import {
 } from '@deepseek-ai/dsh-session';
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection';
 import SessionStore, { appendPluginRecord, Session } from '@deepseek-ai/dsh-session-store';
-import VirtualismPromptsService, { compileScenarioLock } from '@virtualism/prompt-composer';
+import VirtualismPromptsService from '@virtualism/prompt-composer';
 import {
-  type CharacterDef,
+  BUILTIN_CAPABILITY_IDS,
+  foldLayerStack,
   PLUGIN_RECORD_TYPES,
+  type PromptLayerDef,
   parseCasAssetUri,
   parseCharacterId,
+  parseLayerId,
   parseScenarioId,
-  type ScenarioDef,
   type VirtualismRpcRegistryFace,
 } from '@virtualism/shared';
 import { describe, expect, it } from 'vitest';
@@ -154,19 +156,45 @@ describe('multi-actor room branch-sync', () => {
     const marcusId = parseCharacterId('marcus');
     const scenarioId = parseScenarioId('branch-room');
 
-    const elena: CharacterDef = {
-      id: elenaId,
+    const elenaLayer: PromptLayerDef = {
+      id: parseLayerId('branch-room-elena'),
       version: '1.0.0',
-      name: 'Elena',
-      persona: { coreIdentity: 'ELENA_TIER0_LOCK' },
-      presentation: { avatar: AVATAR_URI },
+      title: 'Elena',
+      sections: {
+        'persona:elena': { order: 300, actor: elenaId, content: 'ELENA_TIER0_LOCK' },
+      },
+      capabilities: {
+        [BUILTIN_CAPABILITY_IDS.multiActor]: true,
+        [BUILTIN_CAPABILITY_IDS.cast]: {
+          actors: {
+            [elenaId]: {
+              id: elenaId,
+              name: 'Elena',
+              presentation: { avatar: AVATAR_URI },
+            },
+          },
+        },
+      },
     };
-    const marcus: CharacterDef = {
-      id: marcusId,
+    const marcusLayer: PromptLayerDef = {
+      id: parseLayerId('branch-room-marcus'),
       version: '1.0.0',
-      name: 'Marcus',
-      persona: { coreIdentity: 'MARCUS_TIER0_LOCK' },
-      presentation: { avatar: AVATAR_URI },
+      title: 'Marcus',
+      sections: {
+        'persona:marcus': { order: 301, actor: marcusId, content: 'MARCUS_TIER0_LOCK' },
+      },
+      capabilities: {
+        [BUILTIN_CAPABILITY_IDS.multiActor]: true,
+        [BUILTIN_CAPABILITY_IDS.cast]: {
+          actors: {
+            [marcusId]: {
+              id: marcusId,
+              name: 'Marcus',
+              presentation: { avatar: AVATAR_URI },
+            },
+          },
+        },
+      },
     };
 
     const parentRoomId = SessionId('room-parent');
@@ -184,17 +212,10 @@ describe('multi-actor room branch-sync', () => {
     detachers.push(ctx.sessions.enter(elenaSession));
     ctx.sessions.announce(elenaSession);
 
-    const elenaScenario: ScenarioDef = {
-      id: scenarioId,
-      version: '1.0.0',
-      title: 'Branch Room',
-      mode: 'multi-agent',
-      characterIds: [elenaId],
-      openings: [],
-    };
-    const elenaLock = compileScenarioLock({
-      scenario: elenaScenario,
-      characters: { [elenaId]: elena },
+    const elenaLock = ctx.virtualismPrompts.compileLayerStackLock({
+      folded: foldLayerStack([elenaLayer]),
+      primaryScenarioId: scenarioId,
+      actorFilter: elenaId,
       roomParentSessionId: parentRoomId,
     });
     if (!elenaLock.ok) {
@@ -296,9 +317,10 @@ describe('multi-actor room branch-sync', () => {
     const marcusSession = Session.fromData(marcusData, { mode: 'create' });
     detachers.push(ctx.sessions.enter(marcusSession));
     ctx.sessions.announce(marcusSession);
-    const marcusLock = compileScenarioLock({
-      scenario: { ...elenaScenario, characterIds: [marcusId] },
-      characters: { [marcusId]: marcus },
+    const marcusLock = ctx.virtualismPrompts.compileLayerStackLock({
+      folded: foldLayerStack([marcusLayer]),
+      primaryScenarioId: scenarioId,
+      actorFilter: marcusId,
       roomParentSessionId: parentRoomId,
     });
     if (!marcusLock.ok) {

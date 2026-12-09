@@ -37,6 +37,9 @@ function resolvePortraitUrl(
       ? character.presentation.sprites[emotion]
       : undefined;
   const targetUri = spriteUri ?? character.presentation.avatar;
+  if (targetUri === undefined) {
+    return undefined;
+  }
   try {
     return resolveCasAssetUrl(targetUri);
   } catch {

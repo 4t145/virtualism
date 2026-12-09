@@ -252,11 +252,8 @@ export function registerAssetsRpcAndFetchRoutes(
         () => {
           const snapshot = assets.listAssets();
           return {
-            ...(snapshot.layers !== undefined ? { layers: [...snapshot.layers] } : {}),
-            worlds: [...snapshot.worlds],
-            characters: [...snapshot.characters],
-            scenarios: [...snapshot.scenarios],
-            overlays: [...snapshot.overlays],
+            packages: [...snapshot.packages],
+            layers: [...snapshot.layers],
             pendingCodeTrust: [...snapshot.pendingCodeTrust],
           };
         },
@@ -272,31 +269,6 @@ export function registerAssetsRpcAndFetchRoutes(
         VIRTUALISM_RPC_SCHEMAS['assets/exportBundle'].request,
         VIRTUALISM_RPC_SCHEMAS['assets/exportBundle'].response,
         (req, signal) => assets.exportBundle(req, signal),
-      ),
-      rpc.register(
-        'overlays/list',
-        VIRTUALISM_RPC_SCHEMAS['overlays/list'].request,
-        VIRTUALISM_RPC_SCHEMAS['overlays/list'].response,
-        () => ({
-          overlays: [...assets.listOverlays()],
-        }),
-      ),
-      rpc.register(
-        'overlays/save',
-        VIRTUALISM_RPC_SCHEMAS['overlays/save'].request,
-        VIRTUALISM_RPC_SCHEMAS['overlays/save'].response,
-        (req) => ({
-          overlay: assets.saveOverlay(req.overlay),
-        }),
-      ),
-      rpc.register(
-        'overlays/delete',
-        VIRTUALISM_RPC_SCHEMAS['overlays/delete'].request,
-        VIRTUALISM_RPC_SCHEMAS['overlays/delete'].response,
-        (req) => ({
-          deleted: assets.deleteOverlay(req.overlayId),
-          overlayId: req.overlayId,
-        }),
       ),
       rpc.register(
         'layers/list',

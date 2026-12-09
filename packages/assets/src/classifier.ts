@@ -1,29 +1,20 @@
 import {
   type CasAssetUri,
   type CasSha256,
-  type CharacterDef,
   compareUtf16,
   DomainError,
   isPlainObject,
-  type OverlayPatchDef,
   type PromptLayerDef,
-  parseOverlayPatchDef,
-  parseRawCharacterDef,
-  parseRawPromptLayerDef,
-  parseScenarioDef,
+  parsePromptLayerDef,
   parseVirtualismPackageExt,
-  parseWorldDef,
-  type ScenarioDef,
   type VirtualismPackageExt,
-  type WorldDef,
 } from '@virtualism/shared';
 import { type CasStore, computeSha256, extensionToMimeType } from './cas.ts';
 import { sanitizeSvgBytes } from './classifier/svg-sanitizer.ts';
 import {
   parseSafeStructuredText,
   resolveArchiveRelativePath,
-  rewriteCharacterPresentationMedia,
-  rewriteLayerActorsMedia,
+  rewriteLayerCastMedia,
 } from './classifier/yaml-loader.ts';
 import {
   extractZipEntry,
@@ -92,10 +83,6 @@ export interface IngestedFastDataBundle {
   readonly manifest: VirtualismPackageExt;
   readonly rawPackageJson: Readonly<Record<string, unknown>>;
   readonly layers: readonly PromptLayerDef[];
-  readonly worlds: readonly WorldDef[];
-  readonly characters: readonly CharacterDef[];
-  readonly scenarios: readonly ScenarioDef[];
-  readonly overlays: readonly OverlayPatchDef[];
   readonly ingestedMediaUris: readonly CasAssetUri[];
   readonly sourceUrl?: string;
 }
@@ -178,7 +165,7 @@ function toSecurityViolation(error: unknown): SecurityViolation {
 
 /**
  * Typestate state-machine enforcing the dual-track admission gate (`fast-data` vs
- * `requires-code-trust`) and safe ingestion of Virtualism asset bundles.
+ * `requires-code-trust`) and safe ingestion of Virtualism pure-layer asset bundles.
  */
 export class BundleImportFlow<S> {
   constructor(readonly state: S) {}
@@ -313,9 +300,9 @@ export class BundleImportFlow<S> {
   }
 
   /**
-   * Parses all declared worlds, characters, scenarios, and overlays in a classified fast-data
-   * bundle, sanitizes SVG assets, ingests referenced media into CAS, and rewrites character
-   * presentation paths into canonical `cas://sha256/<hash>` URIs.
+   * Parses all declared `virtualism.layers` in a classified fast-data bundle, sanitizes SVG
+   * assets, ingests referenced media into CAS, and rewrites relative media paths inside
+   * `capabilities.cast.actors[*].presentation.{avatar, sprites[*]}` into canonical `cas://sha256/<hash>` URIs.
    */
   async ingestFastData(
     this: BundleImportFlow<FastDataClassifiedPhase>,
@@ -361,7 +348,7 @@ export class BundleImportFlow<S> {
       if (rawBytes === undefined) {
         throw new DomainError(
           'MISSING_MEDIA_ENTRY',
-          `Character presentation references missing media file "${archivePath}"`,
+          `Cast presentation references missing media file "${archivePath}"`,
         );
       }
 
@@ -388,7 +375,7 @@ export class BundleImportFlow<S> {
       return stored.uri;
     };
 
-    // Proactively sanitize every SVG file inside the archive even if not referenced by a character
+    // Proactively sanitize every SVG file inside the archive even if unreferenced by a layer
     for (const [entryPath, rawBytes] of entries.entries()) {
       signal.throwIfAborted();
       if (getLowercaseExtension(entryPath) === '.svg') {
@@ -400,49 +387,14 @@ export class BundleImportFlow<S> {
     for (const layerPath of manifest.layers ?? []) {
       signal.throwIfAborted();
       const { path: normalizedPath, data } = readStructuredEntry(layerPath);
-      const rawLayer = parseRawPromptLayerDef(data);
-      const rewritten = await rewriteLayerActorsMedia(
-        rawLayer,
+      const parsedLayer = parsePromptLayerDef(data);
+      const rewritten = await rewriteLayerCastMedia(
+        parsedLayer,
         normalizedPath,
         ingestMediaEntry,
         signal,
       );
       layers.push(rewritten);
-    }
-
-    const worlds: WorldDef[] = [];
-    for (const worldPath of manifest.worlds ?? []) {
-      signal.throwIfAborted();
-      const { data } = readStructuredEntry(worldPath);
-      worlds.push(parseWorldDef(data));
-    }
-
-    const characters: CharacterDef[] = [];
-    for (const charPath of manifest.characters ?? []) {
-      signal.throwIfAborted();
-      const { path: normalizedPath, data } = readStructuredEntry(charPath);
-      const rawChar = parseRawCharacterDef(data);
-      const rewritten = await rewriteCharacterPresentationMedia(
-        rawChar,
-        normalizedPath,
-        ingestMediaEntry,
-        signal,
-      );
-      characters.push(rewritten);
-    }
-
-    const scenarios: ScenarioDef[] = [];
-    for (const scenarioPath of manifest.scenarios ?? []) {
-      signal.throwIfAborted();
-      const { data } = readStructuredEntry(scenarioPath);
-      scenarios.push(parseScenarioDef(data));
-    }
-
-    const overlays: OverlayPatchDef[] = [];
-    for (const overlayPath of manifest.overlays ?? []) {
-      signal.throwIfAborted();
-      const { data } = readStructuredEntry(overlayPath);
-      overlays.push(parseOverlayPatchDef(data));
     }
 
     return {
@@ -452,10 +404,6 @@ export class BundleImportFlow<S> {
       manifest,
       rawPackageJson,
       layers,
-      worlds,
-      characters,
-      scenarios,
-      overlays,
       ingestedMediaUris,
       ...(sourceUrl !== undefined ? { sourceUrl } : {}),
     };

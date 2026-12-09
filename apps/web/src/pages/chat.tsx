@@ -5,12 +5,13 @@ import {
   a2uiSurfaceSnapshotSchema,
   BUILTIN_CAPABILITY_IDS,
   isPlainObject,
+  isPlayableLayer,
   type LocalActionPayload,
   PLUGIN_RECORD_TYPES,
   type PromptLayerDef,
+  readOpeningsCapability,
   type ScenarioLockPayload,
   type SessionId,
-  scenarioToLayer,
   type TurnEffectsPayload,
 } from '@virtualism/shared';
 import {
@@ -98,18 +99,12 @@ function selectQuickStartLayers(
     }
   }
 
-  const launchable = availableLayers.filter(
-    (layer) =>
-      layer.archetype === 'recipe' ||
-      layer.archetype === 'persona' ||
-      layer.archetype === 'story' ||
-      (layer.openings?.upsert?.length ?? 0) > 0,
-  );
+  const launchable = availableLayers.filter((layer) => isPlayableLayer(layer));
 
   const primary: PromptLayerDef[] = [];
   const secondary: PromptLayerDef[] = [];
   for (const layer of launchable) {
-    const hasOpenings = (layer.openings?.upsert?.length ?? 0) > 0;
+    const hasOpenings = readOpeningsCapability(layer.capabilities).length > 0;
     if (hasOpenings || !includedIds.has(layer.id)) {
       primary.push(layer);
     } else {
@@ -313,13 +308,9 @@ export function ChatPage() {
       const availableLayers =
         layersRes.ok && layersRes.value.layers.length > 0
           ? layersRes.value.layers
-          : assetsRes.ok &&
-              assetsRes.value.layers !== undefined &&
-              assetsRes.value.layers.length > 0
+          : assetsRes.ok
             ? assetsRes.value.layers
-            : assetsRes.ok
-              ? assetsRes.value.scenarios.map((s) => scenarioToLayer(s))
-              : [];
+            : [];
 
       setQuickStartLayers(selectQuickStartLayers(availableLayers));
     },
@@ -681,7 +672,7 @@ export function ChatPage() {
   const handleQuickStartLayer = async (layer: PromptLayerDef): Promise<void> => {
     setLaunchingId(layer.id);
     try {
-      const openingId = layer.openings?.upsert?.[0]?.id;
+      const openingId = readOpeningsCapability(layer.capabilities)[0]?.id;
       const res = await rpc.call('sessions/createFromLayers', {
         entryLayerIds: [layer.id],
         ...(openingId !== undefined ? { openingId } : {}),

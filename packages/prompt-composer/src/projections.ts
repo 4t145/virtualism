@@ -27,7 +27,6 @@ import {
   type TriggerHitTelemetry,
   triggerHitTelemetrySchema,
   type VirtualismCoreToolName,
-  worldDefSchema,
 } from '@virtualism/shared';
 import type { TrackedEphemeralTail } from './tail-elision.ts';
 
@@ -129,15 +128,6 @@ export function parseScenarioLockPayload(raw: unknown): ScenarioLockPayload | un
   }
   if (raw['tailPlacement'] !== 'after-user') {
     return undefined;
-  }
-
-  let worldSnapshot: ScenarioLockPayload['worldSnapshot'];
-  if (raw['worldSnapshot'] !== undefined) {
-    const worldRes = worldDefSchema.safeParse(raw['worldSnapshot']);
-    if (!worldRes.success) {
-      return undefined;
-    }
-    worldSnapshot = worldRes.data;
   }
 
   const rawChars = raw['characterSnapshots'];
@@ -297,7 +287,6 @@ export function parseScenarioLockPayload(raw: unknown): ScenarioLockPayload | un
     schemaVersion: 1,
     scenarioId: scenarioIdRes.data,
     compiledTier0,
-    ...(worldSnapshot !== undefined ? { worldSnapshot } : {}),
     characterSnapshots,
     ...(mergedStateContract !== undefined ? { mergedStateContract } : {}),
     initialWorldState: initialWorldStateRes.data,

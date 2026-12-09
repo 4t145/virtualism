@@ -4,11 +4,11 @@ import { join } from 'node:path';
 import { Context } from '@deepseek-ai/cordis';
 import * as clientConnectionPlugin from '@deepseek-ai/dsh-client-connection';
 import {
+  BUILTIN_CAPABILITY_IDS,
   extractCasSha256,
   parseCharacterId,
   parseLayerId,
-  parseOverlayId,
-  parseWorldId,
+  readCastCapability,
   VIRTUALISM_FETCH_CAS_PATH,
   VIRTUALISM_FETCH_UPLOAD_PATH,
   VIRTUALISM_RPC_CHANNEL,
@@ -56,7 +56,7 @@ function createValidPng(width: number, height: number, fillR = 40): Uint8Array {
   return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
 }
 
-function makeCharacterBundleZip(): Uint8Array {
+function makeLayerBundleZip(): Uint8Array {
   const avatarPng = createValidPng(64, 64, 180);
   return zipSync({
     'package.json': strToU8(
@@ -65,51 +65,67 @@ function makeCharacterBundleZip(): Uint8Array {
         version: '1.0.0',
         virtualism: {
           schemaVersion: 1,
-          worlds: ['./worlds/mist-harbor.json'],
-          characters: ['./characters/elena.yaml'],
-          scenarios: ['./scenarios/dockside.json'],
+          layers: ['./layers/mist-harbor.json', './layers/elena.yaml', './layers/dockside.json'],
         },
       }),
     ),
-    'worlds/mist-harbor.json': strToU8(
+    'layers/mist-harbor.json': strToU8(
       JSON.stringify({
         id: 'mist-harbor',
         version: '1.0.0',
         title: 'Mist Harbor',
-        tier0Blocks: [{ id: 'fog', order: 1, content: 'Heavy sea fog.' }],
-        loreEntries: [],
-        ruleBlocks: [],
+        archetype: 'lore',
+        playable: false,
+        sections: {
+          fog: { order: 1, content: 'Heavy sea fog.' },
+        },
       }),
     ),
-    'characters/elena.yaml': strToU8(
+    'layers/elena.yaml': strToU8(
       [
         'id: elena',
         'version: 1.0.0',
-        'name: Elena',
-        'persona:',
-        '  coreIdentity: Watchful lighthouse keeper.',
-        'presentation:',
-        '  avatar: ./media/avatar.png',
+        'title: Elena',
+        'archetype: persona',
+        'playable: false',
+        'sections:',
+        '  persona-elena:',
+        '    order: 300',
+        '    actor: elena',
+        '    content: Watchful lighthouse keeper.',
+        'capabilities:',
+        '  cast:',
+        '    actors:',
+        '      elena:',
+        '        id: elena',
+        '        name: Elena',
+        '        presentation:',
+        '          avatar: ./media/avatar.png',
       ].join('\n'),
     ),
-    'characters/media/avatar.png': avatarPng,
-    'scenarios/dockside.json': strToU8(
+    'layers/media/avatar.png': avatarPng,
+    'layers/dockside.json': strToU8(
       JSON.stringify({
         id: 'dockside',
         version: '1.0.0',
         title: 'Dockside Meeting',
-        mode: 'dm',
-        worldId: 'mist-harbor',
-        characterIds: ['elena'],
-        openings: [
-          {
-            id: 'intro',
-            title: 'First Light',
-            segments: [
-              { kind: 'narration', id: 'seg-0', markdown: 'Lanterns glow.', closed: true },
-            ],
+        archetype: 'recipe',
+        playable: true,
+        includes: ['mist-harbor', 'elena'],
+        capabilities: {
+          [BUILTIN_CAPABILITY_IDS.dramaXml]: true,
+          [BUILTIN_CAPABILITY_IDS.openings]: {
+            items: {
+              intro: {
+                id: 'intro',
+                title: 'First Light',
+                segments: [
+                  { kind: 'narration', id: 'seg-0', markdown: 'Lanterns glow.', closed: true },
+                ],
+              },
+            },
           },
-        ],
+        },
       }),
     ),
   });
@@ -136,9 +152,6 @@ describe('VirtualismAssetsService & Cordis Plugin Integration', () => {
       'layers/delete',
       'layers/list',
       'layers/save',
-      'overlays/delete',
-      'overlays/list',
-      'overlays/save',
     ]);
 
     if (!(assets instanceof VirtualismAssetsService) || rpc === undefined) {
@@ -148,49 +161,32 @@ describe('VirtualismAssetsService & Cordis Plugin Integration', () => {
     const ac = new AbortController();
 
     // 1. Import fast-data bundle
-    const importRes = await assets.importArchive(makeCharacterBundleZip(), { signal: ac.signal });
+    const importRes = await assets.importArchive(makeLayerBundleZip(), { signal: ac.signal });
     expect(importRes.kind).toBe('imported-fast');
     if (importRes.kind !== 'imported-fast') {
       return;
     }
-    expect(importRes.worldIds).toEqual([parseWorldId('mist-harbor')]);
-    expect(importRes.characterIds).toEqual([parseCharacterId('elena')]);
+    expect(importRes.layerIds).toEqual([
+      parseLayerId('mist-harbor'),
+      parseLayerId('elena'),
+      parseLayerId('dockside'),
+    ]);
     expect(importRes.ingestedMediaCount).toBe(1);
 
     // 2. Verify assets/list RPC
-    const listed = await rpc.dispatch('assets/list', {}, ac.signal);
-    expect(listed).toMatchObject({
-      worlds: [{ id: 'mist-harbor' }],
-      characters: [{ id: 'elena' }],
-      scenarios: [{ id: 'dockside' }],
-      overlays: [],
-      pendingCodeTrust: [],
-    });
-
-    // 3. Overlay RPC CRUD
-    const overlayId = parseOverlayId('night-mood');
-    const savedOverlay = await rpc.dispatch(
-      'overlays/save',
-      {
-        overlay: {
-          id: overlayId,
-          version: '1.0.0',
-          title: 'Night Mood',
-          priority: 10,
-          patches: [{ targetKind: 'world', targetId: 'mist-harbor', title: 'Midnight Harbor' }],
-        },
-      },
-      ac.signal,
+    const listed = VIRTUALISM_RPC_SCHEMAS['assets/list'].response.parse(
+      await rpc.dispatch('assets/list', {}, ac.signal),
     );
-    expect(savedOverlay).toMatchObject({ overlay: { id: 'night-mood' } });
+    expect(listed.packages).toHaveLength(1);
+    expect(listed.packages[0]?.packageName).toBe('@community/elena-pack');
+    expect(listed.layers.map((l) => l.id)).toEqual([
+      parseLayerId('dockside'),
+      parseLayerId('elena'),
+      parseLayerId('mist-harbor'),
+    ]);
+    expect(listed.pendingCodeTrust).toEqual([]);
 
-    const overlayList = await rpc.dispatch('overlays/list', {}, ac.signal);
-    expect(overlayList).toMatchObject({ overlays: [{ id: 'night-mood' }] });
-
-    const deletedOverlay = await rpc.dispatch('overlays/delete', { overlayId }, ac.signal);
-    expect(deletedOverlay).toEqual({ deleted: true, overlayId });
-
-    // 3b. Layer RPC CRUD
+    // 3. Layer RPC CRUD
     const customLayerId = parseLayerId('cozy-tweak');
     const savedLayer = await rpc.dispatch(
       'layers/save',
@@ -217,36 +213,37 @@ describe('VirtualismAssetsService & Cordis Plugin Integration', () => {
     const deletedLayer = await rpc.dispatch('layers/delete', { layerId: customLayerId }, ac.signal);
     expect(deletedLayer).toEqual({ deleted: true, layerId: customLayerId });
 
-    // 4a. Export as .vtavern ZIP via RPC, verifying self-contained assets/<sha256>.png and clean re-import
+    // 4a. Export as .vtavern ZIP via RPC, verifying self-contained assets/<sha256>.png
     const vtavernRaw = await rpc.dispatch(
       'assets/exportBundle',
       {
         format: 'vtavern',
-        targetKind: 'character',
         targetId: 'elena',
       },
       ac.signal,
     );
     const vtavernExported =
       VIRTUALISM_RPC_SCHEMAS['assets/exportBundle'].response.parse(vtavernRaw);
-    expect(vtavernExported.fileName).toBe('character-elena.vtavern');
+    expect(vtavernExported.fileName).toBe('layer-elena.vtavern');
     expect(vtavernExported.mimeType).toBe('application/zip');
     const vtavernBytes = new Uint8Array(Buffer.from(vtavernExported.bytesBase64, 'base64'));
     const vtavernEntries = assetsPlugin.unpackSafeZip(vtavernBytes);
-    const elenaOrig = assets.getCharacter(parseCharacterId('elena'));
-    expect(elenaOrig).toBeDefined();
-    if (elenaOrig !== undefined) {
+    const elenaOrigLayer = assets.getLayer(parseLayerId('elena'));
+    const elenaOrig = readCastCapability(elenaOrigLayer?.capabilities).actors[
+      parseCharacterId('elena')
+    ];
+    expect(elenaOrig?.presentation.avatar).toBeDefined();
+    if (elenaOrig?.presentation.avatar !== undefined) {
       const expectedAssetEntry = `assets/${extractCasSha256(elenaOrig.presentation.avatar)}.png`;
       expect(vtavernEntries.has(expectedAssetEntry)).toBe(true);
     }
 
-    // 4b. Export as Polyglot PNG+ZIP poster via RPC and re-import into a brand new empty instance!
+    // 4b. Export dockside recipe (transitive closure) as Polyglot PNG+ZIP poster and re-import into fresh DB
     const coverPng = createValidPng(320, 320, 90);
     const exportedRaw = await rpc.dispatch(
       'assets/exportBundle',
       {
         format: 'polyglot-poster',
-        targetKind: 'scenario',
         targetId: 'dockside',
         coverPngBase64: Buffer.from(coverPng).toString('base64'),
         sourceUrl: 'https://cards.virtualism.example/dockside.vtavern',
@@ -255,7 +252,7 @@ describe('VirtualismAssetsService & Cordis Plugin Integration', () => {
     );
     const exported = VIRTUALISM_RPC_SCHEMAS['assets/exportBundle'].response.parse(exportedRaw);
 
-    expect(exported.fileName).toBe('scenario-dockside.png');
+    expect(exported.fileName).toBe('layer-dockside.png');
     expect(exported.mimeType).toBe('image/png');
     const polyglotBytes = new Uint8Array(Buffer.from(exported.bytesBase64, 'base64'));
 
@@ -272,9 +269,12 @@ describe('VirtualismAssetsService & Cordis Plugin Integration', () => {
     if (freshAssets instanceof VirtualismAssetsService) {
       const reimported = await freshAssets.importArchive(polyglotBytes, { signal: ac.signal });
       expect(reimported.kind).toBe('imported-fast');
-      const restoredElena = freshAssets.getCharacter(parseCharacterId('elena'));
-      expect(restoredElena).toBeDefined();
-      if (restoredElena !== undefined) {
+      const restoredElenaLayer = freshAssets.getLayer(parseLayerId('elena'));
+      const restoredElena = readCastCapability(restoredElenaLayer?.capabilities).actors[
+        parseCharacterId('elena')
+      ];
+      expect(restoredElena?.presentation.avatar).toBeDefined();
+      if (restoredElena?.presentation.avatar !== undefined) {
         const avatarSha = extractCasSha256(restoredElena.presentation.avatar);
         const restoredAvatar = await freshAssets.readCasAsset(avatarSha, ac.signal);
         expect(restoredAvatar?.mimeType).toBe('image/png');
@@ -290,7 +290,6 @@ describe('VirtualismAssetsService & Cordis Plugin Integration', () => {
     const ctx = new Context();
     const installedSpecs: Array<{ readonly spec: string; readonly hasPackageJson: boolean }> = [];
 
-    // Register a minimal pluginManager stub via untyped provide overload to verify delegation
     const pmFiber = ctx.plugin((c) => {
       c.reflect.provide('pluginManager', {
         installBundle: async (spec: string) => {
@@ -335,7 +334,6 @@ describe('VirtualismAssetsService & Cordis Plugin Integration', () => {
       return;
     }
 
-    // Reject first staging: must NOT call pluginManager
     const rejectRes = await rpc.dispatch(
       'assets/approveCodeTrust',
       { stagingId: stagedA.pending.stagingId, approved: false },
@@ -348,7 +346,6 @@ describe('VirtualismAssetsService & Cordis Plugin Integration', () => {
     });
     expect(installedSpecs).toHaveLength(0);
 
-    // Stage again and approve: must extract and delegate to pluginManager.installBundle
     const stagedB = await assets.importArchive(codeZip, { signal: ac.signal });
     expect(stagedB.kind).toBe('requires-code-trust');
     if (stagedB.kind !== 'requires-code-trust') {
@@ -366,7 +363,6 @@ describe('VirtualismAssetsService & Cordis Plugin Integration', () => {
     });
     expect(installedSpecs).toHaveLength(1);
     expect(installedSpecs[0]?.hasPackageJson).toBe(true);
-    // Temporary extracted directory must be cleaned up after install completes
     if (installedSpecs[0] !== undefined) {
       expect(existsSync(installedSpecs[0].spec)).toBe(false);
     }
@@ -399,7 +395,7 @@ describe('VirtualismAssetsService & Cordis Plugin Integration', () => {
     const sharedFetch = connection.createSharedFetchHandler('/api');
 
     // 1. Upload via streaming POST /api/virtualism/bundles/upload through HostConnectionService
-    const bundleZip = makeCharacterBundleZip();
+    const bundleZip = makeLayerBundleZip();
     const uploadReq = new Request(`http://127.0.0.1${VIRTUALISM_FETCH_UPLOAD_PATH}`, {
       method: 'POST',
       body: Buffer.from(bundleZip),
@@ -415,9 +411,10 @@ describe('VirtualismAssetsService & Cordis Plugin Integration', () => {
     expect(uploadJson.outcome.kind).toBe('imported-fast');
 
     // 2. Fetch ingested avatar via GET & HEAD /api/virtualism/cas?sha256=...
-    const elena = assets.getCharacter(parseCharacterId('elena'));
-    expect(elena).toBeDefined();
-    if (elena === undefined) {
+    const elenaLayer = assets.getLayer(parseLayerId('elena'));
+    const elena = readCastCapability(elenaLayer?.capabilities).actors[parseCharacterId('elena')];
+    expect(elena?.presentation.avatar).toBeDefined();
+    if (elena?.presentation.avatar === undefined) {
       return;
     }
     const sha = extractCasSha256(elena.presentation.avatar);
@@ -440,7 +437,7 @@ describe('VirtualismAssetsService & Cordis Plugin Integration', () => {
     expect(casHeadRes.headers.get('content-length')).toBe(String(casBody.byteLength));
     expect(await casHeadRes.text()).toBe('');
 
-    // 3. Invalid SHA-256 -> 400; missing SHA-256 -> 404
+    // 3. Invalid SHA-256 -> 400
     const badShaRes = await handleCasFetchRequest(
       assets,
       new Request(`http://127.0.0.1${VIRTUALISM_FETCH_CAS_PATH}?sha256=not-a-hash`),

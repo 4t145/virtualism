@@ -75,8 +75,7 @@ export {
   parseSafeStructuredText,
   parseSafeYaml,
   resolveArchiveRelativePath,
-  rewriteCharacterPresentationMedia,
-  rewriteLayerActorsMedia,
+  rewriteLayerCastMedia,
 } from './classifier/yaml-loader.ts';
 export {
   CODE_TRIGGER_EXTENSIONS,
@@ -111,7 +110,6 @@ export {
 export {
   ASSETS_SCHEMA_MODULE_ID,
   ASSETS_SCHEMA_V1_SQL,
-  ASSETS_SCHEMA_V2_SQL,
   DEFAULT_SQLITE_BUSY_TIMEOUT_MS,
   defaultVirtualismDbPath,
   defaultVirtualismRootDir,
@@ -121,7 +119,6 @@ export {
   VirtualismDbService,
 } from './db.ts';
 export { LayerStore, type SaveLayerOptions } from './layer-store.ts';
-export { OverlayStore, type SaveOverlayOptions } from './overlay.ts';
 export {
   buildItxtChunkData,
   buildPngChunk,

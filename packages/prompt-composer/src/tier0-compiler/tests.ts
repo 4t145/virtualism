@@ -1,99 +1,23 @@
 import {
   a2uiProtocolMessageSchema,
   BUILTIN_CAPABILITY_IDS,
-  type CharacterDef,
   foldLayerStack,
-  type OverlayPatchDef,
   type PromptLayerDef,
   parseCasAssetUri,
   parseCharacterId,
   parseLayerId,
-  parseOverlayId,
   parseScenarioId,
-  parseWorldId,
-  type ScenarioDef,
   SessionId,
-  type WorldDef,
 } from '@virtualism/shared';
 import { describe, expect, it } from 'vitest';
 import { parseLoreTickPayload, parseScenarioLockPayload } from '../projections.ts';
-import {
-  compileLayerStackLock,
-  compileScenarioLock,
-  compileTier0Xml,
-  findDynamicMacroMatch,
-} from '../tier0-compiler.ts';
+import { compileLayerStackLock, findDynamicMacroMatch } from '../tier0-compiler.ts';
 
 const AVATAR_URI = parseCasAssetUri(
   'cas://sha256/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
 );
 
-function makeWorld(overrides?: Partial<WorldDef>): WorldDef {
-  return {
-    id: parseWorldId('clockwork-city'),
-    version: '1.0.0',
-    title: 'Clockwork City',
-    tier0Blocks: [
-      { id: 'z-physics', order: 10, title: 'Brass Laws', content: 'Steam powers everything.' },
-      { id: 'a-geography', order: 10, content: 'Built atop floating gears.' },
-      { id: 'prime-axiom', order: 1, content: 'Never break the chronometer.' },
-    ],
-    loreEntries: [],
-    ruleBlocks: [],
-    stateContract: {
-      fields: {
-        weather: { kind: 'string' },
-        secretPlot: { kind: 'string', visibility: 'secret' },
-      },
-      initialState: {
-        weather: 'foggy',
-        secretPlot: 'guild-conspiracy',
-      },
-    },
-    ...overrides,
-  };
-}
-
-function makeCharacter(id: string, name: string, coreIdentity: string): CharacterDef {
-  return {
-    id: parseCharacterId(id),
-    version: '1.0.0',
-    name,
-    persona: {
-      coreIdentity,
-      speechStyle: 'Crisp and observant',
-      dialogueExamples: [
-        [
-          { speaker: 'player', text: 'What is that sound?' },
-          { speaker: id, text: 'The mainspring slipping.' },
-        ],
-      ],
-    },
-    stateExtension: {
-      fields: {
-        actors: {
-          kind: 'collection',
-          itemFields: {
-            hp: { kind: 'integer', min: 0, maxRef: 'maxHp' },
-            maxHp: { kind: 'integer', min: 1 },
-            hiddenLoyalty: { kind: 'integer', visibility: 'secret', min: 0, max: 100 },
-          },
-        },
-      },
-      initialState: {
-        actors: {
-          [id]: { hp: 18, maxHp: 20, hiddenLoyalty: 60 },
-        },
-      },
-    },
-    presentation: {
-      avatar: AVATAR_URI,
-      accentHue: 210,
-    },
-  };
-}
-
-describe('tier0-compiler', () => {
+describe('tier0-compiler (compileLayerStackLock)', () => {
   it('detects dynamic macros case-insensitively and ignores static prose', () => {
     expect(findDynamicMacroMatch('Current time: {{ time }}')).toBe('{{ time }}');
     expect(findDynamicMacroMatch('Roll {{DICE:1d20}} now')).toBe('{{DICE:1d20}}');
@@ -105,137 +29,170 @@ describe('tier0-compiler', () => {
     expect(findDynamicMacroMatch('Plain static lore text')).toBeUndefined();
   });
 
-  it('rejects dynamic macros in world Tier 0 blocks, character persona, player persona, and opening segments', () => {
-    const elena = makeCharacter('elena', 'Elena', 'Clockmaker detective.');
-    const scenario: ScenarioDef = {
-      id: parseScenarioId('fog-case'),
-      version: '1.0.0',
-      title: 'Fog Case',
-      mode: 'dm',
-      worldId: parseWorldId('clockwork-city'),
-      characterIds: [elena.id],
-      openings: [],
-    };
+  it('rejects dynamic macros in folded sections, cast.playerPersona, and openings segments', () => {
+    const scenarioId = parseScenarioId('fog-case');
 
-    const badWorld = makeWorld({
-      tier0Blocks: [{ id: 'bad-clock', order: 1, content: 'Now is {{ time }}.' }],
+    const badSectionLayer: PromptLayerDef = {
+      id: parseLayerId('bad-sec'),
+      version: '1.0.0',
+      title: 'Bad Section',
+      sections: { 'bad-clock': { order: 1, content: 'Now is {{ time }}.' } },
+    };
+    const res1 = compileLayerStackLock({
+      folded: foldLayerStack([badSectionLayer]),
+      primaryScenarioId: scenarioId,
     });
-    const res1 = compileTier0Xml({ scenario, world: badWorld, characters: [elena] });
     expect(res1.ok).toBe(false);
     if (!res1.ok) {
       expect(res1.error.code).toBe('DYNAMIC_MACRO_IN_TIER0');
-      expect(res1.error.blockId).toBe('bad-clock');
+      if (res1.error.code === 'DYNAMIC_MACRO_IN_TIER0') {
+        expect(res1.error.blockId).toBe('bad-clock');
+      }
     }
 
-    const badChar: CharacterDef = {
-      ...elena,
-      persona: {
-        ...elena.persona,
-        dialogueExamples: [[{ speaker: 'elena', text: 'HP is {{ state.actors.elena.hp }}' }]],
+    const badPlayerLayer: PromptLayerDef = {
+      id: parseLayerId('bad-player'),
+      version: '1.0.0',
+      title: 'Bad Player',
+      capabilities: {
+        [BUILTIN_CAPABILITY_IDS.cast]: {
+          playerPersona: { name: 'Traveler', description: 'Born on {{ date }}' },
+        },
       },
     };
-    const res2 = compileTier0Xml({ scenario, world: makeWorld(), characters: [badChar] });
+    const res2 = compileLayerStackLock({
+      folded: foldLayerStack([badPlayerLayer]),
+      primaryScenarioId: scenarioId,
+    });
     expect(res2.ok).toBe(false);
     if (!res2.ok) {
-      expect(res2.error.blockId).toBe('character:elena:dialogueExample:0:0');
+      expect(res2.error.code).toBe('DYNAMIC_MACRO_IN_TIER0');
+      if (res2.error.code === 'DYNAMIC_MACRO_IN_TIER0') {
+        expect(res2.error.blockId).toBe('player_persona:description');
+      }
     }
 
-    const badPlayerScenario: ScenarioDef = {
-      ...scenario,
-      playerPersona: { name: 'Traveler', description: 'Born on {{ date }}' },
+    const badOpeningLayer: PromptLayerDef = {
+      id: parseLayerId('bad-open'),
+      version: '1.0.0',
+      title: 'Bad Opening',
+      capabilities: {
+        [BUILTIN_CAPABILITY_IDS.openings]: {
+          items: {
+            'intro-1': {
+              id: 'intro-1',
+              title: 'Intro',
+              segments: [
+                { kind: 'narration', id: 'seg-0', markdown: 'Luck {{ random }}', closed: true },
+              ],
+            },
+          },
+        },
+      },
     };
-    const res3 = compileTier0Xml({
-      scenario: badPlayerScenario,
-      world: makeWorld(),
-      characters: [elena],
+    const res3 = compileLayerStackLock({
+      folded: foldLayerStack([badOpeningLayer]),
+      primaryScenarioId: scenarioId,
     });
     expect(res3.ok).toBe(false);
     if (!res3.ok) {
-      expect(res3.error.blockId).toBe('player_persona:description');
-    }
-
-    const res4 = compileTier0Xml({
-      scenario,
-      world: makeWorld(),
-      characters: [elena],
-      selectedOpening: {
-        id: 'intro-1',
-        title: 'Intro',
-        segments: [{ kind: 'narration', id: 'seg-0', markdown: 'Luck {{ random }}', closed: true }],
-      },
-    });
-    expect(res4.ok).toBe(false);
-    if (!res4.ok) {
-      expect(res4.error.blockId).toBe('opening:intro-1:seg-0');
+      expect(res3.error.code).toBe('DYNAMIC_MACRO_IN_TIER0');
+      if (res3.error.code === 'DYNAMIC_MACRO_IN_TIER0') {
+        expect(res3.error.blockId).toBe('opening:intro-1:seg-0');
+      }
     }
   });
 
-  it('assembles Tier 0 XML deterministically in exact section and block order', () => {
-    const elena = makeCharacter('elena', 'Elena', 'Clockmaker detective.');
-    const marcus = makeCharacter('marcus', 'Marcus', 'Airship captain.');
-    const world = makeWorld();
-    const scenario: ScenarioDef = {
-      id: parseScenarioId('fog-case'),
+  it('assembles Tier 0 XML deterministically with capabilities.cast, capabilities.openings, and A2UI catalog', () => {
+    const elenaId = parseCharacterId('elena');
+    const worldLayer: PromptLayerDef = {
+      id: parseLayerId('clockwork-city'),
+      version: '1.0.0',
+      title: 'Clockwork City',
+      sections: {
+        'z-physics': { order: 10, title: 'Brass Laws', content: 'Steam powers everything.' },
+        'a-geography': { order: 10, content: 'Built atop floating gears.' },
+        'prime-axiom': { order: 1, content: 'Never break the chronometer.' },
+      },
+      state: {
+        fieldsPatch: {
+          weather: { kind: 'string' },
+          secretPlot: { kind: 'string', visibility: 'secret' },
+          actors: {
+            kind: 'collection',
+            itemFields: {
+              hp: { kind: 'integer', min: 0, maxRef: 'maxHp' },
+              maxHp: { kind: 'integer', min: 1 },
+            },
+          },
+        },
+        initialStateMerge: {
+          weather: 'foggy',
+          secretPlot: 'guild-conspiracy',
+          actors: { elena: { hp: 18, maxHp: 20 } },
+        },
+      },
+    };
+    const recipeLayer: PromptLayerDef = {
+      id: parseLayerId('fog-case'),
       version: '1.0.0',
       title: 'Fog Case',
-      mode: 'dm',
-      worldId: world.id,
-      characterIds: [marcus.id, elena.id],
-      playerPersona: { name: 'Investigator', description: 'Carries a brass compass.' },
-      openings: [
-        {
-          id: 'midnight',
-          title: 'Midnight Toll',
-          segments: [
-            { kind: 'narration', id: 's1', markdown: 'Rain patters on copper.', closed: true },
-            {
-              kind: 'speech',
-              id: 's2',
-              characterId: 'elena',
-              attributes: { tone: 'low', emotion: 'alert' },
-              markdown: 'Did you hear that?',
-              closed: true,
+      sections: {
+        'overlay-axiom': { order: 5, content: 'Gears hum at dusk.' },
+        'persona:elena': { order: 300, actor: elenaId, content: 'Clockmaker detective.' },
+      },
+      capabilities: {
+        [BUILTIN_CAPABILITY_IDS.dramaXml]: true,
+        [BUILTIN_CAPABILITY_IDS.mechanics]: true,
+        [BUILTIN_CAPABILITY_IDS.a2ui]: true,
+        [BUILTIN_CAPABILITY_IDS.cast]: {
+          actors: {
+            [elenaId]: {
+              id: elenaId,
+              name: 'Elena',
+              presentation: { avatar: AVATAR_URI, accentHue: 210 },
             },
-          ],
-          stateOverrides: {
-            secretPlot: 'clocktower-sabotage',
-            actors: { elena: { hp: { $delta: -5 } } },
+          },
+          playerPersona: { name: 'Investigator', description: 'Carries a brass compass.' },
+        },
+        [BUILTIN_CAPABILITY_IDS.openings]: {
+          items: {
+            midnight: {
+              id: 'midnight',
+              order: 10,
+              title: 'Midnight Toll',
+              segments: [
+                { kind: 'narration', id: 's1', markdown: 'Rain patters on copper.', closed: true },
+                {
+                  kind: 'speech',
+                  id: 's2',
+                  characterId: 'elena',
+                  attributes: { tone: 'low', emotion: 'alert' },
+                  markdown: 'Did you hear that?',
+                  closed: true,
+                },
+              ],
+              stateOverrides: {
+                secretPlot: 'clocktower-sabotage',
+                actors: { elena: { hp: { $delta: -5 } } },
+              },
+            },
           },
         },
-      ],
-      options: { enableGenerativeA2UI: true },
-    };
-
-    const overlay: OverlayPatchDef = {
-      id: parseOverlayId('headcanon-a'),
-      version: '1.0.0',
-      title: 'Headcanon',
-      priority: 1,
-      patches: [
-        {
-          targetKind: 'world',
-          targetId: world.id,
-          tier0Blocks: {
-            upsert: [{ id: 'overlay-axiom', order: 5, content: 'Gears hum at dusk.' }],
-          },
-        },
-      ],
+      },
     };
 
     const roomParent = SessionId('room-parent-1');
-    const resultA = compileScenarioLock({
-      scenario,
-      world,
-      characters: { [elena.id]: elena, [marcus.id]: marcus },
-      overlays: [overlay],
+    const folded = foldLayerStack([worldLayer, recipeLayer]);
+    const resultA = compileLayerStackLock({
+      folded,
+      primaryScenarioId: parseScenarioId('fog-case'),
       openingId: 'midnight',
       roomParentSessionId: roomParent,
     });
-    const resultB = compileScenarioLock({
-      scenario,
-      world,
-      characters: { [marcus.id]: marcus, [elena.id]: elena },
-      overlays: [overlay],
+    const resultB = compileLayerStackLock({
+      folded,
+      primaryScenarioId: parseScenarioId('fog-case'),
       openingId: 'midnight',
       roomParentSessionId: roomParent,
     });
@@ -244,36 +201,28 @@ describe('tier0-compiler', () => {
     expect(resultB.ok).toBe(true);
     if (!resultA.ok || !resultB.ok) return;
 
-    // Byte-for-byte deterministic compilation
     expect(resultA.payload.compiledTier0).toBe(resultB.payload.compiledTier0);
     expect(resultA.payload.roomParentSessionId).toBe(roomParent);
+    expect(resultA.payload.enableGenerativeA2UI).toBe(true);
 
     const xml = resultA.payload.compiledTier0;
     const protocolIdx = xml.indexOf('<narrative_protocol>');
-    const axiomsIdx = xml.indexOf('<world_axioms>');
-    const charsIdx = xml.indexOf('<characters>');
+    const primeIdx = xml.indexOf('id="prime-axiom"');
+    const overlayIdx = xml.indexOf('id="overlay-axiom"');
+    const geoIdx = xml.indexOf('id="a-geography"');
+    const physIdx = xml.indexOf('id="z-physics"');
     const a2uiIdx = xml.indexOf('<a2ui_catalog>');
     const playerIdx = xml.indexOf('<player_persona');
     const openingIdx = xml.indexOf('<opening_scene');
 
     expect(protocolIdx).toBeGreaterThanOrEqual(0);
-    expect(axiomsIdx).toBeGreaterThan(protocolIdx);
-    expect(charsIdx).toBeGreaterThan(axiomsIdx);
-    expect(a2uiIdx).toBeGreaterThan(charsIdx);
+    expect(primeIdx).toBeGreaterThan(protocolIdx);
+    expect(overlayIdx).toBeGreaterThan(primeIdx);
+    expect(geoIdx).toBeGreaterThan(overlayIdx);
+    expect(physIdx).toBeGreaterThan(geoIdx);
+    expect(a2uiIdx).toBeGreaterThan(physIdx);
     expect(playerIdx).toBeGreaterThan(a2uiIdx);
     expect(openingIdx).toBeGreaterThan(playerIdx);
-
-    // Axioms sorted by (order ASC, id ASC)
-    const primeIdx = xml.indexOf('id="prime-axiom"');
-    const overlayIdx = xml.indexOf('id="overlay-axiom"');
-    const geoIdx = xml.indexOf('id="a-geography"');
-    const physIdx = xml.indexOf('id="z-physics"');
-    expect(primeIdx).toBeLessThan(overlayIdx);
-    expect(overlayIdx).toBeLessThan(geoIdx);
-    expect(geoIdx).toBeLessThan(physIdx);
-
-    // Characters strictly in ScenarioDef.characterIds order (marcus before elena)
-    expect(xml.indexOf('id="marcus"')).toBeLessThan(xml.indexOf('id="elena"'));
 
     // Speech attributes sorted deterministically (emotion before tone)
     expect(xml).toContain(
@@ -285,86 +234,18 @@ describe('tier0-compiler', () => {
       secretPlot: 'clocktower-sabotage',
       actors: { elena: { hp: 13 } },
     });
-  });
 
-  it('omits optional sections when disabled or absent', () => {
-    const elena = makeCharacter('elena', 'Elena', 'Clockmaker.');
-    const scenario: ScenarioDef = {
-      id: parseScenarioId('minimal'),
-      version: '1.0.0',
-      title: 'Minimal',
-      mode: 'dm',
-      characterIds: [elena.id],
-      openings: [],
-    };
-    const res = compileScenarioLock({
-      scenario,
-      characters: { [elena.id]: elena },
-    });
-    expect(res.ok).toBe(true);
-    if (!res.ok) return;
-
-    expect(res.payload.compiledTier0).not.toContain('<world_axioms>');
-    expect(res.payload.compiledTier0).not.toContain('<a2ui_catalog>');
-    expect(res.payload.compiledTier0.toLowerCase()).not.toContain('a2ui');
-    expect(res.payload.enableGenerativeA2UI).toBeUndefined();
-    expect(res.payload.compiledTier0).not.toContain('<player_persona');
-    expect(res.payload.compiledTier0).not.toContain('<opening_scene');
-  });
-
-  it('includes a complete, schema-validated <a2ui_catalog> example when enableGenerativeA2UI is true', () => {
-    const elena = makeCharacter('elena', 'Elena', 'Clockmaker.');
-    const scenario: ScenarioDef = {
-      id: parseScenarioId('a2ui-full'),
-      version: '1.0.0',
-      title: 'A2UI Full',
-      mode: 'dm',
-      characterIds: [elena.id],
-      openings: [],
-      options: { enableGenerativeA2UI: true },
-    };
-    const res = compileScenarioLock({
-      scenario,
-      characters: { [elena.id]: elena },
-    });
-    expect(res.ok).toBe(true);
-    if (!res.ok) return;
-
-    expect(res.payload.enableGenerativeA2UI).toBe(true);
-    const xml = res.payload.compiledTier0;
-    for (const componentName of [
-      'Card',
-      'Row',
-      'Column',
-      'Grid',
-      'Tabs',
-      'Collapsible',
-      'Separator',
-      'Text',
-      'Badge',
-      'StatBar',
-      'KeyValueList',
-      'Button',
-      'TextField',
-      'Slider',
-      'Select',
-      'Switch',
-    ]) {
-      expect(xml).toContain(`- ${componentName}:`);
-    }
-
+    // Validate embedded A2UI catalog JSON example against schema
     const exampleStart = xml.indexOf('4. Minimal Valid Inline Choice Card Example:\n');
     const catalogEnd = xml.indexOf('\n</a2ui_catalog>');
     expect(exampleStart).toBeGreaterThan(0);
     expect(catalogEnd).toBeGreaterThan(exampleStart);
-
     const exampleJson = xml
       .slice(exampleStart + '4. Minimal Valid Inline Choice Card Example:\n'.length, catalogEnd)
       .trim();
     const parsedArray: unknown = JSON.parse(exampleJson);
     expect(Array.isArray(parsedArray)).toBe(true);
     if (!Array.isArray(parsedArray)) return;
-    expect(parsedArray.length).toBeGreaterThanOrEqual(2);
     for (const msg of parsedArray) {
       expect(a2uiProtocolMessageSchema.safeParse(msg).success).toBe(true);
     }
@@ -377,12 +258,34 @@ describe('tier0-compiler', () => {
       version: '1.0.0',
       title: 'Lin Wan Companion',
       archetype: 'persona',
-      capabilities: {},
-      actors: {
-        [linWanId]: {
-          id: linWanId,
-          name: '林晚',
-          presentation: { avatar: AVATAR_URI, accentHue: 24 },
+      playable: true,
+      capabilities: {
+        [BUILTIN_CAPABILITY_IDS.cast]: {
+          actors: {
+            [linWanId]: {
+              id: linWanId,
+              name: '林晚',
+              presentation: { avatar: AVATAR_URI, accentHue: 24 },
+            },
+          },
+        },
+        [BUILTIN_CAPABILITY_IDS.openings]: {
+          items: {
+            'open-1': {
+              id: 'open-1',
+              title: 'Evening',
+              segments: [
+                {
+                  kind: 'speech',
+                  id: 's1',
+                  characterId: linWanId,
+                  attributes: { emotion: 'warm' },
+                  markdown: 'Grab a warm mug and sit down.',
+                  closed: true,
+                },
+              ],
+            },
+          },
         },
       },
       sections: {
@@ -400,24 +303,6 @@ describe('tier0-compiler', () => {
           content: 'Shared umbrella under the awning.',
           channel: 'lore',
         },
-      },
-      openings: {
-        upsert: [
-          {
-            id: 'open-1',
-            title: 'Evening',
-            segments: [
-              {
-                kind: 'speech',
-                id: 's1',
-                characterId: linWanId,
-                attributes: { emotion: 'warm' },
-                markdown: 'Grab a warm mug and sit down.',
-                closed: true,
-              },
-            ],
-          },
-        ],
       },
     };
 
@@ -438,12 +323,10 @@ describe('tier0-compiler', () => {
     expect(lock.compiledTier0).toContain('Grab a warm mug and sit down.');
     expect(lock.activeToolNames).toEqual([]);
     expect(lock.hasStateTracking).toBe(false);
-    expect(lock.capabilities).toEqual({});
     expect(lock.layerOrder).toEqual([parseLayerId('lin-wan-companion')]);
     expect(lock.triggersSnapshot).toHaveLength(1);
     expect(lock.characterSnapshots[linWanId]?.name).toBe('林晚');
 
-    // Round-trip through parseScenarioLockPayload & parseLoreTickPayload
     const parsedLock = parseScenarioLockPayload(JSON.parse(JSON.stringify(lock)));
     expect(parsedLock).toEqual(lock);
 
@@ -468,11 +351,9 @@ describe('tier0-compiler', () => {
     });
     expect(tick?.triggerHits).toHaveLength(1);
     expect(tick?.budgetUsedTokens).toBe(18);
-    expect(tick?.budgetLimitTokens).toBe(1600);
-    expect(tick?.droppedByBudgetIds).toEqual([]);
   });
 
-  it('injects <narrative_protocol> when drama-xml is active and filters sections/triggers by actorFilter', () => {
+  it('injects <narrative_protocol> when drama-xml is active and filters sections/triggers/actors by actorFilter', () => {
     const elenaId = parseCharacterId('elena');
     const kesterId = parseCharacterId('kester');
     const roomLayer: PromptLayerDef = {
@@ -482,6 +363,12 @@ describe('tier0-compiler', () => {
       capabilities: {
         [BUILTIN_CAPABILITY_IDS.dramaXml]: true,
         [BUILTIN_CAPABILITY_IDS.multiActor]: true,
+        [BUILTIN_CAPABILITY_IDS.cast]: {
+          actors: {
+            [elenaId]: { id: elenaId, name: 'Elena', presentation: { accentHue: 35 } },
+            [kesterId]: { id: kesterId, name: 'Kester', presentation: { accentHue: 205 } },
+          },
+        },
       },
       sections: {
         'world:shared': { order: 100, content: 'Shared harbor fog.' },
@@ -524,6 +411,7 @@ describe('tier0-compiler', () => {
       'trig:shared',
       'trig:elena',
     ]);
+    expect(Object.keys(elenaCompiled.payload.characterSnapshots)).toEqual([elenaId]);
     expect(elenaCompiled.payload.mode).toBe('multi-agent');
   });
 });

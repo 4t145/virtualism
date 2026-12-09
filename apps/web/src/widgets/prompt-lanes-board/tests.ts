@@ -2,17 +2,13 @@ import {
   BUILTIN_CAPABILITY_IDS,
   type PromptLayerDef,
   parseLayerId,
-  parseOverlayId,
-  parseWorldId,
   promptLayerDefSchema,
   SLUG_ID_PATTERN,
-  type WorldDef,
 } from '@virtualism/shared';
 import { describe, expect, it } from 'vitest';
 import {
   createLayerAlgebraStore,
   deriveLayerSlugId,
-  synthesizeLayersFromLegacyAssets,
   validateTier0Eligibility,
 } from './model/layer-algebra-store.ts';
 
@@ -167,33 +163,6 @@ describe('widgets/prompt-lanes-board layer-algebra-store', () => {
     });
     expect(built).toBeDefined();
     expect(promptLayerDefSchema.safeParse(built).success).toBe(true);
-  });
-
-  it('lifts legacy worlds and overlays deterministically via synthesizeLayersFromLegacyAssets', () => {
-    const sampleWorld: WorldDef = {
-      id: parseWorldId('lantern-coast'),
-      version: '1.0.0',
-      title: 'Lantern Coast',
-      tier0Blocks: [{ id: 'axiom-1', order: 10, content: 'Fog clings to the brass lighthouse.' }],
-      loreEntries: [],
-      ruleBlocks: [],
-    };
-    const lifted = synthesizeLayersFromLegacyAssets({
-      worlds: [sampleWorld],
-      overlays: [
-        {
-          id: parseOverlayId('coastal-tweak'),
-          version: '1.0.0',
-          title: 'Coastal Tweak',
-          priority: 10,
-          patches: [],
-        },
-      ],
-    });
-    expect(lifted.map((l) => l.id)).toEqual([
-      parseLayerId('lantern-coast'),
-      parseLayerId('coastal-tweak'),
-    ]);
   });
 
   it('derives deterministic valid LayerIds for ASCII, pure CJK, emoji, mixed titles, and deduplicates collisions', () => {

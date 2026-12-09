@@ -26,6 +26,9 @@ export function resolveCharacterSpriteUrl(
       ? character.presentation.sprites[emotion]
       : undefined;
   const target = spriteUri ?? character.presentation.avatar;
+  if (target === undefined) {
+    return undefined;
+  }
   try {
     return resolveCasAssetUrl(target);
   } catch {

@@ -29,12 +29,6 @@ export function registerStateMechanicsRpcHandlers(
       (req, signal) => orchestrator.createFromLayers(req, signal),
     ),
     rpc.register(
-      'sessions/createFromScenario',
-      VIRTUALISM_RPC_SCHEMAS['sessions/createFromScenario'].request,
-      VIRTUALISM_RPC_SCHEMAS['sessions/createFromScenario'].response,
-      (req, signal) => orchestrator.createFromScenario(req, signal),
-    ),
-    rpc.register(
       'sessions/submitLocalAction',
       VIRTUALISM_RPC_SCHEMAS['sessions/submitLocalAction'].request,
       VIRTUALISM_RPC_SCHEMAS['sessions/submitLocalAction'].response,

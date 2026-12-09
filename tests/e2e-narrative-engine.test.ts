@@ -49,15 +49,13 @@ import {
   BUILTIN_CAPABILITY_IDS,
   type CharacterId,
   type JsonObject,
+  type LayerId,
+  type PromptLayerDef,
   parseCharacterId,
   parseLayerId,
-  parseScenarioId,
-  parseWorldId,
-  type ScenarioId,
   type TurnCacheDiagnostic,
   VIRTUALISM_RPC_SCHEMAS,
   type VirtualismRpcResponse,
-  type WorldId,
 } from '../packages/shared/src/index.ts';
 import VirtualismStateService, {
   COMMIT_TURN_EFFECTS_TOOL_NAME,
@@ -587,45 +585,46 @@ async function withTempWorkspace<T>(
 function buildMultiSpritePolyglotCard(
   mods: DshRuntimeModules,
   options: {
-    readonly worldId: WorldId;
+    readonly worldLayerId: LayerId;
     readonly characterId: CharacterId;
-    readonly scenarioId: ScenarioId;
+    readonly scenarioLayerId: LayerId;
   },
 ): Uint8Array {
   const avatarPng = makeSolidPng(mods, 24, 24, [180, 120, 60]);
   const calmSpritePng = makeSolidPng(mods, 24, 24, [70, 140, 190]);
   const tenseSpritePng = makeSolidPng(mods, 24, 24, [190, 60, 70]);
+  const characterLayerId = parseLayerId(options.characterId);
 
-  const worldDef = {
-    id: options.worldId,
+  const worldLayer: PromptLayerDef = {
+    id: options.worldLayerId,
     version: '1.0.0',
     title: 'Clockwork Harbor',
-    tier0Blocks: [
-      {
-        id: 'axiom-clockwork',
+    archetype: 'lore',
+    playable: false,
+    sections: {
+      'world:axiom-clockwork': {
         order: 1,
         content: 'AXIOM_V1: Every tide obeys the bronze pendulum of Clockwork Harbor.',
       },
-    ],
-    loreEntries: [
-      {
-        id: 'belltower-lore',
+    },
+    triggers: {
+      'belltower-lore': {
         order: 1,
-        content: 'LORE_BELLTOWER: The belltower hides a sealed astrolabe chamber.',
-        trigger: { keywords: ['belltower'] },
+        channel: 'lore',
+        anchors: ['belltower'],
+        scanWindowTurns: 2,
         lifecycle: { stickyTurns: 2 },
+        content: 'LORE_BELLTOWER: The belltower hides a sealed astrolabe chamber.',
       },
-    ],
-    ruleBlocks: [
-      {
-        id: 'low-hp-rule',
+      'low-hp-rule': {
         order: 1,
+        channel: 'rule',
+        guard: 'state.actors.elena.hp < 10',
         content: 'RULE_LOW_HP: Describe shortness of breath when HP drops below 10.',
-        when: 'state.actors.elena.hp < 10',
       },
-    ],
-    stateContract: {
-      fields: {
+    },
+    state: {
+      fieldsPatch: {
         actors: {
           kind: 'collection',
           itemFields: {
@@ -640,7 +639,7 @@ function buildMultiSpritePolyglotCard(
         branchTag: { kind: 'string' },
         secretVaultCode: { kind: 'string', visibility: 'secret' },
       },
-      initialState: {
+      initialStateMerge: {
         actors: {
           elena: { hp: 16, maxHp: 20, perception: 4 },
         },
@@ -653,54 +652,76 @@ function buildMultiSpritePolyglotCard(
     },
   };
 
-  const characterDef = {
-    id: options.characterId,
+  const characterLayer: PromptLayerDef = {
+    id: characterLayerId,
     version: '1.0.0',
-    name: 'Elena Vance',
-    persona: {
-      coreIdentity: 'CHAR_V1_ELENA: Clockwork detective who inspects every brass gear twice.',
-      speechStyle: 'Crisp, observant, measured.',
+    title: 'Elena Vance',
+    archetype: 'persona',
+    playable: false,
+    sections: {
+      'persona:elena': {
+        order: 200,
+        actor: options.characterId,
+        content: [
+          'CHAR_V1_ELENA: Clockwork detective who inspects every brass gear twice.',
+          'Speech style: Crisp, observant, measured.',
+        ].join('\n'),
+      },
     },
-    presentation: {
-      avatar: '../assets/elena-avatar.png',
-      sprites: {
-        calm: '../assets/elena-calm.png',
-        tense: '../assets/elena-tense.png',
+    capabilities: {
+      [BUILTIN_CAPABILITY_IDS.cast]: {
+        actors: {
+          [options.characterId]: {
+            id: options.characterId,
+            name: 'Elena Vance',
+            presentation: {
+              avatar: '../assets/elena-avatar.png',
+              sprites: {
+                calm: '../assets/elena-calm.png',
+                tense: '../assets/elena-tense.png',
+              },
+            },
+          },
+        },
       },
     },
   };
 
-  const scenarioDef = {
-    id: options.scenarioId,
+  const scenarioLayer: PromptLayerDef = {
+    id: options.scenarioLayerId,
     version: '1.0.0',
     title: 'The Bronze Pendulum',
-    mode: 'dm',
-    worldId: options.worldId,
-    characterIds: [options.characterId],
-    openings: [
-      {
-        id: 'pier-arrival',
-        title: 'Fog at Pier Nine',
-        segments: [
-          {
-            kind: 'narration',
-            id: 'open-1',
-            markdown: 'Harbor fog curls over the iron pier.',
-            closed: true,
+    archetype: 'recipe',
+    playable: true,
+    includes: [options.worldLayerId, characterLayerId],
+    capabilities: {
+      [BUILTIN_CAPABILITY_IDS.dramaXml]: true,
+      [BUILTIN_CAPABILITY_IDS.mechanics]: true,
+      [BUILTIN_CAPABILITY_IDS.openings]: {
+        items: {
+          'pier-arrival': {
+            id: 'pier-arrival',
+            order: 10,
+            title: 'Fog at Pier Nine',
+            segments: [
+              {
+                kind: 'narration',
+                id: 'open-1',
+                markdown: 'Harbor fog curls over the iron pier.',
+                closed: true,
+              },
+              {
+                kind: 'speech',
+                id: 'open-2',
+                characterId: options.characterId,
+                attributes: { emotion: 'calm' },
+                markdown: 'Keep your ledger dry — the night watch is late.',
+                closed: true,
+              },
+            ],
           },
-          {
-            kind: 'speech',
-            id: 'open-2',
-            characterId: options.characterId,
-            attributes: { emotion: 'calm' },
-            markdown: 'Keep your ledger dry — the night watch is late.',
-            closed: true,
-          },
-        ],
+        },
       },
-    ],
-    options: {
-      tailPlacement: 'after-user',
     },
   };
 
@@ -712,15 +733,17 @@ function buildMultiSpritePolyglotCard(
           version: '1.0.0',
           virtualism: {
             schemaVersion: 1,
-            worlds: ['./worlds/clockwork-harbor.json'],
-            characters: ['./characters/elena.json'],
-            scenarios: ['./scenarios/bronze-pendulum.json'],
+            layers: [
+              './layers/clockwork-harbor.json',
+              './layers/elena.json',
+              './layers/bronze-pendulum.json',
+            ],
           },
         }),
       ),
-      'worlds/clockwork-harbor.json': mods.strToU8(JSON.stringify(worldDef)),
-      'characters/elena.json': mods.strToU8(JSON.stringify(characterDef)),
-      'scenarios/bronze-pendulum.json': mods.strToU8(JSON.stringify(scenarioDef)),
+      'layers/clockwork-harbor.json': mods.strToU8(JSON.stringify(worldLayer)),
+      'layers/elena.json': mods.strToU8(JSON.stringify(characterLayer)),
+      'layers/bronze-pendulum.json': mods.strToU8(JSON.stringify(scenarioLayer)),
       'assets/elena-avatar.png': avatarPng,
       'assets/elena-calm.png': calmSpritePng,
       'assets/elena-tense.png': tenseSpritePng,
@@ -740,35 +763,36 @@ function buildMultiSpritePolyglotCard(
 function buildMultiActorArchive(
   mods: DshRuntimeModules,
   options: {
-    readonly worldId: WorldId;
+    readonly worldLayerId: LayerId;
     readonly elenaId: CharacterId;
     readonly marcusId: CharacterId;
-    readonly scenarioId: ScenarioId;
+    readonly scenarioLayerId: LayerId;
   },
 ): Uint8Array {
   const elenaAvatar = makeSolidPng(mods, 16, 16, [120, 90, 180]);
   const marcusAvatar = makeSolidPng(mods, 16, 16, [60, 150, 110]);
+  const elenaLayerId = parseLayerId(options.elenaId);
+  const marcusLayerId = parseLayerId(options.marcusId);
 
-  const worldDef = {
-    id: options.worldId,
+  const worldLayer: PromptLayerDef = {
+    id: options.worldLayerId,
     version: '1.0.0',
     title: 'Observatory Council',
-    tier0Blocks: [
-      {
-        id: 'council-axiom',
+    archetype: 'lore',
+    playable: false,
+    sections: {
+      'world:council-axiom': {
         order: 1,
         content: 'COUNCIL_AXIOM: The observatory vault seals at midnight.',
       },
-    ],
-    loreEntries: [],
-    ruleBlocks: [],
-    stateContract: {
-      fields: {
+    },
+    state: {
+      fieldsPatch: {
         doorUnlocked: { kind: 'boolean', visibility: 'public' },
         coins: { kind: 'integer', visibility: 'public', min: 0, max: 500 },
         vaultPassphrase: { kind: 'string', visibility: 'secret' },
       },
-      initialState: {
+      initialStateMerge: {
         doorUnlocked: false,
         coins: 50,
         vaultPassphrase: 'SECRET-OBSERVATORY-42',
@@ -776,37 +800,69 @@ function buildMultiActorArchive(
     },
   };
 
-  const elenaDef = {
-    id: options.elenaId,
+  const elenaLayer: PromptLayerDef = {
+    id: elenaLayerId,
     version: '1.0.0',
-    name: 'Elena Vance',
-    persona: {
-      coreIdentity: 'ELENA_ONLY_IDENTITY: Horologist loyal to the brass guild.',
+    title: 'Elena Vance',
+    archetype: 'persona',
+    playable: false,
+    sections: {
+      'persona:elena': {
+        order: 200,
+        actor: options.elenaId,
+        content: 'ELENA_ONLY_IDENTITY: Horologist loyal to the brass guild.',
+      },
     },
-    presentation: { avatar: '../assets/elena.png' },
+    capabilities: {
+      [BUILTIN_CAPABILITY_IDS.cast]: {
+        actors: {
+          [options.elenaId]: {
+            id: options.elenaId,
+            name: 'Elena Vance',
+            presentation: { avatar: '../assets/elena.png' },
+          },
+        },
+      },
+    },
   };
 
-  const marcusDef = {
-    id: options.marcusId,
+  const marcusLayer: PromptLayerDef = {
+    id: marcusLayerId,
     version: '1.0.0',
-    name: 'Marcus Vale',
-    persona: {
-      coreIdentity: 'MARCUS_ONLY_IDENTITY: Blind archivist who decodes wax seals by touch.',
+    title: 'Marcus Vale',
+    archetype: 'persona',
+    playable: false,
+    sections: {
+      'persona:marcus': {
+        order: 210,
+        actor: options.marcusId,
+        content: 'MARCUS_ONLY_IDENTITY: Blind archivist who decodes wax seals by touch.',
+      },
     },
-    presentation: { avatar: '../assets/marcus.png' },
+    capabilities: {
+      [BUILTIN_CAPABILITY_IDS.cast]: {
+        actors: {
+          [options.marcusId]: {
+            id: options.marcusId,
+            name: 'Marcus Vale',
+            presentation: { avatar: '../assets/marcus.png' },
+          },
+        },
+      },
+    },
   };
 
-  const scenarioDef = {
-    id: options.scenarioId,
+  const scenarioLayer: PromptLayerDef = {
+    id: options.scenarioLayerId,
     version: '1.0.0',
     title: 'Council of Brass',
-    mode: 'multi-agent',
-    worldId: options.worldId,
-    characterIds: [options.elenaId, options.marcusId],
-    openings: [],
-    options: {
-      tailPlacement: 'after-user',
-      maxActorsPerPlayerTurn: 2,
+    archetype: 'recipe',
+    playable: true,
+    includes: [options.worldLayerId, elenaLayerId, marcusLayerId],
+    capabilities: {
+      [BUILTIN_CAPABILITY_IDS.dramaXml]: true,
+      [BUILTIN_CAPABILITY_IDS.mechanics]: true,
+      [BUILTIN_CAPABILITY_IDS.multiActor]: { maxActorsPerTurn: 2 },
     },
   };
 
@@ -818,16 +874,19 @@ function buildMultiActorArchive(
           version: '1.0.0',
           virtualism: {
             schemaVersion: 1,
-            worlds: ['./worlds/observatory.json'],
-            characters: ['./characters/elena.json', './characters/marcus.json'],
-            scenarios: ['./scenarios/council.json'],
+            layers: [
+              './layers/observatory.json',
+              './layers/elena.json',
+              './layers/marcus.json',
+              './layers/council.json',
+            ],
           },
         }),
       ),
-      'worlds/observatory.json': mods.strToU8(JSON.stringify(worldDef)),
-      'characters/elena.json': mods.strToU8(JSON.stringify(elenaDef)),
-      'characters/marcus.json': mods.strToU8(JSON.stringify(marcusDef)),
-      'scenarios/council.json': mods.strToU8(JSON.stringify(scenarioDef)),
+      'layers/observatory.json': mods.strToU8(JSON.stringify(worldLayer)),
+      'layers/elena.json': mods.strToU8(JSON.stringify(elenaLayer)),
+      'layers/marcus.json': mods.strToU8(JSON.stringify(marcusLayer)),
+      'layers/council.json': mods.strToU8(JSON.stringify(scenarioLayer)),
       'assets/elena.png': elenaAvatar,
       'assets/marcus.png': marcusAvatar,
     },
@@ -869,12 +928,8 @@ describe('Virtualism full-stack Cordis + SQLite E2E narrative engine', () => {
           'layers/previewStack',
           'layers/save',
           'models/setDefault',
-          'overlays/delete',
-          'overlays/list',
-          'overlays/save',
           'rooms/sendTurn',
           'sessions/createFromLayers',
-          'sessions/createFromScenario',
           'sessions/submitLocalAction',
           'triggers/probe',
         ]);
@@ -883,14 +938,14 @@ describe('Virtualism full-stack Cordis + SQLite E2E narrative engine', () => {
         expect(host.ctx.virtualismMechanics.has(REVEAL_SECRET_MECHANIC_ID)).toBe(true);
         expect(host.ctx.virtualismMechanics.has(RECALL_MEMORY_MECHANIC_ID)).toBe(true);
 
-        // Import scenario, create session, run 1 turn and verify static toolOrder
-        const worldId = parseWorldId('clockwork-harbor');
+        // Import scenario layers, create session, run 1 turn and verify static toolOrder
+        const worldLayerId = parseLayerId('clockwork-harbor');
         const elenaId = parseCharacterId('elena');
-        const scenarioId = parseScenarioId('bronze-pendulum');
+        const scenarioLayerId = parseLayerId('bronze-pendulum');
         const polyglot = buildMultiSpritePolyglotCard(host.mods, {
-          worldId,
+          worldLayerId,
           characterId: elenaId,
-          scenarioId,
+          scenarioLayerId,
         });
 
         const imported = await host.ctx.virtualismAssets.importArchive(polyglot, {
@@ -898,8 +953,8 @@ describe('Virtualism full-stack Cordis + SQLite E2E narrative engine', () => {
         });
         expect(imported.kind).toBe('imported-fast');
 
-        const created = await host.rpc('sessions/createFromScenario', {
-          scenarioId,
+        const created = await host.rpc('sessions/createFromLayers', {
+          entryLayerIds: [scenarioLayerId],
           openingId: 'pier-arrival',
         });
         const agent = requireDefined(host.ctx.agents.get(created.sessionId), 'created agent');
@@ -918,9 +973,10 @@ describe('Virtualism full-stack Cordis + SQLite E2E narrative engine', () => {
 
   it('E2E 1 — Polyglot PNG+ZIP import, session-lock anti-corruption ("防炸档"), and cold SQLite V4 restore', async () => {
     await withTempWorkspace('vt-e2e-polyglot-cold-', async (tempDir) => {
-      const worldId = parseWorldId('clockwork-harbor');
+      const worldLayerId = parseLayerId('clockwork-harbor');
       const elenaId = parseCharacterId('elena');
-      const scenarioId = parseScenarioId('bronze-pendulum');
+      const elenaLayerId = parseLayerId('elena');
+      const scenarioLayerId = parseLayerId('bronze-pendulum');
 
       let sessionId: SessionId;
       let turn1SystemMessageJson = '';
@@ -943,9 +999,9 @@ describe('Virtualism full-stack Cordis + SQLite E2E narrative engine', () => {
 
       try {
         const polyglotBytes = buildMultiSpritePolyglotCard(host1.mods, {
-          worldId,
+          worldLayerId,
           characterId: elenaId,
-          scenarioId,
+          scenarioLayerId,
         });
 
         // Verify valid PNG + iTXt metadata before import
@@ -960,14 +1016,12 @@ describe('Virtualism full-stack Cordis + SQLite E2E narrative engine', () => {
         expect(imported.kind).toBe('imported-fast');
         if (imported.kind === 'imported-fast') {
           expect(imported.ingestedMediaCount).toBe(3);
-          expect(imported.worldIds).toEqual([worldId]);
-          expect(imported.characterIds).toEqual([elenaId]);
-          expect(imported.scenarioIds).toEqual([scenarioId]);
+          expect(imported.layerIds).toEqual([worldLayerId, elenaLayerId, scenarioLayerId]);
         }
 
         const created = await host1.rpc(
-          'sessions/createFromScenario',
-          { scenarioId, openingId: 'pier-arrival' },
+          'sessions/createFromLayers',
+          { entryLayerIds: [scenarioLayerId], openingId: 'pier-arrival' },
           signal,
         );
         sessionId = created.sessionId;
@@ -987,17 +1041,17 @@ describe('Virtualism full-stack Cordis + SQLite E2E narrative engine', () => {
 
         expect(host1.ctx.virtualismState.worldStateOf(agent1.session).worldState['coins']).toBe(16);
 
-        // Mutate & delete the external character, world, and scenario inside @virtualism/assets!
+        // Mutate & delete the external layers inside @virtualism/assets!
         host1.ctx.virtualismDb.withTransaction((db) => {
-          db.prepare('DELETE FROM scenarios WHERE id = ?').run(scenarioId);
-          db.prepare('DELETE FROM characters WHERE id = ?').run(elenaId);
+          db.prepare('DELETE FROM prompt_layers WHERE id = ?').run(scenarioLayerId);
+          db.prepare('DELETE FROM prompt_layers WHERE id = ?').run(elenaLayerId);
           db.prepare(
-            `UPDATE worlds SET def_json = json_replace(def_json, '$.title', 'MUTATED_WORLD_V2') WHERE id = ?`,
-          ).run(worldId);
+            `UPDATE prompt_layers SET def_json = json_replace(def_json, '$.title', 'MUTATED_WORLD_V2') WHERE id = ?`,
+          ).run(worldLayerId);
         });
-        expect(host1.ctx.virtualismAssets.getCharacter(elenaId)).toBeUndefined();
-        expect(host1.ctx.virtualismAssets.getScenario(scenarioId)).toBeUndefined();
-        expect(host1.ctx.virtualismAssets.getWorld(worldId)?.title).toBe('MUTATED_WORLD_V2');
+        expect(host1.ctx.virtualismAssets.getLayer(elenaLayerId)).toBeUndefined();
+        expect(host1.ctx.virtualismAssets.getLayer(scenarioLayerId)).toBeUndefined();
+        expect(host1.ctx.virtualismAssets.getLayer(worldLayerId)?.title).toBe('MUTATED_WORLD_V2');
 
         await host1.ctx.sessions.flush(agent1.session);
       } finally {
@@ -1014,9 +1068,9 @@ describe('Virtualism full-stack Cordis + SQLite E2E narrative engine', () => {
 
       try {
         const signal = new AbortController().signal;
-        // Confirm external assets are still deleted/mutated in Host #2's shared virtualism.sqlite
-        expect(host2.ctx.virtualismAssets.getCharacter(elenaId)).toBeUndefined();
-        expect(host2.ctx.virtualismAssets.getWorld(worldId)?.title).toBe('MUTATED_WORLD_V2');
+        // Confirm external layers are still deleted/mutated in Host #2's shared virtualism.sqlite
+        expect(host2.ctx.virtualismAssets.getLayer(elenaLayerId)).toBeUndefined();
+        expect(host2.ctx.virtualismAssets.getLayer(worldLayerId)?.title).toBe('MUTATED_WORLD_V2');
 
         const resumedHandle: AgentHandle = await host2.ctx.agents.resume({
           resumeSessionId: sessionId,
@@ -1049,9 +1103,9 @@ describe('Virtualism full-stack Cordis + SQLite E2E narrative engine', () => {
 
   it('E2E 2 — 100% byte-identical prefix KV cache invariance across all 5 turn lifecycles + cold SQLite V4 restore', async () => {
     await withTempWorkspace('vt-e2e-kv-5lifecycles-', async (tempDir) => {
-      const worldId = parseWorldId('clockwork-harbor');
+      const worldLayerId = parseLayerId('clockwork-harbor');
       const elenaId = parseCharacterId('elena');
-      const scenarioId = parseScenarioId('bronze-pendulum');
+      const scenarioLayerId = parseLayerId('bronze-pendulum');
 
       let activeAgent: Agent | undefined;
       let sessionId: SessionId;
@@ -1182,17 +1236,17 @@ describe('Virtualism full-stack Cordis + SQLite E2E narrative engine', () => {
       try {
         const signal = new AbortController().signal;
         const polyglot = buildMultiSpritePolyglotCard(host1.mods, {
-          worldId,
+          worldLayerId,
           characterId: elenaId,
-          scenarioId,
+          scenarioLayerId,
         });
         expect((await host1.ctx.virtualismAssets.importArchive(polyglot, { signal })).kind).toBe(
           'imported-fast',
         );
 
         const created = await host1.rpc(
-          'sessions/createFromScenario',
-          { scenarioId, openingId: 'pier-arrival' },
+          'sessions/createFromLayers',
+          { entryLayerIds: [scenarioLayerId], openingId: 'pier-arrival' },
           signal,
         );
         sessionId = created.sessionId;
@@ -1408,9 +1462,9 @@ describe('Virtualism full-stack Cordis + SQLite E2E narrative engine', () => {
 
   it('E2E 3 — Nested < 1 / N > branch swiping, edit-fork, seeded dice divergence, and atomic state + sticky lore rollback', async () => {
     await withTempWorkspace('vt-e2e-branches-', async (tempDir) => {
-      const worldId = parseWorldId('clockwork-harbor');
+      const worldLayerId = parseLayerId('clockwork-harbor');
       const elenaId = parseCharacterId('elena');
-      const scenarioId = parseScenarioId('bronze-pendulum');
+      const scenarioLayerId = parseLayerId('bronze-pendulum');
 
       const rollsBySession = new Map<SessionId, readonly number[]>();
       const ephemeralTurn3BySession = new Map<SessionId, string>();
@@ -1520,17 +1574,17 @@ describe('Virtualism full-stack Cordis + SQLite E2E narrative engine', () => {
       try {
         const signal = new AbortController().signal;
         const polyglot = buildMultiSpritePolyglotCard(host.mods, {
-          worldId,
+          worldLayerId,
           characterId: elenaId,
-          scenarioId,
+          scenarioLayerId,
         });
         expect((await host.ctx.virtualismAssets.importArchive(polyglot, { signal })).kind).toBe(
           'imported-fast',
         );
 
         const created = await host.rpc(
-          'sessions/createFromScenario',
-          { scenarioId, openingId: 'pier-arrival' },
+          'sessions/createFromLayers',
+          { entryLayerIds: [scenarioLayerId], openingId: 'pier-arrival' },
           signal,
         );
         const rootId = created.sessionId;
@@ -1673,10 +1727,10 @@ describe('Virtualism full-stack Cordis + SQLite E2E narrative engine', () => {
 
   it('E2E 4A — Multi-actor room whisper cognitive isolation, immutable exclusive Tier 0, shared state, and automatic room branch-fork hook', async () => {
     await withTempWorkspace('vt-e2e-multi-actor-', async (tempDir) => {
-      const worldId = parseWorldId('observatory');
+      const worldLayerId = parseLayerId('observatory');
       const elenaId = parseCharacterId('elena');
       const marcusId = parseCharacterId('marcus');
-      const scenarioId = parseScenarioId('council-of-brass');
+      const scenarioLayerId = parseLayerId('council-of-brass');
 
       let elenaCallCount = 0;
 
@@ -1733,16 +1787,20 @@ describe('Virtualism full-stack Cordis + SQLite E2E narrative engine', () => {
       try {
         const signal = new AbortController().signal;
         const archive = buildMultiActorArchive(host.mods, {
-          worldId,
+          worldLayerId,
           elenaId,
           marcusId,
-          scenarioId,
+          scenarioLayerId,
         });
         expect((await host.ctx.virtualismAssets.importArchive(archive, { signal })).kind).toBe(
           'imported-fast',
         );
 
-        const created = await host.rpc('sessions/createFromScenario', { scenarioId }, signal);
+        const created = await host.rpc(
+          'sessions/createFromLayers',
+          { entryLayerIds: [scenarioLayerId] },
+          signal,
+        );
         expect(created.mode).toBe('multi-agent');
         const roomId = created.sessionId;
 
@@ -1881,9 +1939,9 @@ describe('Virtualism full-stack Cordis + SQLite E2E narrative engine', () => {
 
   it('E2E 4B — Literary compaction + branch-isolated ancestor-scoped FTS5 recall_memory', async () => {
     await withTempWorkspace('vt-e2e-compaction-fts5-', async (tempDir) => {
-      const worldId = parseWorldId('clockwork-harbor');
+      const worldLayerId = parseLayerId('clockwork-harbor');
       const elenaId = parseCharacterId('elena');
-      const scenarioId = parseScenarioId('bronze-pendulum');
+      const scenarioLayerId = parseLayerId('bronze-pendulum');
 
       const recallToolResultsOnRight: Array<Readonly<JsonObject>> = [];
 
@@ -2015,17 +2073,17 @@ describe('Virtualism full-stack Cordis + SQLite E2E narrative engine', () => {
       try {
         const signal = new AbortController().signal;
         const polyglot = buildMultiSpritePolyglotCard(host.mods, {
-          worldId,
+          worldLayerId,
           characterId: elenaId,
-          scenarioId,
+          scenarioLayerId,
         });
         expect((await host.ctx.virtualismAssets.importArchive(polyglot, { signal })).kind).toBe(
           'imported-fast',
         );
 
         const created = await host.rpc(
-          'sessions/createFromScenario',
-          { scenarioId, openingId: 'pier-arrival' },
+          'sessions/createFromLayers',
+          { entryLayerIds: [scenarioLayerId], openingId: 'pier-arrival' },
           signal,
         );
         const rootId = created.sessionId;
@@ -2157,10 +2215,9 @@ describe('Virtualism full-stack Cordis + SQLite E2E narrative engine', () => {
       try {
         // 1. Bare core starts with a completely empty catalog and zero demo mechanics
         const catalog = await host.rpc('assets/list', {}, signal);
-        expect(catalog.worlds).toEqual([]);
-        expect(catalog.characters).toEqual([]);
-        expect(catalog.scenarios).toEqual([]);
+        expect(catalog.packages).toEqual([]);
         expect(catalog.layers).toEqual([]);
+        expect(catalog.pendingCodeTrust).toEqual([]);
         expect(host.ctx.virtualismMechanics.listIds()).toEqual([
           DICE_CHECK_MECHANIC_ID,
           REVEAL_SECRET_MECHANIC_ID,

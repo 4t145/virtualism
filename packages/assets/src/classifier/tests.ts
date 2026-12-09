@@ -1,7 +1,12 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { extractCasSha256 } from '@virtualism/shared';
+import {
+  extractCasSha256,
+  parseCharacterId,
+  readCastCapability,
+  readOpeningsCapability,
+} from '@virtualism/shared';
 import { strToU8, zipSync } from 'fflate';
 import { afterEach, describe, expect, it } from 'vitest';
 import { CasStore } from '../cas.ts';
@@ -43,62 +48,78 @@ function makeFastDataZip(): Uint8Array {
         version: '1.2.0',
         virtualism: {
           schemaVersion: 1,
-          worlds: ['./worlds/mist-harbor.yaml'],
-          characters: ['./characters/elena.yaml'],
-          scenarios: ['./scenarios/arrival.json'],
+          layers: ['./layers/mist-harbor.yaml', './layers/elena.yaml', './layers/arrival.json'],
           contentDependencies: {
             '@community/base-lore': '^1.0.0',
           },
         },
       }),
     ),
-    'worlds/mist-harbor.yaml': strToU8(
+    'layers/mist-harbor.yaml': strToU8(
       [
         'id: mist-harbor',
         'version: 1.0.0',
         'title: Mist Harbor',
-        'tier0Blocks:',
-        '  - id: axiom-fog',
+        'archetype: lore',
+        'playable: false',
+        'sections:',
+        '  axiom-fog:',
         '    order: 1',
         '    content: Eternal fog blankets the piers.',
-        'loreEntries: []',
-        'ruleBlocks: []',
       ].join('\n'),
     ),
-    'characters/elena.yaml': strToU8(
+    'layers/elena.yaml': strToU8(
       [
         'id: elena',
         'version: 1.0.0',
-        'name: Elena',
-        'persona:',
-        '  coreIdentity: Keeper of the old lighthouse.',
-        'presentation:',
-        '  avatar: ./sprites/avatar.png',
-        '  sprites:',
-        '    smile: ./sprites/smile.webp',
-        '    emblem: ./sprites/emblem.svg',
+        'title: Elena',
+        'archetype: persona',
+        'playable: false',
+        'sections:',
+        '  persona-elena:',
+        '    order: 300',
+        '    actor: elena',
+        '    content: Keeper of the old lighthouse.',
+        'capabilities:',
+        '  cast:',
+        '    actors:',
+        '      elena:',
+        '        id: elena',
+        '        name: Elena',
+        '        presentation:',
+        '          avatar: ./sprites/avatar.png',
+        '          sprites:',
+        '            smile: ./sprites/smile.webp',
+        '            emblem: ./sprites/emblem.svg',
       ].join('\n'),
     ),
-    'characters/sprites/avatar.png': SAMPLE_PNG,
-    'characters/sprites/smile.webp': SAMPLE_WEBP,
-    'characters/sprites/emblem.svg': strToU8(
+    'layers/sprites/avatar.png': SAMPLE_PNG,
+    'layers/sprites/smile.webp': SAMPLE_WEBP,
+    'layers/sprites/emblem.svg': strToU8(
       '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><script>alert(1)</script><circle cx="8" cy="8" r="6" onclick="evil()"/></svg>',
     ),
-    'scenarios/arrival.json': strToU8(
+    'layers/arrival.json': strToU8(
       JSON.stringify({
         id: 'harbor-arrival',
         version: '1.0.0',
         title: 'Arrival at Mist Harbor',
-        mode: 'dm',
-        worldId: 'mist-harbor',
-        characterIds: ['elena'],
-        openings: [
-          {
-            id: 'dock-night',
-            title: 'Midnight Dock',
-            segments: [{ kind: 'narration', id: 'seg-0', markdown: 'A bell rings.', closed: true }],
+        archetype: 'recipe',
+        playable: true,
+        includes: ['mist-harbor', 'elena'],
+        capabilities: {
+          'drama-xml': true,
+          openings: {
+            items: {
+              'dock-night': {
+                id: 'dock-night',
+                title: 'Midnight Dock',
+                segments: [
+                  { kind: 'narration', id: 'seg-0', markdown: 'A bell rings.', closed: true },
+                ],
+              },
+            },
           },
-        ],
+        },
       }),
     ),
   });
@@ -259,13 +280,17 @@ describe('BundleImportFlow dual-track classifier', () => {
     const ingested = await transition.flow.ingestFastData({ cas, signal: ac.signal });
 
     expect(ingested.packageName).toBe('@community/mist-harbor-pack');
-    expect(ingested.worlds).toHaveLength(1);
-    expect(ingested.characters).toHaveLength(1);
-    expect(ingested.scenarios).toHaveLength(1);
+    expect(ingested.layers).toHaveLength(3);
 
-    const elena = ingested.characters[0];
-    expect(elena?.presentation.avatar.startsWith('cas://sha256/')).toBe(true);
+    const elenaLayer = ingested.layers.find((l) => l.id === 'elena');
+    const elena = readCastCapability(elenaLayer?.capabilities).actors[parseCharacterId('elena')];
+    expect(elena?.presentation.avatar?.startsWith('cas://sha256/')).toBe(true);
     expect(elena?.presentation.sprites?.['smile']?.startsWith('cas://sha256/')).toBe(true);
+
+    const arrivalLayer = ingested.layers.find((l) => l.id === 'harbor-arrival');
+    expect(readOpeningsCapability(arrivalLayer?.capabilities).map((o) => o.id)).toEqual([
+      'dock-night',
+    ]);
 
     const emblemUri = elena?.presentation.sprites?.['emblem'];
     expect(emblemUri).toBeDefined();

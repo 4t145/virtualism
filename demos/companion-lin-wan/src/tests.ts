@@ -3,7 +3,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Context } from '@deepseek-ai/cordis';
 import { VirtualismAssetsService, VirtualismDbService } from '@virtualism/assets';
-import { extractCasSha256, foldLayerStack, linearizeLayerIncludes } from '@virtualism/shared';
+import {
+  BUILTIN_CAPABILITY_IDS,
+  extractCasSha256,
+  foldLayerStack,
+  isPlayableLayer,
+  linearizeLayerIncludes,
+  readCastCapability,
+  readOpeningsCapability,
+} from '@virtualism/shared';
 import { describe, expect, it } from 'vitest';
 import * as companionPlugin from './index.ts';
 import {
@@ -30,19 +38,26 @@ describe('@virtualism/demo-companion-lin-wan', () => {
       const companion = assets.getLayer(DEMO_COMPANION_LAYER_ID);
       expect(companion).toBeDefined();
       expect(companion?.archetype).toBe('persona');
-      expect(companion?.capabilities).toEqual({});
+      expect(companion?.playable).toBe(true);
+      expect(companion !== undefined && isPlayableLayer(companion)).toBe(true);
       expect(companion?.state).toBeUndefined();
       expect(companion?.triggers?.['memory:rainy-bus-stop']?.cue).toBeTruthy();
       expect(companion?.triggers?.['memory:rainy-bus-stop']?.anchors).toBeUndefined();
       expect(companion?.triggers?.['memory:hot-cocoa']?.cue).toBeTruthy();
       expect(companion?.triggers?.['memory:rooftop-sketchbook']?.cue).toBeTruthy();
 
-      const actor = companion?.actors?.[DEMO_LIN_WAN_ID];
+      const cast = readCastCapability(companion?.capabilities);
+      const actor = cast.actors[DEMO_LIN_WAN_ID];
       expect(actor).toBeDefined();
-      if (actor !== undefined && actor !== null) {
+      if (actor?.presentation.avatar !== undefined) {
         const cas = await assets.readCasAsset(extractCasSha256(actor.presentation.avatar), signal);
         expect(cas?.mimeType).toBe('image/svg+xml');
+      } else {
+        throw new Error('Expected Lin Wan CAS avatar');
       }
+
+      const openings = readOpeningsCapability(companion?.capabilities);
+      expect(openings.map((o) => o.id)).toEqual(['opening-midnight-cocoa']);
 
       const ordered = linearizeLayerIncludes([DEMO_COMPANION_LAYER_ID], (id) =>
         assets.getLayer(id),
@@ -50,6 +65,7 @@ describe('@virtualism/demo-companion-lin-wan', () => {
       const folded = foldLayerStack(ordered);
       expect(folded.activeToolNames).toEqual([]);
       expect(folded.hasStateTracking).toBe(false);
+      expect(Object.hasOwn(folded.capabilities, BUILTIN_CAPABILITY_IDS.dramaXml)).toBe(false);
 
       // Idempotent second call returns null
       expect(await ensureLinWanDemoSeeded(assets, signal)).toBeNull();

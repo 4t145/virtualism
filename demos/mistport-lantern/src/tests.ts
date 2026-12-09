@@ -3,7 +3,17 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Context } from '@deepseek-ai/cordis';
 import { VirtualismAssetsService, VirtualismDbService } from '@virtualism/assets';
-import { extractCasSha256, parseLayerId } from '@virtualism/shared';
+import {
+  BUILTIN_CAPABILITY_IDS,
+  evaluateWhen,
+  extractCasSha256,
+  foldLayerStack,
+  isPlayableLayer,
+  linearizeLayerIncludes,
+  parseLayerId,
+  readCastCapability,
+  readOpeningsCapability,
+} from '@virtualism/shared';
 import { describe, expect, it } from 'vitest';
 import * as mistportPlugin from './index.ts';
 import {
@@ -17,7 +27,7 @@ import {
 } from './index.ts';
 
 describe('@virtualism/demo-mistport-lantern', () => {
-  it('seeds Mistport world, Elena & Kester SVG avatars, DM chronicle, and Multi-Actor room idempotently', async () => {
+  it('seeds all 5 native 4-primitive Mistport layers with CAS SVG avatars and valid triggers idempotently', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'vt-demo-mistport-'));
     const ctx = new Context();
     try {
@@ -31,39 +41,84 @@ describe('@virtualism/demo-mistport-lantern', () => {
       expect(first?.kind).toBe('imported-fast');
 
       const catalog = assets.listAssets();
-      expect(catalog.worlds.map((w) => w.id)).toEqual([DEMO_MISTPORT_WORLD_ID]);
-      expect(catalog.characters.map((c) => c.id)).toEqual([DEMO_ELENA_ID, DEMO_KESTER_ID]);
-      expect(catalog.scenarios.map((s) => s.id)).toEqual([
+      expect(catalog.layers.map((l) => l.id).sort()).toEqual([
+        parseLayerId('elena'),
+        parseLayerId('kester'),
         DEMO_MISTPORT_DM_SCENARIO_ID,
+        DEMO_MISTPORT_WORLD_ID,
         DEMO_MISTPORT_ROOM_SCENARIO_ID,
       ]);
 
-      const elena = assets.getCharacter(DEMO_ELENA_ID);
-      expect(elena).toBeDefined();
-      if (elena !== undefined) {
+      const worldLayer = assets.getLayer(DEMO_MISTPORT_WORLD_ID);
+      const elenaLayer = assets.getLayer(parseLayerId('elena'));
+      const kesterLayer = assets.getLayer(parseLayerId('kester'));
+      const dmLayer = assets.getLayer(DEMO_MISTPORT_DM_SCENARIO_ID);
+      const roomLayer = assets.getLayer(DEMO_MISTPORT_ROOM_SCENARIO_ID);
+
+      expect(worldLayer?.playable).toBe(false);
+      expect(elenaLayer?.playable).toBe(false);
+      expect(kesterLayer?.playable).toBe(false);
+      expect(dmLayer?.playable).toBe(true);
+      expect(roomLayer?.playable).toBe(true);
+      expect(dmLayer !== undefined && isPlayableLayer(dmLayer)).toBe(true);
+      expect(roomLayer !== undefined && isPlayableLayer(roomLayer)).toBe(true);
+
+      const elenaActor = readCastCapability(elenaLayer?.capabilities).actors[DEMO_ELENA_ID];
+      expect(elenaActor?.presentation.avatar).toBeDefined();
+      if (elenaActor?.presentation.avatar !== undefined) {
         const casRead = await assets.readCasAsset(
-          extractCasSha256(elena.presentation.avatar),
+          extractCasSha256(elenaActor.presentation.avatar),
           signal,
         );
         expect(casRead?.mimeType).toBe('image/svg+xml');
       }
 
-      const kester = assets.getCharacter(DEMO_KESTER_ID);
-      expect(kester).toBeDefined();
-      if (kester !== undefined) {
+      const kesterActor = readCastCapability(kesterLayer?.capabilities).actors[DEMO_KESTER_ID];
+      expect(kesterActor?.presentation.avatar).toBeDefined();
+      if (kesterActor?.presentation.avatar !== undefined) {
         const casRead = await assets.readCasAsset(
-          extractCasSha256(kester.presentation.avatar),
+          extractCasSha256(kesterActor.presentation.avatar),
           signal,
         );
         expect(casRead?.mimeType).toBe('image/svg+xml');
       }
 
-      expect(
-        catalog.layers?.some((layer) => layer.id === parseLayerId(DEMO_MISTPORT_DM_SCENARIO_ID)),
-      ).toBe(true);
-      expect(
-        catalog.layers?.some((layer) => layer.id === parseLayerId(DEMO_MISTPORT_ROOM_SCENARIO_ID)),
-      ).toBe(true);
+      // Linearize & fold DM recipe and verify cast, openings, tools, and trigger guards
+      const dmStack = linearizeLayerIncludes([DEMO_MISTPORT_DM_SCENARIO_ID], (id) =>
+        assets.getLayer(id),
+      );
+      const foldedDm = foldLayerStack(dmStack);
+      expect(foldedDm.activeToolNames).toEqual([
+        'commit_turn_effects',
+        'render_a2ui',
+        'resolve_mechanic',
+      ]);
+      const dmCast = readCastCapability(foldedDm.capabilities);
+      expect(Object.keys(dmCast.actors).sort()).toEqual([DEMO_ELENA_ID, DEMO_KESTER_ID]);
+      expect(dmCast.playerPersona?.name).toBe('调查员');
+      expect(readOpeningsCapability(foldedDm.capabilities).map((o) => o.id)).toEqual([
+        'opening-rainy-counter',
+        'opening-harbor-chase',
+      ]);
+      for (const trigger of foldedDm.triggers) {
+        if (trigger.guard !== undefined) {
+          expect(
+            evaluateWhen(trigger.guard, { state: foldedDm.initialWorldState, turn: 1 }).ok,
+          ).toBe(true);
+        }
+      }
+
+      // Linearize & fold Multi-Actor room recipe
+      const roomStack = linearizeLayerIncludes([DEMO_MISTPORT_ROOM_SCENARIO_ID], (id) =>
+        assets.getLayer(id),
+      );
+      const foldedRoom = foldLayerStack(roomStack);
+      expect(foldedRoom.capabilities[BUILTIN_CAPABILITY_IDS.multiActor]).toEqual({
+        maxActorsPerTurn: 2,
+      });
+      expect(readOpeningsCapability(foldedRoom.capabilities).map((o) => o.id)).toEqual([
+        'opening-room-parley',
+      ]);
 
       // Second invocation is an idempotent no-op
       expect(await ensureMistportDemoSeeded(assets, signal)).toBeNull();
@@ -84,20 +139,24 @@ describe('@virtualism/demo-mistport-lantern', () => {
 
       const disabledFork = ctx.plugin(mistportPlugin, { seedOnStart: false });
       await disabledFork.await();
-      expect(assets.getScenario(DEMO_MISTPORT_DM_SCENARIO_ID)).toBeUndefined();
+      expect(assets.getLayer(DEMO_MISTPORT_DM_SCENARIO_ID)).toBeUndefined();
       await disabledFork.dispose();
 
       const enabledFork = ctx.plugin(mistportPlugin, { seedOnStart: true });
       await enabledFork.await();
 
       for (let attempt = 0; attempt < 40; attempt += 1) {
-        if (assets.getScenario(DEMO_MISTPORT_DM_SCENARIO_ID) !== undefined) {
+        if (assets.getLayer(DEMO_MISTPORT_DM_SCENARIO_ID) !== undefined) {
           break;
         }
         await new Promise((resolve) => setTimeout(resolve, 25));
       }
-      expect(assets.getScenario(DEMO_MISTPORT_DM_SCENARIO_ID)?.mode).toBe('dm');
-      expect(assets.getScenario(DEMO_MISTPORT_ROOM_SCENARIO_ID)?.mode).toBe('multi-agent');
+      expect(assets.getLayer(DEMO_MISTPORT_DM_SCENARIO_ID)?.playable).toBe(true);
+      expect(
+        assets.getLayer(DEMO_MISTPORT_ROOM_SCENARIO_ID)?.capabilities?.[
+          BUILTIN_CAPABILITY_IDS.multiActor
+        ],
+      ).toEqual({ maxActorsPerTurn: 2 });
       await enabledFork.dispose();
 
       db.close();

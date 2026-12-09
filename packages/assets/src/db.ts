@@ -28,50 +28,19 @@ CREATE TABLE IF NOT EXISTS asset_packages (
 CREATE INDEX IF NOT EXISTS idx_asset_packages_sha256
   ON asset_packages (archive_sha256);
 
-CREATE TABLE IF NOT EXISTS worlds (
+CREATE TABLE IF NOT EXISTS prompt_layers (
   id TEXT PRIMARY KEY,
   package_id TEXT,
   version TEXT NOT NULL,
   title TEXT NOT NULL,
+  archetype TEXT,
   def_json TEXT NOT NULL,
   updated_at_ms INTEGER NOT NULL,
   FOREIGN KEY (package_id) REFERENCES asset_packages(package_id) ON DELETE SET NULL
 ) STRICT;
 
-CREATE TABLE IF NOT EXISTS characters (
-  id TEXT PRIMARY KEY,
-  package_id TEXT,
-  version TEXT NOT NULL,
-  name TEXT NOT NULL,
-  def_json TEXT NOT NULL,
-  updated_at_ms INTEGER NOT NULL,
-  FOREIGN KEY (package_id) REFERENCES asset_packages(package_id) ON DELETE SET NULL
-) STRICT;
-
-CREATE TABLE IF NOT EXISTS scenarios (
-  id TEXT PRIMARY KEY,
-  package_id TEXT,
-  version TEXT NOT NULL,
-  title TEXT NOT NULL,
-  mode TEXT NOT NULL CHECK (mode IN ('dm', 'multi-agent')),
-  def_json TEXT NOT NULL,
-  updated_at_ms INTEGER NOT NULL,
-  FOREIGN KEY (package_id) REFERENCES asset_packages(package_id) ON DELETE SET NULL
-) STRICT;
-
-CREATE TABLE IF NOT EXISTS local_overlays (
-  id TEXT PRIMARY KEY,
-  package_id TEXT,
-  version TEXT NOT NULL,
-  title TEXT NOT NULL,
-  priority REAL NOT NULL,
-  def_json TEXT NOT NULL,
-  updated_at_ms INTEGER NOT NULL,
-  FOREIGN KEY (package_id) REFERENCES asset_packages(package_id) ON DELETE SET NULL
-) STRICT;
-
-CREATE INDEX IF NOT EXISTS idx_local_overlays_priority
-  ON local_overlays (priority ASC, id ASC);
+CREATE INDEX IF NOT EXISTS idx_prompt_layers_archetype
+  ON prompt_layers (archetype, id ASC);
 
 CREATE TABLE IF NOT EXISTS staged_code_bundles (
   staging_id TEXT PRIMARY KEY,
@@ -89,22 +58,6 @@ CREATE TABLE IF NOT EXISTS staged_code_bundles (
 
 CREATE INDEX IF NOT EXISTS idx_staged_code_bundles_status
   ON staged_code_bundles (status, created_at_ms ASC);
-`;
-
-export const ASSETS_SCHEMA_V2_SQL = `
-CREATE TABLE IF NOT EXISTS prompt_layers (
-  id TEXT PRIMARY KEY,
-  package_id TEXT,
-  version TEXT NOT NULL,
-  title TEXT NOT NULL,
-  archetype TEXT,
-  def_json TEXT NOT NULL,
-  updated_at_ms INTEGER NOT NULL,
-  FOREIGN KEY (package_id) REFERENCES asset_packages(package_id) ON DELETE SET NULL
-) STRICT;
-
-CREATE INDEX IF NOT EXISTS idx_prompt_layers_archetype
-  ON prompt_layers (archetype, id ASC);
 `;
 
 const SCHEMA_MIGRATIONS_DDL = `
@@ -262,7 +215,6 @@ export class VirtualismDatabase implements VirtualismDbServiceFace, Disposable {
  */
 export function registerAssetsSchema(database: VirtualismDbServiceFace): void {
   database.migrate(ASSETS_SCHEMA_MODULE_ID, 1, ASSETS_SCHEMA_V1_SQL);
-  database.migrate(ASSETS_SCHEMA_MODULE_ID, 2, ASSETS_SCHEMA_V2_SQL);
 }
 
 /**

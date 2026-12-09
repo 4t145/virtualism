@@ -8,21 +8,17 @@ import {
   type JsonObject,
   type JsonValue,
   type LayerId,
-  type OverlayId,
   parseCasAssetUri,
   parseCasSha256,
   parseCharacterId,
   parseLayerId,
-  parseOverlayId,
   parseScenarioId,
   parseThemeId,
-  parseWorldId,
   type ScenarioId,
   SessionId,
   SessionSeq,
   SLUG_ID_PATTERN,
   type ThemeId,
-  type WorldId,
 } from '../ids.ts';
 
 export const jsonValueSchema: z.ZodType<JsonValue> = z.lazy(() =>
@@ -38,11 +34,6 @@ export const jsonValueSchema: z.ZodType<JsonValue> = z.lazy(() =>
 
 export const jsonObjectSchema: z.ZodType<JsonObject> = z.record(z.string(), jsonValueSchema);
 
-export const worldIdSchema: z.ZodType<WorldId> = z
-  .string()
-  .refine((raw) => SLUG_ID_PATTERN.test(raw.trim()), 'Invalid WorldId')
-  .transform((raw) => parseWorldId(raw));
-
 export const characterIdSchema: z.ZodType<CharacterId> = z
   .string()
   .refine((raw) => SLUG_ID_PATTERN.test(raw.trim()), 'Invalid CharacterId')
@@ -52,11 +43,6 @@ export const scenarioIdSchema: z.ZodType<ScenarioId> = z
   .string()
   .refine((raw) => SLUG_ID_PATTERN.test(raw.trim()), 'Invalid ScenarioId')
   .transform((raw) => parseScenarioId(raw));
-
-export const overlayIdSchema: z.ZodType<OverlayId> = z
-  .string()
-  .refine((raw) => SLUG_ID_PATTERN.test(raw.trim()), 'Invalid OverlayId')
-  .transform((raw) => parseOverlayId(raw));
 
 export const layerIdSchema: z.ZodType<LayerId> = z
   .string()

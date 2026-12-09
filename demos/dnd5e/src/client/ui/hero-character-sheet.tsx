@@ -60,8 +60,12 @@ function resolveCompanionAvatar(companion: DndCompanionView): string | undefined
     emotion !== undefined && companion.character.presentation.sprites !== undefined
       ? companion.character.presentation.sprites[emotion]
       : undefined;
+  const target = sprite ?? companion.character.presentation.avatar;
+  if (target === undefined) {
+    return undefined;
+  }
   try {
-    return resolveCasAssetUrl(sprite ?? companion.character.presentation.avatar);
+    return resolveCasAssetUrl(target);
   } catch {
     return undefined;
   }

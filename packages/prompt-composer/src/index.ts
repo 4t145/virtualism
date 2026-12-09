@@ -14,12 +14,7 @@ import {
   PLUGIN_RECORD_TYPES,
   type ScenarioLockPayload,
 } from '@virtualism/shared';
-import {
-  buildEphemeralContextXml,
-  collectScenarioRuleBlocks,
-  evaluateLoreAndRules,
-  type TurnTextSlice,
-} from './lore-engine.ts';
+import { buildEphemeralContextXml, type TurnTextSlice } from './lore-engine.ts';
 import {
   type LoreProjectionState,
   type ScenarioProjectionState,
@@ -34,24 +29,17 @@ import {
 } from './tail-elision.ts';
 import {
   type CompileLayerStackLockInput,
-  type CompileScenarioLockInput,
   type CompileScenarioLockResult,
   compileLayerStackLock,
-  compileScenarioLock,
 } from './tier0-compiler.ts';
 import { VirtualismTriggersService } from './trigger-engine.ts';
 
 export { AhoCorasickAutomaton, normalizeForLoreMatch } from './lore-engine/aho-corasick.ts';
 export {
   buildEphemeralContextXml,
-  collectScenarioRuleBlocks,
   DEFAULT_LORE_SCAN_WINDOW_TURNS,
   type EphemeralContextEntry,
   type EphemeralContextInput,
-  type EvaluateLoreInput,
-  type EvaluateLoreOutcome,
-  evaluateLoreAndRules,
-  MAX_LORE_RECURSION_DEPTH,
   type TurnTextSlice,
 } from './lore-engine.ts';
 export {
@@ -73,21 +61,13 @@ export {
 } from './tail-elision.ts';
 export {
   type CompileLayerStackLockInput,
-  type CompileScenarioLockInput,
   type CompileScenarioLockResult,
-  type CompileTier0Input,
-  type CompileTier0Result,
   compileLayerStackLock,
-  compileScenarioLock,
-  compileTier0Xml,
   DYNAMIC_MACRO_PATTERN,
   findDynamicMacroMatch,
-  type MissingCharacterError,
   type MissingOpeningError,
   type Tier0CompileError,
   type Tier0MacroError,
-  type Tier0MacroValidationResult,
-  validateTier0StaticMacros,
 } from './tier0-compiler.ts';
 export {
   Bm25TriggerScorer,
@@ -299,83 +279,41 @@ export class VirtualismPromptsService extends Service {
         const previousTimers = loreState.stickyTimers;
         const includeCurrentState = lock.hasStateTracking !== false;
 
-        let xml: string;
-        if (lock.triggersSnapshot !== undefined) {
-          const triggerOutcome = await this.triggers.evaluate({
-            turn,
-            triggers: lock.triggersSnapshot,
-            fullWorldState: authoritative.worldState,
-            turnTexts,
-            previousTimers,
-            previousActiveIds: [...loreState.activeLoreIds, ...loreState.activeRuleIds],
-            signal,
-          });
-          signal.throwIfAborted();
+        const triggerOutcome = await this.triggers.evaluate({
+          turn,
+          triggers: lock.triggersSnapshot ?? [],
+          fullWorldState: authoritative.worldState,
+          turnTexts,
+          previousTimers,
+          previousActiveIds: [...loreState.activeLoreIds, ...loreState.activeRuleIds],
+          signal,
+        });
+        signal.throwIfAborted();
 
-          appendPluginRecord(
-            agent.session,
-            PLUGIN_RECORD_TYPES.loreTick,
-            triggerOutcome.tickPayload,
-          );
+        appendPluginRecord(agent.session, PLUGIN_RECORD_TYPES.loreTick, triggerOutcome.tickPayload);
 
-          // Zero-State Clean Tail: pure conversation sessions without state tracking emit zero
-          // <ephemeral_context> noise on turns where no triggers or UI summaries fired.
-          if (
-            !includeCurrentState &&
-            triggerOutcome.activeLoreTriggers.length === 0 &&
-            triggerOutcome.activeRuleTriggers.length === 0 &&
-            authoritative.pendingSummaries.length === 0
-          ) {
-            return downstream;
-          }
-
-          xml = buildEphemeralContextXml({
-            turn,
-            activeLoreEntries: triggerOutcome.activeLoreTriggers,
-            activeRules: triggerOutcome.activeRuleTriggers,
-            pendingSummaries: authoritative.pendingSummaries,
-            fullWorldState: authoritative.worldState,
-            includeCurrentState,
-            ...(lock.mergedStateContract !== undefined
-              ? { stateContract: lock.mergedStateContract }
-              : {}),
-          });
-        } else {
-          const loreEntries = lock.worldSnapshot?.loreEntries ?? [];
-          const ruleBlocks = collectScenarioRuleBlocks(lock);
-
-          const loreOutcome = evaluateLoreAndRules({
-            turn,
-            loreEntries,
-            ruleBlocks,
-            fullWorldState: authoritative.worldState,
-            turnTexts,
-            previousTimers,
-          });
-
-          appendPluginRecord(agent.session, PLUGIN_RECORD_TYPES.loreTick, loreOutcome.tickPayload);
-
-          if (
-            !includeCurrentState &&
-            loreOutcome.activeLoreEntries.length === 0 &&
-            loreOutcome.activeRules.length === 0 &&
-            authoritative.pendingSummaries.length === 0
-          ) {
-            return downstream;
-          }
-
-          xml = buildEphemeralContextXml({
-            turn,
-            activeLoreEntries: loreOutcome.activeLoreEntries,
-            activeRules: loreOutcome.activeRules,
-            pendingSummaries: authoritative.pendingSummaries,
-            fullWorldState: authoritative.worldState,
-            includeCurrentState,
-            ...(lock.mergedStateContract !== undefined
-              ? { stateContract: lock.mergedStateContract }
-              : {}),
-          });
+        // Zero-State Clean Tail: pure conversation sessions without state tracking emit zero
+        // <ephemeral_context> noise on turns where no triggers or UI summaries fired.
+        if (
+          !includeCurrentState &&
+          triggerOutcome.activeLoreTriggers.length === 0 &&
+          triggerOutcome.activeRuleTriggers.length === 0 &&
+          authoritative.pendingSummaries.length === 0
+        ) {
+          return downstream;
         }
+
+        const xml = buildEphemeralContextXml({
+          turn,
+          activeLoreEntries: triggerOutcome.activeLoreTriggers,
+          activeRules: triggerOutcome.activeRuleTriggers,
+          pendingSummaries: authoritative.pendingSummaries,
+          fullWorldState: authoritative.worldState,
+          includeCurrentState,
+          ...(lock.mergedStateContract !== undefined
+            ? { stateContract: lock.mergedStateContract }
+            : {}),
+        });
 
         if (xml.length === 0) {
           return downstream;
@@ -457,10 +395,6 @@ export class VirtualismPromptsService extends Service {
 
   tailTrackerStateOf(session: Session): TailTrackerProjectionState {
     return this.requireTailTrackerHandle().stateOf(session);
-  }
-
-  compileScenarioLock(input: Readonly<CompileScenarioLockInput>): CompileScenarioLockResult {
-    return compileScenarioLock(input);
   }
 
   compileLayerStackLock(input: Readonly<CompileLayerStackLockInput>): CompileScenarioLockResult {

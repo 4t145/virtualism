@@ -32,19 +32,13 @@ import {
 import {
   type BranchSiblingInfo,
   type CacheMissAttribution,
-  type CharacterDef,
-  type CharacterId,
   characterIdSchema,
-  characterToLayer,
   DomainError,
   foldLayerStack,
   isPlainObject,
   type LayerId,
   linearizeLayerIncludes,
   mergeWorldState,
-  type OverlayPatchDef,
-  overlayIdSchema,
-  overlayToLayer,
   PLUGIN_RECORD_TYPES,
   type PromptLayerDef,
   parseLayerId,
@@ -52,8 +46,6 @@ import {
   projectPublicStateView,
   type ResolvedLayerTrigger,
   type RoomVisibility,
-  scenarioIdSchema,
-  scenarioToLayer,
   sessionIdSchema,
   sessionSeqSchema,
   type TriggerHitTelemetry,
@@ -62,8 +54,6 @@ import {
   type VirtualismDbServiceFace,
   type VirtualismRpcRequest,
   type VirtualismRpcResponse,
-  worldIdSchema,
-  worldToLayer,
 } from '@virtualism/shared';
 import { z } from 'zod';
 import type { WorldStateProjectionState } from './projection.ts';
@@ -643,44 +633,7 @@ export class VirtualismBranchOrchestrator {
   }
 
   private resolveLayerById(id: LayerId): PromptLayerDef | undefined {
-    const direct = this.deps.assets.getLayer?.(id);
-    if (direct !== undefined) {
-      return direct;
-    }
-
-    const scenarioIdRes = scenarioIdSchema.safeParse(id);
-    if (scenarioIdRes.success) {
-      const scenario = this.deps.assets.getScenario(scenarioIdRes.data);
-      if (scenario !== undefined) {
-        return scenarioToLayer(scenario);
-      }
-    }
-
-    const charIdRes = characterIdSchema.safeParse(id);
-    if (charIdRes.success) {
-      const character = this.deps.assets.getCharacter(charIdRes.data);
-      if (character !== undefined) {
-        return characterToLayer(character);
-      }
-    }
-
-    const worldIdRes = worldIdSchema.safeParse(id);
-    if (worldIdRes.success) {
-      const world = this.deps.assets.getWorld(worldIdRes.data);
-      if (world !== undefined) {
-        return worldToLayer(world);
-      }
-    }
-
-    const overlayIdRes = overlayIdSchema.safeParse(id);
-    if (overlayIdRes.success) {
-      const overlay = this.deps.assets.getOverlay(overlayIdRes.data);
-      if (overlay !== undefined) {
-        return overlayToLayer(overlay);
-      }
-    }
-
-    return undefined;
+    return this.deps.assets.getLayer(id);
   }
 
   async previewLayerStack(
@@ -811,100 +764,6 @@ export class VirtualismBranchOrchestrator {
       layerOrder: [...folded.layerOrder],
       mode: compiled.payload.mode,
       activeToolNames: [...folded.activeToolNames],
-    };
-  }
-
-  async createFromScenario(
-    request: VirtualismRpcRequest<'sessions/createFromScenario'>,
-    signal: AbortSignal,
-  ): Promise<VirtualismRpcResponse<'sessions/createFromScenario'>> {
-    signal.throwIfAborted();
-
-    const scenario = this.deps.assets.getScenario(request.scenarioId);
-    if (scenario === undefined) {
-      throw new DomainError('SCENARIO_NOT_FOUND', `Scenario "${request.scenarioId}" was not found`);
-    }
-
-    const overlays: OverlayPatchDef[] = [];
-    if (request.overlayIds !== undefined) {
-      for (const overlayId of request.overlayIds) {
-        const overlay = this.deps.assets.getOverlay(overlayId);
-        if (overlay === undefined) {
-          throw new DomainError('OVERLAY_NOT_FOUND', `Overlay "${overlayId}" was not found`);
-        }
-        overlays.push(overlay);
-      }
-    }
-
-    const world =
-      scenario.worldId !== undefined ? this.deps.assets.getWorld(scenario.worldId) : undefined;
-    if (scenario.worldId !== undefined && world === undefined) {
-      throw new DomainError('WORLD_NOT_FOUND', `World "${scenario.worldId}" was not found`);
-    }
-
-    const candidateCharIds = new Set<CharacterId>(scenario.characterIds);
-    for (const overlay of overlays) {
-      for (const patch of overlay.patches) {
-        if (
-          patch.targetKind === 'scenario' &&
-          patch.targetId === scenario.id &&
-          patch.characterIds !== undefined
-        ) {
-          for (const charId of patch.characterIds) {
-            candidateCharIds.add(charId);
-          }
-        }
-      }
-    }
-
-    const characters: Record<CharacterId, CharacterDef> = {};
-    for (const charId of candidateCharIds) {
-      const charDef = this.deps.assets.getCharacter(charId);
-      if (charDef !== undefined) {
-        characters[charId] = charDef;
-      }
-    }
-
-    const compiled = this.deps.prompts.compileScenarioLock({
-      scenario,
-      ...(world !== undefined ? { world } : {}),
-      characters,
-      ...(overlays.length > 0 ? { overlays } : {}),
-      ...(request.openingId !== undefined ? { openingId: request.openingId } : {}),
-    });
-
-    if (!compiled.ok) {
-      throw new DomainError(compiled.error.code, compiled.error.message);
-    }
-
-    const sessionId = mintSessionId();
-    const agentOptions = this.buildLiveAgentOptions();
-    const sessionCwd = this.resolveDefaultSessionCwd();
-    await mkdir(sessionCwd, { recursive: true });
-
-    await this.deps.agents.create({
-      sessionId,
-      ...(agentOptions !== undefined ? { agentOptions } : {}),
-      meta: { cwd: sessionCwd },
-      signal,
-      setup: (agentCtx, agent) => {
-        VirtualismBranchOrchestrator.maybeInstallModelSelection(agentCtx);
-        appendPluginRecord(agent.session, PLUGIN_RECORD_TYPES.scenarioLock, compiled.payload);
-      },
-    });
-
-    const nowMs = Date.now();
-    this.deps.db.withTransaction((db) => {
-      db.prepare(
-        `INSERT INTO branch_nodes (session_id, lineage_root_id, parent_session_id, fork_turn, fork_anchor_seq, created_at_ms)
-         VALUES (?, ?, NULL, 0, 0, ?)`,
-      ).run(sessionId, sessionId, nowMs);
-    });
-
-    return {
-      sessionId,
-      scenarioId: compiled.payload.scenarioId,
-      mode: compiled.payload.mode,
     };
   }
 

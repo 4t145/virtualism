@@ -1,19 +1,16 @@
 import { useLocalization } from '@fluent/react';
 import {
-  type AssetCatalogSnapshot,
   assertNever,
   BUILTIN_CAPABILITY_IDS,
-  characterToLayer,
   type FoldedLayerComposition,
   foldLayerStack,
   type LayerArchetype,
   type LayerId,
   linearizeLayerIncludes,
-  overlayToLayer,
   type PendingCodeTrustSummary,
   type PromptLayerDef,
-  scenarioToLayer,
-  worldToLayer,
+  readCastCapability,
+  readOpeningsCapability,
 } from '@virtualism/shared';
 import {
   ArrowLeft,
@@ -123,30 +120,6 @@ function archetypeMessageId(archetype: LayerArchetype): string {
   }
 }
 
-function liftLegacyAssetsToLayers(
-  catalog: Readonly<AssetCatalogSnapshot>,
-): readonly PromptLayerDef[] {
-  const byId = new Map<LayerId, PromptLayerDef>();
-  const add = (layer: PromptLayerDef): void => {
-    if (!byId.has(layer.id)) {
-      byId.set(layer.id, layer);
-    }
-  };
-  for (const scenario of catalog.scenarios) {
-    add(scenarioToLayer(scenario));
-  }
-  for (const char of catalog.characters) {
-    add(characterToLayer(char));
-  }
-  for (const world of catalog.worlds) {
-    add(worldToLayer(world));
-  }
-  for (const overlay of catalog.overlays) {
-    add(overlayToLayer(overlay));
-  }
-  return [...byId.values()];
-}
-
 function previewStackFold(
   entryIds: readonly LayerId[],
   byId: ReadonlyMap<LayerId, PromptLayerDef>,
@@ -196,11 +169,7 @@ export function LibraryPage() {
         if (layersRes.ok && layersRes.value.layers.length > 0) {
           setLayers(layersRes.value.layers);
         } else if (assetsRes.ok) {
-          if (assetsRes.value.layers !== undefined && assetsRes.value.layers.length > 0) {
-            setLayers(assetsRes.value.layers);
-          } else {
-            setLayers(liftLegacyAssetsToLayers(assetsRes.value));
-          }
+          setLayers(assetsRes.value.layers);
         }
       } finally {
         setLoading(false);
@@ -330,7 +299,6 @@ export function LibraryPage() {
     try {
       const res = await rpc.call('assets/exportBundle', {
         format,
-        targetKind: 'layer',
         targetId: layerId,
       });
       if (res.ok) {
@@ -352,10 +320,11 @@ export function LibraryPage() {
     { key: 'tweak', labelId: 'library-filter-tweak' },
   ];
 
+  const foldedStackOpenings = readOpeningsCapability(foldedStack.capabilities);
   const effectiveStackOpeningId =
-    stackOpeningId.length > 0 && foldedStack.openings.some((o) => o.id === stackOpeningId)
+    stackOpeningId.length > 0 && foldedStackOpenings.some((o) => o.id === stackOpeningId)
       ? stackOpeningId
-      : (foldedStack.openings[0]?.id ?? '');
+      : (foldedStackOpenings[0]?.id ?? '');
 
   return (
     <div className="flex h-full min-h-0 flex-col overflow-y-auto bg-surface-canvas p-6 text-fg-primary">
@@ -473,7 +442,7 @@ export function LibraryPage() {
               </div>
 
               <div className="flex flex-wrap items-center gap-1.5">
-                {foldedStack.openings.length > 1 && (
+                {foldedStackOpenings.length > 1 && (
                   <div className="w-48">
                     <Select value={effectiveStackOpeningId} onValueChange={setStackOpeningId}>
                       <SelectTrigger
@@ -482,7 +451,7 @@ export function LibraryPage() {
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
-                        {foldedStack.openings.map((opening) => (
+                        {foldedStackOpenings.map((opening) => (
                           <SelectItem key={opening.id} value={opening.id}>
                             {opening.title}
                           </SelectItem>
@@ -615,8 +584,9 @@ export function LibraryPage() {
               const isPureZeroTool = !isDramaXml && folded.activeToolNames.length === 0;
               const stackPos = stackLayerIds.indexOf(layer.id);
               const isStacked = stackPos !== -1;
-              const currentOpeningId = selectedOpenings[layer.id] ?? folded.openings[0]?.id ?? '';
-              const actors = Object.values(folded.actors);
+              const foldedOpenings = readOpeningsCapability(folded.capabilities);
+              const currentOpeningId = selectedOpenings[layer.id] ?? foldedOpenings[0]?.id ?? '';
+              const actors = Object.values(readCastCapability(folded.capabilities).actors);
               const previewProse =
                 layer.summary ??
                 (folded.sections[0]?.content !== undefined
@@ -719,7 +689,7 @@ export function LibraryPage() {
                       </p>
                     )}
 
-                    {folded.openings.length > 1 && (
+                    {foldedOpenings.length > 1 && (
                       <div className="space-y-1">
                         <div className="text-xs text-fg-secondary">
                           {formatFluentMessage(l10n, 'library-opening-select-label')}
@@ -736,7 +706,7 @@ export function LibraryPage() {
                             <SelectValue />
                           </SelectTrigger>
                           <SelectContent>
-                            {folded.openings.map((opening) => (
+                            {foldedOpenings.map((opening) => (
                               <SelectItem key={opening.id} value={opening.id}>
                                 {opening.title}
                               </SelectItem>

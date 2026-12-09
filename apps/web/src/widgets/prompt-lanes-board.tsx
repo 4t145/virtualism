@@ -4,6 +4,8 @@ import {
   BUILTIN_CAPABILITY_IDS,
   type LayerId,
   type PromptLayerDef,
+  readCastCapability,
+  readOpeningsCapability,
   type SessionId,
 } from '@virtualism/shared';
 import {
@@ -62,10 +64,8 @@ export {
   type LayerAlgebraWorkbenchState,
   type LayerAlgebraWorkbenchStore,
   type LayerFoldError,
-  type LegacyAssetsLiftingInput,
   type SaveRecipeInput,
   type SaveTweakLayerInput,
-  synthesizeLayersFromLegacyAssets,
   TIER0_DYNAMIC_MACRO_REGEX,
   type Tier0GateResult,
   type Tier0GateViolation,
@@ -289,11 +289,13 @@ export function PromptLanesBoardWidget({
     }
   };
 
+  const foldedOpenings = readOpeningsCapability(state.folded.capabilities);
+
   const handleStartSessionFromStack = async (): Promise<void> => {
     setActionError(null);
     setLaunchingSession(true);
     try {
-      const firstOpeningId = state.folded.openings[0]?.id;
+      const firstOpeningId = foldedOpenings[0]?.id;
       const useCleanRecipe = state.editingRecipe !== undefined && !state.isEditingRecipeDirty;
       const draftTopLayer = useCleanRecipe ? undefined : store.buildDraftTopLayer();
       const entryLayerIds = useCleanRecipe ? [state.editingRecipe.id] : [...state.entryLayerIds];
@@ -328,7 +330,7 @@ export function PromptLanesBoardWidget({
 
   const stateFields = state.folded.stateContract?.fields ?? {};
   const stateFieldEntries = Object.entries(stateFields);
-  const actorProfiles = Object.values(state.folded.actors);
+  const actorProfiles = Object.values(readCastCapability(state.folded.capabilities).actors);
   const effectiveLayerCount = state.linearizedLayers.length + (state.hasDraftChanges ? 1 : 0);
   const existingLayerIds = state.catalog.map((item) => item.id);
 
@@ -744,15 +746,15 @@ export function PromptLanesBoardWidget({
                   <div className="space-y-2 rounded-lg border border-border-subtle bg-surface-canvas p-3 text-xs">
                     <div className="flex items-center justify-between gap-2 font-semibold text-fg-primary">
                       <span>{formatFluentMessage(l10n, 'lanes-openings-heading')}</span>
-                      <Badge variant="muted">{state.folded.openings.length}</Badge>
+                      <Badge variant="muted">{foldedOpenings.length}</Badge>
                     </div>
-                    {state.folded.openings.length === 0 ? (
+                    {foldedOpenings.length === 0 ? (
                       <p className="text-[11px] text-fg-muted">
                         {formatFluentMessage(l10n, 'lanes-openings-empty')}
                       </p>
                     ) : (
                       <ul className="space-y-1.5">
-                        {state.folded.openings.map((opening) => (
+                        {foldedOpenings.map((opening) => (
                           <li
                             key={opening.id}
                             className="rounded-md border border-border-subtle bg-surface-panel px-2.5 py-2"

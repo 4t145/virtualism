@@ -31,18 +31,14 @@ export const SLUG_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 export const CAS_SHA256_PATTERN = /^[0-9a-f]{64}$/;
 export const CAS_ASSET_URI_PREFIX = 'cas://sha256/';
 
-declare const WorldIdBrand: unique symbol;
 declare const CharacterIdBrand: unique symbol;
 declare const ScenarioIdBrand: unique symbol;
-declare const OverlayIdBrand: unique symbol;
 declare const LayerIdBrand: unique symbol;
 declare const ThemeIdBrand: unique symbol;
 declare const CasSha256Brand: unique symbol;
 
-export type WorldId = string & { readonly [WorldIdBrand]: true };
 export type CharacterId = string & { readonly [CharacterIdBrand]: true };
 export type ScenarioId = string & { readonly [ScenarioIdBrand]: true };
-export type OverlayId = string & { readonly [OverlayIdBrand]: true };
 export type LayerId = string & { readonly [LayerIdBrand]: true };
 export type ThemeId = string & { readonly [ThemeIdBrand]: true };
 export type CasSha256 = string & { readonly [CasSha256Brand]: true };
@@ -78,14 +74,6 @@ function parseSlug(raw: string, errorCode: string, kindLabel: string): string {
 }
 
 /**
- * Parses and brands a `WorldId` matching `SLUG_ID_PATTERN`.
- * @throws {DomainError} `INVALID_WORLD_ID`
- */
-export function parseWorldId(raw: string): WorldId {
-  return parseSlug(raw, 'INVALID_WORLD_ID', 'world') as WorldId;
-}
-
-/**
  * Parses and brands a `CharacterId` matching `SLUG_ID_PATTERN`.
  * @throws {DomainError} `INVALID_CHARACTER_ID`
  */
@@ -99,14 +87,6 @@ export function parseCharacterId(raw: string): CharacterId {
  */
 export function parseScenarioId(raw: string): ScenarioId {
   return parseSlug(raw, 'INVALID_SCENARIO_ID', 'scenario') as ScenarioId;
-}
-
-/**
- * Parses and brands an `OverlayId` matching `SLUG_ID_PATTERN`.
- * @throws {DomainError} `INVALID_OVERLAY_ID`
- */
-export function parseOverlayId(raw: string): OverlayId {
-  return parseSlug(raw, 'INVALID_OVERLAY_ID', 'overlay') as OverlayId;
 }
 
 /**

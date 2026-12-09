@@ -17,7 +17,7 @@ export interface SelectRoomSpeakersInput {
   readonly prompt: string;
   /** Visibility of the player's turn ('public' or { whisperTo }). */
   readonly visibility: RoomVisibility;
-  /** Optional `ScenarioDef.options?.maxActorsPerPlayerTurn` cap (clamped to 1..6). */
+  /** Optional `capabilities['multi-actor'].maxActorsPerTurn` cap (clamped to 1..6). */
   readonly maxActorsPerPlayerTurn?: number;
   /** 1-based room turn number used to advance deterministic round-robin offset. */
   readonly roomTurn?: number;

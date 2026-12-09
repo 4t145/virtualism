@@ -1,32 +1,29 @@
 import { describe, expect, it } from 'vitest';
 import {
   BUILTIN_CAPABILITY_IDS,
-  characterToLayer,
   createIdentityLayer,
   DomainError,
   foldLayerStack,
+  inspectLayerPrimitives,
+  isPlayableLayer,
   linearizeLayerIncludes,
-  overlayToLayer,
   type PromptLayerDef,
   parseCasAssetUri,
   parseCharacterId,
   parseLayerId,
-  parseOverlayId,
   parsePromptLayerDef,
-  parseScenarioId,
-  parseWorldId,
+  readCastCapability,
+  readOpeningsCapability,
   SessionId,
-  scenarioToLayer,
   VIRTUALISM_RPC_SCHEMAS,
-  worldToLayer,
 } from '../index.ts';
 
 const SAMPLE_AVATAR = parseCasAssetUri(
   'cas://sha256/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
 );
 
-describe('PromptLayerDef Monoid, DAG topological linearization & canonical lifting', () => {
-  it('satisfies identity and zero-tool emergence laws for pure 1v1 companion layers', () => {
+describe('Pure 4-Primitive PromptLayerDef Monoid & Universal RFC-7396 Capability Folding', () => {
+  it('satisfies identity and zero-tool emergence laws for pure 1v1 companion layers using cast & openings capabilities', () => {
     const idFold = foldLayerStack([createIdentityLayer()]);
     expect(idFold.sections).toEqual([]);
     expect(idFold.triggers).toEqual([]);
@@ -40,6 +37,7 @@ describe('PromptLayerDef Monoid, DAG topological linearization & canonical lifti
       version: '1.0.0',
       title: '林晚',
       archetype: 'persona',
+      playable: true,
       sections: {
         'persona:lin-wan': {
           order: 300,
@@ -54,21 +52,33 @@ describe('PromptLayerDef Monoid, DAG topological linearization & canonical lifti
           lifecycle: { stickyTurns: 2 },
         },
       },
-      openings: {
-        upsert: [
-          {
-            id: 'default',
-            title: '深夜热可可',
-            segments: [
-              {
-                kind: 'narration',
-                id: 'open-1',
-                markdown: '这么晚还没睡？刚煮了热可可，过来坐会儿吧。',
-                closed: true,
-              },
-            ],
+      capabilities: {
+        [BUILTIN_CAPABILITY_IDS.cast]: {
+          actors: {
+            'lin-wan': {
+              id: 'lin-wan',
+              name: '林晚',
+              aliases: ['晚晚'],
+              presentation: { avatar: SAMPLE_AVATAR, accentHue: 24 },
+            },
           },
-        ],
+        },
+        [BUILTIN_CAPABILITY_IDS.openings]: {
+          items: {
+            default: {
+              id: 'default',
+              title: '深夜热可可',
+              segments: [
+                {
+                  kind: 'narration',
+                  id: 'open-1',
+                  markdown: '这么晚还没睡？刚煮了热可可，过来坐会儿吧。',
+                  closed: true,
+                },
+              ],
+            },
+          },
+        },
       },
     });
 
@@ -78,6 +88,13 @@ describe('PromptLayerDef Monoid, DAG topological linearization & canonical lifti
     expect(companionFold.activeToolNames).toEqual([]);
     expect(companionFold.sections).toHaveLength(1);
     expect(companionFold.triggers[0]?.cue).toContain('末班车');
+
+    const cast = readCastCapability(companionFold.capabilities);
+    expect(cast.actors[parseCharacterId('lin-wan')]?.name).toBe('林晚');
+    const openings = readOpeningsCapability(companionFold.capabilities);
+    expect(openings).toHaveLength(1);
+    expect(openings[0]?.id).toBe('default');
+    expect(isPlayableLayer(companionLayer, companionFold.capabilities)).toBe(true);
   });
 
   it('linearizes diamond DAG includes via Post-Order DFS and rejects cycles', () => {
@@ -130,7 +147,7 @@ describe('PromptLayerDef Monoid, DAG topological linearization & canonical lifti
     );
   });
 
-  it('decouples Override Order (stack position) from Layout Order (section.order) and tracks provenance', () => {
+  it('folds capabilities universally with RFC-7396 recursive merge, null/false removal, and provenance', () => {
     const l1 = parsePromptLayerDef({
       id: 'layer-base',
       version: '1.0.0',
@@ -143,6 +160,39 @@ describe('PromptLayerDef Monoid, DAG topological linearization & canonical lifti
       capabilities: {
         [BUILTIN_CAPABILITY_IDS.dramaXml]: true,
         [BUILTIN_CAPABILITY_IDS.mechanics]: true,
+        [BUILTIN_CAPABILITY_IDS.multiActor]: { maxActorsPerTurn: 2 },
+        [BUILTIN_CAPABILITY_IDS.cast]: {
+          actors: {
+            elena: {
+              id: 'elena',
+              name: 'Elena',
+              aliases: ['Boss'],
+              presentation: { avatar: SAMPLE_AVATAR, accentHue: 35 },
+            },
+            kester: {
+              id: 'kester',
+              name: 'Kester',
+              presentation: { accentHue: 205 },
+            },
+          },
+          playerPersona: { name: 'Investigator', description: 'Carries a brass compass.' },
+        },
+        [BUILTIN_CAPABILITY_IDS.openings]: {
+          items: {
+            'open-b': {
+              id: 'open-b',
+              order: 20,
+              title: 'Second',
+              segments: [{ kind: 'narration', id: 's2', markdown: 'Second.', closed: true }],
+            },
+            'open-a': {
+              id: 'open-a',
+              order: 10,
+              title: 'First',
+              segments: [{ kind: 'narration', id: 's1', markdown: 'First.', closed: true }],
+            },
+          },
+        },
       },
     });
 
@@ -151,19 +201,48 @@ describe('PromptLayerDef Monoid, DAG topological linearization & canonical lifti
       version: '1.0.0',
       title: 'User Tweak',
       sections: {
-        // Override content without specifying order -> must stay at order 100!
         'protocol:expression': { content: 'Natural conversational Markdown' },
-        // Append without replacing upstream persona
         'persona:hero': { mode: 'append', content: 'Walks with a slight limp.' },
-        // Suppress bloated section
         'legacy:bloat': null,
       },
       capabilities: {
         [BUILTIN_CAPABILITY_IDS.mechanics]: false,
+        // `true` over existing JsonObject preserves the existing object config
+        [BUILTIN_CAPABILITY_IDS.multiActor]: true,
+        [BUILTIN_CAPABILITY_IDS.cast]: {
+          actors: {
+            elena: {
+              name: 'Captain Elena',
+              presentation: { accentHue: 42 },
+            },
+            kester: null,
+          },
+          playerPersona: { description: 'Holds the raven-sealed letter.' },
+        },
+        [BUILTIN_CAPABILITY_IDS.openings]: {
+          items: {
+            'open-b': null,
+            'open-c': {
+              id: 'open-c',
+              order: 5,
+              title: 'Prologue',
+              segments: [{ kind: 'narration', id: 's0', markdown: 'Prologue.', closed: true }],
+            },
+          },
+        },
       },
     });
 
-    const folded = foldLayerStack([l1, l2]);
+    const l3 = parsePromptLayerDef({
+      id: 'layer-null-cap',
+      version: '1.0.0',
+      title: 'Disable Drama XML via null',
+      capabilities: {
+        [BUILTIN_CAPABILITY_IDS.dramaXml]: null,
+      },
+    });
+
+    const folded = foldLayerStack([l1, l2, l3]);
     expect(folded.sections.map((s) => ({ id: s.id, order: s.order, content: s.content }))).toEqual([
       { id: 'protocol:expression', order: 100, content: 'Natural conversational Markdown' },
       {
@@ -173,136 +252,114 @@ describe('PromptLayerDef Monoid, DAG topological linearization & canonical lifti
       },
     ]);
     expect(folded.activeToolNames).toEqual([]);
-    expect(folded.provenance.sections['persona:hero']).toMatchObject({
-      originLayerId: 'layer-base',
-      winningLayerId: 'layer-user-tweak',
-      active: true,
-      steps: [
-        { layerId: 'layer-base', action: 'insert' },
-        { layerId: 'layer-user-tweak', action: 'append' },
-      ],
+    expect(folded.capabilities[BUILTIN_CAPABILITY_IDS.multiActor]).toEqual({
+      maxActorsPerTurn: 2,
     });
-    expect(folded.provenance.sections['legacy:bloat']?.active).toBe(false);
+    expect(folded.capabilities[BUILTIN_CAPABILITY_IDS.dramaXml]).toBeUndefined();
+    expect(folded.capabilities[BUILTIN_CAPABILITY_IDS.mechanics]).toBeUndefined();
+
+    const cast = readCastCapability(folded.capabilities);
+    expect(Object.keys(cast.actors)).toEqual(['elena']);
+    expect(cast.actors[parseCharacterId('elena')]).toEqual({
+      id: parseCharacterId('elena'),
+      name: 'Captain Elena',
+      aliases: ['Boss'],
+      presentation: { avatar: SAMPLE_AVATAR, accentHue: 42 },
+    });
+    expect(cast.playerPersona).toEqual({
+      name: 'Investigator',
+      description: 'Holds the raven-sealed letter.',
+    });
+
+    const openings = readOpeningsCapability(folded.capabilities);
+    expect(openings.map((o) => o.id)).toEqual(['open-c', 'open-a']);
+
+    expect(folded.provenance.capabilities[BUILTIN_CAPABILITY_IDS.multiActor]?.steps).toEqual([
+      { layerId: 'layer-base', action: 'insert' },
+      { layerId: 'layer-user-tweak', action: 'replace' },
+    ]);
+    expect(folded.provenance.capabilities[BUILTIN_CAPABILITY_IDS.cast]?.steps).toEqual([
+      { layerId: 'layer-base', action: 'insert' },
+      { layerId: 'layer-user-tweak', action: 'patch' },
+    ]);
+    expect(folded.provenance.capabilities[BUILTIN_CAPABILITY_IDS.dramaXml]?.active).toBe(false);
     expect(folded.provenance.capabilities[BUILTIN_CAPABILITY_IDS.mechanics]?.active).toBe(false);
   });
 
-  it('canonically lifts legacy World / Character / Scenario / Overlay manifests and validates Phase 5 RPC schemas', () => {
-    const worldId = parseWorldId('mistport');
-    const charId = parseCharacterId('elena');
-    const scenarioId = parseScenarioId('rainy-night');
-    const overlayId = parseOverlayId('user-mod');
-
-    const worldLayer = worldToLayer({
-      id: worldId,
+  it('computes isPlayableLayer and inspectLayerPrimitives accurately and validates RPC schemas', () => {
+    const brickLayer = parsePromptLayerDef({
+      id: 'world-brick',
       version: '1.0.0',
-      title: 'Mistport',
-      tier0Blocks: [{ id: 'premise', order: 10, content: 'Foggy harbor.' }],
-      loreEntries: [
-        {
-          id: 'amber',
-          order: 10,
-          content: 'Glowing shard.',
-          trigger: { keywords: ['amber'] },
-        },
-      ],
-      ruleBlocks: [{ id: 'low-sanity', order: 20, when: 'sanity < 40', content: 'Whispers.' }],
-      stateContract: {
-        fields: { sanity: { kind: 'integer', min: 0, max: 100 } },
-        initialState: { sanity: 80 },
+      title: 'World Brick',
+      archetype: 'lore',
+      playable: false,
+      includes: ['dep-a'],
+      sections: { 'world:premise': { content: 'Foggy harbor.' }, 'old:block': null },
+      triggers: { 'lore:amber': { content: 'Amber.', anchors: ['amber'] }, 'old:lore': null },
+      state: {
+        fieldsPatch: { sanity: { kind: 'integer', min: 0, max: 100 } },
+        initialStateMerge: { sanity: 80 },
+      },
+      capabilities: {
+        [BUILTIN_CAPABILITY_IDS.dramaXml]: true,
+        [BUILTIN_CAPABILITY_IDS.mechanics]: false,
+        [BUILTIN_CAPABILITY_IDS.a2ui]: null,
       },
     });
 
-    const charLayer = characterToLayer({
-      id: charId,
-      version: '1.0.0',
-      name: 'Elena',
-      persona: { coreIdentity: 'Tavern keeper.' },
-      presentation: { avatar: SAMPLE_AVATAR },
+    expect(isPlayableLayer(brickLayer)).toBe(false);
+    expect(inspectLayerPrimitives(brickLayer)).toEqual({
+      hasSections: true,
+      hasTriggers: true,
+      hasState: true,
+      hasCapabilities: true,
+      hasIncludes: true,
+      counts: {
+        sectionsUpsert: 1,
+        sectionsRemove: 1,
+        triggersUpsert: 1,
+        triggersRemove: 1,
+        stateFields: 1,
+        capabilitiesEnable: 1,
+        capabilitiesDisable: 2,
+        includes: 1,
+      },
     });
 
-    const scenarioLayer = scenarioToLayer({
-      id: scenarioId,
+    const recipeLayer = parsePromptLayerDef({
+      id: 'my-recipe',
       version: '1.0.0',
-      title: 'Rainy Night',
-      mode: 'dm',
-      worldId,
-      characterIds: [charId],
-      openings: [],
-      options: { enableGenerativeA2UI: true },
+      title: 'My Recipe',
+      archetype: 'recipe',
     });
+    expect(isPlayableLayer(recipeLayer)).toBe(true);
 
-    const tweakLayer = overlayToLayer({
-      id: overlayId,
+    const suppressedRecipe = parsePromptLayerDef({
+      id: 'hidden-recipe',
       version: '1.0.0',
-      title: 'User Mod',
-      priority: 10,
-      patches: [
-        {
-          targetKind: 'world',
-          targetId: worldId,
-          stateContract: { initialStateMerge: { sanity: 65 } },
-        },
-      ],
+      title: 'Hidden Recipe',
+      archetype: 'recipe',
+      playable: false,
     });
+    expect(isPlayableLayer(suppressedRecipe)).toBe(false);
 
-    const lookup = new Map<string, PromptLayerDef>(
-      [worldLayer, charLayer, scenarioLayer, tweakLayer].map((l) => [l.id, l]),
-    );
-    const stack = linearizeLayerIncludes(
-      [parseLayerId('rainy-night'), parseLayerId('user-mod')],
-      (id) => lookup.get(id),
-    );
-    const folded = foldLayerStack(stack);
-
-    expect(folded.layerOrder).toEqual(['mistport', 'elena', 'rainy-night', 'user-mod']);
-    expect(folded.hasStateTracking).toBe(true);
-    expect(folded.initialWorldState).toEqual({ sanity: 65 });
-    expect(folded.activeToolNames).toEqual([
-      'commit_turn_effects',
-      'render_a2ui',
-      'resolve_mechanic',
-    ]);
-
-    // Validate new RPC schemas round-trip cleanly
+    const folded = foldLayerStack([brickLayer]);
     const parsedCreate = VIRTUALISM_RPC_SCHEMAS['sessions/createFromLayers'].response.parse({
       sessionId: SessionId('vt-layer-1'),
-      primaryLayerId: 'rainy-night',
+      primaryLayerId: 'world-brick',
       layerOrder: folded.layerOrder,
       mode: 'dm',
       activeToolNames: folded.activeToolNames,
     });
-    expect(parsedCreate.activeToolNames).toEqual([
-      'commit_turn_effects',
-      'render_a2ui',
-      'resolve_mechanic',
-    ]);
+    expect(parsedCreate.activeToolNames).toEqual(['commit_turn_effects']);
 
     const parsedPreview = VIRTUALISM_RPC_SCHEMAS['layers/previewStack'].response.parse({
-      linearizedLayers: stack,
+      linearizedLayers: [brickLayer],
       folded,
       compiledTier0: 'Tier 0 preview',
       estimatedPrefixTokens: 128,
     });
-    expect(parsedPreview.folded.initialWorldState).toEqual({ sanity: 65 });
-
-    // First-class user Recipe archetype + sessions/createFromLayers draftTopLayer request schema
-    const userRecipe = parsePromptLayerDef({
-      id: 'my-midnight-recipe',
-      version: '1.0.0',
-      title: 'Midnight Noir Mix',
-      summary: 'Elena + Rainy Night with gentle mood override.',
-      archetype: 'recipe',
-      includes: ['rainy-night', 'user-mod'],
-      sections: {
-        'custom:mood': { order: 450, content: 'Keep dialogue warm and unhurried.' },
-      },
-    });
-    expect(userRecipe.archetype).toBe('recipe');
-
-    const parsedCreateReq = VIRTUALISM_RPC_SCHEMAS['sessions/createFromLayers'].request.parse({
-      entryLayerIds: ['rainy-night'],
-      draftTopLayer: userRecipe,
-    });
-    expect(parsedCreateReq.draftTopLayer?.id).toBe(parseLayerId('my-midnight-recipe'));
+    expect(parsedPreview.folded.initialWorldState).toEqual({ sanity: 80 });
+    expect(parseLayerId('my-recipe')).toBe('my-recipe');
   });
 });

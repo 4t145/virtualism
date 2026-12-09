@@ -18,16 +18,19 @@ import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection';
 import SessionStore, { appendPluginRecord, Session } from '@deepseek-ai/dsh-session-store';
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt';
 import {
+  BUILTIN_CAPABILITY_IDS,
+  foldLayerStack,
   PLUGIN_RECORD_TYPES,
+  type PromptLayerDef,
   parseCasAssetUri,
   parseCharacterId,
+  parseLayerId,
   parseScenarioId,
-  parseWorldId,
   type ScenarioLockPayload,
 } from '@virtualism/shared';
 import { describe, expect, it } from 'vitest';
 import VirtualismPromptsService, {
-  compileScenarioLock,
+  compileLayerStackLock,
   createElisionSystemMessage,
   createEphemeralTailMessage,
   elideTrackedEphemeralTailsInOpenStep,
@@ -135,34 +138,26 @@ function makeSampleLockPayload(): ScenarioLockPayload {
     'cas://sha256/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
   );
   const elenaId = parseCharacterId('elena');
-  const worldId = parseWorldId('clockwork');
-  const compiled = compileScenarioLock({
-    scenario: {
-      id: parseScenarioId('case-1'),
-      version: '1.0.0',
-      title: 'Case 1',
-      mode: 'dm',
-      worldId,
-      characterIds: [elenaId],
-      openings: [],
+  const layer: PromptLayerDef = {
+    id: parseLayerId('case-1'),
+    version: '1.0.0',
+    title: 'Case 1',
+    sections: {
+      'world:law-1': { order: 1, content: 'Gears never sleep.' },
+      'persona:elena': { order: 300, actor: elenaId, content: 'Investigator.' },
     },
-    world: {
-      id: worldId,
-      version: '1.0.0',
-      title: 'Clockwork',
-      tier0Blocks: [{ id: 'law-1', order: 1, content: 'Gears never sleep.' }],
-      loreEntries: [],
-      ruleBlocks: [],
-    },
-    characters: {
-      [elenaId]: {
-        id: elenaId,
-        version: '1.0.0',
-        name: 'Elena',
-        persona: { coreIdentity: 'Investigator.' },
-        presentation: { avatar },
+    capabilities: {
+      [BUILTIN_CAPABILITY_IDS.dramaXml]: true,
+      [BUILTIN_CAPABILITY_IDS.cast]: {
+        actors: {
+          [elenaId]: { id: elenaId, name: 'Elena', presentation: { avatar } },
+        },
       },
     },
+  };
+  const compiled = compileLayerStackLock({
+    folded: foldLayerStack([layer]),
+    primaryScenarioId: parseScenarioId('case-1'),
   });
   if (!compiled.ok) {
     throw new Error(compiled.error.message);
@@ -441,48 +436,43 @@ describe('tail-elision and KV prefix stability', () => {
         'cas://sha256/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
       );
       const elenaId = parseCharacterId('elena');
-      const worldId = parseWorldId('clockwork');
-      const compiled = compileScenarioLock({
-        scenario: {
-          id: parseScenarioId('multi-case'),
-          version: '1.0.0',
-          title: 'Multi Case',
-          mode: 'multi-agent',
-          worldId,
-          characterIds: [elenaId],
-          openings: [],
+      const multiLayer: PromptLayerDef = {
+        id: parseLayerId('multi-case'),
+        version: '1.0.0',
+        title: 'Multi Case',
+        sections: {
+          'world:law-1': { order: 1, content: 'Shared gears.' },
+          'persona:elena': { order: 300, actor: elenaId, content: 'Investigator.' },
         },
-        world: {
-          id: worldId,
-          version: '1.0.0',
-          title: 'Clockwork',
-          tier0Blocks: [{ id: 'law-1', order: 1, content: 'Shared gears.' }],
-          loreEntries: [
-            {
-              id: 'brass-lantern-lore',
-              order: 1,
-              content: 'The brass lantern reveals hidden runes.',
-              trigger: { keywords: ['lantern'] },
-            },
-          ],
-          ruleBlocks: [],
-          stateContract: {
-            fields: {
-              roomTemp: { kind: 'integer' },
-              secretPlot: { kind: 'string', visibility: 'secret' },
-            },
-            initialState: { roomTemp: 12, secretPlot: 'classified' },
+        triggers: {
+          'brass-lantern-lore': {
+            order: 1,
+            content: 'The brass lantern reveals hidden runes.',
+            anchors: ['lantern'],
+            channel: 'lore',
           },
         },
-        characters: {
-          [elenaId]: {
-            id: elenaId,
-            version: '1.0.0',
-            name: 'Elena',
-            persona: { coreIdentity: 'Investigator.' },
-            presentation: { avatar },
+        state: {
+          fieldsPatch: {
+            roomTemp: { kind: 'integer' },
+            secretPlot: { kind: 'string', visibility: 'secret' },
+          },
+          initialStateMerge: { roomTemp: 12, secretPlot: 'classified' },
+        },
+        capabilities: {
+          [BUILTIN_CAPABILITY_IDS.dramaXml]: true,
+          [BUILTIN_CAPABILITY_IDS.multiActor]: true,
+          [BUILTIN_CAPABILITY_IDS.cast]: {
+            actors: {
+              [elenaId]: { id: elenaId, name: 'Elena', presentation: { avatar } },
+            },
           },
         },
+      };
+      const compiled = compileLayerStackLock({
+        folded: foldLayerStack([multiLayer]),
+        primaryScenarioId: parseScenarioId('multi-case'),
+        actorFilter: elenaId,
         roomParentSessionId: parentRoomId,
       });
       if (!compiled.ok) {

@@ -28,7 +28,6 @@ import type {
 } from '@deepseek-ai/dsh-subagent';
 import VirtualismPromptsService, {
   buildEphemeralContextXml,
-  compileScenarioLock,
   createEphemeralTailMessage,
 } from '@virtualism/prompt-composer';
 import {
@@ -36,17 +35,14 @@ import {
   type CharacterDef,
   type CharacterId,
   foldLayerStack,
+  type LayerId,
   PLUGIN_RECORD_TYPES,
   type PromptLayerDef,
   parseCasAssetUri,
   parseCharacterId,
   parseLayerId,
   parseScenarioId,
-  parseWorldId,
-  type ScenarioDef,
-  type ScenarioId,
-  type StateContractDef,
-  type WorldDef,
+  type StateContractPatchDef,
 } from '@virtualism/shared';
 import {
   COMMIT_TURN_EFFECTS_TOOL_NAME,
@@ -317,65 +313,119 @@ describe('VirtualismRoomCoordinator integration', () => {
       worldStateHandle,
     });
 
-    const worldId = parseWorldId('clocktower');
+    const worldLayerId = parseLayerId('clocktower');
+    const elenaLayerId = parseLayerId('elena');
+    const marcusLayerId = parseLayerId('marcus');
+    const roomLayerId = parseLayerId('tower-council');
     const elenaId = parseCharacterId('elena');
     const marcusId = parseCharacterId('marcus');
     const scenarioId = parseScenarioId('tower-council');
 
-    const stateContract: StateContractDef = {
-      fields: {
+    const statePatch: StateContractPatchDef = {
+      fieldsPatch: {
         doorUnlocked: { kind: 'boolean', visibility: 'public' },
         coins: { kind: 'integer', visibility: 'public', min: 0, max: 100 },
         vaultCode: { kind: 'string', visibility: 'secret' },
       },
-      initialState: {
+      initialStateMerge: {
         doorUnlocked: false,
         coins: 20,
         vaultCode: 'TOP-SECRET-7741',
       },
     };
 
-    const world: WorldDef = {
-      id: worldId,
+    const clocktowerLayer: PromptLayerDef = {
+      id: worldLayerId,
       version: '1.0.0',
       title: 'Grand Clocktower',
-      tier0Blocks: [{ id: 'axiom-1', order: 1, content: 'Gears turn strictly clockwise.' }],
-      loreEntries: [],
-      ruleBlocks: [],
-      stateContract,
+      archetype: 'lore',
+      playable: false,
+      sections: {
+        'world:axiom-1': { order: 1, content: 'Gears turn strictly clockwise.' },
+      },
+      state: statePatch,
     };
 
-    const elena = makeCharacter(
-      elenaId,
-      'Elena Vance',
-      'ELENA_EXCLUSIVE_PERSONA: Master horologist who trusts only brass gears.',
-    );
-    const marcus = makeCharacter(
-      marcusId,
-      'Marcus Vale',
-      'MARCUS_EXCLUSIVE_PERSONA: Blind archivist who memorizes ledger ink.',
-    );
-
-    const scenario: ScenarioDef = {
-      id: scenarioId,
+    const elenaLayer: PromptLayerDef = {
+      id: elenaLayerId,
       version: '1.0.0',
-      title: 'Council of Gears',
-      mode: 'multi-agent',
-      worldId,
-      characterIds: [elenaId, marcusId],
-      openings: [],
-      options: {
-        tailPlacement: 'after-user',
-        ...(options?.maxActorsPerPlayerTurn !== undefined
-          ? { maxActorsPerPlayerTurn: options.maxActorsPerPlayerTurn }
-          : {}),
+      title: 'Elena Vance',
+      archetype: 'persona',
+      playable: false,
+      sections: {
+        'persona:elena': {
+          order: 300,
+          actor: elenaId,
+          content: 'ELENA_EXCLUSIVE_PERSONA: Master horologist who trusts only brass gears.',
+        },
+      },
+      capabilities: {
+        [BUILTIN_CAPABILITY_IDS.cast]: {
+          actors: {
+            [elenaId]: {
+              id: elenaId,
+              name: 'Elena Vance',
+              presentation: { avatar: AVATAR_URI },
+            },
+          },
+        },
       },
     };
 
-    const compiledRoomLock = compileScenarioLock({
-      scenario,
-      world,
-      characters: { [elenaId]: elena, [marcusId]: marcus },
+    const marcusLayer: PromptLayerDef = {
+      id: marcusLayerId,
+      version: '1.0.0',
+      title: 'Marcus Vale',
+      archetype: 'persona',
+      playable: false,
+      sections: {
+        'persona:marcus': {
+          order: 301,
+          actor: marcusId,
+          content: 'MARCUS_EXCLUSIVE_PERSONA: Blind archivist who memorizes ledger ink.',
+        },
+      },
+      capabilities: {
+        [BUILTIN_CAPABILITY_IDS.cast]: {
+          actors: {
+            [marcusId]: {
+              id: marcusId,
+              name: 'Marcus Vale',
+              presentation: { avatar: AVATAR_URI },
+            },
+          },
+        },
+      },
+    };
+
+    const roomRecipeLayer: PromptLayerDef = {
+      id: roomLayerId,
+      version: '1.0.0',
+      title: 'Council of Gears',
+      archetype: 'recipe',
+      playable: true,
+      includes: [worldLayerId, elenaLayerId, marcusLayerId],
+      capabilities: {
+        [BUILTIN_CAPABILITY_IDS.dramaXml]: true,
+        [BUILTIN_CAPABILITY_IDS.mechanics]: true,
+        [BUILTIN_CAPABILITY_IDS.multiActor]:
+          options?.maxActorsPerPlayerTurn !== undefined
+            ? { maxActorsPerTurn: options.maxActorsPerPlayerTurn }
+            : true,
+      },
+    };
+
+    const layersById = new Map<LayerId, PromptLayerDef>([
+      [worldLayerId, clocktowerLayer],
+      [elenaLayerId, elenaLayer],
+      [marcusLayerId, marcusLayer],
+      [roomLayerId, roomRecipeLayer],
+    ]);
+
+    const foldedRoom = foldLayerStack([clocktowerLayer, elenaLayer, marcusLayer, roomRecipeLayer]);
+    const compiledRoomLock = ctx.virtualismPrompts.compileLayerStackLock({
+      folded: foldedRoom,
+      primaryScenarioId: scenarioId,
     });
     if (!compiledRoomLock.ok) {
       throw new Error(compiledRoomLock.error.message);
@@ -705,7 +755,7 @@ describe('VirtualismRoomCoordinator integration', () => {
       prompts: ctx.virtualismPrompts,
       roomHandle,
       assets: {
-        getScenario: (id: ScenarioId) => (id === scenarioId ? scenario : undefined),
+        getLayer: (id: LayerId) => layersById.get(id),
       } as unknown as NonNullable<
         ConstructorParameters<typeof VirtualismRoomCoordinator>[0]['assets']
       >,
@@ -949,18 +999,20 @@ describe('VirtualismRoomCoordinator integration', () => {
         version: '1.0.0',
         title: 'Council Layer',
         capabilities: {
-          [BUILTIN_CAPABILITY_IDS.multiActor]: { maxActorsPerPlayerTurn: 2 },
-        },
-        actors: {
-          [elenaId]: {
-            id: elenaId,
-            name: 'Elena Vance',
-            presentation: { avatar: AVATAR_URI },
-          },
-          [marcusId]: {
-            id: marcusId,
-            name: 'Marcus Vale',
-            presentation: { avatar: AVATAR_URI },
+          [BUILTIN_CAPABILITY_IDS.multiActor]: { maxActorsPerTurn: 2 },
+          [BUILTIN_CAPABILITY_IDS.cast]: {
+            actors: {
+              [elenaId]: {
+                id: elenaId,
+                name: 'Elena Vance',
+                presentation: { avatar: AVATAR_URI },
+              },
+              [marcusId]: {
+                id: marcusId,
+                name: 'Marcus Vale',
+                presentation: { avatar: AVATAR_URI },
+              },
+            },
           },
         },
         sections: {
@@ -1012,8 +1064,8 @@ describe('VirtualismRoomCoordinator integration', () => {
       expect(childLock.compiledTier0).not.toContain('Marcus-only persona.');
       expect(childLock.compiledTier0).not.toContain('<narrative_protocol>');
       expect(childLock.triggersSnapshot?.map((t) => t.id)).toEqual(['trig:shared', 'trig:elena']);
-      expect(childLock.capabilities).toEqual({
-        [BUILTIN_CAPABILITY_IDS.multiActor]: { maxActorsPerPlayerTurn: 2 },
+      expect(childLock.capabilities?.[BUILTIN_CAPABILITY_IDS.multiActor]).toEqual({
+        maxActorsPerTurn: 2,
       });
       expect(childLock.hasStateTracking).toBe(false);
       expect(childLock.activeToolNames).toEqual([]);
