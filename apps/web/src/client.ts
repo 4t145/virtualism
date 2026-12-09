@@ -36,6 +36,23 @@ export {
   type TavernTurnOwnerProps,
 } from './shared/slots.ts';
 export {
+  createTavernStoryUIService,
+  DEFAULT_STORY_RENDERER_ID,
+  type ResolvedStoryRenderer,
+  type StateChangeEntry,
+  type StateChangeKind,
+  type StoryLocalActionInput,
+  type StoryRenderActions,
+  type StoryRenderData,
+  type StoryRendererComponent,
+  type StoryRendererLabel,
+  type StoryRendererProps,
+  type StoryRendererRegistration,
+  type TavernStoryUIService,
+  type TavernStoryUISnapshot,
+  type WorldStateSnapshot,
+} from './shared/story-ui.ts';
+export {
   type ColorSchemePreference,
   OBSIDIAN_THEME_ID,
   PARCHMENT_THEME_ID,

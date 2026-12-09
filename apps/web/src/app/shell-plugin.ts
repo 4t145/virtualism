@@ -17,9 +17,11 @@ import { createTavernI18nService } from '../shared/i18n.ts';
 import { createTavernLiveSessionBridge } from '../shared/live-session.ts';
 import { createTavernRpcClient } from '../shared/rpc-client.ts';
 import { TAVERN_CHILD_SLOT_SPECS } from '../shared/slots.ts';
+import { createTavernStoryUIService } from '../shared/story-ui.ts';
 import { createTavernThemeService } from '../shared/theme.ts';
 import type { TavernSessionScopeTarget } from '../shared/ui.ts';
 import { A2UISurfaceHost } from '../widgets/a2ui-surface-host.tsx';
+import { DefaultStoryRenderer } from '../widgets/story-stage.tsx';
 import { registerBuiltInSliceI18nResources } from './i18n-bootstrap.ts';
 import { createShellNavigationStore, type RetainedSessionScopeHandle } from './navigation-store.ts';
 import { TavernRootProviders } from './providers.tsx';
@@ -119,6 +121,7 @@ export function apply(ctx: Context): void {
   });
 
   const a2uiService = createTavernA2UIService();
+  const storyUIService = createTavernStoryUIService(DefaultStoryRenderer);
   const liveSession = createTavernLiveSessionBridge();
   const retainSessionScope = resolveSessionScopeRetainer(ctx);
   const navigationStore = createShellNavigationStore(
@@ -128,6 +131,7 @@ export function apply(ctx: Context): void {
   ctx.provide('tavernTheme', themeController.service);
   ctx.provide('tavernI18n', i18nController.service);
   ctx.provide('tavernA2UI', a2uiService);
+  ctx.provide('tavernStoryUI', storyUIService);
 
   ctx.effect(() => {
     const disposeSliceI18n = registerBuiltInSliceI18nResources(i18nController.service);
@@ -159,6 +163,7 @@ export function apply(ctx: Context): void {
         theme: themeController.service,
         i18n: i18nController.service,
         a2ui: a2uiService,
+        storyUI: storyUIService,
         liveSession,
         rpc,
         remote,

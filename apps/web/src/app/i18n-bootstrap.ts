@@ -33,8 +33,8 @@ import navRailEnUs from '../widgets/nav-rail/i18n/en-US.ftl';
 import navRailZhCn from '../widgets/nav-rail/i18n/zh-CN.ftl';
 import promptLanesEnUs from '../widgets/prompt-lanes-board/i18n/en-US.ftl';
 import promptLanesZhCn from '../widgets/prompt-lanes-board/i18n/zh-CN.ftl';
-import stateInspectorEnUs from '../widgets/state-inspector/i18n/en-US.ftl';
-import stateInspectorZhCn from '../widgets/state-inspector/i18n/zh-CN.ftl';
+import storyStageEnUs from '../widgets/story-stage/i18n/en-US.ftl';
+import storyStageZhCn from '../widgets/story-stage/i18n/zh-CN.ftl';
 
 export const BUILT_IN_SLICE_I18N_CONTRIBUTIONS: readonly FluentResourceContribution[] = [
   {
@@ -78,8 +78,8 @@ export const BUILT_IN_SLICE_I18N_CONTRIBUTIONS: readonly FluentResourceContribut
     resources: { 'zh-CN': chatComposerZhCn, 'en-US': chatComposerEnUs },
   },
   {
-    namespace: 'widgets.state-inspector',
-    resources: { 'zh-CN': stateInspectorZhCn, 'en-US': stateInspectorEnUs },
+    namespace: 'widgets.story-stage',
+    resources: { 'zh-CN': storyStageZhCn, 'en-US': storyStageEnUs },
   },
   {
     namespace: 'widgets.prompt-lanes-board',

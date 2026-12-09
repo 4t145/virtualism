@@ -80,5 +80,6 @@ export {
   useTavernI18nState,
   useTavernLiveSessionState,
   useTavernShell,
+  useTavernStoryUIState,
   useTavernThemeState,
 } from './ui/tavern-context.tsx';

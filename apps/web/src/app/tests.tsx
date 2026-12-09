@@ -6,6 +6,7 @@ import { Context, type Plugin } from '@deepseek-ai/cordis';
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client';
 import type {
   SlotCore as ClientSlotCore,
+  ScopedStandardSourceBinding,
   SessionAreaProps,
   StandardSourceBinding,
 } from '@deepseek-ai/dsh-client-ui-slots/client';
@@ -48,6 +49,7 @@ import {
 import { createTavernLiveSessionBridge } from '../shared/live-session.ts';
 import { createTavernRpcClient, resolveCasAssetUrl } from '../shared/rpc-client.ts';
 import { TAVERN_CHILD_SLOT_SPECS, type TavernChildSlotKey } from '../shared/slots.ts';
+import { createTavernStoryUIService, DEFAULT_STORY_RENDERER_ID } from '../shared/story-ui.ts';
 import {
   createTavernThemeService,
   OBSIDIAN_THEME_ID,
@@ -56,9 +58,9 @@ import {
 } from '../shared/theme.ts';
 import { type TavernShellContextValue, TavernShellProvider } from '../shared/ui.ts';
 import { A2UISurfaceHost } from '../widgets/a2ui-surface-host.tsx';
-import { CacheDiagnosticsWidget } from '../widgets/cache-diagnostics.tsx';
+import { DebugObservabilityPanel } from '../widgets/cache-diagnostics.tsx';
 import { TurnRow } from '../widgets/chat-thread.tsx';
-import { StateInspectorWidget } from '../widgets/state-inspector.tsx';
+import { DefaultStoryRenderer, StoryStageWidget } from '../widgets/story-stage.tsx';
 import { registerBuiltInSliceI18nResources } from './i18n-bootstrap.ts';
 import { createShellNavigationStore } from './navigation-store.ts';
 import { TavernRootProviders } from './providers.tsx';
@@ -617,6 +619,9 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
     const a2ui = rootCtx.get('tavernA2UI');
     expect(a2ui).toBeDefined();
     expect(a2ui?.listComponentNames()).toHaveLength(16);
+    const storyUI = rootCtx.get('tavernStoryUI');
+    expect(storyUI).toBeDefined();
+    expect(storyUI?.listRendererIds()).toEqual([]);
     expect(slotCore.entries('root')).toHaveLength(1);
     expect(slotCore.entries('tavern.main.panel')).toHaveLength(5);
     expect(slotCore.entries('tavern.message.inline')).toHaveLength(1);
@@ -629,6 +634,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
     expect(rootCtx.get('tavernTheme')).toBeUndefined();
     expect(rootCtx.get('tavernI18n')).toBeUndefined();
     expect(rootCtx.get('tavernA2UI')).toBeUndefined();
+    expect(rootCtx.get('tavernStoryUI')).toBeUndefined();
     expect(overrideDisposed).toBeGreaterThanOrEqual(1);
     await baseFork.dispose();
   });
@@ -902,7 +908,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       getSnapshot: () => absentBinding,
       subscribe: () => () => undefined,
     };
-    const retainedScopes = new Set<SessionId>();
+    const retainedScopes = new Map<SessionId, Context>();
     const releasedScopes: SessionId[] = [];
 
     slots.installScope('session', {
@@ -912,11 +918,16 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
           return absentSource;
         }
         const sid = Reflect.get(target, 'sessionId');
-        if (typeof sid !== 'string' || !retainedScopes.has(SessionId(sid))) {
+        if (typeof sid !== 'string') {
           return absentSource;
         }
-        const activeBinding: StandardSourceBinding = {
+        const sessionCtx = retainedScopes.get(SessionId(sid));
+        if (sessionCtx === undefined) {
+          return absentSource;
+        }
+        const activeBinding: ScopedStandardSourceBinding = {
           key: sid,
+          ctx: sessionCtx,
           hooks: {},
           keyedHooks: {},
           props: { sessionId: sid },
@@ -936,7 +947,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       ctx.provide('uiSession', {});
       ctx.provide('sessions', {
         retainAgentScope(id: SessionId) {
-          retainedScopes.add(id);
+          retainedScopes.set(id, new Context());
           return {
             sessionId: id,
             release() {
@@ -1713,14 +1724,25 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
     }
   });
 
-  it('renders Conversation Observability (KV Cache + triggerHits) in StateInspectorWidget and natural Markdown companion bubbles in TurnRow', async () => {
+  it('strictly separates diegetic StoryStageWidget from DebugObservabilityPanel and renders natural Markdown companion bubbles in TurnRow', async () => {
     const i18nCtrl = createTavernI18nService({ initialLocale: 'en-US' });
     const disposeSlices = registerBuiltInSliceI18nResources(i18nCtrl.service);
     const themeCtrl = createTavernThemeService({ initialPreference: 'dark' });
     const a2ui = createTavernA2UIService();
+    const storyUI = createTavernStoryUIService(DefaultStoryRenderer);
     const liveSession = createTavernLiveSessionBridge();
     const sid = SessionId('sess-companion-1');
     const linWanId = parseCharacterId('lin-wan');
+    const linWanChar = {
+      id: linWanId,
+      version: '1.0.0',
+      name: 'Lin Wan',
+      persona: { coreIdentity: 'Warm late-night friend', speechStyle: 'Gentle and unhurried' },
+      presentation: {
+        avatar: formatCasAssetUri(parseCasSha256('b'.repeat(64))),
+        accentHue: 28,
+      },
+    };
 
     const rpc = createTavernRpcClient({
       async call(_channel, endpoint) {
@@ -1768,6 +1790,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       theme: themeCtrl.service,
       i18n: i18nCtrl.service,
       a2ui,
+      storyUI,
       liveSession,
       rpc,
       remote: {} as TavernShellContextValue['remote'],
@@ -1788,33 +1811,40 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       const { container } = render(
         <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
           <TavernShellProvider value={shellValue}>
-            <StateInspectorWidget
-              sessionId={sid}
-              hasStateTracking={false}
-              snapshot={{
-                publicState: {},
-                recentChanges: {},
-                latestTurn: 1,
-                pendingSummaries: [],
-                revision: 1,
+            <StoryStageWidget
+              data={{
+                sessionId: sid,
+                mode: 'dm',
+                hasStateTracking: false,
+                characters: { [linWanId]: linWanChar },
+                worldState: {
+                  publicState: {},
+                  recentChanges: {},
+                  latestTurn: 1,
+                  pendingSummaries: [],
+                  revision: 1,
+                },
+                hudSurfaces: [],
+                a2uiSurfaces: {},
               }}
-              observabilityPanel={<CacheDiagnosticsWidget sessionId={sid} compact />}
+              actions={{
+                clearHighlights: () => undefined,
+                submitLocalAction: async () => undefined,
+                submitTurnPrompt: async () => undefined,
+              }}
+            />
+            <DebugObservabilityPanel
+              sessionId={sid}
+              mode="dm"
+              dramaXmlEnabled={false}
+              activeModelLabel="DeepSeek Chat"
+              activeToolNames={[]}
+              layerOrder={[parseLayerId('lin-wan-companion')]}
             />
             <TurnRow
               sessionId={sid}
               dramaXmlEnabled={false}
-              characters={{
-                [linWanId]: {
-                  id: linWanId,
-                  version: '1.0.0',
-                  name: 'Lin Wan',
-                  persona: { coreIdentity: 'Warm late-night friend' },
-                  presentation: {
-                    avatar: formatCasAssetUri(parseCasSha256('b'.repeat(64))),
-                    accentHue: 28,
-                  },
-                },
-              }}
+              characters={{ [linWanId]: linWanChar }}
               turn={{
                 turn: 1,
                 status: 'completed',
@@ -1836,27 +1866,279 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         </LocalizationProvider>,
       );
 
-      // Default tab is Observability showing KV Cache waterline & triggerHits telemetry once (zero duplication)
+      // 1. StoryStageWidget contains strictly in-story presence (cast + freeform card) and ZERO debug cache telemetry
+      const storyStageEl = container.querySelector('[data-story-stage="true"]');
+      expect(storyStageEl).not.toBeNull();
+      expect(storyStageEl?.getAttribute('data-story-renderer-id')).toBe(DEFAULT_STORY_RENDERER_ID);
+      if (storyStageEl instanceof HTMLElement) {
+        expect(within(storyStageEl).getByText('Freeform Narrative Mode')).toBeTruthy();
+        expect(within(storyStageEl).getByText('Gentle and unhurried')).toBeTruthy();
+        expect(storyStageEl.querySelector('[data-cache-diagnostics="true"]')).toBeNull();
+      }
+
+      // 2. DebugObservabilityPanel owns runtime context + KV Cache waterline & triggerHits telemetry
+      const debugEl = container.querySelector('[data-debug-observability="true"]');
+      expect(debugEl).not.toBeNull();
       await waitFor(() => {
         expect(screen.getByText('Lore: mem-cocoa')).toBeTruthy();
         expect(screen.getByText('builtin:bm25')).toBeTruthy();
         expect(screen.getByText('Tail Budget 120 / 1,600 tok')).toBeTruthy();
+        expect(screen.getByText('0 Tools (Pure Conversation)')).toBeTruthy();
       });
       expect(container.querySelectorAll('[data-cache-diagnostics="true"]')).toHaveLength(1);
 
-      // Natural Markdown TurnRow renders warm persona bubble instead of TRPG Narrator bar
+      // 3. Natural Markdown TurnRow renders warm persona bubble instead of TRPG Narrator bar
       expect(container.querySelector('[data-natural-markdown-bubble="true"]')).not.toBeNull();
-      expect(screen.getByText('Lin Wan')).toBeTruthy();
+      expect(screen.getAllByText('Lin Wan').length).toBeGreaterThanOrEqual(1);
       expect(screen.queryByText('Narrator')).toBeNull();
-
-      // Switching to State tab shows calm Zero-State Pure Conversation Mode card
-      const stateTab = screen.getByRole('tab', { name: 'State' });
-      fireEvent.mouseDown(stateTab);
-      fireEvent.click(stateTab);
-      await waitFor(() => {
-        expect(screen.getByText('Pure Conversation Mode (Zero-State)')).toBeTruthy();
-      });
     } finally {
+      disposeSlices();
+      i18nCtrl.dispose();
+      themeCtrl.dispose();
+    }
+  });
+
+  it('keeps DebugObservabilityPanel hidden by default in ChatPage and lets plugins override and reversibly restore the Story UI renderer', async () => {
+    const i18nCtrl = createTavernI18nService({ initialLocale: 'en-US' });
+    const disposeSlices = registerBuiltInSliceI18nResources(i18nCtrl.service);
+    const themeCtrl = createTavernThemeService({ initialPreference: 'dark' });
+    const a2ui = createTavernA2UIService();
+    const storyUI = createTavernStoryUIService(DefaultStoryRenderer);
+    const liveSession = createTavernLiveSessionBridge();
+    const sid = SessionId('sess-mistport-story');
+    const elenaId = parseCharacterId('elena');
+
+    const localActionsSubmitted: unknown[] = [];
+
+    const rpc = createTavernRpcClient({
+      async call(_channel, endpoint, payload) {
+        if (endpoint === 'layers/list') {
+          return { ok: true, value: { layers: [] } };
+        }
+        if (endpoint === 'assets/list') {
+          return {
+            ok: true,
+            value: {
+              layers: [],
+              worlds: [],
+              characters: [],
+              scenarios: [],
+              overlays: [],
+              pendingCodeTrust: [],
+            },
+          };
+        }
+        if (endpoint === 'sessions/listBranches') {
+          return {
+            ok: true,
+            value: {
+              branches: [],
+            },
+          };
+        }
+        if (endpoint === 'sessions/submitLocalAction') {
+          localActionsSubmitted.push(payload);
+          return {
+            ok: true,
+            value: {
+              ok: true,
+              publicWorldState: { hp: 16, maxHp: 20, gold: 45 },
+              reconciledNotes: [],
+              pendingSummaries: ['Bought lantern oil (-5 gold)'],
+            },
+          };
+        }
+        if (endpoint === 'diagnostics/turnCache') {
+          return {
+            ok: true,
+            value: {
+              sessionId: sid,
+              diagnostics: [],
+            },
+          };
+        }
+        return { ok: false, error: { code: 'UNKNOWN', message: endpoint, details: {} } };
+      },
+    });
+
+    const remote = {
+      session: {
+        list: async () => ({
+          ok: true,
+          value: {
+            items: [
+              {
+                sessionId: sid,
+                running: false,
+                projections: { values: { title: 'Mistport Harbor Watch' } },
+              },
+            ],
+            hasMore: false,
+          },
+        }),
+        follow: (_args: unknown, signal?: AbortSignal) => ({
+          async *[Symbol.asyncIterator]() {
+            yield {
+              type: 'snapshot',
+              records: [
+                {
+                  event: {
+                    type: 'plugin:virtualism/scenario-lock',
+                    data: {
+                      schemaVersion: 1,
+                      scenarioId: 'mistport-dm-chronicle',
+                      mode: 'dm',
+                      worldSnapshot: { title: 'Mistport Harbor' },
+                      characterSnapshots: {
+                        [elenaId]: {
+                          id: elenaId,
+                          version: '1.0.0',
+                          name: 'Elena Vance',
+                          persona: { coreIdentity: 'Keeper of the brass lighthouse' },
+                          presentation: {
+                            avatar: formatCasAssetUri(parseCasSha256('c'.repeat(64))),
+                            accentHue: 205,
+                          },
+                        },
+                      },
+                      initialWorldState: { hp: 16, maxHp: 20, gold: 50 },
+                      mergedStateContract: {
+                        fields: {
+                          hp: { kind: 'integer', min: 0, maxRef: 'maxHp' },
+                          maxHp: { kind: 'integer', min: 1, max: 100 },
+                          gold: { kind: 'integer', min: 0, max: 999 },
+                        },
+                        initialState: { hp: 16, maxHp: 20, gold: 50 },
+                      },
+                      hasStateTracking: true,
+                      activeToolNames: ['commit_turn_effects', 'resolve_mechanic'],
+                      layerOrder: ['mistport-dm-chronicle'],
+                    },
+                  },
+                },
+              ],
+            };
+            await new Promise<void>((resolve) => {
+              if (signal?.aborted) {
+                resolve();
+                return;
+              }
+              signal?.addEventListener('abort', () => resolve(), { once: true });
+            });
+          },
+        }),
+      },
+      models: {
+        catalog: async () => ({
+          ok: true,
+          value: {
+            default: { provider: 'deepseek', model: 'deepseek-chat' },
+            routableProviders: ['deepseek'],
+            groups: [
+              {
+                id: 'deepseek',
+                name: 'DeepSeek',
+                models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat' }],
+              },
+            ],
+            failures: [],
+          },
+        }),
+      },
+    } as unknown as TavernShellContextValue['remote'];
+
+    const navStore = createShellNavigationStore({
+      initialPanel: 'chat',
+    });
+    navStore.setActiveSessionId(sid);
+
+    try {
+      const view = render(
+        <TavernRootProviders
+          theme={themeCtrl.service}
+          i18n={i18nCtrl.service}
+          a2ui={a2ui}
+          storyUI={storyUI}
+          liveSession={liveSession}
+          rpc={rpc}
+          remote={remote}
+          navigationStore={navStore}
+          renderSlot={(slotName, _props, opts) =>
+            slotName === 'tavern.main.panel' && opts?.entryKey === 'chat' ? <ChatPage /> : null
+          }
+          SessionProvider={({ children }) => <>{children}</>}
+        />,
+      );
+
+      // 1. Default render: Story Stage uses builtin:default, while Debug Observability is hidden!
+      await waitFor(() => {
+        expect(screen.getByText('16 / 20')).toBeTruthy();
+        expect(screen.getByText('Elena Vance')).toBeTruthy();
+      });
+      const storyEl = view.container.querySelector('[data-story-stage="true"]');
+      expect(storyEl?.getAttribute('data-story-renderer-id')).toBe(DEFAULT_STORY_RENDERER_ID);
+      expect(view.container.querySelector('[data-debug-observability="true"]')).toBeNull();
+
+      // 2. Plugin registers a custom Story UI Renderer -> live takeover + interactive local action!
+      const disposeCustomPlugin = storyUI.registerRenderer({
+        id: 'plugin:custom-rpg-hud',
+        label: 'Custom RPG HUD',
+        component: ({ data, actions }) => (
+          <div data-custom-plugin-story-ui="true">
+            <span>{`Custom Gold: ${String(data.worldState.publicState['gold'])}`}</span>
+            <button
+              type="button"
+              onClick={() => {
+                void actions.submitLocalAction({
+                  surfaceId: 'custom-hud',
+                  actionId: 'buy-oil',
+                  stateMerge: { gold: { $delta: -5 } },
+                  summaryForNextTurn: 'Bought lantern oil (-5 gold)',
+                });
+              }}
+            >
+              Buy Lantern Oil
+            </button>
+          </div>
+        ),
+      });
+
+      await waitFor(() => {
+        expect(storyEl?.getAttribute('data-story-renderer-id')).toBe('plugin:custom-rpg-hud');
+        expect(screen.getByText('Custom RPG HUD')).toBeTruthy();
+        expect(screen.getByText('Custom Gold: 50')).toBeTruthy();
+      });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Buy Lantern Oil' }));
+      await waitFor(() => {
+        expect(localActionsSubmitted).toHaveLength(1);
+        expect(screen.getByText('Custom Gold: 45')).toBeTruthy();
+      });
+
+      // 3. Disposing the plugin reversibly restores DefaultStoryRenderer with the updated state & -5 delta badge!
+      disposeCustomPlugin();
+      await waitFor(() => {
+        expect(storyEl?.getAttribute('data-story-renderer-id')).toBe(DEFAULT_STORY_RENDERER_ID);
+        expect(screen.getByText('-5')).toBeTruthy();
+        expect(screen.getByText('Bought lantern oil (-5 gold)')).toBeTruthy();
+      });
+
+      // 4. Toggling Debug Observability opens the independent debug drawer without affecting Story Stage
+      const debugToggle = view.container.querySelector('[data-toggle-debug-observability="true"]');
+      expect(debugToggle).not.toBeNull();
+      if (debugToggle instanceof HTMLElement) {
+        fireEvent.click(debugToggle);
+      }
+
+      await waitFor(() => {
+        expect(view.container.querySelector('[data-debug-observability="true"]')).not.toBeNull();
+        expect(screen.getByText('Runtime Execution Context')).toBeTruthy();
+        expect(screen.getByText('commit_turn_effects')).toBeTruthy();
+      });
+
+      view.unmount();
+    } finally {
+      navStore.dispose();
       disposeSlices();
       i18nCtrl.dispose();
       themeCtrl.dispose();

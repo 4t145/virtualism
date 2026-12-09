@@ -8,26 +8,13 @@ import {
   type TurnEffectsPayload,
 } from '@virtualism/shared';
 import { createObservableStore, type ObservableSnapshot } from '../../../shared/store.ts';
+import type {
+  StateChangeEntry,
+  StateChangeKind,
+  WorldStateSnapshot,
+} from '../../../shared/story-ui.ts';
 
-export type StateChangeKind = 'added' | 'changed' | 'removed';
-
-export interface StateChangeEntry {
-  readonly path: string;
-  readonly kind: StateChangeKind;
-  readonly previousValue?: JsonValue;
-  readonly nextValue?: JsonValue;
-  readonly numericDelta?: number;
-  readonly changedAtTurn: number;
-}
-
-export interface WorldStateSnapshot {
-  readonly publicState: JsonObject;
-  readonly contract?: StateContractDef;
-  readonly recentChanges: Readonly<Record<string, StateChangeEntry>>;
-  readonly latestTurn: number;
-  readonly pendingSummaries: readonly string[];
-  readonly revision: number;
-}
+export type { StateChangeEntry, StateChangeKind, WorldStateSnapshot };
 
 export interface WorldStateDiffStore extends ObservableSnapshot<WorldStateSnapshot> {
   initialize(initialState: Readonly<JsonObject>, contract?: Readonly<StateContractDef>): void;

@@ -25,6 +25,7 @@ declare module '@deepseek-ai/cordis' {
     tavernTheme: import('./theme.ts').TavernThemeService;
     tavernI18n: import('./i18n.ts').TavernI18nService;
     tavernA2UI: import('./a2ui.ts').TavernA2UIService;
+    tavernStoryUI: import('./story-ui.ts').TavernStoryUIService;
   }
 }
 
@@ -63,7 +64,7 @@ declare module '@deepseek-ai/dsh-client-ui-slots/client' {
       scope: 'session';
       owner: TavernTurnOwnerProps;
     };
-    /** Right inspector sidebar tab items (world state inspector, A2UI HUD, Phase 4 cache diagnostics). */
+    /** Right story stage additive extensions (A2UI HUD surfaces and diegetic plugin story widgets). */
     'tavern.sidebar.right': {
       kind: 'list';
       scope: 'session';

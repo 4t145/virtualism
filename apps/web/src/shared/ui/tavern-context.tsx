@@ -6,12 +6,18 @@ import type {
   SessionProviderComponent,
 } from '@deepseek-ai/dsh-client-ui-slots/client';
 import type { LayerId, SessionId } from '@virtualism/shared';
-import { createContext, type ReactNode, useContext, useSyncExternalStore } from 'react';
+import { createContext, type ReactNode, useContext, useMemo, useSyncExternalStore } from 'react';
 import type { TavernA2UIService } from '../a2ui.ts';
 import type { TavernI18nService, TavernI18nSnapshot } from '../i18n.ts';
 import type { TavernLiveSessionBridge, TavernLiveSessionSnapshot } from '../live-session.ts';
 import type { TavernRpcClient } from '../rpc-client.ts';
 import type { TavernChildSlotKey, TavernMainPanelId, TavernSettingsSectionId } from '../slots.ts';
+import {
+  createTavernStoryUIService,
+  type StoryRendererComponent,
+  type TavernStoryUIService,
+  type TavernStoryUISnapshot,
+} from '../story-ui.ts';
 import type { TavernThemeService, TavernThemeSnapshot } from '../theme.ts';
 
 export type TavernRenderSlotFn = PropsRenderSlots<TavernChildSlotKey>['renderSlot'];
@@ -21,6 +27,7 @@ export interface TavernShellContextValue {
   readonly theme: TavernThemeService;
   readonly i18n: TavernI18nService;
   readonly a2ui: TavernA2UIService;
+  readonly storyUI?: TavernStoryUIService;
   readonly liveSession: TavernLiveSessionBridge;
   readonly rpc: TavernRpcClient;
   readonly remote: ClientRemote;
@@ -91,4 +98,22 @@ export function useTavernLiveSessionState(): {
     liveSession.getSnapshot,
   );
   return { snapshot, bridge: liveSession };
+}
+
+export function useTavernStoryUIState(fallbackDefaultComponent: StoryRendererComponent): {
+  readonly snapshot: TavernStoryUISnapshot;
+  readonly service: TavernStoryUIService;
+} {
+  const { storyUI } = useTavernShell();
+  const fallbackService = useMemo(
+    () => createTavernStoryUIService(fallbackDefaultComponent),
+    [fallbackDefaultComponent],
+  );
+  const activeService = storyUI ?? fallbackService;
+  const snapshot = useSyncExternalStore(
+    activeService.subscribe,
+    activeService.getSnapshot,
+    activeService.getSnapshot,
+  );
+  return { snapshot, service: activeService };
 }

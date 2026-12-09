@@ -12,6 +12,7 @@ import {
   type TurnEffectsPayload,
 } from '@virtualism/shared';
 import {
+  Bug,
   CircleSlash,
   Cpu,
   Heart,
@@ -32,11 +33,16 @@ import {
 } from '../features/branch-navigation.ts';
 import { createSendTurnController } from '../features/send-turn.ts';
 import { formatFluentAttribute, formatFluentMessage } from '../shared/i18n.ts';
+import type {
+  StoryLocalActionInput,
+  StoryRenderActions,
+  StoryRenderData,
+} from '../shared/story-ui.ts';
 import { Badge, Button, cn, useTavernShell } from '../shared/ui.ts';
-import { CacheDiagnosticsWidget } from '../widgets/cache-diagnostics.tsx';
+import { DebugObservabilityPanel } from '../widgets/cache-diagnostics.tsx';
 import { ChatComposerWidget } from '../widgets/chat-composer.tsx';
 import { ChatThreadWidget } from '../widgets/chat-thread.tsx';
-import { StateInspectorWidget } from '../widgets/state-inspector.tsx';
+import { StoryStageWidget } from '../widgets/story-stage.tsx';
 
 const DEFAULT_STARTER_COMPANION_ID = 'lin-wan-companion';
 const DEFAULT_STARTER_DND_RECIPE_ID = 'dnd-campaign-sunken-citadel';
@@ -109,7 +115,8 @@ export function ChatPage() {
   const [starterStoryLayer, setStarterStoryLayer] = useState<PromptLayerDef | null>(null);
   const [modelCatalog, setModelCatalog] = useState<ChatModelCatalogSnapshot | null>(null);
   const [showSessions, setShowSessions] = useState(true);
-  const [showInspector, setShowInspector] = useState(true);
+  const [showStoryStage, setShowStoryStage] = useState(true);
+  const [showDebugObservability, setShowDebugObservability] = useState(false);
   const [isStreaming, setIsStreaming] = useState(false);
   const [streamError, setStreamError] = useState<string | null>(null);
   const [a2uiSurfaces, setA2UISurfaces] = useState<Readonly<Record<string, A2UISurfaceSnapshot>>>(
@@ -247,23 +254,102 @@ export function ChatPage() {
     liveSession.syncSession(activeSessionId, worldState.publicState, a2uiSurfaces);
   }, [activeSessionId, worldState.publicState, a2uiSurfaces, liveSession]);
 
+  const submitPromptForActiveSession = useCallback(
+    async (prompt: string): Promise<void> => {
+      if (activeSessionId === undefined) {
+        return;
+      }
+      if (timeline.mode === 'multi-agent') {
+        await sendController.sendRoomTurn(activeSessionId, prompt, { visibility: 'public' });
+      } else {
+        await sendController.send(activeSessionId, prompt);
+      }
+    },
+    [activeSessionId, sendController, timeline.mode],
+  );
+
   // Register turn submission handler for A2UI `mode: 'turn'` actions.
   useEffect(() => {
     if (activeSessionId === undefined) {
       liveSession.setPromptSubmitter(undefined);
       return;
     }
-    liveSession.setPromptSubmitter(async (prompt: string) => {
-      if (timeline.mode === 'multi-agent') {
-        await sendController.sendRoomTurn(activeSessionId, prompt, { visibility: 'public' });
-      } else {
-        await sendController.send(activeSessionId, prompt);
-      }
-    });
+    liveSession.setPromptSubmitter(submitPromptForActiveSession);
     return () => {
       liveSession.setPromptSubmitter(undefined);
     };
-  }, [activeSessionId, liveSession, sendController, timeline.mode]);
+  }, [activeSessionId, liveSession, submitPromptForActiveSession]);
+
+  const hudSurfaces = useMemo(
+    () => Object.values(a2uiSurfaces).filter((surface) => surface.slot === 'hud'),
+    [a2uiSurfaces],
+  );
+
+  const storyData = useMemo<StoryRenderData>(
+    () => ({
+      ...(activeSessionId !== undefined ? { sessionId: activeSessionId } : {}),
+      mode: timeline.mode,
+      ...(timeline.worldTitle !== undefined ? { worldTitle: timeline.worldTitle } : {}),
+      ...(timeline.scenarioId !== undefined ? { scenarioId: timeline.scenarioId } : {}),
+      ...(timeline.layerOrder !== undefined ? { layerOrder: timeline.layerOrder } : {}),
+      hasStateTracking: timeline.hasStateTracking ?? Object.keys(worldState.publicState).length > 0,
+      characters: timeline.characters,
+      worldState,
+      hudSurfaces,
+      a2uiSurfaces,
+    }),
+    [
+      activeSessionId,
+      timeline.mode,
+      timeline.worldTitle,
+      timeline.scenarioId,
+      timeline.layerOrder,
+      timeline.hasStateTracking,
+      timeline.characters,
+      worldState,
+      hudSurfaces,
+      a2uiSurfaces,
+    ],
+  );
+
+  const storyActions = useMemo<StoryRenderActions>(
+    () => ({
+      clearHighlights: () => {
+        worldStateStore.clearHighlights();
+      },
+      submitLocalAction: async (input: Readonly<StoryLocalActionInput>): Promise<void> => {
+        if (activeSessionId === undefined) {
+          return;
+        }
+        const res = await rpc.call('sessions/submitLocalAction', {
+          sessionId: activeSessionId,
+          surfaceId: input.surfaceId,
+          actionId: input.actionId,
+          ...(input.stateMerge !== undefined ? { stateMerge: input.stateMerge } : {}),
+          summaryForNextTurn: input.summaryForNextTurn,
+        });
+        if (res.ok) {
+          worldStateStore.applyLocalAction({
+            actionId: input.actionId,
+            summaryForNextTurn: input.summaryForNextTurn,
+            worldState: res.value.publicWorldState,
+            a2uiSurfaces,
+            pendingSummaries: [...res.value.pendingSummaries],
+          });
+          liveSession.syncSession(activeSessionId, res.value.publicWorldState, a2uiSurfaces);
+        }
+      },
+      submitTurnPrompt: submitPromptForActiveSession,
+    }),
+    [
+      activeSessionId,
+      a2uiSurfaces,
+      liveSession,
+      rpc,
+      submitPromptForActiveSession,
+      worldStateStore,
+    ],
+  );
 
   // Follow the active session stream (durable events + live assistant chunks).
   useEffect(() => {
@@ -535,14 +621,34 @@ export function ChatPage() {
                 <PanelLeft className="h-4 w-4" aria-hidden="true" />
               </Button>
               <Button
-                variant={showInspector ? 'secondary' : 'ghost'}
+                variant={showStoryStage ? 'secondary' : 'ghost'}
                 size="icon"
-                aria-pressed={showInspector}
-                aria-label={formatFluentAttribute(l10n, 'chat-page-toggle-inspector', 'aria-label')}
-                title={formatFluentAttribute(l10n, 'chat-page-toggle-inspector', 'title')}
-                onClick={() => setShowInspector((prev) => !prev)}
+                data-toggle-story-stage="true"
+                aria-pressed={showStoryStage}
+                aria-label={formatFluentAttribute(
+                  l10n,
+                  'chat-page-toggle-story-stage',
+                  'aria-label',
+                )}
+                title={formatFluentAttribute(l10n, 'chat-page-toggle-story-stage', 'title')}
+                onClick={() => setShowStoryStage((prev) => !prev)}
               >
                 <PanelRight className="h-4 w-4" aria-hidden="true" />
+              </Button>
+              <Button
+                variant={showDebugObservability ? 'secondary' : 'ghost'}
+                size="icon"
+                data-toggle-debug-observability="true"
+                aria-pressed={showDebugObservability}
+                aria-label={formatFluentAttribute(
+                  l10n,
+                  'chat-page-toggle-debug-observability',
+                  'aria-label',
+                )}
+                title={formatFluentAttribute(l10n, 'chat-page-toggle-debug-observability', 'title')}
+                onClick={() => setShowDebugObservability((prev) => !prev)}
+              >
+                <Bug className="h-4 w-4" aria-hidden="true" />
               </Button>
             </div>
           }
@@ -556,21 +662,20 @@ export function ChatPage() {
         />
       </div>
 
-      {showInspector && (
-        <StateInspectorWidget
+      {showStoryStage && <StoryStageWidget data={storyData} actions={storyActions} />}
+
+      {showDebugObservability && (
+        <DebugObservabilityPanel
           {...(activeSessionId !== undefined ? { sessionId: activeSessionId } : {})}
-          snapshot={worldState}
-          {...(timeline.hasStateTracking !== undefined
-            ? { hasStateTracking: timeline.hasStateTracking }
+          mode={timeline.mode}
+          dramaXmlEnabled={timeline.dramaXmlEnabled}
+          activeModelLabel={activeModelLabel}
+          {...(timeline.activeToolNames !== undefined
+            ? { activeToolNames: timeline.activeToolNames }
             : {})}
-          observabilityPanel={
-            <CacheDiagnosticsWidget
-              {...(activeSessionId !== undefined ? { sessionId: activeSessionId } : {})}
-              compact
-              refreshKey={completedTurnCount}
-            />
-          }
-          onClearHighlights={() => worldStateStore.clearHighlights()}
+          {...(timeline.layerOrder !== undefined ? { layerOrder: timeline.layerOrder } : {})}
+          refreshKey={completedTurnCount}
+          onClose={() => setShowDebugObservability(false)}
         />
       )}
     </div>
