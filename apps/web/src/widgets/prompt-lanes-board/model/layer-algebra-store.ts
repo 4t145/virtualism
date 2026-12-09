@@ -293,6 +293,7 @@ export interface LayerAlgebraWorkbenchStore extends ObservableSnapshot<LayerAlge
   pushLayer(layerId: LayerId): void;
   removeLayer(layerId: LayerId): void;
   moveLayer(layerId: LayerId, direction: 'up' | 'down'): void;
+  reorderLayer(sourceLayerId: LayerId, targetIndex: number): void;
   clearStack(): void;
 
   // Geometric Studio Focus & Single-Layer Authoring
@@ -986,6 +987,31 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
       }
       nextIds[idx] = swap;
       nextIds[targetIdx] = current;
+      recompute({
+        entryLayerIds: nextIds,
+        gateRejection: undefined,
+      });
+    },
+
+    reorderLayer(sourceLayerId: LayerId, targetIndex: number): void {
+      const prev = store.getSnapshot();
+      const sourceIndex = prev.entryLayerIds.indexOf(sourceLayerId);
+      if (sourceIndex === -1 || prev.entryLayerIds.length <= 1) {
+        return;
+      }
+      const clampedTarget = Math.max(
+        0,
+        Math.min(prev.entryLayerIds.length - 1, Math.trunc(targetIndex)),
+      );
+      if (clampedTarget === sourceIndex) {
+        return;
+      }
+      const nextIds = [...prev.entryLayerIds];
+      const [moved] = nextIds.splice(sourceIndex, 1);
+      if (moved === undefined) {
+        return;
+      }
+      nextIds.splice(clampedTarget, 0, moved);
       recompute({
         entryLayerIds: nextIds,
         gateRejection: undefined,

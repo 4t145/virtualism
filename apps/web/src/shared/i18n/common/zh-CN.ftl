@@ -41,3 +41,26 @@ ai-branch-next =
     .aria-label = 切换到下一条分支
 ai-prompt-send = 发送
 ai-prompt-stop = 停止生成
+
+# DSH UI Primitives chrome (MarkdownText, CodeBlock, DiffBlock, JsonTree)
+dsh-code-label = 代码
+dsh-code-copy = 复制
+dsh-code-copied = 已复制
+dsh-code-wrap = 自动换行
+dsh-code-unwrap = 取消换行
+dsh-markdown-footnotes = 脚注
+dsh-diff-collapse = 收起差异
+dsh-diff-collapse-aria = 收起已展开的差异行
+dsh-diff-expand = 展开其余 { $hidden } 行
+dsh-diff-expand-aria = 展开隐藏的 { $hidden } 行差异
+dsh-json-tree-label = JSON 结构查看器
+dsh-json-copy-value = 复制值
+dsh-json-copy-json = 复制 JSON
+dsh-json-copy-path = 复制路径
+dsh-json-copy-pretty-json = 复制格式化 JSON
+dsh-json-copy-compact-json = 复制压缩 JSON
+dsh-json-copied = 已复制
+dsh-json-copy-failed = 复制失败
+dsh-json-collapse-node = 折叠节点
+dsh-json-expand-node = 展开节点
+dsh-json-copy-button-title = { $action }

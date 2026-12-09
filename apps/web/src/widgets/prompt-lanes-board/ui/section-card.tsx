@@ -1,24 +1,10 @@
 import { useLocalization } from '@fluent/react';
-import type {
-  LayerId,
-  LayerProvenanceEntry,
-  LayerSectionMode,
-  ResolvedLayerSection,
-} from '@virtualism/shared';
+import type { LayerId, LayerProvenanceEntry, ResolvedLayerSection } from '@virtualism/shared';
 import { Pencil, Trash2 } from 'lucide-react';
-import { useEffect, useState } from 'react';
 import { formatFluentAttribute, formatFluentMessage } from '../../../shared/i18n.ts';
-import {
-  Badge,
-  Button,
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-  Textarea,
-} from '../../../shared/ui.ts';
+import { Badge, Button } from '../../../shared/ui.ts';
 import type { SectionDiffEntry } from '../model/tree-diff.ts';
+import { ExpandablePromptBody } from './expandable-prompt-body.tsx';
 import { ProvenanceBadge } from './provenance-badge.tsx';
 import { SectionInlineDiff } from './text-diff-block.tsx';
 
@@ -27,10 +13,7 @@ export interface SectionCardProps {
   readonly provenance?: LayerProvenanceEntry;
   readonly sectionDiff?: SectionDiffEntry;
   readonly layerTitles?: ReadonlyMap<LayerId, string>;
-  readonly onSavePatch: (
-    sectionId: string,
-    patch: Readonly<{ mode: LayerSectionMode; content: string; title?: string }>,
-  ) => boolean;
+  readonly onEdit: (section: ResolvedLayerSection) => void;
   readonly onSuppress: (sectionId: string) => void;
 }
 
@@ -39,47 +22,10 @@ export function SectionCard({
   provenance,
   sectionDiff,
   layerTitles,
-  onSavePatch,
+  onEdit,
   onSuppress,
 }: SectionCardProps) {
   const { l10n } = useLocalization();
-  const [editing, setEditing] = useState(false);
-  const [mode, setMode] = useState<LayerSectionMode>('replace');
-  const [draftContent, setDraftContent] = useState(section.content);
-
-  useEffect(() => {
-    if (!editing) {
-      setDraftContent(section.content);
-    }
-  }, [section.content, editing]);
-
-  const handleOpenEdit = (): void => {
-    setMode('replace');
-    setDraftContent(section.content);
-    setEditing(true);
-  };
-
-  const handleModeChange = (nextMode: string): void => {
-    if (nextMode === 'replace' || nextMode === 'append' || nextMode === 'prepend') {
-      setMode(nextMode);
-      if (nextMode === 'replace') {
-        setDraftContent(section.content);
-      } else {
-        setDraftContent('');
-      }
-    }
-  };
-
-  const handleCommit = (): void => {
-    const ok = onSavePatch(section.id, {
-      mode,
-      content: draftContent,
-      ...(section.title !== undefined ? { title: section.title } : {}),
-    });
-    if (ok) {
-      setEditing(false);
-    }
-  };
 
   return (
     <div
@@ -112,7 +58,7 @@ export function SectionCard({
             size="icon"
             className="h-6 w-6"
             aria-label={formatFluentMessage(l10n, 'common-action-edit')}
-            onClick={handleOpenEdit}
+            onClick={() => onEdit(section)}
           >
             <Pencil className="h-3 w-3" aria-hidden="true" />
           </Button>
@@ -131,57 +77,14 @@ export function SectionCard({
 
       <ProvenanceBadge entry={provenance} {...(layerTitles !== undefined ? { layerTitles } : {})} />
 
-      {!editing && sectionDiff !== undefined && sectionDiff.status === 'modified' && (
+      {sectionDiff !== undefined && sectionDiff.status === 'modified' && (
         <SectionInlineDiff
           diff={sectionDiff}
           {...(layerTitles !== undefined ? { layerTitles } : {})}
         />
       )}
 
-      {editing ? (
-        <div className="space-y-2 border-t border-border-subtle pt-2">
-          <div className="flex items-center gap-2">
-            <span className="text-fg-secondary">
-              {formatFluentMessage(l10n, 'lanes-section-mode-label')}
-            </span>
-            <Select value={mode} onValueChange={handleModeChange}>
-              <SelectTrigger
-                aria-label={formatFluentMessage(l10n, 'lanes-section-mode-label')}
-                className="h-7 w-36 text-xs"
-              >
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="replace">
-                  {formatFluentMessage(l10n, 'lanes-prov-action-replace')}
-                </SelectItem>
-                <SelectItem value="append">
-                  {formatFluentMessage(l10n, 'lanes-prov-action-append')}
-                </SelectItem>
-                <SelectItem value="prepend">
-                  {formatFluentMessage(l10n, 'lanes-prov-action-prepend')}
-                </SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-          <Textarea
-            value={draftContent}
-            onChange={(event) => setDraftContent(event.target.value)}
-            aria-label={section.id}
-            rows={4}
-          />
-          <div className="flex justify-end gap-1.5">
-            <Button variant="ghost" size="sm" onClick={() => setEditing(false)}>
-              {formatFluentMessage(l10n, 'common-action-cancel')}
-            </Button>
-            <Button variant="default" size="sm" onClick={handleCommit}>
-              {formatFluentMessage(l10n, 'common-action-save')}
-            </Button>
-          </div>
-        </div>
-      ) : (
-        <p className="line-clamp-4 whitespace-pre-wrap text-fg-secondary">{section.content}</p>
-      )}
+      <ExpandablePromptBody content={section.content} />
     </div>
   );
 }

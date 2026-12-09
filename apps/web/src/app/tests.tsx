@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import * as CordisNamespace from '@deepseek-ai/cordis';
 import { Context, type Plugin } from '@deepseek-ai/cordis';
+import * as UiPrimitivesNamespace from '@deepseek-ai/dsh-client-ui-primitives/client';
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client';
 import type {
   SlotCore as ClientSlotCore,
@@ -56,7 +57,14 @@ import {
   PARCHMENT_THEME_ID,
   type ThemePresetDefinition,
 } from '../shared/theme.ts';
-import { type TavernShellContextValue, TavernShellProvider } from '../shared/ui.ts';
+import {
+  SafeMarkdown,
+  TavernCodeBlock,
+  TavernDiffBlock,
+  TavernJsonTree,
+  type TavernShellContextValue,
+  TavernShellProvider,
+} from '../shared/ui.ts';
 import { A2UISurfaceHost } from '../widgets/a2ui-surface-host.tsx';
 import { DebugObservabilityPanel } from '../widgets/cache-diagnostics.tsx';
 import { TurnRow } from '../widgets/chat-thread.tsx';
@@ -805,6 +813,8 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       '@tanstack/react-virtual': ReactVirtualNamespace,
       '@deepseek-ai/dsh-client-ui-slots': UiSlotsNamespace,
       '@deepseek-ai/dsh-client-ui-slots/client': UiSlotsNamespace,
+      '@deepseek-ai/dsh-client-ui-primitives': UiPrimitivesNamespace,
+      '@deepseek-ai/dsh-client-ui-primitives/client': UiPrimitivesNamespace,
     };
 
     const resolvePlatform = (specifier: string): unknown => {
@@ -1614,7 +1624,9 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         'mistport-dm-chronicle',
         'mistport-lore',
       ]);
-      expect(screen.getByText('Mistport Lore → Mistport Chronicle')).toBeTruthy();
+      expect(
+        screen.getAllByText('Mistport Lore → Mistport Chronicle').length,
+      ).toBeGreaterThanOrEqual(1);
 
       // Low-information FilmMatrixTable is replaced by actionable CrossLayerOverridesBar
       expect(container.querySelector('[data-film-matrix="true"]')).toBeNull();
@@ -2660,18 +2672,24 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       // Mark as playable experience
       fireEvent.click(screen.getByRole('switch', { name: 'Standalone Playable Experience' }));
 
-      // Primitive 1: System Prompts
+      // Primitive 1: System Prompts (opens dedicated modal dialog, zero inline card shift)
       fireEvent.click(screen.getByRole('button', { name: 'Add System Prompt' }));
-      fireEvent.change(screen.getByRole('textbox', { name: 'System prompt ID' }), {
-        target: { value: 'teahouse:premise' },
+      const secDialog = await waitFor(() => {
+        const el = document.querySelector('[data-section-editor-dialog="true"]');
+        expect(el).not.toBeNull();
+        return el;
       });
-      fireEvent.change(screen.getByRole('textbox', { name: 'System prompt content' }), {
-        target: { value: 'Warm lantern light fills the orbital teahouse.' },
-      });
-      const secForm = view.container.querySelector('[data-section-editor-form="true"]');
-      expect(secForm).not.toBeNull();
-      if (secForm instanceof HTMLElement) {
-        fireEvent.click(within(secForm).getByRole('button', { name: 'Save' }));
+      if (secDialog instanceof HTMLElement) {
+        fireEvent.change(within(secDialog).getByRole('textbox', { name: 'System prompt ID' }), {
+          target: { value: 'teahouse:premise' },
+        });
+        fireEvent.change(
+          within(secDialog).getByRole('textbox', { name: 'System prompt content' }),
+          {
+            target: { value: 'Warm lantern light fills the orbital teahouse.' },
+          },
+        );
+        fireEvent.click(within(secDialog).getByRole('button', { name: 'Save' }));
       }
       await waitFor(() => {
         expect(
@@ -2679,25 +2697,29 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         ).not.toBeNull();
       });
 
-      // Primitive 2: Triggers
+      // Primitive 2: Triggers (opens dedicated modal dialog)
       const triggersTab = view.container.querySelector('[data-primitive-tab="triggers"]');
       if (triggersTab instanceof HTMLElement) {
         fireEvent.mouseDown(triggersTab);
         fireEvent.click(triggersTab);
       }
       fireEvent.click(await screen.findByRole('button', { name: 'Add Trigger' }));
-      fireEvent.change(screen.getByRole('textbox', { name: 'Trigger ID' }), {
-        target: { value: 'mem-oolong' },
+      const trigDialog = await waitFor(() => {
+        const el = document.querySelector('[data-trigger-editor-dialog="true"]');
+        expect(el).not.toBeNull();
+        return el;
       });
-      fireEvent.change(screen.getByRole('textbox', { name: 'Trigger anchors' }), {
-        target: { value: 'oolong, kettle' },
-      });
-      fireEvent.change(screen.getByRole('textbox', { name: 'Trigger content' }), {
-        target: { value: 'The brass kettle whistles when old friends return.' },
-      });
-      const trigForm = view.container.querySelector('[data-trigger-editor-form="true"]');
-      if (trigForm instanceof HTMLElement) {
-        fireEvent.click(within(trigForm).getByRole('button', { name: 'Save' }));
+      if (trigDialog instanceof HTMLElement) {
+        fireEvent.change(within(trigDialog).getByRole('textbox', { name: 'Trigger ID' }), {
+          target: { value: 'mem-oolong' },
+        });
+        fireEvent.change(within(trigDialog).getByRole('textbox', { name: 'Trigger anchors' }), {
+          target: { value: 'oolong, kettle' },
+        });
+        fireEvent.change(within(trigDialog).getByRole('textbox', { name: 'Trigger content' }), {
+          target: { value: 'The brass kettle whistles when old friends return.' },
+        });
+        fireEvent.click(within(trigDialog).getByRole('button', { name: 'Save' }));
       }
       await waitFor(() => {
         expect(view.container.querySelector('[data-draft-trigger="mem-oolong"]')).not.toBeNull();
@@ -3004,6 +3026,353 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       });
 
       view.unmount();
+    } finally {
+      navStore.dispose();
+      disposeSlices();
+      i18nCtrl.dispose();
+      themeCtrl.dispose();
+    }
+  });
+
+  it('renders localized DSH primitives (SafeMarkdown, TavernDiffBlock, TavernJsonTree, TavernCodeBlock) cleanly in happy-dom', () => {
+    const i18nCtrl = createTavernI18nService({ initialLocale: 'zh-CN' });
+    const disposeSlices = registerBuiltInSliceI18nResources(i18nCtrl.service);
+
+    try {
+      const { container } = render(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <div>
+            <SafeMarkdown content={'### 标题\n\n带有 **加粗** 与 `inline_code` 的正文。'} />
+            <TavernDiffBlock
+              diffs={[
+                {
+                  path: '基础层 → 微调层',
+                  oldText: '旧台词第一行\n共同行',
+                  newText: '新台词第一行\n共同行\n追加行',
+                },
+              ]}
+            />
+            <TavernJsonTree
+              data={{ trust: 42, mood: 'calm', tags: ['rain', 'tea'] }}
+              label="世界状态树"
+            />
+            <TavernCodeBlock
+              code={'<section id="world:tone">Lanterns glow</section>'}
+              lang="xml"
+              lineNumbers={true}
+              wrap={true}
+            />
+          </div>
+        </LocalizationProvider>,
+      );
+
+      expect(screen.getByText('标题')).toBeTruthy();
+      expect(screen.getByText('加粗')).toBeTruthy();
+      expect(screen.getByText('inline_code')).toBeTruthy();
+      expect(container.querySelector('[data-diff]')).not.toBeNull();
+      expect(container.textContent).toContain('基础层 → 微调层');
+      expect(container.textContent).toContain('新台词第一行');
+      expect(container.textContent).toContain('trust');
+      expect(container.textContent).toContain('42');
+      expect(container.querySelector('[data-code-block-content]')).not.toBeNull();
+      expect(container.textContent).toContain('Lanterns glow');
+    } finally {
+      disposeSlices();
+      i18nCtrl.dispose();
+    }
+  });
+
+  it('expands long prompts in place without Edit mode, opens stable modal Edit Dialogs with Preview/Diff tabs, and renders drag handles on stack rows', async () => {
+    const i18nCtrl = createTavernI18nService({ initialLocale: 'zh-CN' });
+    const disposeSlices = registerBuiltInSliceI18nResources(i18nCtrl.service);
+    const themeCtrl = createTavernThemeService({ initialPreference: 'dark' });
+    const a2ui = createTavernA2UIService();
+    const liveSession = createTavernLiveSessionBridge();
+
+    const longPromptText = [
+      '第一行：雨夜港口笼罩在浓雾之中。',
+      '第二行：煤油灯在石阶尽头缓缓摇曳。',
+      '第三行：远处钟楼敲响午夜十二声。',
+      '第四行：守夜人记录每一艘靠岸的船只。',
+      '第五行：海风带着咸涩与旧纸墨香。',
+      '第六行：秘密档案藏在灯塔顶层的铜盒里。',
+      '第七行：唯有持有青铜钥匙的人才能开启。',
+    ].join('\n');
+
+    const baseLayer: PromptLayerDef = {
+      id: parseLayerId('harbor-base'),
+      version: '1.0.0',
+      title: '港口底层',
+      archetype: 'lore',
+      sections: {
+        'world:long-lore': {
+          order: 100,
+          title: '港口长篇设定',
+          content: longPromptText,
+        },
+      },
+      triggers: {
+        'mem:lighthouse': {
+          order: 50,
+          anchors: ['灯塔'],
+          cue: '提起港口灯塔与铜盒',
+          content: longPromptText,
+        },
+      },
+    };
+
+    const overlayLayer: PromptLayerDef = {
+      id: parseLayerId('harbor-overlay'),
+      version: '1.0.0',
+      title: '雨夜滤镜',
+      archetype: 'tweak',
+      sections: {
+        'world:tone': {
+          order: 200,
+          title: '雨夜氛围',
+          content: '保持克制而细腻的叙事笔触。',
+        },
+      },
+    };
+
+    const rpc = createTavernRpcClient({
+      async call(_channel, endpoint) {
+        if (endpoint === 'layers/list') {
+          return { ok: true, value: { layers: [baseLayer, overlayLayer] } };
+        }
+        if (endpoint === 'assets/list') {
+          return {
+            ok: true,
+            value: { packages: [], layers: [baseLayer, overlayLayer], pendingCodeTrust: [] },
+          };
+        }
+        if (endpoint === 'layers/previewStack') {
+          return {
+            ok: true,
+            value: {
+              linearizedLayers: [baseLayer, overlayLayer],
+              folded: foldLayerStack([baseLayer, overlayLayer]),
+              compiledTier0: '<section id="world:long-lore">preview</section>',
+              estimatedPrefixTokens: 64,
+            },
+          };
+        }
+        return { ok: false, error: { code: 'UNHANDLED', message: endpoint, details: {} } };
+      },
+    });
+
+    const navStore = createShellNavigationStore({ initialPanel: 'canvas' });
+    navStore.openCanvasWithStack([baseLayer.id, overlayLayer.id]);
+
+    const shellValue: TavernShellContextValue = {
+      theme: themeCtrl.service,
+      i18n: i18nCtrl.service,
+      a2ui,
+      liveSession,
+      rpc,
+      remote: {} as TavernShellContextValue['remote'],
+      activePanel: 'canvas',
+      previousWorkspacePanel: 'canvas',
+      activeSettingsSection: 'appearance',
+      setActivePanel: navStore.setActivePanel,
+      openSettings: navStore.openSettings,
+      setSettingsSection: navStore.setSettingsSection,
+      exitSettings: navStore.exitSettings,
+      activeSessionId: undefined,
+      setActiveSessionId: navStore.setActiveSessionId,
+      ...(navStore.getSnapshot().canvasIntent !== undefined
+        ? { canvasIntent: navStore.getSnapshot().canvasIntent }
+        : {}),
+      ...(navStore.getSnapshot().canvasLayerStack !== undefined
+        ? { canvasLayerStack: navStore.getSnapshot().canvasLayerStack }
+        : {}),
+      renderSlot: () => null,
+      SessionProvider: ({ children }) => <>{children}</>,
+    };
+
+    try {
+      const { container } = render(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <TavernShellProvider value={shellValue}>
+            <CanvasPage />
+          </TavernShellProvider>
+        </LocalizationProvider>,
+      );
+
+      // Wait for stack and long section card to render
+      const longCard = await waitFor(() => {
+        const el = container.querySelector('[data-section-card="world:long-lore"]');
+        expect(el).not.toBeNull();
+        return el;
+      });
+
+      // Drag handles rendered on both explicit stack rows
+      expect(container.querySelector('[data-stack-drag-handle="harbor-base"]')).not.toBeNull();
+      expect(container.querySelector('[data-stack-drag-handle="harbor-overlay"]')).not.toBeNull();
+
+      // 1. Long prompt expands in-place via [展开全文（共 7 行）] WITHOUT opening Edit dialog
+      if (longCard instanceof HTMLElement) {
+        const bodyWrapper = longCard.querySelector('[data-expandable-prompt-body]');
+        expect(bodyWrapper?.getAttribute('data-expandable-prompt-body')).toBe('collapsed');
+        const expandBtn = within(longCard).getByRole('button', { name: '展开全文（共 7 行）' });
+        fireEvent.click(expandBtn);
+
+        expect(
+          longCard
+            .querySelector('[data-expandable-prompt-body]')
+            ?.getAttribute('data-expandable-prompt-body'),
+        ).toBe('expanded');
+        expect(screen.queryByRole('dialog')).toBeNull();
+        expect(longCard.textContent).toContain('第七行：唯有持有青铜钥匙的人才能开启。');
+
+        // Collapse button restores collapsed state
+        fireEvent.click(within(longCard).getByRole('button', { name: '收起全文' }));
+        expect(
+          longCard
+            .querySelector('[data-expandable-prompt-body]')
+            ?.getAttribute('data-expandable-prompt-body'),
+        ).toBe('collapsed');
+
+        // 2. Clicking [编辑] opens dedicated pop-up modal dialog WITHOUT replacing the card inline
+        fireEvent.click(within(longCard).getByRole('button', { name: '编辑' }));
+      }
+
+      const editDialog = await waitFor(() => {
+        const el = document.querySelector('[data-section-editor-dialog="true"]');
+        expect(el).not.toBeNull();
+        return el;
+      });
+      // Original card remains mounted & untouched in the list (zero inline layout drift!)
+      expect(container.querySelector('[data-section-card="world:long-lore"]')).not.toBeNull();
+      expect(container.querySelector('[data-section-editor-form="true"]')).toBeNull();
+
+      if (editDialog instanceof HTMLElement) {
+        const contentBox = within(editDialog).getByRole('textbox', { name: '提示词段正文' });
+        fireEvent.change(contentBox, {
+          target: { value: `${longPromptText}\n第八行：已通过弹窗微调更新。` },
+        });
+
+        // Switch to Diff tab inside the modal to confirm TavernDiffBlock renders against lower layer
+        const diffTab = editDialog.querySelector('[data-edit-tab="diff"]');
+        expect(diffTab).not.toBeNull();
+        if (diffTab instanceof HTMLElement) {
+          fireEvent.mouseDown(diffTab);
+          fireEvent.click(diffTab);
+        }
+        await waitFor(() => {
+          expect(editDialog.querySelector('[data-diff]')).not.toBeNull();
+          expect(editDialog.textContent).toContain('第八行：已通过弹窗微调更新。');
+        });
+
+        // Save stack-top override from the dialog
+        fireEvent.click(within(editDialog).getByRole('button', { name: '保存' }));
+      }
+
+      await waitFor(() => {
+        expect(document.querySelector('[data-section-editor-dialog="true"]')).toBeNull();
+        const updatedCard = container.querySelector('[data-section-card="world:long-lore"]');
+        expect(updatedCard?.textContent).toContain('第八行：已通过弹窗微调更新。');
+        expect(
+          updatedCard?.querySelector('[data-section-inline-diff="world:long-lore"]'),
+        ).not.toBeNull();
+      });
+
+      // 2b. Switch to Triggers tab on Merged Overview: expand long trigger & edit via TriggerEditDialog
+      const mergedTriggersTab = container.querySelector('[data-primitive-tab="triggers"]');
+      if (mergedTriggersTab instanceof HTMLElement) {
+        fireEvent.mouseDown(mergedTriggersTab);
+        fireEvent.click(mergedTriggersTab);
+      }
+      const triggerCard = await waitFor(() => {
+        const el = container.querySelector('[data-trigger-card="mem:lighthouse"]');
+        expect(el).not.toBeNull();
+        return el;
+      });
+      if (triggerCard instanceof HTMLElement) {
+        fireEvent.click(within(triggerCard).getByRole('button', { name: '展开全文（共 7 行）' }));
+        expect(
+          triggerCard
+            .querySelector('[data-expandable-prompt-body]')
+            ?.getAttribute('data-expandable-prompt-body'),
+        ).toBe('expanded');
+        expect(screen.queryByRole('dialog')).toBeNull();
+
+        fireEvent.click(within(triggerCard).getByRole('button', { name: '编辑' }));
+      }
+      const trigEditDialog = await waitFor(() => {
+        const el = document.querySelector('[data-trigger-editor-dialog="true"]');
+        expect(el).not.toBeNull();
+        return el;
+      });
+      expect(container.querySelector('[data-trigger-card="mem:lighthouse"]')).not.toBeNull();
+      if (trigEditDialog instanceof HTMLElement) {
+        const trigBody = within(trigEditDialog).getByRole('textbox', { name: '触发词条正文' });
+        fireEvent.change(trigBody, {
+          target: { value: `${longPromptText}\n补充线索：灯塔顶层藏着旧航日志。` },
+        });
+        fireEvent.click(within(trigEditDialog).getByRole('button', { name: '保存' }));
+      }
+      await waitFor(() => {
+        expect(document.querySelector('[data-trigger-editor-dialog="true"]')).toBeNull();
+        const updatedTrigCard = container.querySelector('[data-trigger-card="mem:lighthouse"]');
+        expect(updatedTrigCard?.textContent).toContain('补充线索：灯塔顶层藏着旧航日志。');
+      });
+
+      // 3. Switch to Single-Layer Editor for harbor-base and verify ExpandablePromptBody + Edit Dialog there too
+      const selectBaseBtn = container.querySelector('[data-select-layer="harbor-base"]');
+      if (selectBaseBtn instanceof HTMLElement) {
+        fireEvent.click(selectBaseBtn);
+      }
+
+      // Single-layer editor preserves active tab (`triggers`), then switch back to `sections`
+      const draftTrigLi = await waitFor(() => {
+        const el = container.querySelector('[data-draft-trigger="mem:lighthouse"]');
+        expect(el).not.toBeNull();
+        return el;
+      });
+      if (draftTrigLi instanceof HTMLElement) {
+        fireEvent.click(within(draftTrigLi).getByRole('button', { name: '展开全文（共 7 行）' }));
+        expect(
+          draftTrigLi
+            .querySelector('[data-expandable-prompt-body]')
+            ?.getAttribute('data-expandable-prompt-body'),
+        ).toBe('expanded');
+      }
+
+      const layerSectionsTab = container.querySelector('[data-primitive-tab="sections"]');
+      if (layerSectionsTab instanceof HTMLElement) {
+        fireEvent.mouseDown(layerSectionsTab);
+        fireEvent.click(layerSectionsTab);
+      }
+
+      const draftSectionLi = await waitFor(() => {
+        const el = container.querySelector('[data-draft-section="world:long-lore"]');
+        expect(el).not.toBeNull();
+        return el;
+      });
+      if (draftSectionLi instanceof HTMLElement) {
+        fireEvent.click(
+          within(draftSectionLi).getByRole('button', { name: '展开全文（共 7 行）' }),
+        );
+        expect(
+          draftSectionLi
+            .querySelector('[data-expandable-prompt-body]')
+            ?.getAttribute('data-expandable-prompt-body'),
+        ).toBe('expanded');
+        expect(screen.queryByRole('dialog')).toBeNull();
+
+        fireEvent.click(within(draftSectionLi).getByRole('button', { name: '编辑' }));
+      }
+
+      const layerEditDialog = await waitFor(() => {
+        const el = document.querySelector('[data-section-editor-dialog="true"]');
+        expect(el).not.toBeNull();
+        return el;
+      });
+      expect(container.querySelector('[data-draft-section="world:long-lore"]')).not.toBeNull();
+      if (layerEditDialog instanceof HTMLElement) {
+        fireEvent.click(within(layerEditDialog).getByRole('button', { name: '取消' }));
+      }
     } finally {
       navStore.dispose();
       disposeSlices();

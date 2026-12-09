@@ -39,6 +39,7 @@ import {
   computeStateTreeDiff,
   computeTriggerDiffs,
 } from './model/tree-diff.ts';
+import { computeStackDropTargetIndex } from './ui/stack-workbench-pane.tsx';
 
 describe('widgets/prompt-lanes-board layer-algebra-store', () => {
   const loreLayer: PromptLayerDef = {
@@ -946,5 +947,50 @@ describe('widgets/prompt-lanes-board layer-algebra-store', () => {
       samplePaths: ['playerPersona'],
       totalPaths: 1,
     });
+  });
+
+  it('reorders explicit stack layers to any target index via reorderLayer and translates visual top/bottom drag drops accurately', () => {
+    const store = createLayerAlgebraStore();
+    store.loadCatalog(
+      [loreLayer, storyLayer, tweakA, tweakB, companionLayer],
+      [storyLayer.id, tweakA.id, tweakB.id],
+    );
+
+    expect(store.getSnapshot().entryLayerIds).toEqual([storyLayer.id, tweakA.id, tweakB.id]);
+    expect(store.getSnapshot().folded.sections[0]?.content).toBe('Hardboiled midnight noir.');
+
+    // Move tweakB (top, index 2) to bottom (index 0) -> tweakA becomes top winner
+    store.reorderLayer(tweakB.id, 0);
+    expect(store.getSnapshot().entryLayerIds).toEqual([tweakB.id, storyLayer.id, tweakA.id]);
+    expect(store.getSnapshot().folded.sections[0]?.content).toBe('Warm nostalgic harbor dusk.');
+
+    // Move tweakB (index 0) back to top via out-of-bounds high target index (clamped to 2)
+    store.reorderLayer(tweakB.id, 99);
+    expect(store.getSnapshot().entryLayerIds).toEqual([storyLayer.id, tweakA.id, tweakB.id]);
+    expect(store.getSnapshot().folded.sections[0]?.content).toBe('Hardboiled midnight noir.');
+
+    // Move storyLayer (index 0) to middle (index 1)
+    store.reorderLayer(storyLayer.id, 1);
+    expect(store.getSnapshot().entryLayerIds).toEqual([tweakA.id, storyLayer.id, tweakB.id]);
+
+    // No-op on same index or unknown layer ID
+    const revBefore = store.getSnapshot().revision;
+    store.reorderLayer(storyLayer.id, 1);
+    store.reorderLayer(parseLayerId('non-existent'), 0);
+    expect(store.getSnapshot().revision).toBe(revBefore);
+
+    // Visual top-to-bottom drop index math for entryLayerIds = [A(0), B(1), C(2)] (visual: C, B, A)
+    const stack = [storyLayer.id, tweakA.id, tweakB.id] as const;
+    // Drag bottom (storyLayer) onto top edge of top (tweakB) -> moves to top index 2
+    expect(computeStackDropTargetIndex(stack, storyLayer.id, tweakB.id, 'top')).toBe(2);
+    // Drag bottom (storyLayer) onto bottom edge of top (tweakB) -> moves to middle index 1
+    expect(computeStackDropTargetIndex(stack, storyLayer.id, tweakB.id, 'bottom')).toBe(1);
+    // Drag top (tweakB) onto bottom edge of bottom (storyLayer) -> moves to bottom index 0
+    expect(computeStackDropTargetIndex(stack, tweakB.id, storyLayer.id, 'bottom')).toBe(0);
+    // Drag top (tweakB) onto top edge of bottom (storyLayer) -> moves to middle index 1
+    expect(computeStackDropTargetIndex(stack, tweakB.id, storyLayer.id, 'top')).toBe(1);
+    // Dropping adjacent item into its existing slot is a no-op (null)
+    expect(computeStackDropTargetIndex(stack, tweakB.id, tweakA.id, 'top')).toBeNull();
+    expect(computeStackDropTargetIndex(stack, tweakA.id, tweakB.id, 'bottom')).toBeNull();
   });
 });

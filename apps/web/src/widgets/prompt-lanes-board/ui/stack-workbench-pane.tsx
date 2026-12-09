@@ -1,3 +1,8 @@
+import { combine } from '@atlaskit/pragmatic-drag-and-drop/combine';
+import {
+  draggable,
+  dropTargetForElements,
+} from '@atlaskit/pragmatic-drag-and-drop/element/adapter';
 import { useLocalization } from '@fluent/react';
 import { assertNever, type LayerId } from '@virtualism/shared';
 import {
@@ -7,12 +12,13 @@ import {
   ChevronRight,
   CircleSlash,
   FilePlus2,
+  GripVertical,
   Layers,
   Plus,
   RotateCcw,
   X,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { formatFluentAttribute, formatFluentMessage } from '../../../shared/i18n.ts';
 import { Badge, Button, cn } from '../../../shared/ui.ts';
 import { archetypeLabelId } from '../model/archetypes.ts';
@@ -27,6 +33,8 @@ import {
   type StudioFocusMode,
 } from '../model/layer-algebra-store.ts';
 
+export type StackDropEdge = 'top' | 'bottom';
+
 export interface StackWorkbenchPaneProps {
   readonly entryLayerIds: readonly LayerId[];
   readonly stackTree: readonly StackTreeNode[];
@@ -39,10 +47,67 @@ export interface StackWorkbenchPaneProps {
   readonly onSelectLayerForEdit: (layerId: LayerId) => void;
   readonly onRemoveLayer: (layerId: LayerId) => void;
   readonly onMoveLayer: (layerId: LayerId, direction: 'up' | 'down') => void;
+  readonly onReorderLayer: (sourceLayerId: LayerId, targetIndex: number) => void;
   readonly onClearStack: () => void;
   readonly onResetDraftTweaks: () => void;
   readonly onOpenLayerPicker: () => void;
   readonly onCreateNewLayer: () => void;
+}
+
+const STACK_LAYER_DRAG_KIND = 'virtualism-stack-layer' as const;
+
+interface StackLayerDragData {
+  readonly kind: typeof STACK_LAYER_DRAG_KIND;
+  readonly layerId: LayerId;
+}
+
+function isStackLayerDragData(
+  data: Readonly<Record<string | symbol, unknown>>,
+): data is Readonly<Record<string | symbol, unknown>> & StackLayerDragData {
+  return data['kind'] === STACK_LAYER_DRAG_KIND && typeof data['layerId'] === 'string';
+}
+
+function readDropEdge(data: Readonly<Record<string | symbol, unknown>>): StackDropEdge | null {
+  const edge = data['edge'];
+  return edge === 'top' || edge === 'bottom' ? edge : null;
+}
+
+/**
+ * Translates a visual top-to-bottom drop (where index 0 on screen is the highest-precedence
+ * top layer) into the target index in bottom-to-top `entryLayerIds`.
+ */
+export function computeStackDropTargetIndex(
+  entryLayerIds: readonly LayerId[],
+  sourceLayerId: LayerId,
+  targetLayerId: LayerId,
+  edge: StackDropEdge,
+): number | null {
+  const n = entryLayerIds.length;
+  if (n <= 1 || sourceLayerId === targetLayerId) {
+    return null;
+  }
+  const sourceEntryIdx = entryLayerIds.indexOf(sourceLayerId);
+  const targetEntryIdx = entryLayerIds.indexOf(targetLayerId);
+  if (sourceEntryIdx === -1 || targetEntryIdx === -1) {
+    return null;
+  }
+
+  // Convert bottom-to-top entry indices into top-to-bottom visual indices.
+  const visualSource = n - 1 - sourceEntryIdx;
+  const visualTarget = n - 1 - targetEntryIdx;
+
+  let nextVisualIdx: number;
+  if (edge === 'top') {
+    nextVisualIdx = visualSource < visualTarget ? visualTarget - 1 : visualTarget;
+  } else {
+    nextVisualIdx = visualSource < visualTarget ? visualTarget : visualTarget + 1;
+  }
+
+  const targetEntryIndex = n - 1 - nextVisualIdx;
+  if (targetEntryIndex < 0 || targetEntryIndex >= n || targetEntryIndex === sourceEntryIdx) {
+    return null;
+  }
+  return targetEntryIndex;
 }
 
 function operatorSymbol(op: GeometricOperator): string {
@@ -115,6 +180,7 @@ interface StackTreeBranchProps {
   readonly onToggleCollapse: (treeKey: string) => void;
   readonly onSelectLayerForEdit: (layerId: LayerId) => void;
   readonly onMoveLayer: (layerId: LayerId, direction: 'up' | 'down') => void;
+  readonly onReorderLayer: (sourceLayerId: LayerId, targetIndex: number) => void;
   readonly onRemoveLayer: (layerId: LayerId) => void;
 }
 
@@ -128,9 +194,21 @@ function StackTreeBranch({
   onToggleCollapse,
   onSelectLayerForEdit,
   onMoveLayer,
+  onReorderLayer,
   onRemoveLayer,
 }: StackTreeBranchProps) {
   const { l10n } = useLocalization();
+  const rowRef = useRef<HTMLDivElement | null>(null);
+  const dragHandleRef = useRef<HTMLButtonElement | null>(null);
+  const entryLayerIdsRef = useRef<readonly LayerId[]>(entryLayerIds);
+  const onReorderLayerRef = useRef(onReorderLayer);
+  entryLayerIdsRef.current = entryLayerIds;
+  onReorderLayerRef.current = onReorderLayer;
+
+  const [isDragging, setIsDragging] = useState(false);
+  const [dropEdge, setDropEdge] = useState<StackDropEdge | null>(null);
+
+  const canDragReorder = node.isExplicit && node.depth === 0 && entryLayerIds.length > 1;
   const hasChildren = node.children.length > 0;
   const isCollapsed = collapsedKeys.has(node.treeKey);
   const isSelected = focus.kind === 'layer' && !focus.isNew && focus.layerId === node.layerId;
@@ -138,6 +216,75 @@ function StackTreeBranch({
   const canMoveUp = node.isExplicit && explicitIdx < entryLayerIds.length - 1;
   const canMoveDown = node.isExplicit && explicitIdx > 0;
   const indentPadding = Math.min(node.depth, 4) * 14;
+
+  useEffect(() => {
+    if (!canDragReorder) {
+      setIsDragging(false);
+      setDropEdge(null);
+      return undefined;
+    }
+    const element = rowRef.current;
+    if (element === null) {
+      return undefined;
+    }
+    const dragHandle = dragHandleRef.current ?? undefined;
+
+    return combine(
+      draggable({
+        element,
+        ...(dragHandle !== undefined ? { dragHandle } : {}),
+        getInitialData: () => ({
+          kind: STACK_LAYER_DRAG_KIND,
+          layerId: node.layerId,
+        }),
+        onDragStart: () => {
+          setIsDragging(true);
+        },
+        onDrop: () => {
+          setIsDragging(false);
+        },
+      }),
+      dropTargetForElements({
+        element,
+        canDrop: ({ source }) =>
+          isStackLayerDragData(source.data) && source.data.layerId !== node.layerId,
+        getData: ({ input, element: targetEl }) => {
+          const rect = targetEl.getBoundingClientRect();
+          const edge: StackDropEdge = input.clientY < rect.top + rect.height / 2 ? 'top' : 'bottom';
+          return {
+            kind: STACK_LAYER_DRAG_KIND,
+            layerId: node.layerId,
+            edge,
+          };
+        },
+        onDragEnter: ({ self }) => {
+          setDropEdge(readDropEdge(self.data));
+        },
+        onDrag: ({ self }) => {
+          setDropEdge(readDropEdge(self.data));
+        },
+        onDragLeave: () => {
+          setDropEdge(null);
+        },
+        onDrop: ({ source, self }) => {
+          setDropEdge(null);
+          if (!isStackLayerDragData(source.data)) {
+            return;
+          }
+          const edge = readDropEdge(self.data) ?? 'bottom';
+          const targetIdx = computeStackDropTargetIndex(
+            entryLayerIdsRef.current,
+            source.data.layerId,
+            node.layerId,
+            edge,
+          );
+          if (targetIdx !== null) {
+            onReorderLayerRef.current(source.data.layerId, targetIdx);
+          }
+        },
+      }),
+    );
+  }, [canDragReorder, node.layerId]);
 
   return (
     <li
@@ -147,6 +294,8 @@ function StackTreeBranch({
       className="space-y-1"
     >
       <div
+        ref={rowRef}
+        data-stack-drop-edge={dropEdge ?? undefined}
         style={indentPadding > 0 ? { marginLeft: `${indentPadding}px` } : undefined}
         className={cn(
           'flex items-center gap-1 rounded-lg border px-2 py-1.5 text-xs transition-colors',
@@ -155,8 +304,34 @@ function StackTreeBranch({
             : node.isExplicit
               ? 'border-border-subtle bg-surface-canvas text-fg-primary hover:border-border-strong'
               : 'border-border-subtle/70 border-l-2 border-l-border-strong bg-surface-canvas/55 text-fg-secondary hover:border-border-strong',
+          isDragging && 'opacity-50',
+          dropEdge === 'top' && 'border-t-2 border-t-accent-primary',
+          dropEdge === 'bottom' && 'border-b-2 border-b-accent-primary',
         )}
       >
+        {node.isExplicit && node.depth === 0 && (
+          <button
+            ref={dragHandleRef}
+            type="button"
+            data-stack-drag-handle={node.layerId}
+            disabled={!canDragReorder}
+            aria-label={formatFluentAttribute(l10n, 'lanes-stack-drag-handle', 'aria-label', {
+              title: node.title,
+            })}
+            title={formatFluentAttribute(l10n, 'lanes-stack-drag-handle', 'title', {
+              title: node.title,
+            })}
+            className={cn(
+              'flex h-5 w-4 shrink-0 items-center justify-center rounded text-fg-muted transition-colors',
+              canDragReorder
+                ? 'cursor-grab hover:bg-surface-elevated hover:text-fg-primary active:cursor-grabbing'
+                : 'cursor-default opacity-35',
+            )}
+          >
+            <GripVertical className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+        )}
+
         {hasChildren ? (
           <button
             type="button"
@@ -175,7 +350,7 @@ function StackTreeBranch({
             )}
           </button>
         ) : (
-          <span className="h-5 w-3 shrink-0" aria-hidden="true" />
+          <span className="h-5 w-2 shrink-0" aria-hidden="true" />
         )}
 
         <button
@@ -264,6 +439,7 @@ function StackTreeBranch({
               onToggleCollapse={onToggleCollapse}
               onSelectLayerForEdit={onSelectLayerForEdit}
               onMoveLayer={onMoveLayer}
+              onReorderLayer={onReorderLayer}
               onRemoveLayer={onRemoveLayer}
             />
           ))}
@@ -285,6 +461,7 @@ export function StackWorkbenchPane({
   onSelectLayerForEdit,
   onRemoveLayer,
   onMoveLayer,
+  onReorderLayer,
   onClearStack,
   onResetDraftTweaks,
   onOpenLayerPicker,
@@ -445,6 +622,7 @@ export function StackWorkbenchPane({
                 onToggleCollapse={handleToggleCollapse}
                 onSelectLayerForEdit={onSelectLayerForEdit}
                 onMoveLayer={onMoveLayer}
+                onReorderLayer={onReorderLayer}
                 onRemoveLayer={onRemoveLayer}
               />
             ))}

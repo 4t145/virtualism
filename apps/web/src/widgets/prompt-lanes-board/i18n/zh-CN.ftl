@@ -516,3 +516,47 @@ lanes-diff-field-anchors = 关键词
 lanes-diff-field-cue = 语义线索
 lanes-diff-field-lifecycle = 生命周期
 lanes-diff-field-empty = （空）
+
+# Expandable Prompt Body
+lanes-prompt-expand-full = 展开全文（共 { $lines } 行）
+lanes-prompt-collapse-full = 收起全文
+lanes-prompt-view-markdown = 渲染 Markdown
+lanes-prompt-view-plain = 纯文本
+
+# Dedicated Pop-Up Section & Trigger Edit Modal Dialogs
+lanes-section-dialog-title-new = 新增常驻提示词
+lanes-section-dialog-title-edit = 编辑常驻提示词
+lanes-section-dialog-title-override = 覆写常驻提示词（栈顶微调）
+lanes-section-dialog-desc-layer = 编辑本层常驻系统提示词的元数据与静态正文，修改在保存后同步生效。
+lanes-section-dialog-desc-override = 在栈顶创建或更新该提示词段的微调补丁，不直接改动底层基础图层。
+lanes-trigger-dialog-title-new = 新增触发词条
+lanes-trigger-dialog-title-edit = 编辑触发词条
+lanes-trigger-dialog-title-override = 覆写触发词条（栈顶微调）
+lanes-trigger-dialog-desc-layer = 配置关键词锚点、状态条件、语义线索与命中后注入的正文内容。
+lanes-trigger-dialog-desc-override = 在栈顶覆写该触发词条的条件或正文，不直接改动底层基础图层。
+lanes-edit-dialog-tab-write = 编写内容
+lanes-edit-dialog-tab-preview = Markdown 预览
+lanes-edit-dialog-tab-diff = 与下层对比 Diff
+lanes-edit-dialog-preview-empty = 暂无可预览内容，请先在「编写内容」中输入正文。
+lanes-edit-dialog-diff-no-base = 下层暂无基线内容，以下为本次新增内容。
+lanes-edit-dialog-diff-unchanged = 与下层内容一致，暂无正文差异。
+lanes-edit-dialog-diff-base-label = 下层基线
+lanes-edit-dialog-diff-draft-label = 当前编辑
+lanes-edit-dialog-field-id = 段落 ID
+lanes-edit-dialog-field-title = 标题
+lanes-edit-dialog-field-order = 排序权重
+lanes-edit-dialog-field-mode = 叠层方式
+lanes-edit-dialog-field-actor = 角色隔离 ID
+lanes-edit-dialog-field-trigger-id = 触发词条 ID
+lanes-edit-dialog-field-channel = 词条类型
+lanes-edit-dialog-field-anchors = 精确锚点关键词
+lanes-edit-dialog-field-guard = 门禁条件表达式（guard）
+lanes-edit-dialog-field-cue = 自然语言语义线索（cue）
+lanes-edit-dialog-field-sticky = 驻留轮数
+lanes-edit-dialog-field-cooldown = 冷却轮数
+lanes-edit-dialog-shortcut-hint = Ctrl/⌘ + Enter 快速保存
+
+# Drag-and-Drop Stack Reordering
+lanes-stack-drag-handle =
+    .aria-label = 拖拽调整图层「{ $title }」叠放顺序
+    .title = 按住拖拽调整层栈优先级

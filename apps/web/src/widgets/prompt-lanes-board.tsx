@@ -546,6 +546,9 @@ export function PromptLanesBoardWidget({
           }}
           onRemoveLayer={(layerId) => store.removeLayer(layerId)}
           onMoveLayer={(layerId, direction) => store.moveLayer(layerId, direction)}
+          onReorderLayer={(sourceLayerId, targetIndex) =>
+            store.reorderLayer(sourceLayerId, targetIndex)
+          }
           onClearStack={() => store.clearStack()}
           onResetDraftTweaks={() => store.resetDraftTweaks()}
           onOpenLayerPicker={() => setLayerPickerOpen(true)}

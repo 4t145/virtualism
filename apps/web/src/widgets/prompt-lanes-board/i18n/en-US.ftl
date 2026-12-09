@@ -573,3 +573,51 @@ lanes-diff-field-anchors = Anchors
 lanes-diff-field-cue = Cue
 lanes-diff-field-lifecycle = Lifecycle
 lanes-diff-field-empty = (none)
+
+# Expandable Prompt Body
+lanes-prompt-expand-full =
+    { $lines ->
+        [one] Expand full text (1 line)
+       *[other] Expand full text ({ $lines } lines)
+    }
+lanes-prompt-collapse-full = Collapse
+lanes-prompt-view-markdown = Render Markdown
+lanes-prompt-view-plain = Plain Text
+
+# Dedicated Pop-Up Section & Trigger Edit Modal Dialogs
+lanes-section-dialog-title-new = New System Prompt
+lanes-section-dialog-title-edit = Edit System Prompt
+lanes-section-dialog-title-override = Override System Prompt (Stack Top)
+lanes-section-dialog-desc-layer = Configure metadata and static prompt text for this layer's Tier 0 system prefix.
+lanes-section-dialog-desc-override = Apply a stack-top override patch for this prompt section without modifying lower base layers.
+lanes-trigger-dialog-title-new = New Triggered Lore / Rule
+lanes-trigger-dialog-title-edit = Edit Triggered Lore / Rule
+lanes-trigger-dialog-title-override = Override Triggered Lore / Rule (Stack Top)
+lanes-trigger-dialog-desc-layer = Configure activation conditions, keywords, semantic cue, and dynamic injection content.
+lanes-trigger-dialog-desc-override = Apply a stack-top override patch for this trigger without modifying lower base layers.
+lanes-edit-dialog-tab-write = Write
+lanes-edit-dialog-tab-preview = Markdown Preview
+lanes-edit-dialog-tab-diff = Diff vs Lower Layer
+lanes-edit-dialog-preview-empty = Nothing to preview yet — write prompt text in the Write tab.
+lanes-edit-dialog-diff-no-base = No lower-layer baseline to compare yet — showing new content.
+lanes-edit-dialog-diff-unchanged = No text changes compared to lower layer.
+lanes-edit-dialog-diff-base-label = Lower Layer
+lanes-edit-dialog-diff-draft-label = Current Draft
+lanes-edit-dialog-field-id = Section ID
+lanes-edit-dialog-field-title = Title
+lanes-edit-dialog-field-order = Order
+lanes-edit-dialog-field-mode = Layer Mode
+lanes-edit-dialog-field-actor = Actor Scope
+lanes-edit-dialog-field-trigger-id = Trigger ID
+lanes-edit-dialog-field-channel = Type
+lanes-edit-dialog-field-anchors = Exact Anchor Keywords
+lanes-edit-dialog-field-guard = Guard Condition (guard)
+lanes-edit-dialog-field-cue = Semantic Cue (cue)
+lanes-edit-dialog-field-sticky = Sticky Turns
+lanes-edit-dialog-field-cooldown = Cooldown Turns
+lanes-edit-dialog-shortcut-hint = Ctrl/⌘ + Enter to save
+
+# Drag-and-Drop Stack Reordering
+lanes-stack-drag-handle =
+    .aria-label = Drag to reorder layer "{ $title }"
+    .title = Drag to reorder layer precedence

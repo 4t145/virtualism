@@ -47,6 +47,15 @@ export {
   DialogTrigger,
 } from './ui/dialog.tsx';
 export {
+  type DiffHunk,
+  TavernCodeBlock,
+  type TavernCodeBlockProps,
+  TavernDiffBlock,
+  type TavernDiffBlockProps,
+  TavernJsonTree,
+  type TavernJsonTreeProps,
+} from './ui/dsh-code-primitives.tsx';
+export {
   Badge,
   type BadgeProps,
   badgeVariants,

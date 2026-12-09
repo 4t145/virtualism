@@ -1,15 +1,10 @@
 import { useLocalization } from '@fluent/react';
-import type {
-  LayerId,
-  LayerProvenanceEntry,
-  LayerTriggerPatch,
-  ResolvedLayerTrigger,
-} from '@virtualism/shared';
+import type { LayerId, LayerProvenanceEntry, ResolvedLayerTrigger } from '@virtualism/shared';
 import { Pencil, Trash2 } from 'lucide-react';
-import { useEffect, useState } from 'react';
 import { formatFluentAttribute, formatFluentMessage } from '../../../shared/i18n.ts';
-import { Badge, Button, Input, Textarea } from '../../../shared/ui.ts';
+import { Badge, Button } from '../../../shared/ui.ts';
 import type { TriggerDiffEntry } from '../model/tree-diff.ts';
+import { ExpandablePromptBody } from './expandable-prompt-body.tsx';
 import { ProvenanceBadge } from './provenance-badge.tsx';
 import { TriggerInlineDiff } from './text-diff-block.tsx';
 
@@ -18,7 +13,7 @@ export interface TriggerCardProps {
   readonly provenance?: LayerProvenanceEntry;
   readonly triggerDiff?: TriggerDiffEntry;
   readonly layerTitles?: ReadonlyMap<LayerId, string>;
-  readonly onSavePatch: (triggerId: string, patch: Readonly<LayerTriggerPatch>) => void;
+  readonly onEdit: (trigger: ResolvedLayerTrigger) => void;
   readonly onSuppress: (triggerId: string) => void;
 }
 
@@ -27,41 +22,10 @@ export function TriggerCard({
   provenance,
   triggerDiff,
   layerTitles,
-  onSavePatch,
+  onEdit,
   onSuppress,
 }: TriggerCardProps) {
   const { l10n } = useLocalization();
-  const [editing, setEditing] = useState(false);
-  const [draftContent, setDraftContent] = useState(trigger.content);
-  const [draftGuard, setDraftGuard] = useState(trigger.guard ?? '');
-  const [draftCue, setDraftCue] = useState(trigger.cue ?? '');
-  const [draftAnchors, setDraftAnchors] = useState(trigger.anchors.join(', '));
-
-  useEffect(() => {
-    if (!editing) {
-      setDraftContent(trigger.content);
-      setDraftGuard(trigger.guard ?? '');
-      setDraftCue(trigger.cue ?? '');
-      setDraftAnchors(trigger.anchors.join(', '));
-    }
-  }, [trigger, editing]);
-
-  const handleSave = (): void => {
-    const anchors = draftAnchors
-      .split(',')
-      .map((item) => item.trim())
-      .filter((item) => item.length > 0);
-    const trimmedGuard = draftGuard.trim();
-    const trimmedCue = draftCue.trim();
-    onSavePatch(trigger.id, {
-      content: draftContent,
-      guard: trimmedGuard.length > 0 ? trimmedGuard : null,
-      cue: trimmedCue.length > 0 ? trimmedCue : null,
-      anchors,
-      channel: trigger.channel,
-    });
-    setEditing(false);
-  };
 
   return (
     <div
@@ -92,7 +56,7 @@ export function TriggerCard({
             size="icon"
             className="h-6 w-6"
             aria-label={formatFluentMessage(l10n, 'common-action-edit')}
-            onClick={() => setEditing(true)}
+            onClick={() => onEdit(trigger)}
           >
             <Pencil className="h-3 w-3" aria-hidden="true" />
           </Button>
@@ -111,7 +75,7 @@ export function TriggerCard({
 
       <ProvenanceBadge entry={provenance} {...(layerTitles !== undefined ? { layerTitles } : {})} />
 
-      {!editing && triggerDiff !== undefined && triggerDiff.status === 'modified' && (
+      {triggerDiff !== undefined && triggerDiff.status === 'modified' && (
         <TriggerInlineDiff
           diff={triggerDiff}
           {...(layerTitles !== undefined ? { layerTitles } : {})}
@@ -147,50 +111,13 @@ export function TriggerCard({
         )}
       </div>
 
-      {trigger.cue !== undefined && !editing && (
+      {trigger.cue !== undefined && (
         <p className="rounded bg-surface-panel/70 px-2 py-1 text-[11px] italic text-fg-muted">
           {formatFluentMessage(l10n, 'lanes-trigger-cue-preview', { cue: trigger.cue })}
         </p>
       )}
 
-      {editing ? (
-        <div className="space-y-2 border-t border-border-subtle pt-2">
-          <Input
-            value={draftGuard}
-            onChange={(event) => setDraftGuard(event.target.value)}
-            placeholder={formatFluentAttribute(l10n, 'lanes-trigger-guard-input', 'placeholder')}
-            aria-label={formatFluentAttribute(l10n, 'lanes-trigger-guard-input', 'aria-label')}
-          />
-          <Input
-            value={draftAnchors}
-            onChange={(event) => setDraftAnchors(event.target.value)}
-            placeholder={formatFluentAttribute(l10n, 'lanes-trigger-anchors-input', 'placeholder')}
-            aria-label={formatFluentAttribute(l10n, 'lanes-trigger-anchors-input', 'aria-label')}
-          />
-          <Input
-            value={draftCue}
-            onChange={(event) => setDraftCue(event.target.value)}
-            placeholder={formatFluentAttribute(l10n, 'lanes-trigger-cue-input', 'placeholder')}
-            aria-label={formatFluentAttribute(l10n, 'lanes-trigger-cue-input', 'aria-label')}
-          />
-          <Textarea
-            value={draftContent}
-            onChange={(event) => setDraftContent(event.target.value)}
-            aria-label={trigger.id}
-            rows={3}
-          />
-          <div className="flex justify-end gap-1.5">
-            <Button variant="ghost" size="sm" onClick={() => setEditing(false)}>
-              {formatFluentMessage(l10n, 'common-action-cancel')}
-            </Button>
-            <Button variant="default" size="sm" onClick={handleSave}>
-              {formatFluentMessage(l10n, 'common-action-save')}
-            </Button>
-          </div>
-        </div>
-      ) : (
-        <p className="line-clamp-4 whitespace-pre-wrap text-fg-secondary">{trigger.content}</p>
-      )}
+      <ExpandablePromptBody content={trigger.content} />
     </div>
   );
 }

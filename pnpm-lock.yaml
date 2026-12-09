@@ -123,6 +123,9 @@ importers:
       '@deepseek-ai/dsh-client-test-runtime':
         specifier: 0.2.3-alpha.4
         version: 0.2.3-alpha.4(7abcf1aad8ea3ca3551a1d42c573c27b)
+      '@deepseek-ai/dsh-client-ui-primitives':
+        specifier: 0.2.3-alpha.4
+        version: 0.2.3-alpha.4(@deepseek-ai/cordis@4.2.0-alpha.3)
       '@deepseek-ai/dsh-client-ui-renderer':
         specifier: 0.2.3-alpha.4
         version: 0.2.3-alpha.4(@deepseek-ai/cordis@4.2.0-alpha.3)

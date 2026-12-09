@@ -3,7 +3,15 @@ import type { ResolvedLayerSection } from '@virtualism/shared';
 import { Check, Copy, FileCode2 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { formatFluentMessage } from '../../../shared/i18n.ts';
-import { Badge, Button, Card, CardContent, CardHeader, CardTitle } from '../../../shared/ui.ts';
+import {
+  Badge,
+  Button,
+  Card,
+  CardContent,
+  CardHeader,
+  CardTitle,
+  TavernCodeBlock,
+} from '../../../shared/ui.ts';
 
 export interface CompiledPrefixPreviewProps {
   readonly hostCompiledTier0?: string;
@@ -117,12 +125,9 @@ export function CompiledPrefixPreview({
             </p>
           </div>
         ) : (
-          <pre
-            data-compiled-tier0-text="true"
-            className="max-h-[65vh] overflow-auto rounded-lg border border-border-subtle bg-surface-canvas p-4 font-mono text-xs leading-relaxed whitespace-pre-wrap text-fg-primary"
-          >
-            {previewText}
-          </pre>
+          <div data-compiled-tier0-text="true" className="max-h-[65vh] overflow-auto">
+            <TavernCodeBlock code={previewText} lang="xml" lineNumbers={true} wrap={true} />
+          </div>
         )}
       </CardContent>
     </Card>

@@ -1,29 +1,18 @@
 import { useLocalization } from '@fluent/react';
-import {
-  characterIdSchema,
-  type LayerId,
-  type LayerSectionMode,
-  type LayerSectionPatch,
-  type PromptLayerDef,
-  type ResolvedLayerSection,
+import type {
+  LayerId,
+  LayerSectionPatch,
+  PromptLayerDef,
+  ResolvedLayerSection,
 } from '@virtualism/shared';
-import { Ban, Pencil, Plus, RotateCcw, ShieldAlert, Trash2 } from 'lucide-react';
-import { useState } from 'react';
+import { Ban, Pencil, Plus, RotateCcw, Trash2 } from 'lucide-react';
+import { useMemo, useState } from 'react';
 import { formatFluentAttribute, formatFluentMessage } from '../../../../shared/i18n.ts';
-import {
-  Badge,
-  Button,
-  Input,
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-  Textarea,
-} from '../../../../shared/ui.ts';
-import { validateTier0Eligibility } from '../../model/layer-algebra-store.ts';
-import type { SectionDiffEntry } from '../../model/tree-diff.ts';
+import { Badge, Button, Input } from '../../../../shared/ui.ts';
+import { resolveLayerDisplayTitle, type SectionDiffEntry } from '../../model/tree-diff.ts';
+import { ExpandablePromptBody } from '../expandable-prompt-body.tsx';
 import { SectionInlineDiff } from '../text-diff-block.tsx';
+import { SectionEditDialog, type SectionEditInitialValue } from './section-edit-dialog.tsx';
 
 export interface SectionsEditorProps {
   readonly draft: PromptLayerDef;
@@ -35,24 +24,6 @@ export interface SectionsEditorProps {
   readonly onRemoveSectionKey: (sectionId: string) => void;
 }
 
-interface SectionFormState {
-  readonly id: string;
-  readonly title: string;
-  readonly order: string;
-  readonly mode: LayerSectionMode;
-  readonly actor: string;
-  readonly content: string;
-}
-
-const EMPTY_FORM: SectionFormState = {
-  id: '',
-  title: '',
-  order: '500',
-  mode: 'replace',
-  actor: '',
-  content: '',
-};
-
 export function SectionsEditor({
   draft,
   inheritedSections,
@@ -63,199 +34,55 @@ export function SectionsEditor({
   onRemoveSectionKey,
 }: SectionsEditorProps) {
   const { l10n } = useLocalization();
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [adding, setAdding] = useState(false);
-  const [form, setForm] = useState<SectionFormState>(EMPTY_FORM);
-  const [formError, setFormError] = useState<string | null>(null);
+  const [dialogInitial, setDialogInitial] = useState<SectionEditInitialValue | null>(null);
   const [maskTargetId, setMaskTargetId] = useState('');
 
   const sectionEntries = Object.entries(draft.sections ?? {});
+  const inheritedById = useMemo(() => {
+    const map = new Map<string, ResolvedLayerSection>();
+    for (const sec of inheritedSections) {
+      map.set(sec.id, sec);
+    }
+    return map;
+  }, [inheritedSections]);
+
   const maskableInherited = inheritedSections.filter(
     (sec) => !(draft.sections !== undefined && Object.hasOwn(draft.sections, sec.id)),
   );
 
-  const liveGate =
-    form.content.length > 0
-      ? validateTier0Eligibility(form.id.trim() || 'section', form.content)
-      : { ok: true as const };
-
-  const openNewForm = (): void => {
-    setEditingId(null);
-    setForm(EMPTY_FORM);
-    setFormError(null);
-    setAdding(true);
+  const openNewDialog = (): void => {
+    setDialogInitial({
+      id: '',
+      isNew: true,
+      title: '',
+      order: 500,
+      mode: 'replace',
+      actor: '',
+      content: '',
+    });
   };
 
-  const openEditForm = (secId: string, patch: LayerSectionPatch): void => {
-    setAdding(false);
-    setEditingId(secId);
-    setFormError(null);
-    setForm({
+  const openEditDialog = (secId: string, patch: LayerSectionPatch): void => {
+    const inherited = inheritedById.get(secId);
+    const diff = sectionDiffs?.[secId];
+    const baseContent = diff?.previous?.content ?? inherited?.content;
+    const baseLabel =
+      diff?.previousLayerId !== undefined
+        ? resolveLayerDisplayTitle(diff.previousLayerId, layerTitles, diff.previousLayerTitle)
+        : undefined;
+
+    setDialogInitial({
       id: secId,
+      isNew: false,
       title: patch.title ?? '',
-      order: String(patch.order ?? 500),
+      order: patch.order ?? 500,
       mode: patch.mode ?? 'replace',
       actor: patch.actor ?? '',
       content: patch.content,
+      ...(baseContent !== undefined ? { baseContent } : {}),
+      ...(baseLabel !== undefined ? { baseLabel } : {}),
     });
   };
-
-  const handleSaveForm = (): void => {
-    setFormError(null);
-    const cleanId = form.id.trim();
-    if (cleanId.length === 0 || form.content.trim().length === 0) {
-      return;
-    }
-
-    const parsedOrder = Number(form.order.trim());
-    const validOrder =
-      form.order.trim().length > 0 && Number.isFinite(parsedOrder) ? parsedOrder : undefined;
-
-    let parsedActor: LayerSectionPatch['actor'];
-    const trimmedActor = form.actor.trim();
-    if (trimmedActor.length > 0) {
-      const actorRes = characterIdSchema.safeParse(trimmedActor);
-      if (!actorRes.success) {
-        setFormError(formatFluentMessage(l10n, 'lanes-editor-invalid-actor-id'));
-        return;
-      }
-      parsedActor = actorRes.data;
-    }
-
-    const ok = onUpsertSection(cleanId, {
-      ...(validOrder !== undefined ? { order: validOrder } : {}),
-      ...(form.title.trim().length > 0 ? { title: form.title.trim() } : {}),
-      mode: form.mode,
-      content: form.content,
-      ...(parsedActor !== undefined ? { actor: parsedActor } : {}),
-    });
-    if (ok) {
-      setAdding(false);
-      setEditingId(null);
-      setForm(EMPTY_FORM);
-    }
-  };
-
-  const renderForm = (isNewEntry: boolean) => (
-    <div
-      data-section-editor-form="true"
-      className="space-y-2.5 rounded-lg border border-accent-primary/40 bg-surface-canvas p-3 text-xs"
-    >
-      <div className="grid gap-2 sm:grid-cols-2">
-        <Input
-          value={form.id}
-          disabled={!isNewEntry}
-          onChange={(event) => setForm((prev) => ({ ...prev, id: event.target.value }))}
-          placeholder={formatFluentAttribute(l10n, 'lanes-tier0-block-id', 'placeholder')}
-          aria-label={formatFluentAttribute(l10n, 'lanes-tier0-block-id', 'aria-label')}
-          className="font-mono text-xs"
-        />
-        <Input
-          value={form.title}
-          onChange={(event) => setForm((prev) => ({ ...prev, title: event.target.value }))}
-          placeholder={formatFluentAttribute(l10n, 'lanes-tier0-block-title', 'placeholder')}
-          aria-label={formatFluentAttribute(l10n, 'lanes-tier0-block-title', 'aria-label')}
-          className="text-xs"
-        />
-      </div>
-
-      <div className="grid gap-2 sm:grid-cols-3">
-        <Input
-          type="number"
-          value={form.order}
-          onChange={(event) => setForm((prev) => ({ ...prev, order: event.target.value }))}
-          placeholder={formatFluentAttribute(l10n, 'lanes-editor-order-input', 'placeholder')}
-          aria-label={formatFluentAttribute(l10n, 'lanes-editor-order-input', 'aria-label')}
-          className="font-mono text-xs"
-        />
-        <Select
-          value={form.mode}
-          onValueChange={(next) => {
-            if (next === 'replace' || next === 'append' || next === 'prepend') {
-              setForm((prev) => ({ ...prev, mode: next }));
-            }
-          }}
-        >
-          <SelectTrigger
-            aria-label={formatFluentMessage(l10n, 'lanes-section-mode-label')}
-            className="h-9 text-xs"
-          >
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="replace">
-              {formatFluentMessage(l10n, 'lanes-prov-action-replace')}
-            </SelectItem>
-            <SelectItem value="append">
-              {formatFluentMessage(l10n, 'lanes-prov-action-append')}
-            </SelectItem>
-            <SelectItem value="prepend">
-              {formatFluentMessage(l10n, 'lanes-prov-action-prepend')}
-            </SelectItem>
-          </SelectContent>
-        </Select>
-        <Input
-          value={form.actor}
-          onChange={(event) => setForm((prev) => ({ ...prev, actor: event.target.value }))}
-          placeholder={formatFluentAttribute(l10n, 'lanes-editor-actor-input', 'placeholder')}
-          aria-label={formatFluentAttribute(l10n, 'lanes-editor-actor-input', 'aria-label')}
-          className="font-mono text-xs"
-        />
-      </div>
-
-      <Textarea
-        value={form.content}
-        onChange={(event) => setForm((prev) => ({ ...prev, content: event.target.value }))}
-        placeholder={formatFluentAttribute(l10n, 'lanes-tier0-block-content', 'placeholder')}
-        aria-label={formatFluentAttribute(l10n, 'lanes-tier0-block-content', 'aria-label')}
-        rows={4}
-      />
-
-      {!liveGate.ok && (
-        <div
-          role="alert"
-          className="flex items-center gap-2 rounded-md border border-status-warning/50 bg-status-warning/10 px-2.5 py-1.5 text-[11px] text-status-warning"
-        >
-          <ShieldAlert className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-          <span>
-            {liveGate.violation.kind === 'has-dynamic-macro'
-              ? formatFluentMessage(l10n, 'lanes-gate-macro-blocked', {
-                  blockId: liveGate.violation.blockId,
-                  macro: liveGate.violation.matchedMacro,
-                })
-              : formatFluentMessage(l10n, 'lanes-gate-when-blocked', {
-                  blockId: liveGate.violation.blockId,
-                  when: liveGate.violation.when,
-                })}
-          </span>
-        </div>
-      )}
-
-      {formError !== null && <Badge variant="danger">{formError}</Badge>}
-
-      <div className="flex justify-end gap-1.5">
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={() => {
-            setAdding(false);
-            setEditingId(null);
-            setFormError(null);
-          }}
-        >
-          {formatFluentMessage(l10n, 'common-action-cancel')}
-        </Button>
-        <Button
-          variant="default"
-          size="sm"
-          disabled={form.id.trim().length === 0 || form.content.trim().length === 0 || !liveGate.ok}
-          onClick={handleSaveForm}
-        >
-          {formatFluentMessage(l10n, 'common-action-save')}
-        </Button>
-      </div>
-    </div>
-  );
 
   return (
     <div data-editor-panel="sections" className="space-y-3 text-xs">
@@ -263,15 +90,25 @@ export function SectionsEditor({
         <p className="text-fg-secondary">
           {formatFluentMessage(l10n, 'lanes-editor-sections-hint')}
         </p>
-        <Button variant="secondary" size="sm" onClick={openNewForm}>
+        <Button variant="secondary" size="sm" onClick={openNewDialog}>
           <Plus className="h-3.5 w-3.5" aria-hidden="true" />
           <span>{formatFluentMessage(l10n, 'lanes-tier0-add-block')}</span>
         </Button>
       </div>
 
-      {adding && renderForm(true)}
+      <SectionEditDialog
+        open={dialogInitial !== null}
+        scope="layer"
+        initial={dialogInitial}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) {
+            setDialogInitial(null);
+          }
+        }}
+        onSubmit={onUpsertSection}
+      />
 
-      {sectionEntries.length === 0 && !adding ? (
+      {sectionEntries.length === 0 ? (
         <p className="rounded-lg border border-dashed border-border-strong bg-surface-canvas/50 p-4 text-center text-fg-muted">
           {formatFluentMessage(l10n, 'lanes-editor-sections-empty')}
         </p>
@@ -310,16 +147,14 @@ export function SectionsEditor({
                     </Button>
                   </div>
                   {removedDiff?.previous?.content !== undefined && (
-                    <p className="line-clamp-3 rounded border border-status-danger/30 bg-surface-canvas/70 px-2 py-1 font-mono text-[11px] whitespace-pre-wrap text-status-danger line-through">
-                      {removedDiff.previous.content}
-                    </p>
+                    <ExpandablePromptBody
+                      content={removedDiff.previous.content}
+                      tone="deleted"
+                      allowMarkdownToggle={false}
+                    />
                   )}
                 </li>
               );
-            }
-
-            if (editingId === secId) {
-              return <li key={secId}>{renderForm(false)}</li>;
             }
 
             const mode = patch.mode ?? 'replace';
@@ -364,7 +199,7 @@ export function SectionsEditor({
                       size="icon"
                       className="h-6 w-6"
                       aria-label={formatFluentMessage(l10n, 'common-action-edit')}
-                      onClick={() => openEditForm(secId, patch)}
+                      onClick={() => openEditDialog(secId, patch)}
                     >
                       <Pencil className="h-3 w-3" aria-hidden="true" />
                     </Button>
@@ -388,9 +223,7 @@ export function SectionsEditor({
                     {...(layerTitles !== undefined ? { layerTitles } : {})}
                   />
                 )}
-                <p className="line-clamp-4 whitespace-pre-wrap text-fg-secondary">
-                  {patch.content}
-                </p>
+                <ExpandablePromptBody content={patch.content} />
               </li>
             );
           })}

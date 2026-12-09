@@ -41,3 +41,34 @@ ai-branch-next =
     .aria-label = Next branch
 ai-prompt-send = Send
 ai-prompt-stop = Stop
+
+# DSH UI Primitives chrome (MarkdownText, CodeBlock, DiffBlock, JsonTree)
+dsh-code-label = Code
+dsh-code-copy = Copy
+dsh-code-copied = Copied
+dsh-code-wrap = Wrap lines
+dsh-code-unwrap = Disable line wrap
+dsh-markdown-footnotes = Footnotes
+dsh-diff-collapse = Collapse diff
+dsh-diff-collapse-aria = Collapse hidden diff lines
+dsh-diff-expand =
+    { $hidden ->
+        [one] Show 1 more line
+       *[other] Show { $hidden } more lines
+    }
+dsh-diff-expand-aria =
+    { $hidden ->
+        [one] Expand 1 hidden diff line
+       *[other] Expand { $hidden } hidden diff lines
+    }
+dsh-json-tree-label = JSON inspector
+dsh-json-copy-value = Copy value
+dsh-json-copy-json = Copy JSON
+dsh-json-copy-path = Copy path
+dsh-json-copy-pretty-json = Copy formatted JSON
+dsh-json-copy-compact-json = Copy compact JSON
+dsh-json-copied = Copied
+dsh-json-copy-failed = Copy failed
+dsh-json-collapse-node = Collapse node
+dsh-json-expand-node = Expand node
+dsh-json-copy-button-title = { $action }

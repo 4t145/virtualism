@@ -59,6 +59,27 @@ body[data-ds-dark-theme][data-vt-theme] {
   --dsw-alias-border-l1: var(--vt-border-subtle);
   --dsw-alias-border-l2: var(--vt-border-strong);
   --dsw-alias-brand-primary: var(--vt-accent-primary);
+  --dsw-alias-state-business-primary: var(--vt-accent-primary);
+  --dsw-alias-link: var(--vt-accent-primary);
+  --dsw-alias-interactive-bg-hover: color-mix(in srgb, var(--vt-fg-primary) 7%, transparent);
+  --dsw-alias-markdown-inline-code: var(--vt-surface-elevated);
+  --dsw-alias-markdown-code-block: var(--vt-surface-panel);
+  --dsw-alias-markdown-code-block-banner: var(--vt-surface-elevated);
+  --dsw-alias-state-success-primary: var(--vt-status-success);
+  --dsw-alias-state-error-primary: var(--vt-status-danger);
+  --dsw-alias-code-diff-added: color-mix(in srgb, var(--vt-status-success) 14%, transparent);
+  --dsw-alias-code-diff-deleted: color-mix(in srgb, var(--vt-status-danger) 14%, transparent);
+  --dsw-alias-file-diff-added-bg: color-mix(in srgb, var(--vt-status-success) 14%, transparent);
+  --dsw-alias-file-diff-deleted-bg: color-mix(in srgb, var(--vt-status-danger) 14%, transparent);
+  --dsw-alias-file-diff-added-marker: var(--vt-status-success);
+  --dsw-alias-file-diff-deleted-marker: var(--vt-status-danger);
+  --dsw-alias-json-tree-hover: color-mix(in srgb, var(--vt-fg-primary) 6%, transparent);
+  --dsw-alias-json-tree-property: var(--vt-accent-primary);
+  --dsw-alias-json-tree-string: var(--vt-status-success);
+  --dsw-alias-json-tree-number: var(--vt-lane-ephemeral-accent);
+  --dsw-alias-json-tree-keyword: var(--vt-lane-pinned-accent);
+  --dsw-alias-json-tree-punctuation: var(--vt-fg-muted);
+  --dsw-alias-json-tree-icon: var(--vt-fg-secondary);
   background-color: var(--vt-surface-canvas);
   color: var(--vt-fg-primary);
 }

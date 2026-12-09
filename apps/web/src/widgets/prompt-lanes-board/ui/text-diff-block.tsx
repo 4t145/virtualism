@@ -3,15 +3,15 @@ import { assertNever, type LayerId } from '@virtualism/shared';
 import { ChevronDown, ChevronRight, GitCompare, Minus, RotateCcw } from 'lucide-react';
 import { useState } from 'react';
 import { formatFluentMessage } from '../../../shared/i18n.ts';
-import { Badge, Button, cn } from '../../../shared/ui.ts';
+import { Badge, Button, TavernDiffBlock } from '../../../shared/ui.ts';
 import {
   resolveLayerDisplayTitle,
   type SectionDiffEntry,
   type SectionMetaDiff,
-  type TextDiffLine,
   type TriggerDiffEntry,
   type TriggerFieldDiff,
 } from '../model/tree-diff.ts';
+import { ExpandablePromptBody } from './expandable-prompt-body.tsx';
 
 function sectionMetaFieldLabelId(field: SectionMetaDiff['field']): string {
   switch (field) {
@@ -47,36 +47,6 @@ function triggerFieldLabelId(field: TriggerFieldDiff['field']): string {
   }
 }
 
-function LineDiffBox({ lines }: Readonly<{ lines: readonly TextDiffLine[] }>) {
-  if (lines.length === 0) {
-    return null;
-  }
-  return (
-    <div
-      data-git-line-diff="true"
-      className="max-h-56 overflow-y-auto rounded-md border border-border-subtle bg-surface-panel font-mono text-[11px] leading-relaxed"
-    >
-      {lines.map((line, idx) => (
-        <div
-          key={`${line.kind}-${idx}`}
-          data-diff-line-kind={line.kind}
-          className={cn(
-            'flex gap-2 px-2.5 py-0.5 whitespace-pre-wrap break-words',
-            line.kind === 'removed' && 'bg-status-danger/10 text-status-danger line-through',
-            line.kind === 'added' && 'bg-status-success/10 text-status-success',
-            line.kind === 'context' && 'text-fg-muted',
-          )}
-        >
-          <span className="w-3 shrink-0 select-none font-bold">
-            {line.kind === 'removed' ? '-' : line.kind === 'added' ? '+' : ' '}
-          </span>
-          <span className="min-w-0 flex-1">{line.text}</span>
-        </div>
-      ))}
-    </div>
-  );
-}
-
 export interface SectionInlineDiffProps {
   readonly diff: SectionDiffEntry;
   readonly layerTitles?: ReadonlyMap<LayerId, string>;
@@ -104,6 +74,9 @@ export function SectionInlineDiff({
     layerTitles,
     diff.winningLayerTitle,
   );
+  const previousContent = diff.previous?.content ?? null;
+  const currentContent = diff.current?.content ?? '';
+  const hasTextDiff = previousContent !== currentContent;
 
   return (
     <div
@@ -164,61 +137,16 @@ export function SectionInlineDiff({
             </div>
           )}
 
-          {(diff.lastAction === 'append' || diff.lastAction === 'prepend') &&
-          diff.addedSnippet !== undefined ? (
-            <div className="space-y-1.5">
-              {diff.lastAction === 'prepend' && (
-                <div className="rounded border border-status-success/40 bg-status-success/10 p-2">
-                  <div className="mb-0.5 text-[10px] font-semibold text-status-success">
-                    +{' '}
-                    {formatFluentMessage(l10n, 'lanes-diff-prepended-from', {
-                      layer: winnerTitle,
-                    })}
-                  </div>
-                  <p className="whitespace-pre-wrap font-mono text-[11px] text-status-success">
-                    {diff.addedSnippet}
-                  </p>
-                </div>
-              )}
-
-              {diff.previous !== undefined && (
-                <div className="rounded border border-border-subtle bg-surface-canvas p-2">
-                  <div className="mb-0.5 text-[10px] font-medium text-fg-muted">
-                    {formatFluentMessage(l10n, 'lanes-diff-old-from', { layer: prevTitle })}
-                  </div>
-                  <p className="line-clamp-3 whitespace-pre-wrap text-[11px] text-fg-secondary">
-                    {diff.previous.content}
-                  </p>
-                </div>
-              )}
-
-              {diff.lastAction === 'append' && (
-                <div className="rounded border border-status-success/40 bg-status-success/10 p-2">
-                  <div className="mb-0.5 text-[10px] font-semibold text-status-success">
-                    +{' '}
-                    {formatFluentMessage(l10n, 'lanes-diff-appended-from', {
-                      layer: winnerTitle,
-                    })}
-                  </div>
-                  <p className="whitespace-pre-wrap font-mono text-[11px] text-status-success">
-                    {diff.addedSnippet}
-                  </p>
-                </div>
-              )}
-            </div>
-          ) : (
-            <div className="space-y-1">
-              <div className="flex flex-wrap items-center gap-2 text-[10px]">
-                <span className="text-status-danger">
-                  - {formatFluentMessage(l10n, 'lanes-diff-old-from', { layer: prevTitle })}
-                </span>
-                <span className="text-fg-muted">→</span>
-                <span className="text-status-success">
-                  + {formatFluentMessage(l10n, 'lanes-diff-new-from', { layer: winnerTitle })}
-                </span>
-              </div>
-              <LineDiffBox lines={diff.lineDiff} />
-            </div>
+          {hasTextDiff && (
+            <TavernDiffBlock
+              diffs={[
+                {
+                  path: `${prevTitle} → ${winnerTitle}`,
+                  oldText: previousContent,
+                  newText: currentContent,
+                },
+              ]}
+            />
           )}
         </div>
       )}
@@ -253,6 +181,8 @@ export function TriggerInlineDiff({
     layerTitles,
     diff.winningLayerTitle,
   );
+  const previousContent = diff.previous?.content ?? null;
+  const currentContent = diff.current?.content ?? '';
 
   return (
     <div
@@ -309,18 +239,15 @@ export function TriggerInlineDiff({
           )}
 
           {diff.contentChanged && (
-            <div className="space-y-1">
-              <div className="flex flex-wrap items-center gap-2 text-[10px]">
-                <span className="text-status-danger">
-                  - {formatFluentMessage(l10n, 'lanes-diff-old-from', { layer: prevTitle })}
-                </span>
-                <span className="text-fg-muted">→</span>
-                <span className="text-status-success">
-                  + {formatFluentMessage(l10n, 'lanes-diff-new-from', { layer: winnerTitle })}
-                </span>
-              </div>
-              <LineDiffBox lines={diff.contentLineDiff} />
-            </div>
+            <TavernDiffBlock
+              diffs={[
+                {
+                  path: `${prevTitle} → ${winnerTitle}`,
+                  oldText: previousContent,
+                  newText: currentContent,
+                },
+              ]}
+            />
           )}
         </div>
       )}
@@ -417,9 +344,7 @@ export function DeletedDiffCard({
       )}
 
       {deletedContent !== undefined && deletedContent.length > 0 && (
-        <div className="rounded border border-status-danger/30 bg-surface-canvas/70 px-2.5 py-1.5 font-mono text-[11px] whitespace-pre-wrap text-status-danger line-through line-clamp-4">
-          {deletedContent}
-        </div>
+        <ExpandablePromptBody content={deletedContent} tone="deleted" allowMarkdownToggle={false} />
       )}
     </div>
   );

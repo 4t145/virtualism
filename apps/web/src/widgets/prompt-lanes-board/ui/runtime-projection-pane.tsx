@@ -15,6 +15,7 @@ import {
   TabsContent,
   TabsList,
   TabsTrigger,
+  TavernJsonTree,
 } from '../../../shared/ui.ts';
 import { filterPublicWorldState, readMultiActorMaxTurns } from '../model/capability-editors.ts';
 import { CompiledPrefixPreview } from './compiled-prefix-preview.tsx';
@@ -52,10 +53,6 @@ export function RuntimeProjectionPane({
   const publicWorldState = useMemo(
     () => filterPublicWorldState(folded.initialWorldState, folded.stateContract),
     [folded.initialWorldState, folded.stateContract],
-  );
-  const publicStateJson = useMemo(
-    () => JSON.stringify(publicWorldState, null, 2),
-    [publicWorldState],
   );
 
   return (
@@ -215,12 +212,14 @@ export function RuntimeProjectionPane({
                 title={formatFluentMessage(l10n, 'lanes-runtime-public-state-toggle')}
                 defaultOpen={true}
               >
-                <pre
-                  data-runtime-public-state="true"
-                  className="max-h-40 overflow-auto rounded bg-surface-panel p-2 font-mono text-[11px] text-fg-secondary"
-                >
-                  {publicStateJson}
-                </pre>
+                <div data-runtime-public-state="true" className="max-h-56 overflow-auto">
+                  <TavernJsonTree
+                    data={publicWorldState}
+                    label={formatFluentMessage(l10n, 'lanes-runtime-public-state-toggle')}
+                    copyable={true}
+                    expandTopLevel={true}
+                  />
+                </div>
               </CollapsiblePanel>
             ) : (
               <div className="flex items-center gap-1.5 text-[11px] text-fg-muted">

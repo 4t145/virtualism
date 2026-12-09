@@ -4,25 +4,26 @@ import {
   type FoldedLayerComposition,
   type LayerId,
   type LayerProvenanceEntry,
-  type LayerSectionMode,
+  type LayerSectionPatch,
   type LayerTriggerPatch,
+  type ResolvedLayerSection,
+  type ResolvedLayerTrigger,
   readCastCapability,
   readOpeningsCapability,
 } from '@virtualism/shared';
 import { Anchor, Ban, Cpu, Database, Plus, Sparkles, Wrench } from 'lucide-react';
 import { useMemo, useState } from 'react';
-import { formatFluentAttribute, formatFluentMessage } from '../../../shared/i18n.ts';
+import { formatFluentMessage } from '../../../shared/i18n.ts';
 import {
   Badge,
   Button,
   CollapsiblePanel,
-  Input,
   Switch,
   Tabs,
   TabsContent,
   TabsList,
   TabsTrigger,
-  Textarea,
+  TavernJsonTree,
 } from '../../../shared/ui.ts';
 import type { StudioPrimitiveKey } from '../model/geometric-matrix.ts';
 import type { DraftTweakState } from '../model/layer-algebra-store.ts';
@@ -33,6 +34,8 @@ import {
   type TreeDiffResult,
   type TriggerDiffEntry,
 } from '../model/tree-diff.ts';
+import { SectionEditDialog, type SectionEditInitialValue } from './editors/section-edit-dialog.tsx';
+import { TriggerEditDialog, type TriggerEditInitialValue } from './editors/trigger-edit-dialog.tsx';
 import { ProvenanceBadge } from './provenance-badge.tsx';
 import { SectionCard } from './section-card.tsx';
 import { StateTreeDiffExplorer } from './state-tree-diff-explorer.tsx';
@@ -51,10 +54,7 @@ export interface FoldedPrimitivesViewProps {
   readonly sectionDiffs: Readonly<Record<string, SectionDiffEntry>>;
   readonly triggerDiffs: Readonly<Record<string, TriggerDiffEntry>>;
   readonly layerTitles?: ReadonlyMap<LayerId, string>;
-  readonly onUpsertSectionPatch: (
-    sectionId: string,
-    patch: Readonly<{ mode: LayerSectionMode; content: string; title?: string }>,
-  ) => boolean;
+  readonly onUpsertSectionPatch: (sectionId: string, patch: Readonly<LayerSectionPatch>) => boolean;
   readonly onSuppressSection: (sectionId: string) => void;
   readonly onRestoreSection: (sectionId: string) => void;
   readonly onUpsertTriggerPatch: (triggerId: string, patch: Readonly<LayerTriggerPatch>) => void;
@@ -130,17 +130,104 @@ export function FoldedPrimitivesView({
   onToggleCapability,
 }: FoldedPrimitivesViewProps) {
   const { l10n } = useLocalization();
-  const [addingSection, setAddingSection] = useState(false);
-  const [newSectionId, setNewSectionId] = useState('');
-  const [newSectionTitle, setNewSectionTitle] = useState('');
-  const [newSectionContent, setNewSectionContent] = useState('');
+  const [sectionDialogInitial, setSectionDialogInitial] = useState<SectionEditInitialValue | null>(
+    null,
+  );
+  const [triggerDialogInitial, setTriggerDialogInitial] = useState<TriggerEditInitialValue | null>(
+    null,
+  );
 
-  const [addingTrigger, setAddingTrigger] = useState(false);
-  const [newTriggerId, setNewTriggerId] = useState('');
-  const [newTriggerAnchors, setNewTriggerAnchors] = useState('');
-  const [newTriggerCue, setNewTriggerCue] = useState('');
-  const [newTriggerGuard, setNewTriggerGuard] = useState('');
-  const [newTriggerContent, setNewTriggerContent] = useState('');
+  const openNewSectionDialog = (): void => {
+    setSectionDialogInitial({
+      id: '',
+      isNew: true,
+      title: '',
+      order: 500,
+      mode: 'replace',
+      actor: '',
+      content: '',
+    });
+  };
+
+  const openEditSectionDialog = (section: ResolvedLayerSection): void => {
+    const existingDraftPatch = draftTweak.sections[section.id];
+    const diff = sectionDiffs[section.id];
+    const prov = folded.provenance.sections[section.id];
+    const hasDraftPatch = existingDraftPatch !== undefined && existingDraftPatch !== null;
+    const baseContent = hasDraftPatch
+      ? (diff?.previous?.content ?? section.content)
+      : section.content;
+    const baseLabel =
+      hasDraftPatch && diff?.previousLayerId !== undefined
+        ? resolveLayerDisplayTitle(diff.previousLayerId, layerTitles, diff.previousLayerTitle)
+        : prov !== undefined
+          ? resolveLayerDisplayTitle(prov.winningLayerId, layerTitles)
+          : undefined;
+
+    setSectionDialogInitial({
+      id: section.id,
+      isNew: false,
+      title: (hasDraftPatch ? existingDraftPatch.title : undefined) ?? section.title ?? '',
+      order: (hasDraftPatch ? existingDraftPatch.order : undefined) ?? section.order,
+      mode: (hasDraftPatch ? existingDraftPatch.mode : undefined) ?? 'replace',
+      actor: section.actor ?? '',
+      content: hasDraftPatch ? existingDraftPatch.content : section.content,
+      baseContent,
+      ...(baseLabel !== undefined ? { baseLabel } : {}),
+    });
+  };
+
+  const openNewTriggerDialog = (): void => {
+    setTriggerDialogInitial({
+      id: '',
+      isNew: true,
+      channel: 'lore',
+      order: 500,
+      anchors: '',
+      guard: '',
+      cue: '',
+      stickyTurns: '',
+      cooldownTurns: '',
+      actor: '',
+      content: '',
+    });
+  };
+
+  const openEditTriggerDialog = (trigger: ResolvedLayerTrigger): void => {
+    const existingDraftPatch = draftTweak.triggers[trigger.id];
+    const diff = triggerDiffs[trigger.id];
+    const prov = folded.provenance.triggers[trigger.id];
+    const hasDraftPatch = existingDraftPatch !== undefined && existingDraftPatch !== null;
+    const baseContent = hasDraftPatch
+      ? (diff?.previous?.content ?? trigger.content)
+      : trigger.content;
+    const baseLabel =
+      hasDraftPatch && diff?.previousLayerId !== undefined
+        ? resolveLayerDisplayTitle(diff.previousLayerId, layerTitles, diff.previousLayerTitle)
+        : prov !== undefined
+          ? resolveLayerDisplayTitle(prov.winningLayerId, layerTitles)
+          : undefined;
+
+    setTriggerDialogInitial({
+      id: trigger.id,
+      isNew: false,
+      channel: trigger.channel,
+      order: trigger.order,
+      anchors: trigger.anchors.join(', '),
+      guard: trigger.guard ?? '',
+      cue: trigger.cue ?? '',
+      stickyTurns:
+        trigger.lifecycle?.stickyTurns !== undefined ? String(trigger.lifecycle.stickyTurns) : '',
+      cooldownTurns:
+        trigger.lifecycle?.cooldownTurns !== undefined
+          ? String(trigger.lifecycle.cooldownTurns)
+          : '',
+      actor: trigger.actor ?? '',
+      content: trigger.content,
+      baseContent,
+      ...(baseLabel !== undefined ? { baseLabel } : {}),
+    });
+  };
 
   const capDiffById = useMemo(() => {
     const map = new Map<string, CapabilityDiffEntry>();
@@ -233,68 +320,11 @@ export function FoldedPrimitivesView({
             <span className="text-fg-secondary">
               {formatFluentMessage(l10n, 'lanes-tier0-hint')}
             </span>
-            <Button variant="secondary" size="sm" onClick={() => setAddingSection(true)}>
+            <Button variant="secondary" size="sm" onClick={openNewSectionDialog}>
               <Plus className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{formatFluentMessage(l10n, 'lanes-tier0-add-block')}</span>
             </Button>
           </div>
-
-          {addingSection && (
-            <div className="space-y-2 rounded-lg border border-border-strong bg-surface-canvas p-3">
-              <Input
-                value={newSectionId}
-                onChange={(event) => setNewSectionId(event.target.value)}
-                placeholder={formatFluentAttribute(l10n, 'lanes-tier0-block-id', 'placeholder')}
-                aria-label={formatFluentAttribute(l10n, 'lanes-tier0-block-id', 'aria-label')}
-              />
-              <Input
-                value={newSectionTitle}
-                onChange={(event) => setNewSectionTitle(event.target.value)}
-                placeholder={formatFluentAttribute(l10n, 'lanes-tier0-block-title', 'placeholder')}
-                aria-label={formatFluentAttribute(l10n, 'lanes-tier0-block-title', 'aria-label')}
-              />
-              <Textarea
-                value={newSectionContent}
-                onChange={(event) => setNewSectionContent(event.target.value)}
-                placeholder={formatFluentAttribute(
-                  l10n,
-                  'lanes-tier0-block-content',
-                  'placeholder',
-                )}
-                aria-label={formatFluentAttribute(l10n, 'lanes-tier0-block-content', 'aria-label')}
-                rows={3}
-              />
-              <div className="flex justify-end gap-1.5">
-                <Button variant="ghost" size="sm" onClick={() => setAddingSection(false)}>
-                  {formatFluentMessage(l10n, 'common-action-cancel')}
-                </Button>
-                <Button
-                  variant="default"
-                  size="sm"
-                  disabled={
-                    newSectionId.trim().length === 0 || newSectionContent.trim().length === 0
-                  }
-                  onClick={() => {
-                    const ok = onUpsertSectionPatch(newSectionId.trim(), {
-                      ...(newSectionTitle.trim().length > 0
-                        ? { title: newSectionTitle.trim() }
-                        : {}),
-                      mode: 'replace',
-                      content: newSectionContent,
-                    });
-                    if (ok) {
-                      setNewSectionId('');
-                      setNewSectionTitle('');
-                      setNewSectionContent('');
-                      setAddingSection(false);
-                    }
-                  }}
-                >
-                  {formatFluentMessage(l10n, 'common-action-save')}
-                </Button>
-              </div>
-            </div>
-          )}
 
           {folded.sections.length === 0 && removedSections.length === 0 ? (
             <p className="rounded-lg border border-dashed border-border-strong bg-surface-canvas/60 p-4 text-center text-xs text-fg-muted">
@@ -312,7 +342,7 @@ export function FoldedPrimitivesView({
                     {...(prov !== undefined ? { provenance: prov } : {})}
                     {...(diff !== undefined ? { sectionDiff: diff } : {})}
                     {...(layerTitles !== undefined ? { layerTitles } : {})}
-                    onSavePatch={onUpsertSectionPatch}
+                    onEdit={openEditSectionDialog}
                     onSuppress={onSuppressSection}
                   />
                 );
@@ -358,107 +388,11 @@ export function FoldedPrimitivesView({
             <span className="text-fg-secondary">
               {formatFluentMessage(l10n, 'lanes-tier2-hint')}
             </span>
-            <Button variant="secondary" size="sm" onClick={() => setAddingTrigger(true)}>
+            <Button variant="secondary" size="sm" onClick={openNewTriggerDialog}>
               <Plus className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{formatFluentMessage(l10n, 'lanes-triggers-add')}</span>
             </Button>
           </div>
-
-          {addingTrigger && (
-            <div className="space-y-2 rounded-lg border border-border-strong bg-surface-canvas p-3">
-              <Input
-                value={newTriggerId}
-                onChange={(event) => setNewTriggerId(event.target.value)}
-                placeholder={formatFluentAttribute(l10n, 'lanes-trigger-id-input', 'placeholder')}
-                aria-label={formatFluentAttribute(l10n, 'lanes-trigger-id-input', 'aria-label')}
-              />
-              <Input
-                value={newTriggerAnchors}
-                onChange={(event) => setNewTriggerAnchors(event.target.value)}
-                placeholder={formatFluentAttribute(
-                  l10n,
-                  'lanes-trigger-anchors-input',
-                  'placeholder',
-                )}
-                aria-label={formatFluentAttribute(
-                  l10n,
-                  'lanes-trigger-anchors-input',
-                  'aria-label',
-                )}
-              />
-              <Input
-                value={newTriggerCue}
-                onChange={(event) => setNewTriggerCue(event.target.value)}
-                placeholder={formatFluentAttribute(l10n, 'lanes-trigger-cue-input', 'placeholder')}
-                aria-label={formatFluentAttribute(l10n, 'lanes-trigger-cue-input', 'aria-label')}
-              />
-              <Input
-                value={newTriggerGuard}
-                onChange={(event) => setNewTriggerGuard(event.target.value)}
-                placeholder={formatFluentAttribute(
-                  l10n,
-                  'lanes-trigger-guard-input',
-                  'placeholder',
-                )}
-                aria-label={formatFluentAttribute(l10n, 'lanes-trigger-guard-input', 'aria-label')}
-              />
-              <Textarea
-                value={newTriggerContent}
-                onChange={(event) => setNewTriggerContent(event.target.value)}
-                placeholder={formatFluentAttribute(
-                  l10n,
-                  'lanes-trigger-content-input',
-                  'placeholder',
-                )}
-                aria-label={formatFluentAttribute(
-                  l10n,
-                  'lanes-trigger-content-input',
-                  'aria-label',
-                )}
-                rows={3}
-              />
-              <div className="flex justify-end gap-1.5">
-                <Button variant="ghost" size="sm" onClick={() => setAddingTrigger(false)}>
-                  {formatFluentMessage(l10n, 'common-action-cancel')}
-                </Button>
-                <Button
-                  variant="default"
-                  size="sm"
-                  disabled={
-                    newTriggerId.trim().length === 0 || newTriggerContent.trim().length === 0
-                  }
-                  onClick={() => {
-                    const anchors = newTriggerAnchors
-                      .split(',')
-                      .map((item) => item.trim())
-                      .filter((item) => item.length > 0);
-                    onUpsertTriggerPatch(newTriggerId.trim(), {
-                      ...(anchors.length > 0 ? { anchors } : {}),
-                      ...(newTriggerCue.trim().length > 0 ? { cue: newTriggerCue.trim() } : {}),
-                      ...(newTriggerGuard.trim().length > 0
-                        ? { guard: newTriggerGuard.trim() }
-                        : {}),
-                      content: newTriggerContent,
-                      channel:
-                        anchors.length === 0 &&
-                        newTriggerCue.trim().length === 0 &&
-                        newTriggerGuard.trim().length > 0
-                          ? 'rule'
-                          : 'lore',
-                    });
-                    setNewTriggerId('');
-                    setNewTriggerAnchors('');
-                    setNewTriggerCue('');
-                    setNewTriggerGuard('');
-                    setNewTriggerContent('');
-                    setAddingTrigger(false);
-                  }}
-                >
-                  {formatFluentMessage(l10n, 'common-action-save')}
-                </Button>
-              </div>
-            </div>
-          )}
 
           {folded.triggers.length === 0 && removedTriggers.length === 0 ? (
             <p className="rounded-lg border border-dashed border-border-strong bg-surface-canvas/60 p-4 text-center text-xs text-fg-muted">
@@ -476,7 +410,7 @@ export function FoldedPrimitivesView({
                     {...(prov !== undefined ? { provenance: prov } : {})}
                     {...(diff !== undefined ? { triggerDiff: diff } : {})}
                     {...(layerTitles !== undefined ? { layerTitles } : {})}
-                    onSavePatch={onUpsertTriggerPatch}
+                    onEdit={openEditTriggerDialog}
                     onSuppress={onSuppressTrigger}
                   />
                 );
@@ -579,9 +513,14 @@ export function FoldedPrimitivesView({
               title={formatFluentMessage(l10n, 'lanes-folded-initial-state-toggle')}
               defaultOpen={false}
             >
-              <pre className="max-h-56 overflow-auto rounded bg-surface-canvas p-2.5 font-mono text-[11px] text-fg-secondary">
-                {JSON.stringify(folded.initialWorldState, null, 2)}
-              </pre>
+              <div data-folded-initial-state-json="true" className="max-h-64 overflow-auto">
+                <TavernJsonTree
+                  data={folded.initialWorldState}
+                  label={formatFluentMessage(l10n, 'lanes-folded-initial-state-toggle')}
+                  copyable={true}
+                  expandTopLevel={true}
+                />
+              </div>
             </CollapsiblePanel>
           )}
         </TabsContent>
@@ -856,6 +795,30 @@ export function FoldedPrimitivesView({
           )}
         </TabsContent>
       </Tabs>
+
+      <SectionEditDialog
+        open={sectionDialogInitial !== null}
+        scope="stack-override"
+        initial={sectionDialogInitial}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) {
+            setSectionDialogInitial(null);
+          }
+        }}
+        onSubmit={onUpsertSectionPatch}
+      />
+
+      <TriggerEditDialog
+        open={triggerDialogInitial !== null}
+        scope="stack-override"
+        initial={triggerDialogInitial}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) {
+            setTriggerDialogInitial(null);
+          }
+        }}
+        onSubmit={onUpsertTriggerPatch}
+      />
     </section>
   );
 }
