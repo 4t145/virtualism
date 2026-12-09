@@ -1,8 +1,8 @@
 import { useLocalization } from '@fluent/react';
 import type { CharacterDef, JsonObject, JsonValue, StateFieldSchema } from '@virtualism/shared';
-import { Activity, Layers, Sparkles, Users } from 'lucide-react';
-import type { CSSProperties, ReactNode } from 'react';
-import { formatFluentMessage } from '../../../shared/i18n.ts';
+import { Activity, ChevronDown, ChevronUp, Layers, Sparkles } from 'lucide-react';
+import { type CSSProperties, type ReactNode, useEffect, useMemo, useState } from 'react';
+import { formatFluentAttribute, formatFluentMessage } from '../../../shared/i18n.ts';
 import { resolveCasAssetUrl } from '../../../shared/rpc-client.ts';
 import type { StateChangeEntry, StoryRendererProps } from '../../../shared/story-ui.ts';
 import {
@@ -84,6 +84,151 @@ function resolveCharacterAvatar(character: CharacterDef): string | undefined {
   }
 }
 
+interface HeadlineVitalPill {
+  readonly path: string;
+  readonly label: string;
+  readonly displayValue: string;
+  readonly numericValue?: number;
+  readonly numericMax?: number;
+  readonly change?: StateChangeEntry;
+  readonly rank: number;
+}
+
+function collectReferencedMaxPaths(
+  obj: Readonly<Record<string, JsonValue>>,
+  fields: Readonly<Record<string, StateFieldSchema>> | undefined,
+  pathPrefix: string,
+  out: Set<string>,
+): void {
+  for (const key of Object.keys(obj)) {
+    const val = obj[key];
+    if (val === undefined) {
+      continue;
+    }
+    const fullPath = pathPrefix.length > 0 ? `${pathPrefix}.${key}` : key;
+    const schema = fields?.[key];
+
+    if (isJsonObjectValue(val)) {
+      if (schema?.kind === 'collection') {
+        for (const [itemId, itemVal] of Object.entries(val)) {
+          if (isJsonObjectValue(itemVal)) {
+            collectReferencedMaxPaths(itemVal, schema.itemFields, `${fullPath}.${itemId}`, out);
+          }
+        }
+      } else {
+        const nestedFields = schema?.kind === 'object' ? schema.properties : undefined;
+        collectReferencedMaxPaths(val, nestedFields, fullPath, out);
+      }
+      continue;
+    }
+
+    if ((schema?.kind === 'number' || schema?.kind === 'integer') && schema.maxRef !== undefined) {
+      if (!schema.maxRef.includes('.')) {
+        const siblingPath =
+          pathPrefix.length > 0 ? `${pathPrefix}.${schema.maxRef}` : schema.maxRef;
+        out.add(siblingPath);
+      } else {
+        out.add(schema.maxRef);
+      }
+    }
+  }
+}
+
+/**
+ * Projects up to `maxPills` scannable headline vitals from `publicState` + `contract`
+ * for the inline stage HUD strip, prioritizing recently mutated fields and bounded
+ * gauges (`hp / maxHp`, `sanity / 100`, resources) while omitting redundant `maxRef`
+ * denominator fields (`maxHp`).
+ */
+function extractHeadlineVitalPills(
+  rootState: Readonly<JsonObject>,
+  fields: Readonly<Record<string, StateFieldSchema>> | undefined,
+  changes: Readonly<Record<string, StateChangeEntry>>,
+  maxPills = 6,
+): readonly HeadlineVitalPill[] {
+  const skippedMaxPaths = new Set<string>();
+  collectReferencedMaxPaths(rootState, fields, '', skippedMaxPaths);
+
+  const candidates: HeadlineVitalPill[] = [];
+
+  const visit = (
+    obj: Readonly<Record<string, JsonValue>>,
+    currentFields: Readonly<Record<string, StateFieldSchema>> | undefined,
+    pathPrefix: string,
+    labelPrefix: string,
+    depth: number,
+  ): void => {
+    if (depth > 3) {
+      return;
+    }
+    for (const key of Object.keys(obj)) {
+      const value = obj[key];
+      if (value === undefined || Array.isArray(value)) {
+        continue;
+      }
+      const fullPath = pathPrefix.length > 0 ? `${pathPrefix}.${key}` : key;
+      if (skippedMaxPaths.has(fullPath)) {
+        continue;
+      }
+      const schema = currentFields?.[key];
+
+      if (isJsonObjectValue(value)) {
+        if (schema?.kind === 'collection') {
+          for (const [itemId, itemVal] of Object.entries(value)) {
+            if (isJsonObjectValue(itemVal)) {
+              const itemName =
+                typeof itemVal['name'] === 'string' && itemVal['name'].trim().length > 0
+                  ? itemVal['name'].trim()
+                  : itemId;
+              visit(itemVal, schema.itemFields, `${fullPath}.${itemId}`, itemName, depth + 1);
+            }
+          }
+        } else {
+          const nextPrefix =
+            typeof value['name'] === 'string' && value['name'].trim().length > 0
+              ? value['name'].trim()
+              : depth === 0 && (key === 'stats' || key === 'pc' || key === 'clock')
+                ? ''
+                : key;
+          const nestedFields = schema?.kind === 'object' ? schema.properties : undefined;
+          visit(value, nestedFields, fullPath, nextPrefix, depth + 1);
+        }
+        continue;
+      }
+
+      if (key === 'name' && labelPrefix.length > 0) {
+        continue;
+      }
+
+      const change = changes[fullPath];
+      const numericMax =
+        typeof value === 'number' ? resolveNumericMax(schema, obj, rootState) : undefined;
+      const displayValue =
+        numericMax !== undefined && typeof value === 'number'
+          ? `${value} / ${numericMax}`
+          : String(value);
+
+      const label = labelPrefix.length > 0 ? `${labelPrefix} · ${key}` : key;
+      const rank =
+        (change !== undefined ? 100 : 0) + (numericMax !== undefined ? 40 : 10) - depth * 3;
+
+      candidates.push({
+        path: fullPath,
+        label,
+        displayValue,
+        ...(typeof value === 'number' ? { numericValue: value } : {}),
+        ...(numericMax !== undefined ? { numericMax } : {}),
+        ...(change !== undefined ? { change } : {}),
+        rank,
+      });
+    }
+  };
+
+  visit(rootState, fields, '', '', 0);
+  candidates.sort((a, b) => b.rank - a.rank);
+  return candidates.slice(0, maxPills);
+}
+
 interface RenderNodeContext {
   readonly rootState: Readonly<JsonObject>;
   readonly changes: Readonly<Record<string, StateChangeEntry>>;
@@ -118,6 +263,7 @@ function renderStateEntries(
   fields: Readonly<Record<string, StateFieldSchema>> | undefined,
   pathPrefix: string,
   ctx: RenderNodeContext,
+  topLevelGrid = false,
 ): ReactNode {
   const keys = Object.keys(obj);
   if (keys.length === 0) {
@@ -125,7 +271,7 @@ function renderStateEntries(
   }
 
   return (
-    <div className="space-y-2">
+    <div className={cn(topLevelGrid ? 'grid gap-2.5 sm:grid-cols-2' : 'space-y-2')}>
       {keys.map((key) => {
         const value = obj[key];
         if (value === undefined) {
@@ -214,10 +360,10 @@ function renderStateEntries(
           <div
             key={fullPath}
             className={cn(
-              'flex flex-col gap-1 rounded-md px-2 py-1.5 text-xs transition-colors',
+              'flex flex-col gap-1 rounded-md px-2.5 py-1.5 text-xs transition-colors',
               highlighted
                 ? 'bg-accent-primary/15 ring-1 ring-accent-primary/40'
-                : 'bg-surface-panel/60',
+                : 'border border-border-subtle bg-surface-canvas',
             )}
           >
             <div className="flex items-center justify-between gap-2">
@@ -244,29 +390,50 @@ function renderStateEntries(
 }
 
 /**
- * Built-in default Story UI Renderer (`builtin:default`).
- * Renders strictly diegetic in-story data (cast, interactive HUD extensions,
- * world/character state with `$delta` highlights, and queued story actions).
- * Third-party plugins can replace this renderer globally or conditionally via
- * `ctx.tavernStoryUI.registerRenderer(...)`.
+ * Built-in default Unified Story Stage Renderer (`builtin:default`).
+ * Renders World State, Cast, Story HUD Extensions, Narrative Conversation Stream,
+ * and Player Turn Composer as ONE cohesive centered stage — with zero permanent
+ * right-hand state sidebar.
+ *
+ * Third-party `dsh.client` plugins can override this entire stage (e.g., to build a
+ * Visual Novel / Galgame / CRPG Tabletop UI) via `ctx.tavernStoryUI.registerRenderer(...)`.
  */
-export function DefaultStoryRenderer({ data, actions, extensionsSlot }: StoryRendererProps) {
+export function DefaultStoryRenderer({ data, actions, parts }: StoryRendererProps) {
   const { l10n } = useLocalization();
-
-  if (data.sessionId === undefined) {
-    return (
-      <p
-        data-story-no-session="true"
-        className="rounded-lg border border-border-subtle bg-surface-canvas p-4 text-center text-xs text-fg-muted"
-      >
-        {formatFluentMessage(l10n, 'story-stage-no-session')}
-      </p>
-    );
-  }
 
   const characterList = Object.values(data.characters);
   const changeCount = Object.keys(data.worldState.recentChanges).length;
   const hasState = Object.keys(data.worldState.publicState).length > 0;
+  const hasHudSurfaces = data.hudSurfaces.length > 0;
+  const hasPendingActions = data.worldState.pendingSummaries.length > 0;
+  const hasExpandableSheet =
+    hasState || data.hasStateTracking || hasHudSurfaces || hasPendingActions;
+
+  const [sheetOpen, setSheetOpen] = useState<boolean>(hasHudSurfaces);
+
+  // Auto-open the inline sheet when interactive A2UI HUD surfaces arrive in the session.
+  useEffect(() => {
+    if (hasHudSurfaces) {
+      setSheetOpen(true);
+    }
+  }, [hasHudSurfaces]);
+
+  const headlinePills = useMemo(
+    () =>
+      hasState
+        ? extractHeadlineVitalPills(
+            data.worldState.publicState,
+            data.worldState.contract?.fields,
+            data.worldState.recentChanges,
+          )
+        : [],
+    [
+      hasState,
+      data.worldState.publicState,
+      data.worldState.contract,
+      data.worldState.recentChanges,
+    ],
+  );
 
   const nodeContext: RenderNodeContext = {
     rootState: data.worldState.publicState,
@@ -276,141 +443,247 @@ export function DefaultStoryRenderer({ data, actions, extensionsSlot }: StoryRen
     modifiedLabel: formatFluentMessage(l10n, 'story-stage-change-modified'),
   };
 
-  return (
-    <div className="space-y-4" data-default-story-renderer="true">
-      {characterList.length > 0 && (
-        <section className="space-y-2" data-story-cast="true">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 text-xs font-semibold text-fg-secondary">
-              <Users className="h-3.5 w-3.5 text-accent-primary" aria-hidden="true" />
-              <span>{formatFluentMessage(l10n, 'story-stage-cast-heading')}</span>
-            </div>
-            {data.mode === 'multi-agent' && (
-              <Badge variant="muted">
-                {formatFluentMessage(l10n, 'story-stage-multi-actor-chip')}
-              </Badge>
-            )}
-          </div>
-          <div className="space-y-1.5">
-            {characterList.map((character) => {
-              const avatarUrl = resolveCharacterAvatar(character);
-              const hueStyle: ActorHueStyle | undefined =
-                character.presentation.accentHue !== undefined
-                  ? { '--vt-actor-hue': String(character.presentation.accentHue) }
-                  : undefined;
-              const initial = character.name.trim().slice(0, 1).toUpperCase() || '?';
+  const showInStageHudDeck =
+    data.sessionId !== undefined && (characterList.length > 0 || hasExpandableSheet);
 
-              return (
-                <div
-                  key={character.id}
-                  style={hueStyle}
-                  className="flex items-center gap-2.5 rounded-lg border border-border-subtle bg-surface-canvas px-2.5 py-2"
-                >
-                  <div className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-full border border-actor-accent bg-surface-elevated text-xs font-semibold text-fg-primary">
-                    {avatarUrl !== undefined ? (
-                      <img
-                        src={avatarUrl}
-                        alt={formatFluentMessage(l10n, 'story-stage-avatar-alt', {
-                          name: character.name,
-                        })}
-                        className="h-full w-full object-cover"
-                        loading="lazy"
-                      />
-                    ) : (
-                      <span>{initial}</span>
+  return (
+    <div
+      data-default-story-renderer="true"
+      className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-surface-canvas"
+    >
+      {data.conversation.streamError !== null && (
+        <div className="shrink-0 border-b border-border-subtle bg-surface-panel px-4 py-2">
+          <div className="mx-auto max-w-4xl">
+            <Badge variant="danger">
+              {formatFluentMessage(l10n, 'story-stage-stream-error', {
+                message: data.conversation.streamError,
+              })}
+            </Badge>
+          </div>
+        </div>
+      )}
+
+      {showInStageHudDeck && (
+        <div
+          data-story-hud-deck="true"
+          className="shrink-0 border-b border-border-subtle bg-surface-panel/80 px-4 py-2 backdrop-blur-xs"
+        >
+          <div className="mx-auto flex w-full max-w-4xl flex-col gap-2.5">
+            {/* Compact In-Stage HUD Strip: Cast + Headline Vital Gauges + Expand World Sheet */}
+            <div
+              data-story-hud-bar="true"
+              className="flex flex-wrap items-center justify-between gap-2"
+            >
+              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                {characterList.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5" data-story-cast="true">
+                    {characterList.map((character) => {
+                      const avatarUrl = resolveCharacterAvatar(character);
+                      const hueStyle: ActorHueStyle | undefined =
+                        character.presentation.accentHue !== undefined
+                          ? { '--vt-actor-hue': String(character.presentation.accentHue) }
+                          : undefined;
+                      const initial = character.name.trim().slice(0, 1).toUpperCase() || '?';
+
+                      return (
+                        <div
+                          key={character.id}
+                          style={hueStyle}
+                          className="inline-flex items-center gap-1.5 rounded-full border border-border-subtle bg-surface-canvas py-0.5 pr-2.5 pl-1 text-xs"
+                        >
+                          <div className="flex h-5 w-5 shrink-0 items-center justify-center overflow-hidden rounded-full border border-actor-accent bg-surface-elevated text-[10px] font-semibold text-fg-primary">
+                            {avatarUrl !== undefined ? (
+                              <img
+                                src={avatarUrl}
+                                alt={formatFluentMessage(l10n, 'story-stage-avatar-alt', {
+                                  name: character.name,
+                                })}
+                                className="h-full w-full object-cover"
+                                loading="lazy"
+                              />
+                            ) : (
+                              <span>{initial}</span>
+                            )}
+                          </div>
+                          <span className="font-medium text-fg-primary">{character.name}</span>
+                          {characterList.length === 1 &&
+                            !hasExpandableSheet &&
+                            character.persona.speechStyle !== undefined &&
+                            character.persona.speechStyle.trim().length > 0 && (
+                              <span className="hidden max-w-56 truncate text-[11px] text-fg-muted sm:inline">
+                                {character.persona.speechStyle}
+                              </span>
+                            )}
+                        </div>
+                      );
+                    })}
+                    {data.mode === 'multi-agent' && (
+                      <Badge variant="muted">
+                        {formatFluentMessage(l10n, 'story-stage-multi-actor-chip')}
+                      </Badge>
+                    )}
+                    {!hasExpandableSheet && (
+                      <Badge variant="muted">
+                        <Sparkles className="mr-1 h-3 w-3 text-accent-primary" aria-hidden="true" />
+                        <span>{formatFluentMessage(l10n, 'story-stage-freeform-chip')}</span>
+                      </Badge>
                     )}
                   </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate text-xs font-semibold text-fg-primary">
-                      {character.name}
-                    </div>
-                    {character.persona.speechStyle !== undefined &&
-                      character.persona.speechStyle.trim().length > 0 && (
-                        <div className="truncate text-[11px] text-fg-muted">
-                          {character.persona.speechStyle}
-                        </div>
-                      )}
+                )}
+
+                {headlinePills.length > 0 && (
+                  <div
+                    className="flex flex-wrap items-center gap-1.5"
+                    data-story-vital-pills="true"
+                  >
+                    {headlinePills.map((pill) => (
+                      <div
+                        key={pill.path}
+                        className={cn(
+                          'inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs transition-colors',
+                          pill.change !== undefined
+                            ? 'border-accent-primary bg-accent-primary/15'
+                            : 'border-border-subtle bg-surface-canvas',
+                        )}
+                      >
+                        <span className="font-mono text-[11px] text-fg-muted">{pill.label}</span>
+                        <span className="font-mono font-semibold text-fg-primary">
+                          {pill.displayValue}
+                        </span>
+                        {pill.numericValue !== undefined && pill.numericMax !== undefined && (
+                          <div className="w-12">
+                            <Progress value={pill.numericValue} max={pill.numericMax} />
+                          </div>
+                        )}
+                        {renderDeltaBadge(pill.change, nodeContext)}
+                      </div>
+                    ))}
                   </div>
-                </div>
-              );
-            })}
-          </div>
-        </section>
-      )}
-
-      {extensionsSlot !== undefined && (
-        <section className="space-y-2" data-story-extensions="true">
-          {data.hudSurfaces.length > 0 && (
-            <div className="flex items-center gap-1.5 text-xs font-semibold text-fg-secondary">
-              <Layers className="h-3.5 w-3.5 text-accent-primary" aria-hidden="true" />
-              <span>{formatFluentMessage(l10n, 'story-stage-hud-heading')}</span>
-            </div>
-          )}
-          {extensionsSlot}
-        </section>
-      )}
-
-      <section className="space-y-2.5" data-story-world-state="true">
-        {(hasState || data.hasStateTracking) && (
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 text-xs font-semibold text-fg-secondary">
-              <Activity className="h-3.5 w-3.5 text-accent-primary" aria-hidden="true" />
-              <span>{formatFluentMessage(l10n, 'story-stage-state-heading')}</span>
-            </div>
-            {changeCount > 0 && (
-              <Button variant="ghost" size="sm" onClick={actions.clearHighlights}>
-                {formatFluentMessage(l10n, 'story-stage-clear-highlights')}
-              </Button>
-            )}
-          </div>
-        )}
-
-        {hasState ? (
-          renderStateEntries(
-            data.worldState.publicState,
-            data.worldState.contract?.fields,
-            '',
-            nodeContext,
-          )
-        ) : data.hasStateTracking ? (
-          <p className="rounded-lg border border-border-subtle bg-surface-canvas p-3.5 text-xs text-fg-muted">
-            {formatFluentMessage(l10n, 'story-stage-state-awaiting')}
-          </p>
-        ) : (
-          <Card data-zero-state-card="true" className="border-border-subtle bg-surface-canvas">
-            <CardHeader className="p-3.5 pb-1.5">
-              <div className="flex items-center gap-2">
-                <Sparkles className="h-4 w-4 text-accent-primary" aria-hidden="true" />
-                <CardTitle className="text-xs font-semibold text-fg-primary">
-                  {formatFluentMessage(l10n, 'story-stage-zero-state-title')}
-                </CardTitle>
+                )}
               </div>
-            </CardHeader>
-            <CardContent className="px-3.5 pb-3.5 text-xs text-fg-secondary">
-              <p>{formatFluentMessage(l10n, 'story-stage-zero-state-desc')}</p>
-            </CardContent>
-          </Card>
-        )}
-      </section>
 
-      {data.worldState.pendingSummaries.length > 0 && (
-        <Card data-story-pending-actions="true" className="border-border-subtle bg-surface-canvas">
-          <CardHeader className="p-3 pb-1.5">
-            <CardTitle className="text-xs">
-              {formatFluentMessage(l10n, 'story-stage-pending-heading')}
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="px-3 pb-3">
-            <ul className="space-y-1 text-xs text-fg-secondary">
-              {data.worldState.pendingSummaries.map((summary, idx) => (
-                <li key={`pending-${idx}`} className="rounded bg-surface-panel px-2 py-1">
-                  {summary}
-                </li>
-              ))}
-            </ul>
-          </CardContent>
-        </Card>
+              {hasExpandableSheet && (
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {changeCount > 0 && (
+                    <Badge variant="accent">
+                      {formatFluentMessage(l10n, 'story-stage-changes-badge', {
+                        count: changeCount,
+                      })}
+                    </Badge>
+                  )}
+                  <Button
+                    variant={sheetOpen ? 'secondary' : 'outline'}
+                    size="sm"
+                    data-toggle-world-sheet="true"
+                    aria-expanded={sheetOpen}
+                    aria-label={formatFluentAttribute(
+                      l10n,
+                      sheetOpen ? 'story-stage-world-sheet-close' : 'story-stage-world-sheet-open',
+                      'aria-label',
+                    )}
+                    title={formatFluentAttribute(
+                      l10n,
+                      sheetOpen ? 'story-stage-world-sheet-close' : 'story-stage-world-sheet-open',
+                      'title',
+                    )}
+                    onClick={() => setSheetOpen((prev) => !prev)}
+                  >
+                    <Activity className="h-3.5 w-3.5 text-accent-primary" aria-hidden="true" />
+                    <span>{formatFluentMessage(l10n, 'story-stage-world-sheet-toggle')}</span>
+                    {sheetOpen ? (
+                      <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+                    ) : (
+                      <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                    )}
+                  </Button>
+                </div>
+              )}
+            </div>
+
+            {/* Keep session-scoped extensionsSlot mounted inside the stage; reveal full World Sheet when expanded */}
+            <div
+              data-story-world-sheet="true"
+              className={cn(
+                'max-h-[42vh] space-y-3 overflow-y-auto rounded-xl border border-border-subtle bg-surface-panel p-3',
+                !sheetOpen && 'hidden',
+              )}
+            >
+              {parts.extensionsSlot !== undefined && (
+                <section
+                  data-story-extensions="true"
+                  className={cn('space-y-2', !hasHudSurfaces && 'empty:hidden')}
+                >
+                  {hasHudSurfaces && (
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-fg-secondary">
+                      <Layers className="h-3.5 w-3.5 text-accent-primary" aria-hidden="true" />
+                      <span>{formatFluentMessage(l10n, 'story-stage-hud-heading')}</span>
+                    </div>
+                  )}
+                  {parts.extensionsSlot}
+                </section>
+              )}
+
+              {(hasState || data.hasStateTracking) && (
+                <section className="space-y-2" data-story-world-state="true">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-fg-secondary">
+                      <Activity className="h-3.5 w-3.5 text-accent-primary" aria-hidden="true" />
+                      <span>{formatFluentMessage(l10n, 'story-stage-state-heading')}</span>
+                    </div>
+                    {changeCount > 0 && (
+                      <Button variant="ghost" size="sm" onClick={actions.clearHighlights}>
+                        {formatFluentMessage(l10n, 'story-stage-clear-highlights')}
+                      </Button>
+                    )}
+                  </div>
+
+                  {hasState ? (
+                    renderStateEntries(
+                      data.worldState.publicState,
+                      data.worldState.contract?.fields,
+                      '',
+                      nodeContext,
+                      true,
+                    )
+                  ) : (
+                    <p className="rounded-lg border border-border-subtle bg-surface-canvas p-3 text-xs text-fg-muted">
+                      {formatFluentMessage(l10n, 'story-stage-state-awaiting')}
+                    </p>
+                  )}
+                </section>
+              )}
+
+              {hasPendingActions && (
+                <Card
+                  data-story-pending-actions="true"
+                  className="border-border-subtle bg-surface-canvas"
+                >
+                  <CardHeader className="p-2.5 pb-1">
+                    <CardTitle className="text-xs">
+                      {formatFluentMessage(l10n, 'story-stage-pending-heading')}
+                    </CardTitle>
+                  </CardHeader>
+                  <CardContent className="px-2.5 pb-2.5">
+                    <ul className="space-y-1 text-xs text-fg-secondary">
+                      {data.worldState.pendingSummaries.map((summary, idx) => (
+                        <li key={`pending-${idx}`} className="rounded bg-surface-panel px-2 py-1">
+                          {summary}
+                        </li>
+                      ))}
+                    </ul>
+                  </CardContent>
+                </Card>
+              )}
+            </div>
+          </div>
+        </div>
       )}
+
+      {/* Unified Narrative Conversation Stream + Bottom Player Composer */}
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+        {parts.conversationStream}
+      </div>
+      {parts.composer}
     </div>
   );
 }

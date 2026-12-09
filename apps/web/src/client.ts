@@ -38,9 +38,15 @@ export {
 export {
   createTavernStoryUIService,
   DEFAULT_STORY_RENDERER_ID,
+  type NarrativeTimelineSnapshot,
+  type NarrativeTurn,
+  type NarrativeTurnStatus,
   type ResolvedStoryRenderer,
+  type SelectedModelRoute,
   type StateChangeEntry,
   type StateChangeKind,
+  type StoryActionOutcome,
+  type StoryConversationSnapshot,
   type StoryLocalActionInput,
   type StoryRenderActions,
   type StoryRenderData,
@@ -48,8 +54,12 @@ export {
   type StoryRendererLabel,
   type StoryRendererProps,
   type StoryRendererRegistration,
+  type StorySendTurnOptions,
+  type StoryStageParts,
   type TavernStoryUIService,
   type TavernStoryUISnapshot,
+  type TurnReasoningEntry,
+  type TurnToolInvocation,
   type WorldStateSnapshot,
 } from './shared/story-ui.ts';
 export {

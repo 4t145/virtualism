@@ -11,6 +11,49 @@ export { TurnRow, type TurnRowProps } from './chat-thread/ui/turn-row.tsx';
 
 import { VirtualTurnList } from './chat-thread/ui/virtual-list.tsx';
 
+export interface ChatConversationStreamProps {
+  readonly sessionId?: SessionId;
+  readonly timeline: NarrativeTimelineSnapshot;
+  readonly branchStore?: BranchNavigationStore;
+  readonly isStreaming?: boolean;
+}
+
+export function ChatConversationStream({
+  sessionId,
+  timeline,
+  branchStore,
+  isStreaming = false,
+}: ChatConversationStreamProps) {
+  const { l10n } = useLocalization();
+
+  if (timeline.turns.length === 0) {
+    return (
+      <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
+        <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-border-subtle bg-surface-panel text-accent-primary">
+          <MessageSquareDashed className="h-6 w-6" aria-hidden="true" />
+        </div>
+        <h3 className="text-base font-semibold text-fg-primary">
+          {formatFluentMessage(l10n, 'chat-thread-empty-title')}
+        </h3>
+        <p className="max-w-md text-sm text-fg-secondary">
+          {formatFluentMessage(l10n, 'chat-thread-empty-desc')}
+        </p>
+      </div>
+    );
+  }
+
+  return (
+    <VirtualTurnList
+      {...(sessionId !== undefined ? { sessionId } : {})}
+      turns={timeline.turns}
+      characters={timeline.characters}
+      dramaXmlEnabled={timeline.dramaXmlEnabled}
+      {...(branchStore !== undefined ? { branchStore } : {})}
+      isStreaming={isStreaming}
+    />
+  );
+}
+
 export interface ChatThreadWidgetProps {
   readonly sessionId?: SessionId;
   readonly timeline: NarrativeTimelineSnapshot;
@@ -65,28 +108,12 @@ export function ChatThreadWidget({
         </div>
       </header>
 
-      {timeline.turns.length === 0 ? (
-        <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
-          <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-surface-panel text-accent-primary border border-border-subtle">
-            <MessageSquareDashed className="h-6 w-6" aria-hidden="true" />
-          </div>
-          <h3 className="text-base font-semibold text-fg-primary">
-            {formatFluentMessage(l10n, 'chat-thread-empty-title')}
-          </h3>
-          <p className="max-w-md text-sm text-fg-secondary">
-            {formatFluentMessage(l10n, 'chat-thread-empty-desc')}
-          </p>
-        </div>
-      ) : (
-        <VirtualTurnList
-          {...(sessionId !== undefined ? { sessionId } : {})}
-          turns={timeline.turns}
-          characters={timeline.characters}
-          dramaXmlEnabled={timeline.dramaXmlEnabled}
-          {...(branchStore !== undefined ? { branchStore } : {})}
-          isStreaming={isStreaming}
-        />
-      )}
+      <ChatConversationStream
+        {...(sessionId !== undefined ? { sessionId } : {})}
+        timeline={timeline}
+        {...(branchStore !== undefined ? { branchStore } : {})}
+        isStreaming={isStreaming}
+      />
     </section>
   );
 }

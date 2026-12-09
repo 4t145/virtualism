@@ -8,6 +8,7 @@ import {
   PLUGIN_RECORD_TYPES,
   type PromptLayerDef,
   type ScenarioLockPayload,
+  type SessionId,
   scenarioToLayer,
   type TurnEffectsPayload,
 } from '@virtualism/shared';
@@ -17,7 +18,6 @@ import {
   Cpu,
   Heart,
   PanelLeft,
-  PanelRight,
   Play,
   Plus,
   RefreshCw,
@@ -34,14 +34,16 @@ import {
 import { createSendTurnController } from '../features/send-turn.ts';
 import { formatFluentAttribute, formatFluentMessage } from '../shared/i18n.ts';
 import type {
+  StoryActionOutcome,
   StoryLocalActionInput,
   StoryRenderActions,
   StoryRenderData,
+  StorySendTurnOptions,
 } from '../shared/story-ui.ts';
 import { Badge, Button, cn, useTavernShell } from '../shared/ui.ts';
 import { DebugObservabilityPanel } from '../widgets/cache-diagnostics.tsx';
 import { ChatComposerWidget } from '../widgets/chat-composer.tsx';
-import { ChatThreadWidget } from '../widgets/chat-thread.tsx';
+import { ChatConversationStream } from '../widgets/chat-thread.tsx';
 import { StoryStageWidget } from '../widgets/story-stage.tsx';
 
 const DEFAULT_STARTER_COMPANION_ID = 'lin-wan-companion';
@@ -115,7 +117,6 @@ export function ChatPage() {
   const [starterStoryLayer, setStarterStoryLayer] = useState<PromptLayerDef | null>(null);
   const [modelCatalog, setModelCatalog] = useState<ChatModelCatalogSnapshot | null>(null);
   const [showSessions, setShowSessions] = useState(true);
-  const [showStoryStage, setShowStoryStage] = useState(true);
   const [showDebugObservability, setShowDebugObservability] = useState(false);
   const [isStreaming, setIsStreaming] = useState(false);
   const [streamError, setStreamError] = useState<string | null>(null);
@@ -254,16 +255,25 @@ export function ChatPage() {
     liveSession.syncSession(activeSessionId, worldState.publicState, a2uiSurfaces);
   }, [activeSessionId, worldState.publicState, a2uiSurfaces, liveSession]);
 
-  const submitPromptForActiveSession = useCallback(
-    async (prompt: string): Promise<void> => {
+  const sendStoryTurn = useCallback(
+    async (
+      prompt: string,
+      options?: Readonly<StorySendTurnOptions>,
+    ): Promise<StoryActionOutcome> => {
       if (activeSessionId === undefined) {
-        return;
+        return { ok: false, code: 'NO_ACTIVE_SESSION', message: 'No active session selected' };
       }
       if (timeline.mode === 'multi-agent') {
-        await sendController.sendRoomTurn(activeSessionId, prompt, { visibility: 'public' });
-      } else {
-        await sendController.send(activeSessionId, prompt);
+        return sendController.sendRoomTurn(activeSessionId, prompt, {
+          visibility: options?.visibility ?? 'public',
+          ...(options?.signal !== undefined ? { signal: options.signal } : {}),
+        });
       }
+      return sendController.send(
+        activeSessionId,
+        prompt,
+        options?.signal !== undefined ? { signal: options.signal } : undefined,
+      );
     },
     [activeSessionId, sendController, timeline.mode],
   );
@@ -274,11 +284,13 @@ export function ChatPage() {
       liveSession.setPromptSubmitter(undefined);
       return;
     }
-    liveSession.setPromptSubmitter(submitPromptForActiveSession);
+    liveSession.setPromptSubmitter(async (prompt: string) => {
+      await sendStoryTurn(prompt);
+    });
     return () => {
       liveSession.setPromptSubmitter(undefined);
     };
-  }, [activeSessionId, liveSession, submitPromptForActiveSession]);
+  }, [activeSessionId, liveSession, sendStoryTurn]);
 
   const hudSurfaces = useMemo(
     () => Object.values(a2uiSurfaces).filter((surface) => surface.slot === 'hud'),
@@ -293,6 +305,12 @@ export function ChatPage() {
       ...(timeline.scenarioId !== undefined ? { scenarioId: timeline.scenarioId } : {}),
       ...(timeline.layerOrder !== undefined ? { layerOrder: timeline.layerOrder } : {}),
       hasStateTracking: timeline.hasStateTracking ?? Object.keys(worldState.publicState).length > 0,
+      conversation: {
+        turns: timeline.turns,
+        isStreaming,
+        streamError,
+        dramaXmlEnabled: timeline.dramaXmlEnabled,
+      },
       characters: timeline.characters,
       worldState,
       hudSurfaces,
@@ -305,7 +323,11 @@ export function ChatPage() {
       timeline.scenarioId,
       timeline.layerOrder,
       timeline.hasStateTracking,
+      timeline.turns,
+      timeline.dramaXmlEnabled,
       timeline.characters,
+      isStreaming,
+      streamError,
       worldState,
       hudSurfaces,
       a2uiSurfaces,
@@ -314,6 +336,13 @@ export function ChatPage() {
 
   const storyActions = useMemo<StoryRenderActions>(
     () => ({
+      sendTurn: sendStoryTurn,
+      cancelTurn: async (): Promise<StoryActionOutcome> => {
+        if (activeSessionId === undefined) {
+          return { ok: false, code: 'NO_ACTIVE_SESSION', message: 'No active session selected' };
+        }
+        return sendController.cancel(activeSessionId);
+      },
       clearHighlights: () => {
         worldStateStore.clearHighlights();
       },
@@ -339,14 +368,32 @@ export function ChatPage() {
           liveSession.syncSession(activeSessionId, res.value.publicWorldState, a2uiSurfaces);
         }
       },
-      submitTurnPrompt: submitPromptForActiveSession,
+      regenerateTurn: async (turn: number): Promise<SessionId | undefined> => {
+        if (activeSessionId === undefined) {
+          return undefined;
+        }
+        return branchStore.swipeTurn(activeSessionId, turn);
+      },
+      editAndForkTurn: async (
+        turn: number,
+        editedPrompt: string,
+      ): Promise<SessionId | undefined> => {
+        if (activeSessionId === undefined) {
+          return undefined;
+        }
+        return branchStore.editAndForkTurn(activeSessionId, turn, editedPrompt);
+      },
+      switchBranch: (turn: number, delta: -1 | 1): SessionId | undefined =>
+        branchStore.switchSibling(turn, delta),
     }),
     [
       activeSessionId,
       a2uiSurfaces,
+      branchStore,
       liveSession,
       rpc,
-      submitPromptForActiveSession,
+      sendController,
+      sendStoryTurn,
       worldStateStore,
     ],
   );
@@ -580,89 +627,76 @@ export function ChatPage() {
 
   const stageContent = (
     <div className="flex min-h-0 flex-1 overflow-hidden">
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        {streamError !== null && (
-          <div className="border-b border-border-subtle bg-surface-panel px-4 py-2">
-            <Badge variant="danger">
-              {formatFluentMessage(l10n, 'chat-page-stream-error', { message: streamError })}
-            </Badge>
+      <StoryStageWidget
+        data={storyData}
+        actions={storyActions}
+        {...(timeline.activeToolNames !== undefined
+          ? { activeToolCount: timeline.activeToolNames.length }
+          : {})}
+        parts={{
+          conversationStream: (
+            <ChatConversationStream
+              {...(activeSessionId !== undefined ? { sessionId: activeSessionId } : {})}
+              timeline={timeline}
+              branchStore={branchStore}
+              isStreaming={isStreaming}
+            />
+          ),
+          composer: (
+            <ChatComposerWidget
+              {...(activeSessionId !== undefined ? { sessionId: activeSessionId } : {})}
+              controller={sendController}
+              mode={timeline.mode}
+              characters={timeline.characters}
+              running={isStreaming}
+            />
+          ),
+        }}
+        shellControls={
+          <div className="flex items-center gap-1.5">
+            {hasRoutableModels && activeModelLabel !== null && (
+              <Badge
+                variant="muted"
+                className="hidden max-w-44 truncate font-normal text-fg-muted sm:inline-flex"
+              >
+                {activeModelLabel}
+              </Badge>
+            )}
+            {modelCatalog !== null && !hasRoutableModels && (
+              <Button variant="outline" size="sm" onClick={() => openSettings('models')}>
+                <Cpu className="h-3.5 w-3.5 text-accent-primary" aria-hidden="true" />
+                <span>{formatFluentMessage(l10n, 'chat-page-configure-models')}</span>
+              </Button>
+            )}
+
+            <Button
+              variant={showSessions ? 'secondary' : 'ghost'}
+              size="icon"
+              aria-pressed={showSessions}
+              aria-label={formatFluentAttribute(l10n, 'chat-page-toggle-sessions', 'aria-label')}
+              title={formatFluentAttribute(l10n, 'chat-page-toggle-sessions', 'title')}
+              onClick={() => setShowSessions((prev) => !prev)}
+            >
+              <PanelLeft className="h-4 w-4" aria-hidden="true" />
+            </Button>
+            <Button
+              variant={showDebugObservability ? 'secondary' : 'ghost'}
+              size="icon"
+              data-toggle-debug-observability="true"
+              aria-pressed={showDebugObservability}
+              aria-label={formatFluentAttribute(
+                l10n,
+                'chat-page-toggle-debug-observability',
+                'aria-label',
+              )}
+              title={formatFluentAttribute(l10n, 'chat-page-toggle-debug-observability', 'title')}
+              onClick={() => setShowDebugObservability((prev) => !prev)}
+            >
+              <Bug className="h-4 w-4" aria-hidden="true" />
+            </Button>
           </div>
-        )}
-        <ChatThreadWidget
-          {...(activeSessionId !== undefined ? { sessionId: activeSessionId } : {})}
-          timeline={timeline}
-          branchStore={branchStore}
-          isStreaming={isStreaming}
-          headerActions={
-            <div className="flex items-center gap-1.5">
-              {hasRoutableModels && activeModelLabel !== null && (
-                <Badge
-                  variant="muted"
-                  className="hidden max-w-44 truncate font-normal text-fg-muted sm:inline-flex"
-                >
-                  {activeModelLabel}
-                </Badge>
-              )}
-              {modelCatalog !== null && !hasRoutableModels && (
-                <Button variant="outline" size="sm" onClick={() => openSettings('models')}>
-                  <Cpu className="h-3.5 w-3.5 text-accent-primary" aria-hidden="true" />
-                  <span>{formatFluentMessage(l10n, 'chat-page-configure-models')}</span>
-                </Button>
-              )}
-
-              <Button
-                variant={showSessions ? 'secondary' : 'ghost'}
-                size="icon"
-                aria-pressed={showSessions}
-                aria-label={formatFluentAttribute(l10n, 'chat-page-toggle-sessions', 'aria-label')}
-                title={formatFluentAttribute(l10n, 'chat-page-toggle-sessions', 'title')}
-                onClick={() => setShowSessions((prev) => !prev)}
-              >
-                <PanelLeft className="h-4 w-4" aria-hidden="true" />
-              </Button>
-              <Button
-                variant={showStoryStage ? 'secondary' : 'ghost'}
-                size="icon"
-                data-toggle-story-stage="true"
-                aria-pressed={showStoryStage}
-                aria-label={formatFluentAttribute(
-                  l10n,
-                  'chat-page-toggle-story-stage',
-                  'aria-label',
-                )}
-                title={formatFluentAttribute(l10n, 'chat-page-toggle-story-stage', 'title')}
-                onClick={() => setShowStoryStage((prev) => !prev)}
-              >
-                <PanelRight className="h-4 w-4" aria-hidden="true" />
-              </Button>
-              <Button
-                variant={showDebugObservability ? 'secondary' : 'ghost'}
-                size="icon"
-                data-toggle-debug-observability="true"
-                aria-pressed={showDebugObservability}
-                aria-label={formatFluentAttribute(
-                  l10n,
-                  'chat-page-toggle-debug-observability',
-                  'aria-label',
-                )}
-                title={formatFluentAttribute(l10n, 'chat-page-toggle-debug-observability', 'title')}
-                onClick={() => setShowDebugObservability((prev) => !prev)}
-              >
-                <Bug className="h-4 w-4" aria-hidden="true" />
-              </Button>
-            </div>
-          }
-        />
-        <ChatComposerWidget
-          {...(activeSessionId !== undefined ? { sessionId: activeSessionId } : {})}
-          controller={sendController}
-          mode={timeline.mode}
-          characters={timeline.characters}
-          running={isStreaming}
-        />
-      </div>
-
-      {showStoryStage && <StoryStageWidget data={storyData} actions={storyActions} />}
+        }
+      />
 
       {showDebugObservability && (
         <DebugObservabilityPanel

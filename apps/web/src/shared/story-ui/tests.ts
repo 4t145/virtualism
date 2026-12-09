@@ -12,6 +12,12 @@ function makeStoryData(overrides?: Partial<StoryRenderData>): StoryRenderData {
     sessionId: SessionId('sess-story-1'),
     mode: 'dm',
     hasStateTracking: true,
+    conversation: {
+      turns: [],
+      isStreaming: false,
+      streamError: null,
+      dramaXmlEnabled: true,
+    },
     characters: {},
     worldState: {
       publicState: { hp: 18 },
@@ -44,26 +50,26 @@ describe('shared/story-ui (TavernStoryUIService)', () => {
 
     // Equal-priority registrations resolve LIFO (newest plugin overrides earlier one)
     const disposeA = service.registerRenderer({
-      id: 'plugin:sheet-a',
-      label: 'Sheet A',
+      id: 'plugin:vn-stage-a',
+      label: 'VN Stage A',
       component: pluginA,
     });
     expect(service.resolveRenderer(sampleData)).toEqual({
-      id: 'plugin:sheet-a',
+      id: 'plugin:vn-stage-a',
       isCustomOverride: true,
-      label: 'Sheet A',
+      label: 'VN Stage A',
       component: pluginA,
     });
 
     const disposeB = service.registerRenderer({
-      id: 'plugin:sheet-b',
-      label: () => 'Sheet B (Dynamic)',
+      id: 'plugin:vn-stage-b',
+      label: () => 'VN Stage B (Dynamic)',
       component: pluginB,
     });
     expect(service.resolveRenderer(sampleData)).toEqual({
-      id: 'plugin:sheet-b',
+      id: 'plugin:vn-stage-b',
       isCustomOverride: true,
-      label: 'Sheet B (Dynamic)',
+      label: 'VN Stage B (Dynamic)',
       component: pluginB,
     });
 
@@ -75,8 +81,8 @@ describe('shared/story-ui (TavernStoryUIService)', () => {
     });
     expect(service.listRendererIds()).toEqual([
       'plugin:priority-top',
-      'plugin:sheet-b',
-      'plugin:sheet-a',
+      'plugin:vn-stage-b',
+      'plugin:vn-stage-a',
     ]);
     expect(service.resolveRenderer(sampleData).component).toBe(highPriorityPlugin);
 
@@ -100,28 +106,28 @@ describe('shared/story-ui (TavernStoryUIService)', () => {
     });
   });
 
-  it('routes conditional match(data) renderers only for matching stories while falling back for others', () => {
+  it('routes conditional match(data) renderers over unified conversation + worldState data', () => {
     const defaultRenderer: StoryRendererComponent = () => 'default-ui';
-    const dndRenderer: StoryRendererComponent = () => 'dnd5e-character-sheet';
+    const dndTabletopRenderer: StoryRendererComponent = () => 'dnd5e-tabletop-stage';
     const dndLayer = parseLayerId('dnd-5e-srd-rules');
     const mistportLayer = parseLayerId('mistport-dm-chronicle');
 
     const service = createTavernStoryUIService(defaultRenderer);
     const disposeDnd = service.registerRenderer({
-      id: 'community:dnd5e-sheet',
-      label: 'D&D 5e Sheet',
+      id: 'community:dnd5e-tabletop',
+      label: 'D&D 5e Tabletop Stage',
       match: (data) => data.layerOrder?.includes(dndLayer) ?? false,
-      component: dndRenderer,
+      component: dndTabletopRenderer,
     });
 
     const dndSession = makeStoryData({ layerOrder: [dndLayer] });
     const mistportSession = makeStoryData({ layerOrder: [mistportLayer] });
 
     expect(service.resolveRenderer(dndSession)).toEqual({
-      id: 'community:dnd5e-sheet',
+      id: 'community:dnd5e-tabletop',
       isCustomOverride: true,
-      label: 'D&D 5e Sheet',
-      component: dndRenderer,
+      label: 'D&D 5e Tabletop Stage',
+      component: dndTabletopRenderer,
     });
     expect(service.resolveRenderer(mistportSession)).toEqual({
       id: DEFAULT_STORY_RENDERER_ID,

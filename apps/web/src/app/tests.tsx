@@ -1724,7 +1724,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
     }
   });
 
-  it('strictly separates diegetic StoryStageWidget from DebugObservabilityPanel and renders natural Markdown companion bubbles in TurnRow', async () => {
+  it('renders unified in-stage StoryStageWidget (zero right state sidebar) separately from DebugObservabilityPanel and natural Markdown companion bubbles in TurnRow', async () => {
     const i18nCtrl = createTavernI18nService({ initialLocale: 'en-US' });
     const disposeSlices = registerBuiltInSliceI18nResources(i18nCtrl.service);
     const themeCtrl = createTavernThemeService({ initialPreference: 'dark' });
@@ -1742,6 +1742,22 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         avatar: formatCasAssetUri(parseCasSha256('b'.repeat(64))),
         accentHue: 28,
       },
+    };
+    const sampleTurn = {
+      turn: 1,
+      status: 'completed' as const,
+      userText: 'It has been a long rainy day.',
+      reasoning: [],
+      segments: [
+        {
+          kind: 'narration' as const,
+          id: 'seg-0',
+          markdown: 'Here is a mug of warm cocoa for you.',
+          closed: true,
+        },
+      ],
+      roomEntries: [],
+      toolCalls: [],
     };
 
     const rpc = createTavernRpcClient({
@@ -1812,10 +1828,18 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
           <TavernShellProvider value={shellValue}>
             <StoryStageWidget
+              activeToolCount={0}
               data={{
                 sessionId: sid,
                 mode: 'dm',
+                worldTitle: 'Lin Wan',
                 hasStateTracking: false,
+                conversation: {
+                  turns: [sampleTurn],
+                  isStreaming: false,
+                  streamError: null,
+                  dramaXmlEnabled: false,
+                },
                 characters: { [linWanId]: linWanChar },
                 worldState: {
                   publicState: {},
@@ -1828,9 +1852,24 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
                 a2uiSurfaces: {},
               }}
               actions={{
+                sendTurn: async () => ({ ok: true }),
+                cancelTurn: async () => ({ ok: true }),
                 clearHighlights: () => undefined,
                 submitLocalAction: async () => undefined,
-                submitTurnPrompt: async () => undefined,
+                regenerateTurn: async () => undefined,
+                editAndForkTurn: async () => undefined,
+                switchBranch: () => undefined,
+              }}
+              parts={{
+                conversationStream: (
+                  <TurnRow
+                    sessionId={sid}
+                    dramaXmlEnabled={false}
+                    characters={{ [linWanId]: linWanChar }}
+                    turn={sampleTurn}
+                  />
+                ),
+                composer: <div data-test-composer="true" />,
               }}
             />
             <DebugObservabilityPanel
@@ -1841,39 +1880,23 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
               activeToolNames={[]}
               layerOrder={[parseLayerId('lin-wan-companion')]}
             />
-            <TurnRow
-              sessionId={sid}
-              dramaXmlEnabled={false}
-              characters={{ [linWanId]: linWanChar }}
-              turn={{
-                turn: 1,
-                status: 'completed',
-                userText: 'It has been a long rainy day.',
-                reasoning: [],
-                segments: [
-                  {
-                    kind: 'narration',
-                    id: 'seg-0',
-                    markdown: 'Here is a mug of warm cocoa for you.',
-                    closed: true,
-                  },
-                ],
-                roomEntries: [],
-                toolCalls: [],
-              }}
-            />
           </TavernShellProvider>
         </LocalizationProvider>,
       );
 
-      // 1. StoryStageWidget contains strictly in-story presence (cast + freeform card) and ZERO debug cache telemetry
+      // 1. StoryStageWidget is a unified <section> stage (NOT a right-hand <aside> state sidebar!) containing both HUD presence & conversation
       const storyStageEl = container.querySelector('[data-story-stage="true"]');
       expect(storyStageEl).not.toBeNull();
+      expect(storyStageEl?.tagName.toLowerCase()).toBe('section');
+      expect(container.querySelector('aside[data-story-stage="true"]')).toBeNull();
       expect(storyStageEl?.getAttribute('data-story-renderer-id')).toBe(DEFAULT_STORY_RENDERER_ID);
       if (storyStageEl instanceof HTMLElement) {
-        expect(within(storyStageEl).getByText('Freeform Narrative Mode')).toBeTruthy();
+        expect(within(storyStageEl).getByText('Freeform')).toBeTruthy();
         expect(within(storyStageEl).getByText('Gentle and unhurried')).toBeTruthy();
+        expect(within(storyStageEl).getByText('Here is a mug of warm cocoa for you.')).toBeTruthy();
         expect(storyStageEl.querySelector('[data-cache-diagnostics="true"]')).toBeNull();
+        // Zero-state companion session hides unnecessary World Sheet toggle button
+        expect(storyStageEl.querySelector('[data-toggle-world-sheet="true"]')).toBeNull();
       }
 
       // 2. DebugObservabilityPanel owns runtime context + KV Cache waterline & triggerHits telemetry
@@ -1898,7 +1921,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
     }
   });
 
-  it('keeps DebugObservabilityPanel hidden by default in ChatPage and lets plugins override and reversibly restore the Story UI renderer', async () => {
+  it('hands unified Conversation + WorldState to Story UI renderers in ChatPage (zero right state sidebar) and supports full Visual Novel plugin takeover + reversible fallback', async () => {
     const i18nCtrl = createTavernI18nService({ initialLocale: 'en-US' });
     const disposeSlices = registerBuiltInSliceI18nResources(i18nCtrl.service);
     const themeCtrl = createTavernThemeService({ initialPreference: 'dark' });
@@ -1909,6 +1932,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
     const elenaId = parseCharacterId('elena');
 
     const localActionsSubmitted: unknown[] = [];
+    const promptsSubmitted: unknown[] = [];
 
     const rpc = createTavernRpcClient({
       async call(_channel, endpoint, payload) {
@@ -1976,6 +2000,11 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
             hasMore: false,
           },
         }),
+        prompt: async (req: unknown) => {
+          promptsSubmitted.push(req);
+          return { ok: true, value: {} };
+        },
+        cancel: async () => ({ ok: true, value: {} }),
         follow: (_args: unknown, signal?: AbortSignal) => ({
           async *[Symbol.asyncIterator]() {
             yield {
@@ -2000,6 +2029,20 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
                             accentHue: 205,
                           },
                         },
+                      },
+                      selectedOpening: {
+                        id: 'pier-arrival',
+                        title: 'Fog at Pier Nine',
+                        segments: [
+                          {
+                            kind: 'speech',
+                            id: 'open-1',
+                            characterId: elenaId,
+                            attributes: { emotion: 'calm' },
+                            markdown: 'Keep your ledger dry tonight.',
+                            closed: true,
+                          },
+                        ],
                       },
                       initialWorldState: { hp: 16, maxHp: 20, gold: 50 },
                       mergedStateContract: {
@@ -2070,56 +2113,89 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         />,
       );
 
-      // 1. Default render: Story Stage uses builtin:default, while Debug Observability is hidden!
+      // 1. Default render: NO right-hand state sidebar! Both in-stage HUD vitals (16 / 20) AND conversation dialogue render inside unified StoryStageWidget
       await waitFor(() => {
-        expect(screen.getByText('16 / 20')).toBeTruthy();
-        expect(screen.getByText('Elena Vance')).toBeTruthy();
+        expect(screen.getAllByText('16 / 20').length).toBeGreaterThanOrEqual(1);
+        expect(screen.getByText('Keep your ledger dry tonight.')).toBeTruthy();
       });
       const storyEl = view.container.querySelector('[data-story-stage="true"]');
       expect(storyEl?.getAttribute('data-story-renderer-id')).toBe(DEFAULT_STORY_RENDERER_ID);
+      expect(view.container.querySelector('[data-story-hud-deck="true"]')).not.toBeNull();
       expect(view.container.querySelector('[data-debug-observability="true"]')).toBeNull();
+      // Only 1 <aside> exists on screen (the left Sessions list) — ZERO right-hand state sidebar!
+      expect(view.container.querySelectorAll('aside')).toHaveLength(1);
 
-      // 2. Plugin registers a custom Story UI Renderer -> live takeover + interactive local action!
-      const disposeCustomPlugin = storyUI.registerRenderer({
-        id: 'plugin:custom-rpg-hud',
-        label: 'Custom RPG HUD',
-        component: ({ data, actions }) => (
-          <div data-custom-plugin-story-ui="true">
-            <span>{`Custom Gold: ${String(data.worldState.publicState['gold'])}`}</span>
-            <button
-              type="button"
-              onClick={() => {
-                void actions.submitLocalAction({
-                  surfaceId: 'custom-hud',
-                  actionId: 'buy-oil',
-                  stateMerge: { gold: { $delta: -5 } },
-                  summaryForNextTurn: 'Bought lantern oil (-5 gold)',
-                });
-              }}
-            >
-              Buy Lantern Oil
-            </button>
-          </div>
-        ),
+      // 2. Visual Novel / Custom Stage Plugin takes over BOTH Conversation AND World State as one whole!
+      const disposeVnPlugin = storyUI.registerRenderer({
+        id: 'plugin:vn-full-stage',
+        label: 'Visual Novel Stage',
+        component: ({ data, actions }) => {
+          const latestLine =
+            data.conversation.turns.at(-1)?.segments.at(-1)?.markdown ?? 'No dialogue';
+          return (
+            <div data-custom-vn-stage="true">
+              <span>{`VN Dialogue: ${latestLine}`}</span>
+              <span>{`VN Gold: ${String(data.worldState.publicState['gold'])}`}</span>
+              <button
+                type="button"
+                onClick={() => {
+                  void actions.submitLocalAction({
+                    surfaceId: 'vn-shop',
+                    actionId: 'buy-oil',
+                    stateMerge: { gold: { $delta: -5 } },
+                    summaryForNextTurn: 'Bought lantern oil (-5 gold)',
+                  });
+                }}
+              >
+                VN Buy Lantern Oil
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  void actions.sendTurn('Step onto the fog-shrouded pier.');
+                }}
+              >
+                VN Advance Choice
+              </button>
+            </div>
+          );
+        },
       });
 
       await waitFor(() => {
-        expect(storyEl?.getAttribute('data-story-renderer-id')).toBe('plugin:custom-rpg-hud');
-        expect(screen.getByText('Custom RPG HUD')).toBeTruthy();
-        expect(screen.getByText('Custom Gold: 50')).toBeTruthy();
+        expect(storyEl?.getAttribute('data-story-renderer-id')).toBe('plugin:vn-full-stage');
+        expect(screen.getByText('Visual Novel Stage')).toBeTruthy();
+        expect(screen.getByText('VN Dialogue: Keep your ledger dry tonight.')).toBeTruthy();
+        expect(screen.getByText('VN Gold: 50')).toBeTruthy();
       });
 
-      fireEvent.click(screen.getByRole('button', { name: 'Buy Lantern Oil' }));
+      // Custom plugin mutates World State locally AND submits a Conversation turn!
+      fireEvent.click(screen.getByRole('button', { name: 'VN Buy Lantern Oil' }));
       await waitFor(() => {
         expect(localActionsSubmitted).toHaveLength(1);
-        expect(screen.getByText('Custom Gold: 45')).toBeTruthy();
+        expect(screen.getByText('VN Gold: 45')).toBeTruthy();
       });
 
-      // 3. Disposing the plugin reversibly restores DefaultStoryRenderer with the updated state & -5 delta badge!
-      disposeCustomPlugin();
+      fireEvent.click(screen.getByRole('button', { name: 'VN Advance Choice' }));
+      await waitFor(() => {
+        expect(promptsSubmitted).toHaveLength(1);
+      });
+
+      // 3. Disposing the plugin reversibly restores DefaultStoryRenderer (inline -5 pill + expandable in-stage World Sheet + conversation!)
+      disposeVnPlugin();
       await waitFor(() => {
         expect(storyEl?.getAttribute('data-story-renderer-id')).toBe(DEFAULT_STORY_RENDERER_ID);
-        expect(screen.getByText('-5')).toBeTruthy();
+        expect(screen.getByText('Keep your ledger dry tonight.')).toBeTruthy();
+        expect(screen.getAllByText('-5').length).toBeGreaterThanOrEqual(1);
+      });
+
+      // Expand the in-stage World Sheet to inspect queued local actions inline
+      const sheetToggle = view.container.querySelector('[data-toggle-world-sheet="true"]');
+      expect(sheetToggle).not.toBeNull();
+      if (sheetToggle instanceof HTMLElement) {
+        fireEvent.click(sheetToggle);
+      }
+      await waitFor(() => {
         expect(screen.getByText('Bought lantern oil (-5 gold)')).toBeTruthy();
       });
 

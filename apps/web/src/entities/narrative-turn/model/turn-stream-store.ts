@@ -15,61 +15,23 @@ import {
   type VirtualismCoreToolName,
 } from '@virtualism/shared';
 import { createObservableStore, type ObservableSnapshot } from '../../../shared/store.ts';
+import type {
+  NarrativeTimelineSnapshot,
+  NarrativeTurn,
+  NarrativeTurnStatus,
+  SelectedModelRoute,
+  TurnReasoningEntry,
+  TurnToolInvocation,
+} from '../../../shared/story-ui.ts';
 
-export type NarrativeTurnStatus = 'streaming' | 'completed' | 'aborted' | 'error' | 'interrupted';
-
-export interface TurnReasoningEntry {
-  readonly id: string;
-  readonly step: number;
-  readonly text: string;
-  readonly streaming: boolean;
-}
-
-export interface TurnToolInvocation {
-  readonly callId: string;
-  readonly step: number;
-  readonly name: string;
-  readonly argumentsRaw: string;
-  readonly status: 'running' | 'success' | 'error';
-  readonly resultText?: string;
-  readonly resultJson?: unknown;
-  readonly errorReason?: string;
-}
-
-export interface NarrativeTurn {
-  readonly turn: number;
-  readonly status: NarrativeTurnStatus;
-  readonly openingTitle?: string;
-  readonly userText?: string;
-  readonly userTimeMs?: number;
-  readonly reasoning: readonly TurnReasoningEntry[];
-  readonly segments: readonly NarrativeSegment[];
-  readonly roomEntries: readonly RoomTranscriptEntry[];
-  readonly toolCalls: readonly TurnToolInvocation[];
-  readonly errorMessage?: string;
-}
-
-export interface SelectedModelRoute {
-  readonly provider: string;
-  readonly model: string;
-  readonly reasoningEffort?: string;
-}
-
-export interface NarrativeTimelineSnapshot {
-  readonly turns: readonly NarrativeTurn[];
-  readonly characters: Readonly<Record<string, CharacterDef>>;
-  readonly actorChildSessions: Readonly<Record<string, SessionId>>;
-  readonly scenarioId?: ScenarioId;
-  readonly worldTitle?: string;
-  readonly selectedModel?: SelectedModelRoute;
-  readonly mode: 'dm' | 'multi-agent';
-  /** False when the session runs without `drama-xml` (pure natural Markdown companion chat). */
-  readonly dramaXmlEnabled: boolean;
-  readonly hasStateTracking?: boolean;
-  readonly activeToolNames?: readonly VirtualismCoreToolName[];
-  readonly layerOrder?: readonly LayerId[];
-  readonly revision: number;
-}
+export type {
+  NarrativeTimelineSnapshot,
+  NarrativeTurn,
+  NarrativeTurnStatus,
+  SelectedModelRoute,
+  TurnReasoningEntry,
+  TurnToolInvocation,
+};
 
 /**
  * Narrow structural representation of durable & transient session events consumed

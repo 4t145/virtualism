@@ -1,15 +1,24 @@
-# Story stage & default diegetic renderer localization (zh-CN)
-story-stage-title = 故事面板
-story-stage-no-session = 选择或开启一段故事会话后，将在此呈现角色登场、互动界面与世界状态。
+# Unified story stage & in-stage HUD/world-sheet localization (zh-CN)
+story-stage-default-title = Virtualism 酒馆
+story-stage-mode-dm = DM 导演模式
+story-stage-mode-companion = 1v1 陪伴对话
+story-stage-mode-multi-agent = 多智能体群聊模式
+story-stage-zero-tools = 0 工具
+story-stage-turn-count = 共 { $count } 轮对话
+story-stage-stream-error = 会话流同步异常：{ $message }
 story-stage-freeform-chip = 自由叙事
 story-stage-multi-actor-chip = 群像同台
-story-stage-cast-heading = 登场角色
 story-stage-avatar-alt = { $name } 的头像
-story-stage-hud-heading = 互动界面
-story-stage-state-heading = 世界状态
+story-stage-world-sheet-toggle = 状态卷轴
+story-stage-world-sheet-open =
+    .aria-label = 展开世界状态与互动界面卷轴
+    .title = 展开状态卷轴
+story-stage-world-sheet-close =
+    .aria-label = 收起世界状态与互动界面卷轴
+    .title = 收起状态卷轴
+story-stage-hud-heading = 故事互动界面
+story-stage-state-heading = 世界与角色状态
 story-stage-state-awaiting = 故事刚刚开场，随着剧情推进产生的世界状态变化将实时呈现在此。
-story-stage-zero-state-title = 自由叙事模式
-story-stage-zero-state-desc = 当前会话未设固定数值栏，专注于自然沉浸的人物互动与剧情演绎。
 story-stage-changes-badge = { $count } 项变更
 story-stage-clear-highlights = 清除高亮
 story-stage-pending-heading = 待织入下轮的行动

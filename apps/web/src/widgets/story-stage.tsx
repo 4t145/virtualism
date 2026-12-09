@@ -1,7 +1,7 @@
 import { useLocalization } from '@fluent/react';
-import { BookOpen } from 'lucide-react';
+import type { ReactNode } from 'react';
 import { formatFluentMessage } from '../shared/i18n.ts';
-import type { StoryRenderActions, StoryRenderData } from '../shared/story-ui.ts';
+import type { StoryRenderActions, StoryRenderData, StoryStageParts } from '../shared/story-ui.ts';
 import { Badge, cn, useTavernShell, useTavernStoryUIState } from '../shared/ui.ts';
 import { DefaultStoryRenderer } from './story-stage/ui/default-story-renderer.tsx';
 
@@ -10,17 +10,29 @@ export { DefaultStoryRenderer } from './story-stage/ui/default-story-renderer.ts
 export interface StoryStageWidgetProps {
   readonly data: Readonly<StoryRenderData>;
   readonly actions: Readonly<StoryRenderActions>;
+  readonly parts: Readonly<Omit<StoryStageParts, 'extensionsSlot'>>;
+  readonly activeToolCount?: number;
+  /** Host workspace controls (model badge, Sessions sidebar toggle, Debug Observability toggle). */
+  readonly shellControls?: ReactNode;
   readonly className?: string;
 }
 
 /**
- * Diegetic Story Stage Panel (`<aside data-story-stage="true">`).
- * Delegates rendering of all in-story data (`StoryRenderData` + `StoryRenderActions`
- * + additive `tavern.sidebar.right` extensions) to `ctx.tavernStoryUI.resolveRenderer(data)`,
- * defaulting to `DefaultStoryRenderer` and seamlessly switching whenever a plugin registers
- * or disposes a custom Story UI Renderer.
+ * Unified Diegetic Story Stage Host (`<section data-story-stage="true">`).
+ * Owns the thin 48px workspace header (so session navigation and the independent Debug
+ * Observability toggle remain reachable regardless of which Story Renderer is mounted)
+ * and delegates the ENTIRE in-story stage canvas — combining World State, Cast, HUD
+ * Extensions, Conversation Turn Stream, and Player Turn Composer — as ONE cohesive whole
+ * to `ctx.tavernStoryUI.resolveRenderer(data)`.
  */
-export function StoryStageWidget({ data, actions, className }: StoryStageWidgetProps) {
+export function StoryStageWidget({
+  data,
+  actions,
+  parts,
+  activeToolCount,
+  shellControls,
+  className,
+}: StoryStageWidgetProps) {
   const { l10n } = useLocalization();
   const { renderSlot } = useTavernShell();
   const { service: storyUI } = useTavernStoryUIState(DefaultStoryRenderer);
@@ -28,59 +40,67 @@ export function StoryStageWidget({ data, actions, className }: StoryStageWidgetP
   const resolved = storyUI.resolveRenderer(data);
   const ActiveRenderer = resolved.component;
 
-  const changeCount = Object.keys(data.worldState.recentChanges).length;
-  const hasState = Object.keys(data.worldState.publicState).length > 0;
-  const isFreeformSession = !hasState && changeCount === 0 && !data.hasStateTracking;
-  const panelTitle =
+  const gameplayTurns = data.conversation.turns.filter((turn) => turn.turn > 0).length;
+  const stageTitle =
     data.worldTitle !== undefined && data.worldTitle.trim().length > 0
       ? data.worldTitle
-      : formatFluentMessage(l10n, 'story-stage-title');
+      : formatFluentMessage(l10n, 'story-stage-default-title');
 
   const extensionsSlot =
     data.sessionId !== undefined ? renderSlot('tavern.sidebar.right', {}) : undefined;
 
+  const fullParts: StoryStageParts = {
+    conversationStream: parts.conversationStream,
+    composer: parts.composer,
+    ...(extensionsSlot !== undefined ? { extensionsSlot } : {}),
+  };
+
   return (
-    <aside
+    <section
       data-story-stage="true"
       data-story-renderer-id={resolved.id}
       className={cn(
-        'flex h-full w-84 shrink-0 flex-col border-l border-border-subtle bg-surface-panel',
+        'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-surface-canvas',
         className,
       )}
     >
-      <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border-subtle px-4">
-        <div className="flex min-w-0 items-center gap-2">
-          <BookOpen className="h-4 w-4 shrink-0 text-accent-primary" aria-hidden="true" />
-          <h2 className="truncate text-sm font-semibold text-fg-primary">{panelTitle}</h2>
-        </div>
-        <div className="flex shrink-0 items-center gap-1.5">
+      <header className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-surface-panel px-4 py-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <h2 className="truncate text-sm font-semibold text-fg-primary">{stageTitle}</h2>
+          <Badge variant="muted">
+            {formatFluentMessage(
+              l10n,
+              data.mode === 'multi-agent'
+                ? 'story-stage-mode-multi-agent'
+                : !data.conversation.dramaXmlEnabled
+                  ? 'story-stage-mode-companion'
+                  : 'story-stage-mode-dm',
+            )}
+          </Badge>
+          {activeToolCount === 0 && (
+            <Badge variant="success">{formatFluentMessage(l10n, 'story-stage-zero-tools')}</Badge>
+          )}
+          {gameplayTurns > 0 && (
+            <Badge variant="default">
+              {formatFluentMessage(l10n, 'story-stage-turn-count', { count: gameplayTurns })}
+            </Badge>
+          )}
           {resolved.isCustomOverride && (
-            <Badge variant="muted" data-story-custom-renderer-badge="true">
+            <Badge variant="accent" data-story-custom-renderer-badge="true">
               {resolved.label ?? resolved.id}
             </Badge>
           )}
-          {changeCount > 0 ? (
-            <Badge variant="accent">
-              {formatFluentMessage(l10n, 'story-stage-changes-badge', { count: changeCount })}
-            </Badge>
-          ) : (
-            isFreeformSession &&
-            data.sessionId !== undefined && (
-              <Badge variant="muted">
-                {formatFluentMessage(l10n, 'story-stage-freeform-chip')}
-              </Badge>
-            )
-          )}
         </div>
-      </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto p-3">
-        <ActiveRenderer
-          data={data}
-          actions={actions}
-          {...(extensionsSlot !== undefined ? { extensionsSlot } : {})}
-        />
+        <div className="flex items-center gap-2">
+          {data.sessionId !== undefined && renderSlot('tavern.chat.header', {})}
+          {shellControls}
+        </div>
+      </header>
+
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+        <ActiveRenderer data={data} actions={actions} parts={fullParts} />
       </div>
-    </aside>
+    </section>
   );
 }

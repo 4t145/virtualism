@@ -5,9 +5,13 @@ import {
   type JsonObject,
   type JsonValue,
   type LayerId,
+  type NarrativeSegment,
+  type RoomTranscriptEntry,
+  type RoomVisibility,
   type ScenarioId,
   type SessionId,
   type StateContractDef,
+  type VirtualismCoreToolName,
 } from '@virtualism/shared';
 import type { ReactNode } from 'react';
 import { createObservableStore, type ObservableSnapshot } from './store.ts';
@@ -34,10 +38,77 @@ export interface WorldStateSnapshot {
   readonly revision: number;
 }
 
+export type NarrativeTurnStatus = 'streaming' | 'completed' | 'aborted' | 'error' | 'interrupted';
+
+export interface TurnReasoningEntry {
+  readonly id: string;
+  readonly step: number;
+  readonly text: string;
+  readonly streaming: boolean;
+}
+
+export interface TurnToolInvocation {
+  readonly callId: string;
+  readonly step: number;
+  readonly name: string;
+  readonly argumentsRaw: string;
+  readonly status: 'running' | 'success' | 'error';
+  readonly resultText?: string;
+  readonly resultJson?: unknown;
+  readonly errorReason?: string;
+}
+
+export interface NarrativeTurn {
+  readonly turn: number;
+  readonly status: NarrativeTurnStatus;
+  readonly openingTitle?: string;
+  readonly userText?: string;
+  readonly userTimeMs?: number;
+  readonly reasoning: readonly TurnReasoningEntry[];
+  readonly segments: readonly NarrativeSegment[];
+  readonly roomEntries: readonly RoomTranscriptEntry[];
+  readonly toolCalls: readonly TurnToolInvocation[];
+  readonly errorMessage?: string;
+}
+
+export interface SelectedModelRoute {
+  readonly provider: string;
+  readonly model: string;
+  readonly reasoningEffort?: string;
+}
+
+export interface NarrativeTimelineSnapshot {
+  readonly turns: readonly NarrativeTurn[];
+  readonly characters: Readonly<Record<string, CharacterDef>>;
+  readonly actorChildSessions: Readonly<Record<string, SessionId>>;
+  readonly scenarioId?: ScenarioId;
+  readonly worldTitle?: string;
+  readonly selectedModel?: SelectedModelRoute;
+  readonly mode: 'dm' | 'multi-agent';
+  /** False when the session runs without `drama-xml` (pure natural Markdown companion chat). */
+  readonly dramaXmlEnabled: boolean;
+  readonly hasStateTracking?: boolean;
+  readonly activeToolNames?: readonly VirtualismCoreToolName[];
+  readonly layerOrder?: readonly LayerId[];
+  readonly revision: number;
+}
+
+export interface StoryConversationSnapshot {
+  readonly turns: readonly NarrativeTurn[];
+  readonly isStreaming: boolean;
+  readonly streamError: string | null;
+  readonly dramaXmlEnabled: boolean;
+}
+
 /**
- * Purely diegetic (in-story) session data passed to the active Story UI Renderer.
+ * Unified diegetic (in-story) session snapshot handed as ONE indivisible whole to
+ * the active Story UI Renderer (`ctx.tavernStoryUI`).
+ * Combines the narrative Conversation (`turns`, streaming state, speech/narration
+ * segments, mechanic rolls, room transcripts) AND the World State (`publicState`,
+ * `contract`, `$delta` changes, queued local actions), Cast, and A2UI surfaces.
+ *
  * Engine-level debug/observability metrics (KV cache tokens, prefix hashes, BM25
- * trigger scores, tail token budgets) are intentionally excluded from this plane.
+ * trigger scores, tail token budgets) live strictly outside this plane.
  */
 export interface StoryRenderData {
   readonly sessionId?: SessionId;
@@ -46,6 +117,7 @@ export interface StoryRenderData {
   readonly scenarioId?: ScenarioId;
   readonly layerOrder?: readonly LayerId[];
   readonly hasStateTracking: boolean;
+  readonly conversation: StoryConversationSnapshot;
   readonly characters: Readonly<Record<string, CharacterDef>>;
   readonly worldState: WorldStateSnapshot;
   readonly hudSurfaces: readonly A2UISurfaceSnapshot[];
@@ -59,21 +131,54 @@ export interface StoryLocalActionInput {
   readonly summaryForNextTurn: string;
 }
 
+export interface StorySendTurnOptions {
+  /** Multi-actor room visibility (`'public'` or `{ whisperTo: CharacterId }`). Ignored in single-DM mode. */
+  readonly visibility?: RoomVisibility;
+  readonly signal?: AbortSignal;
+}
+
+export interface StoryActionOutcome {
+  readonly ok: boolean;
+  readonly code?: string;
+  readonly message?: string;
+}
+
 export interface StoryRenderActions {
-  readonly clearHighlights: () => void;
+  /** Submit a player turn into the narrative conversation (routes DM prompt vs. multi-actor room turn). */
+  readonly sendTurn: (
+    prompt: string,
+    options?: Readonly<StorySendTurnOptions>,
+  ) => Promise<StoryActionOutcome>;
+  /** Cancel an in-flight streaming turn. */
+  readonly cancelTurn: () => Promise<StoryActionOutcome>;
+  /** Commit an immediate zero-LLM in-story state mutation (`$delta` / RFC 7396 merge) and queue its narrative summary. */
   readonly submitLocalAction: (input: Readonly<StoryLocalActionInput>) => Promise<void>;
-  readonly submitTurnPrompt: (prompt: string) => Promise<void>;
+  /** Clear `$delta` change highlight badges on `worldState.recentChanges`. */
+  readonly clearHighlights: () => void;
+  /** Fork and regenerate an assistant response at `turn` (`turn >= 1`). */
+  readonly regenerateTurn: (turn: number) => Promise<SessionId | undefined>;
+  /** Edit a previous player prompt at `turn` (`turn >= 1`) and fork a new branch. */
+  readonly editAndForkTurn: (turn: number, editedPrompt: string) => Promise<SessionId | undefined>;
+  /** Switch to the previous (`-1`) or next (`1`) sibling branch at `turn`. */
+  readonly switchBranch: (turn: number, delta: -1 | 1) => SessionId | undefined;
+}
+
+/**
+ * Pre-bound composable stage building blocks supplied by the host shell.
+ * Custom plugin renderers may either take over 100% of the stage from `data` + `actions`
+ * (e.g. a Visual Novel / Galgame / CRPG Tabletop UI) or compose any of these default
+ * conversation/HUD building blocks inside a custom layout.
+ */
+export interface StoryStageParts {
+  readonly conversationStream: ReactNode;
+  readonly composer: ReactNode;
+  readonly extensionsSlot?: ReactNode;
 }
 
 export interface StoryRendererProps {
   readonly data: Readonly<StoryRenderData>;
   readonly actions: Readonly<StoryRenderActions>;
-  /**
-   * Pre-bound `tavern.sidebar.right` slot outlet containing additive in-story HUD
-   * surfaces (e.g. A2UI `'hud'` cards and plugin story addons). Custom renderers may
-   * compose this outlet into their layout or omit it for a full takeover UI.
-   */
-  readonly extensionsSlot?: ReactNode;
+  readonly parts: Readonly<StoryStageParts>;
 }
 
 export type StoryRendererComponent = (props: StoryRendererProps) => ReactNode;
@@ -91,7 +196,7 @@ export interface StoryRendererRegistration {
   readonly priority?: number;
   /**
    * Optional pure selector over diegetic `StoryRenderData`.
-   * Omit to override the Story UI for all sessions; provide to activate only for
+   * Omit to override the entire Story Stage for all sessions; provide to activate only for
    * matching worlds/layers/contracts while other sessions fall back cleanly.
    */
   readonly match?: (data: Readonly<StoryRenderData>) => boolean;
@@ -111,9 +216,10 @@ export interface TavernStoryUISnapshot {
 }
 
 /**
- * Pluggable Story UI Renderer registry exposed on Cordis Context as `ctx.tavernStoryUI`.
- * Ships with Virtualism's default diegetic Story Renderer; third-party `dsh.client`
- * plugins register custom Story UI renderers and receive a reversible `() => void` disposer.
+ * Pluggable Story Stage Renderer registry exposed on Cordis Context as `ctx.tavernStoryUI`.
+ * Owns rendering of the unified diegetic Story Stage (Conversation + World State + Cast + HUD).
+ * Ships with Virtualism's default integrated Story Stage Renderer; third-party `dsh.client`
+ * plugins register custom renderers and receive a reversible `() => void` disposer.
  */
 export interface TavernStoryUIService extends ObservableSnapshot<TavernStoryUISnapshot> {
   registerRenderer(registration: Readonly<StoryRendererRegistration>): () => void;

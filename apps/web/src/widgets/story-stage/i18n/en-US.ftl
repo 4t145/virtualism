@@ -1,15 +1,28 @@
-# Story stage & default diegetic renderer localization (en-US)
-story-stage-title = Story Stage
-story-stage-no-session = Select or start a session to view active cast, interactive story HUDs, and world state.
+# Unified story stage & in-stage HUD/world-sheet localization (en-US)
+story-stage-default-title = Virtualism Tavern
+story-stage-mode-dm = DM Mode
+story-stage-mode-companion = Companion Chat
+story-stage-mode-multi-agent = Multi-Agent Room
+story-stage-zero-tools = 0 Tools
+story-stage-turn-count =
+    { $count ->
+        [one] 1 turn
+       *[other] { $count } turns
+    }
+story-stage-stream-error = Session stream error: { $message }
 story-stage-freeform-chip = Freeform
 story-stage-multi-actor-chip = Ensemble
-story-stage-cast-heading = Scene Cast
 story-stage-avatar-alt = Avatar of { $name }
-story-stage-hud-heading = Interactive HUD
-story-stage-state-heading = World State
+story-stage-world-sheet-toggle = World Sheet
+story-stage-world-sheet-open =
+    .aria-label = Expand world state and interactive HUD sheet
+    .title = Expand World Sheet
+story-stage-world-sheet-close =
+    .aria-label = Collapse world state and interactive HUD sheet
+    .title = Collapse World Sheet
+story-stage-hud-heading = Interactive Story HUD
+story-stage-state-heading = World & Character State
 story-stage-state-awaiting = World state fields will appear here as the narrative progresses.
-story-stage-zero-state-title = Freeform Narrative Mode
-story-stage-zero-state-desc = This session runs without numerical state tracking, keeping full focus on natural character dialogue and storytelling.
 story-stage-changes-badge =
     { $count ->
         [one] 1 change
