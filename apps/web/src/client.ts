@@ -72,3 +72,9 @@ export {
   type ThemePresetDefinition,
   type ThemeSemanticTokens,
 } from './shared/theme.ts';
+export {
+  createDndCrpgRendererRegistration,
+  DND5E_CRPG_RENDERER_ID,
+  DndCrpgStageRenderer,
+  isDnd5eStorySession,
+} from './widgets/dnd-story-stage.tsx';

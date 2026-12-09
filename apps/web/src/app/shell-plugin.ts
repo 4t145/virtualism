@@ -13,7 +13,7 @@ import { ChatPage } from '../pages/chat.tsx';
 import { LibraryPage } from '../pages/library.tsx';
 import { MarketPage } from '../pages/market.tsx';
 import { SettingsPage } from '../pages/settings.tsx';
-import { createTavernI18nService } from '../shared/i18n.ts';
+import { createTavernI18nService, formatFluentMessage } from '../shared/i18n.ts';
 import { createTavernLiveSessionBridge } from '../shared/live-session.ts';
 import { createTavernRpcClient } from '../shared/rpc-client.ts';
 import { TAVERN_CHILD_SLOT_SPECS } from '../shared/slots.ts';
@@ -21,6 +21,7 @@ import { createTavernStoryUIService } from '../shared/story-ui.ts';
 import { createTavernThemeService } from '../shared/theme.ts';
 import type { TavernSessionScopeTarget } from '../shared/ui.ts';
 import { A2UISurfaceHost } from '../widgets/a2ui-surface-host.tsx';
+import { createDndCrpgRendererRegistration } from '../widgets/dnd-story-stage.tsx';
 import { DefaultStoryRenderer } from '../widgets/story-stage.tsx';
 import { registerBuiltInSliceI18nResources } from './i18n-bootstrap.ts';
 import { createShellNavigationStore, type RetainedSessionScopeHandle } from './navigation-store.ts';
@@ -136,8 +137,18 @@ export function apply(ctx: Context): void {
   ctx.effect(() => {
     const disposeSliceI18n = registerBuiltInSliceI18nResources(i18nController.service);
     const disposeBuiltInA2UI = registerBuiltInA2UICatalog(a2uiService);
+    const disposeDndCrpgRenderer = storyUIService.registerRenderer(
+      createDndCrpgRendererRegistration({
+        label: () =>
+          formatFluentMessage(
+            i18nController.service.getSnapshot().l10n,
+            'dnd-stage-renderer-badge',
+          ),
+      }),
+    );
     return () => {
       navigationStore.dispose();
+      disposeDndCrpgRenderer();
       disposeBuiltInA2UI();
       disposeSliceI18n();
       liveSession.reset();

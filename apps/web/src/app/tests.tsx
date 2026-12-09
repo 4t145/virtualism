@@ -60,6 +60,10 @@ import { type TavernShellContextValue, TavernShellProvider } from '../shared/ui.
 import { A2UISurfaceHost } from '../widgets/a2ui-surface-host.tsx';
 import { DebugObservabilityPanel } from '../widgets/cache-diagnostics.tsx';
 import { TurnRow } from '../widgets/chat-thread.tsx';
+import {
+  createDndCrpgRendererRegistration,
+  DND5E_CRPG_RENDERER_ID,
+} from '../widgets/dnd-story-stage.tsx';
 import { DefaultStoryRenderer, StoryStageWidget } from '../widgets/story-stage.tsx';
 import { registerBuiltInSliceI18nResources } from './i18n-bootstrap.ts';
 import { createShellNavigationStore } from './navigation-store.ts';
@@ -621,7 +625,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
     expect(a2ui?.listComponentNames()).toHaveLength(16);
     const storyUI = rootCtx.get('tavernStoryUI');
     expect(storyUI).toBeDefined();
-    expect(storyUI?.listRendererIds()).toEqual([]);
+    expect(storyUI?.listRendererIds()).toEqual([DND5E_CRPG_RENDERER_ID]);
     expect(slotCore.entries('root')).toHaveLength(1);
     expect(slotCore.entries('tavern.main.panel')).toHaveLength(5);
     expect(slotCore.entries('tavern.message.inline')).toHaveLength(1);
@@ -2628,6 +2632,314 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       });
       editCanvasView.unmount();
     } finally {
+      navStore.dispose();
+      disposeSlices();
+      i18nCtrl.dispose();
+      themeCtrl.dispose();
+    }
+  });
+
+  it('automatically activates DndCrpgStageRenderer for D&D 5e sessions with enemy target locking, Paladin class hotbar, clickable ability checks, and zero-LLM healing potions', async () => {
+    const i18nCtrl = createTavernI18nService({ initialLocale: 'en-US' });
+    const disposeSlices = registerBuiltInSliceI18nResources(i18nCtrl.service);
+    const themeCtrl = createTavernThemeService({ initialPreference: 'dark' });
+    const a2ui = createTavernA2UIService();
+    const storyUI = createTavernStoryUIService(DefaultStoryRenderer);
+    const disposeDndRenderer = storyUI.registerRenderer(
+      createDndCrpgRendererRegistration({
+        label: () =>
+          formatFluentMessage(i18nCtrl.service.getSnapshot().l10n, 'dnd-stage-renderer-badge'),
+      }),
+    );
+    const liveSession = createTavernLiveSessionBridge();
+    const sid = SessionId('sess-dnd-citadel');
+    const seraphinaId = parseCharacterId('seraphina');
+
+    const localActionsSubmitted: unknown[] = [];
+    const promptsSubmitted: Array<{ readonly text: string }> = [];
+
+    const initialWorldState = {
+      pc: {
+        name: 'Valen',
+        classTitle: 'Dawn Paladin (Lv.3)',
+        level: 3,
+        hp: 18,
+        maxHp: 28,
+        ac: 18,
+        gold: 35,
+        proficiencyBonus: 2,
+        spellSlots1: 3,
+        maxSpellSlots1: 3,
+        potions: 2,
+        abilities: { str: 16, dex: 10, con: 14, int: 10, wis: 12, cha: 16 },
+        conditions: ['Bless (+1d4)'],
+        inventory: ['Longsword (1d8+3)', 'Dawn Crest Shield (+2 AC)', 'Holy Symbol'],
+      },
+      combat: {
+        active: true,
+        round: 1,
+        zone: 'Collapsed Drawbridge',
+        enemies: {
+          goblin_1: {
+            name: 'Goblin Scout',
+            hp: 9,
+            maxHp: 9,
+            ac: 13,
+            note: 'Perched on broken pillar with shortbow',
+          },
+          goblin_2: {
+            name: 'Goblin Cutthroat',
+            hp: 9,
+            maxHp: 9,
+            ac: 13,
+            note: 'Charging the bridgehead with scimitar',
+          },
+        },
+      },
+      quest: {
+        stage: 'Bridge Ambush',
+        companionTrust: 28,
+        clues: ['Silvermoon arrowhead found at pier'],
+      },
+    };
+
+    const rpc = createTavernRpcClient({
+      async call(_channel, endpoint, payload) {
+        if (endpoint === 'layers/list') {
+          return { ok: true, value: { layers: [] } };
+        }
+        if (endpoint === 'assets/list') {
+          return {
+            ok: true,
+            value: {
+              layers: [],
+              worlds: [],
+              characters: [],
+              scenarios: [],
+              overlays: [],
+              pendingCodeTrust: [],
+            },
+          };
+        }
+        if (endpoint === 'sessions/listBranches') {
+          return { ok: true, value: { branches: [] } };
+        }
+        if (endpoint === 'sessions/submitLocalAction') {
+          localActionsSubmitted.push(payload);
+          return {
+            ok: true,
+            value: {
+              ok: true,
+              publicWorldState: {
+                ...initialWorldState,
+                pc: {
+                  ...initialWorldState.pc,
+                  hp: 25,
+                  potions: 1,
+                },
+              },
+              reconciledNotes: [],
+              pendingSummaries: ['Quaffed a healing potion, restoring 7 HP'],
+            },
+          };
+        }
+        return { ok: false, error: { code: 'UNKNOWN', message: endpoint, details: {} } };
+      },
+    });
+
+    const remote = {
+      session: {
+        list: async () => ({
+          ok: true,
+          value: {
+            items: [
+              {
+                sessionId: sid,
+                running: false,
+                projections: { values: { title: 'The Sunken Star-Citadel' } },
+              },
+            ],
+            hasMore: false,
+          },
+        }),
+        prompt: async (req: { readonly content?: ReadonlyArray<{ readonly text?: string }> }) => {
+          const text = req.content?.[0]?.text ?? '';
+          promptsSubmitted.push({ text });
+          return { ok: true, value: {} };
+        },
+        cancel: async () => ({ ok: true, value: {} }),
+        follow: (_args: unknown, signal?: AbortSignal) => ({
+          async *[Symbol.asyncIterator]() {
+            yield {
+              type: 'snapshot',
+              records: [
+                {
+                  event: {
+                    type: 'plugin:virtualism/scenario-lock',
+                    data: {
+                      schemaVersion: 1,
+                      scenarioId: 'dnd-campaign-sunken-citadel',
+                      mode: 'dm',
+                      worldSnapshot: { title: 'The Sunken Star-Citadel' },
+                      characterSnapshots: {
+                        [seraphinaId]: {
+                          id: seraphinaId,
+                          version: '1.0.0',
+                          name: 'Seraphina',
+                          persona: { coreIdentity: 'Silvermoon Gloom Stalker' },
+                          presentation: {
+                            avatar: formatCasAssetUri(parseCasSha256('d'.repeat(64))),
+                            accentHue: 152,
+                          },
+                        },
+                      },
+                      selectedOpening: {
+                        id: 'opening-bridge-ambush',
+                        title: 'Ambush on the Drawbridge',
+                        segments: [
+                          {
+                            kind: 'speech',
+                            id: 'dnd-open-s1',
+                            characterId: seraphinaId,
+                            attributes: { emotion: 'serious' },
+                            markdown: 'I will pin the archer—hold the bridgehead!',
+                            closed: true,
+                          },
+                        ],
+                      },
+                      initialWorldState,
+                      hasStateTracking: true,
+                      activeToolNames: ['commit_turn_effects', 'resolve_mechanic', 'render_a2ui'],
+                      layerOrder: [
+                        'dnd-5e-srd-rules',
+                        'dnd-world-sunken-citadel',
+                        'dnd-companion-seraphina',
+                        'dnd-pc-valen-paladin',
+                      ],
+                    },
+                  },
+                },
+              ],
+            };
+            await new Promise<void>((resolve) => {
+              if (signal?.aborted) {
+                resolve();
+                return;
+              }
+              signal?.addEventListener('abort', () => resolve(), { once: true });
+            });
+          },
+        }),
+      },
+      models: {
+        catalog: async () => ({
+          ok: true,
+          value: {
+            default: { provider: 'deepseek', model: 'deepseek-chat' },
+            routableProviders: ['deepseek'],
+            groups: [
+              {
+                id: 'deepseek',
+                name: 'DeepSeek',
+                models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat' }],
+              },
+            ],
+            failures: [],
+          },
+        }),
+      },
+    } as unknown as TavernShellContextValue['remote'];
+
+    const navStore = createShellNavigationStore({ initialPanel: 'chat' });
+    navStore.setActiveSessionId(sid);
+
+    try {
+      const view = render(
+        <TavernRootProviders
+          theme={themeCtrl.service}
+          i18n={i18nCtrl.service}
+          a2ui={a2ui}
+          storyUI={storyUI}
+          liveSession={liveSession}
+          rpc={rpc}
+          remote={remote}
+          navigationStore={navStore}
+          renderSlot={(slotName, _props, opts) =>
+            slotName === 'tavern.main.panel' && opts?.entryKey === 'chat' ? <ChatPage /> : null
+          }
+          SessionProvider={({ children }) => <>{children}</>}
+        />,
+      );
+
+      // 1. D&D 5e CRPG Stage automatically mounts via match(isDnd5eStorySession)
+      await waitFor(() => {
+        expect(screen.getByText('D&D 5e RPG UI')).toBeTruthy();
+        expect(screen.getByText('Combat · Round 1')).toBeTruthy();
+        expect(screen.getByText('18 / 28')).toBeTruthy();
+        expect(screen.getByText('I will pin the archer—hold the bridgehead!')).toBeTruthy();
+      });
+      const storyEl = view.container.querySelector('[data-story-stage="true"]');
+      expect(storyEl?.getAttribute('data-story-renderer-id')).toBe(DND5E_CRPG_RENDERER_ID);
+      expect(view.container.querySelector('[data-dnd-crpg-stage="true"]')).not.toBeNull();
+
+      // 2. Click second enemy card (`goblin_2`) to lock target, then fire Paladin's Divine Smite!
+      const goblin2SelectBtn = view.container.querySelector('[data-dnd-enemy-select="goblin_2"]');
+      expect(goblin2SelectBtn).not.toBeNull();
+      if (goblin2SelectBtn instanceof HTMLElement) {
+        fireEvent.click(goblin2SelectBtn);
+      }
+      await waitFor(() => {
+        expect(screen.getByText('Target: Goblin Cutthroat')).toBeTruthy();
+      });
+
+      const smiteBtn = view.container.querySelector('[data-dnd-action="divine-smite"]');
+      expect(smiteBtn).not.toBeNull();
+      if (smiteBtn instanceof HTMLElement) {
+        fireEvent.click(smiteBtn);
+      }
+      await waitFor(() => {
+        expect(promptsSubmitted).toHaveLength(1);
+        expect(promptsSubmitted[0]?.text).toContain('Divine Smite');
+        expect(promptsSubmitted[0]?.text).toContain('Goblin Cutthroat');
+        expect(promptsSubmitted[0]?.text).toContain('Longsword');
+      });
+
+      // 3. Click STR ability medallion on Hero Character Sheet to roll an ability check
+      const strTile = view.container.querySelector('[data-dnd-ability="str"]');
+      expect(strTile).not.toBeNull();
+      if (strTile instanceof HTMLElement) {
+        fireEvent.click(strTile);
+      }
+      await waitFor(() => {
+        expect(promptsSubmitted).toHaveLength(2);
+        expect(promptsSubmitted[1]?.text).toContain('STR');
+      });
+
+      // 4. Click 1-click zero-LLM Quaff Healing Potion (+7 HP) -> immediate state update & +7 badge!
+      const quaffBtn = view.container.querySelector('[data-dnd-drink-potion="true"]');
+      expect(quaffBtn).not.toBeNull();
+      if (quaffBtn instanceof HTMLElement) {
+        fireEvent.click(quaffBtn);
+      }
+      await waitFor(() => {
+        expect(localActionsSubmitted).toHaveLength(1);
+        expect(screen.getByText('25 / 28')).toBeTruthy();
+        expect(screen.getByText('+7')).toBeTruthy();
+        expect(screen.getByText('Quaffed a healing potion, restoring 7 HP')).toBeTruthy();
+      });
+
+      // 5. Switch to Party & Quest tab in Hero Sheet -> shows Seraphina portrait, 28/100 Trust & Elven Oath Unlocked!
+      const partyTab = screen.getByRole('tab', { name: /Party & Quest/i });
+      fireEvent.mouseDown(partyTab);
+      fireEvent.click(partyTab);
+      await waitFor(() => {
+        expect(screen.getByText('Elven Oath Unlocked')).toBeTruthy();
+        expect(screen.getByText('28 / 100')).toBeTruthy();
+      });
+
+      view.unmount();
+    } finally {
+      disposeDndRenderer();
       navStore.dispose();
       disposeSlices();
       i18nCtrl.dispose();

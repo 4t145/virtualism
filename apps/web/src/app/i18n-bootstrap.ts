@@ -29,6 +29,8 @@ import chatComposerEnUs from '../widgets/chat-composer/i18n/en-US.ftl';
 import chatComposerZhCn from '../widgets/chat-composer/i18n/zh-CN.ftl';
 import chatThreadEnUs from '../widgets/chat-thread/i18n/en-US.ftl';
 import chatThreadZhCn from '../widgets/chat-thread/i18n/zh-CN.ftl';
+import dndStoryStageEnUs from '../widgets/dnd-story-stage/i18n/en-US.ftl';
+import dndStoryStageZhCn from '../widgets/dnd-story-stage/i18n/zh-CN.ftl';
 import navRailEnUs from '../widgets/nav-rail/i18n/en-US.ftl';
 import navRailZhCn from '../widgets/nav-rail/i18n/zh-CN.ftl';
 import promptLanesEnUs from '../widgets/prompt-lanes-board/i18n/en-US.ftl';
@@ -80,6 +82,10 @@ export const BUILT_IN_SLICE_I18N_CONTRIBUTIONS: readonly FluentResourceContribut
   {
     namespace: 'widgets.story-stage',
     resources: { 'zh-CN': storyStageZhCn, 'en-US': storyStageEnUs },
+  },
+  {
+    namespace: 'widgets.dnd-story-stage',
+    resources: { 'zh-CN': dndStoryStageZhCn, 'en-US': dndStoryStageEnUs },
   },
   {
     namespace: 'widgets.prompt-lanes-board',
