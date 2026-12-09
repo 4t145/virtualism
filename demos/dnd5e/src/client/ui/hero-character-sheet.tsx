@@ -1,4 +1,17 @@
-import { useLocalization } from '@fluent/react';
+import {
+  Badge,
+  Button,
+  cn,
+  formatFluentAttribute,
+  formatFluentMessage,
+  Progress,
+  resolveCasAssetUrl,
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+  useLocalization,
+} from '@virtualism/web/client';
 import {
   Backpack,
   Coins,
@@ -11,18 +24,6 @@ import {
   WandSparkles,
 } from 'lucide-react';
 import { type CSSProperties, type ReactNode, useState } from 'react';
-import { formatFluentAttribute, formatFluentMessage } from '../../../shared/i18n.ts';
-import { resolveCasAssetUrl } from '../../../shared/rpc-client.ts';
-import {
-  Badge,
-  Button,
-  cn,
-  Progress,
-  Tabs,
-  TabsContent,
-  TabsList,
-  TabsTrigger,
-} from '../../../shared/ui.ts';
 import {
   DND_ABILITY_KEYS,
   type DndAbilityKey,
@@ -90,7 +91,6 @@ export function HeroCharacterSheet({
 
   return (
     <div data-dnd-hero-sheet="true" className="space-y-3">
-      {/* Hero Crest & Identity */}
       <div className="flex items-start justify-between gap-2.5 rounded-xl border border-border-subtle bg-surface-canvas p-3">
         <div className="flex min-w-0 items-center gap-2.5">
           <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-accent-primary/40 bg-accent-primary/15 text-accent-primary">
@@ -121,7 +121,6 @@ export function HeroCharacterSheet({
         </Badge>
       </div>
 
-      {/* Vitality HP Bar */}
       <div
         className={cn(
           'mt-3 space-y-1.5 rounded-xl border p-3 transition-colors',
@@ -147,7 +146,6 @@ export function HeroCharacterSheet({
         <Progress value={pc.hp} max={pc.maxHp} />
       </div>
 
-      {/* 3 Core CRPG Stat Shields: AC, Proficiency, Gold */}
       <div className="mt-2.5 grid grid-cols-3 gap-2">
         <div className="flex flex-col items-center rounded-xl border border-border-subtle bg-surface-canvas px-2 py-2 text-center">
           <Shield className="h-3.5 w-3.5 text-accent-primary" aria-hidden="true" />
@@ -179,7 +177,6 @@ export function HeroCharacterSheet({
         </div>
       </div>
 
-      {/* Arcane / Divine Level-1 Spell Slot Diamond Pips */}
       {pc.maxSpellSlots1 > 0 && (
         <div
           data-dnd-spell-slots="true"
@@ -215,7 +212,6 @@ export function HeroCharacterSheet({
         </div>
       )}
 
-      {/* Active Conditions */}
       {pc.conditions.length > 0 && (
         <div className="mt-2.5 space-y-1">
           <span className="text-[11px] font-semibold text-fg-muted">
@@ -231,7 +227,6 @@ export function HeroCharacterSheet({
         </div>
       )}
 
-      {/* Interactive 6-Ability Score Grid (STR, DEX, CON, INT, WIS, CHA) */}
       <div className="mt-3 space-y-1.5">
         <span className="text-[11px] font-semibold text-fg-secondary">
           {formatFluentMessage(l10n, 'dnd-hero-abilities-label')}
@@ -266,7 +261,6 @@ export function HeroCharacterSheet({
         </div>
       </div>
 
-      {/* Bottom Tabbed Pack: Gear & Potions vs. Party & Quest Clues */}
       <Tabs
         value={activeDrawer}
         onValueChange={(val) => {
@@ -288,7 +282,6 @@ export function HeroCharacterSheet({
         </TabsList>
 
         <TabsContent value="inventory" className="mt-2.5 space-y-2.5">
-          {/* Instant Zero-LLM Healing Potion Quick-Slot */}
           <div className="flex items-center justify-between gap-2 rounded-xl border border-border-subtle bg-surface-canvas p-2.5">
             <div className="min-w-0 space-y-0.5">
               <div className="flex items-center gap-1.5">

@@ -1,4 +1,11 @@
-import { useLocalization } from '@fluent/react';
+import {
+  Badge,
+  cn,
+  formatFluentAttribute,
+  formatFluentMessage,
+  Progress,
+  useLocalization,
+} from '@virtualism/web/client';
 import {
   Crosshair,
   Dices,
@@ -18,8 +25,6 @@ import {
   WandSparkles,
 } from 'lucide-react';
 import { type ReactNode, useState } from 'react';
-import { formatFluentAttribute, formatFluentMessage } from '../../../shared/i18n.ts';
-import { Badge, cn, Progress } from '../../../shared/ui.ts';
 import type { DndCombatView, DndEnemyView, DndHeroSheetView } from '../model/dnd-projection.ts';
 
 type DockCategory = 'combat' | 'skills' | 'utility';
@@ -60,11 +65,6 @@ function renderDeltaChip(delta: number | undefined): ReactNode {
 
 /**
  * Bottom-Center RPG Game Skill Bar Dock (`data-dnd-bottom-skill-dock="true"`).
- * Replaces permanent chat-app `<textarea>` bars with a genuine CRPG console:
- * - Left Wing: Clickable Hero Vital Plaque (HP bar, Bloodied/Downed state, AC, GP, Spell Slot pips)
- * - Center Deck: Square RPG Skill Tiles (`[1]..[5]`) across Combat / Skill Checks / Party tabs
- * - Right Wing: Instant 1-Click Healing Potion Belt Tile + `[Free Action]` Tile that pops up
- *   the custom input dialog ONLY when the player wants to type a freeform move or line.
  */
 export function BottomSkillDock({
   pc,
@@ -279,7 +279,6 @@ export function BottomSkillDock({
   return (
     <div data-dnd-bottom-skill-dock="true" className="shrink-0 px-4 pt-1 pb-3">
       <div className="mx-auto flex w-full max-w-4xl flex-col gap-2 rounded-2xl border-2 border-border-strong bg-surface-panel/95 p-2.5 shadow-xl backdrop-blur-md">
-        {/* Top Ribbon: Skill Category Switcher & Active Target Lock Reticle */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle pb-1.5">
           <div className="flex flex-wrap items-center gap-1">
             <button
@@ -288,7 +287,7 @@ export function BottomSkillDock({
               className={cn(
                 'inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors cursor-pointer',
                 category === 'combat'
-                  ? 'bg-accent-primary text-fg-inverse'
+                  ? 'bg-accent-primary text-accent-foreground'
                   : 'text-fg-secondary hover:bg-surface-elevated hover:text-fg-primary',
               )}
             >
@@ -302,7 +301,7 @@ export function BottomSkillDock({
               className={cn(
                 'inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors cursor-pointer',
                 category === 'skills'
-                  ? 'bg-accent-primary text-fg-inverse'
+                  ? 'bg-accent-primary text-accent-foreground'
                   : 'text-fg-secondary hover:bg-surface-elevated hover:text-fg-primary',
               )}
             >
@@ -316,7 +315,7 @@ export function BottomSkillDock({
               className={cn(
                 'inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors cursor-pointer',
                 category === 'utility'
-                  ? 'bg-accent-primary text-fg-inverse'
+                  ? 'bg-accent-primary text-accent-foreground'
                   : 'text-fg-secondary hover:bg-surface-elevated hover:text-fg-primary',
               )}
             >
@@ -339,9 +338,7 @@ export function BottomSkillDock({
           </div>
         </div>
 
-        {/* Main Game Skill Console Row */}
         <div className="flex flex-wrap items-stretch justify-between gap-2.5">
-          {/* Left Wing: Clickable Hero Vital Plaque (Opens Full Character Sheet Modal) */}
           <button
             type="button"
             data-dnd-hero-plaque="true"
@@ -408,7 +405,6 @@ export function BottomSkillDock({
             </div>
           </button>
 
-          {/* Center Deck: Square RPG Skill Tiles */}
           <div className="flex flex-1 flex-wrap items-center justify-center gap-1.5">
             {activeTiles.map((tile) => (
               <button
@@ -435,7 +431,6 @@ export function BottomSkillDock({
             ))}
           </div>
 
-          {/* Right Wing: Pinned Quick Potion Belt Slot + Pop-Up Custom Action Trigger Tile */}
           <div className="flex items-center gap-1.5">
             <button
               type="button"

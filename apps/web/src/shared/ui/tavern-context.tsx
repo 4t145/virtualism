@@ -100,7 +100,27 @@ export function useTavernLiveSessionState(): {
   return { snapshot, bridge: liveSession };
 }
 
-export function useTavernStoryUIState(fallbackDefaultComponent: StoryRendererComponent): {
+const NOOP_SUBSCRIBE = () => () => undefined;
+const NOOP_STORY_UI_SNAPSHOT = (): TavernStoryUISnapshot | undefined => undefined;
+const EMPTY_DEFAULT_STORY_RENDERER: StoryRendererComponent = () => null;
+
+export function useOptionalTavernStoryUI(): {
+  readonly snapshot: TavernStoryUISnapshot | undefined;
+  readonly service: TavernStoryUIService | undefined;
+} {
+  const shell = useContext(TavernShellContext);
+  const service = shell?.storyUI;
+  const snapshot = useSyncExternalStore(
+    service !== undefined ? service.subscribe : NOOP_SUBSCRIBE,
+    service !== undefined ? service.getSnapshot : NOOP_STORY_UI_SNAPSHOT,
+    service !== undefined ? service.getSnapshot : NOOP_STORY_UI_SNAPSHOT,
+  );
+  return { snapshot, service };
+}
+
+export function useTavernStoryUIState(
+  fallbackDefaultComponent: StoryRendererComponent = EMPTY_DEFAULT_STORY_RENDERER,
+): {
   readonly snapshot: TavernStoryUISnapshot;
   readonly service: TavernStoryUIService;
 } {

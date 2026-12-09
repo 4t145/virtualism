@@ -3,6 +3,7 @@ import { useLocalization } from '@fluent/react';
 import {
   type A2UISurfaceSnapshot,
   a2uiSurfaceSnapshotSchema,
+  BUILTIN_CAPABILITY_IDS,
   isPlainObject,
   type LocalActionPayload,
   PLUGIN_RECORD_TYPES,
@@ -17,13 +18,23 @@ import {
   CircleSlash,
   Cpu,
   Heart,
+  Layers,
   PanelLeft,
   Play,
   Plus,
   RefreshCw,
+  Sparkles,
   Swords,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import { z } from 'zod';
 import { createTurnStreamStore } from '../entities/narrative-turn.ts';
 import { createWorldStateDiffStore } from '../entities/world-state.ts';
@@ -46,9 +57,99 @@ import { ChatComposerWidget } from '../widgets/chat-composer.tsx';
 import { ChatConversationStream } from '../widgets/chat-thread.tsx';
 import { StoryStageWidget } from '../widgets/story-stage.tsx';
 
-const DEFAULT_STARTER_COMPANION_ID = 'lin-wan-companion';
-const DEFAULT_STARTER_DND_RECIPE_ID = 'dnd-campaign-sunken-citadel';
-const DEFAULT_STARTER_SCENARIO_ID = 'mistport-dm-chronicle';
+const MAX_QUICK_START_LAYERS = 4;
+
+interface QuickStartLayerEntry {
+  readonly layer: PromptLayerDef;
+  readonly hasMechanicsCapability: boolean;
+}
+
+function layerHasCapability(
+  layer: PromptLayerDef,
+  capabilityId: string,
+  layerById: ReadonlyMap<string, PromptLayerDef>,
+  visited: Set<string> = new Set(),
+): boolean {
+  if (visited.has(layer.id)) {
+    return false;
+  }
+  visited.add(layer.id);
+  if (layer.capabilities?.[capabilityId] === true) {
+    return true;
+  }
+  for (const incId of layer.includes ?? []) {
+    const child = layerById.get(incId);
+    if (child !== undefined && layerHasCapability(child, capabilityId, layerById, visited)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function selectQuickStartLayers(
+  availableLayers: readonly PromptLayerDef[],
+): readonly QuickStartLayerEntry[] {
+  const layerById = new Map<string, PromptLayerDef>();
+  const includedIds = new Set<string>();
+  for (const layer of availableLayers) {
+    layerById.set(layer.id, layer);
+    for (const incId of layer.includes ?? []) {
+      includedIds.add(incId);
+    }
+  }
+
+  const launchable = availableLayers.filter(
+    (layer) =>
+      layer.archetype === 'recipe' ||
+      layer.archetype === 'persona' ||
+      layer.archetype === 'story' ||
+      (layer.openings?.upsert?.length ?? 0) > 0,
+  );
+
+  const primary: PromptLayerDef[] = [];
+  const secondary: PromptLayerDef[] = [];
+  for (const layer of launchable) {
+    const hasOpenings = (layer.openings?.upsert?.length ?? 0) > 0;
+    if (hasOpenings || !includedIds.has(layer.id)) {
+      primary.push(layer);
+    } else {
+      secondary.push(layer);
+    }
+  }
+
+  return [...primary, ...secondary].slice(0, MAX_QUICK_START_LAYERS).map((layer) => ({
+    layer,
+    hasMechanicsCapability: layerHasCapability(layer, BUILTIN_CAPABILITY_IDS.mechanics, layerById),
+  }));
+}
+
+function renderQuickStartIcon(entry: QuickStartLayerEntry): ReactNode {
+  if (entry.layer.archetype === 'persona') {
+    return <Heart className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />;
+  }
+  if (entry.layer.archetype === 'recipe') {
+    return entry.hasMechanicsCapability ? (
+      <Swords className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+    ) : (
+      <Layers className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+    );
+  }
+  if (entry.layer.archetype === 'story') {
+    return <Play className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />;
+  }
+  return <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />;
+}
+
+function quickStartMessageId(layer: PromptLayerDef): string {
+  switch (layer.archetype) {
+    case 'persona':
+      return 'chat-page-launch-companion';
+    case 'recipe':
+      return 'chat-page-launch-recipe';
+    default:
+      return 'chat-page-launch-default-scenario';
+  }
+}
 
 const a2uiSurfacesMapSchema = z.record(z.string(), a2uiSurfaceSnapshotSchema);
 
@@ -112,9 +213,7 @@ export function ChatPage() {
   const [sessions, setSessions] = useState<readonly SessionSummary[]>([]);
   const [loadingSessions, setLoadingSessions] = useState(false);
   const [launchingId, setLaunchingId] = useState<string | null>(null);
-  const [starterCompanionLayer, setStarterCompanionLayer] = useState<PromptLayerDef | null>(null);
-  const [starterDndLayer, setStarterDndLayer] = useState<PromptLayerDef | null>(null);
-  const [starterStoryLayer, setStarterStoryLayer] = useState<PromptLayerDef | null>(null);
+  const [quickStartLayers, setQuickStartLayers] = useState<readonly QuickStartLayerEntry[]>([]);
   const [modelCatalog, setModelCatalog] = useState<ChatModelCatalogSnapshot | null>(null);
   const [showSessions, setShowSessions] = useState(true);
   const [showDebugObservability, setShowDebugObservability] = useState(false);
@@ -222,21 +321,7 @@ export function ChatPage() {
               ? assetsRes.value.scenarios.map((s) => scenarioToLayer(s))
               : [];
 
-      const companion =
-        availableLayers.find((layer) => layer.id === DEFAULT_STARTER_COMPANION_ID) ??
-        availableLayers.find((layer) => layer.archetype === 'persona') ??
-        null;
-      const dndRecipe =
-        availableLayers.find((layer) => layer.id === DEFAULT_STARTER_DND_RECIPE_ID) ??
-        availableLayers.find((layer) => layer.archetype === 'recipe') ??
-        null;
-      const story =
-        availableLayers.find((layer) => layer.id === DEFAULT_STARTER_SCENARIO_ID) ??
-        availableLayers.find((layer) => layer.archetype === 'story') ??
-        null;
-      setStarterCompanionLayer(companion);
-      setStarterDndLayer(dndRecipe);
-      setStarterStoryLayer(story);
+      setQuickStartLayers(selectQuickStartLayers(availableLayers));
     },
     [remote, rpc],
   );
@@ -756,66 +841,27 @@ export function ChatPage() {
                 <p className="text-xs text-fg-muted">
                   {formatFluentMessage(l10n, 'chat-page-sessions-empty')}
                 </p>
-                {starterCompanionLayer !== null && (
+                {quickStartLayers.map((entry, idx) => (
                   <Button
-                    variant="default"
+                    key={entry.layer.id}
+                    variant={idx === 0 ? 'default' : 'secondary'}
                     size="sm"
                     className="w-full"
                     disabled={launchingId !== null}
                     onClick={() => {
-                      void handleQuickStartLayer(starterCompanionLayer);
+                      void handleQuickStartLayer(entry.layer);
                     }}
                   >
-                    <Heart className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    {renderQuickStartIcon(entry)}
                     <span className="truncate">
-                      {launchingId === starterCompanionLayer.id
+                      {launchingId === entry.layer.id
                         ? formatFluentMessage(l10n, 'chat-page-launching-scenario')
-                        : formatFluentMessage(l10n, 'chat-page-launch-companion', {
-                            title: starterCompanionLayer.title,
+                        : formatFluentMessage(l10n, quickStartMessageId(entry.layer), {
+                            title: entry.layer.title,
                           })}
                     </span>
                   </Button>
-                )}
-                {starterDndLayer !== null && (
-                  <Button
-                    variant={starterCompanionLayer !== null ? 'secondary' : 'default'}
-                    size="sm"
-                    className="w-full"
-                    disabled={launchingId !== null}
-                    onClick={() => {
-                      void handleQuickStartLayer(starterDndLayer);
-                    }}
-                  >
-                    <Swords className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                    <span className="truncate">
-                      {launchingId === starterDndLayer.id
-                        ? formatFluentMessage(l10n, 'chat-page-launching-scenario')
-                        : formatFluentMessage(l10n, 'chat-page-launch-dnd', {
-                            title: starterDndLayer.title,
-                          })}
-                    </span>
-                  </Button>
-                )}
-                {starterStoryLayer !== null && (
-                  <Button
-                    variant={starterCompanionLayer !== null ? 'secondary' : 'default'}
-                    size="sm"
-                    className="w-full"
-                    disabled={launchingId !== null}
-                    onClick={() => {
-                      void handleQuickStartLayer(starterStoryLayer);
-                    }}
-                  >
-                    <Play className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                    <span className="truncate">
-                      {launchingId === starterStoryLayer.id
-                        ? formatFluentMessage(l10n, 'chat-page-launching-scenario')
-                        : formatFluentMessage(l10n, 'chat-page-launch-default-scenario', {
-                            title: starterStoryLayer.title,
-                          })}
-                    </span>
-                  </Button>
-                )}
+                ))}
                 <Button
                   variant="secondary"
                   size="sm"

@@ -60,10 +60,6 @@ import { type TavernShellContextValue, TavernShellProvider } from '../shared/ui.
 import { A2UISurfaceHost } from '../widgets/a2ui-surface-host.tsx';
 import { DebugObservabilityPanel } from '../widgets/cache-diagnostics.tsx';
 import { TurnRow } from '../widgets/chat-thread.tsx';
-import {
-  createDndCrpgRendererRegistration,
-  DND5E_CRPG_RENDERER_ID,
-} from '../widgets/dnd-story-stage.tsx';
 import { DefaultStoryRenderer, StoryStageWidget } from '../widgets/story-stage.tsx';
 import { registerBuiltInSliceI18nResources } from './i18n-bootstrap.ts';
 import { createShellNavigationStore } from './navigation-store.ts';
@@ -377,153 +373,89 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
     i18nCtrl.dispose();
   });
 
-  it('renders MechanicRollCard for dnd_ability_check and dnd_attack_roll via Fluent in en-US and zh-CN', () => {
+  it('routes resolve_mechanic invocations to plugin-registered MechanicRollCard renderers on TavernStoryUIService with reversible fallback', async () => {
     const i18nCtrl = createTavernI18nService({ initialLocale: 'en-US' });
     const disposeSlices = registerBuiltInSliceI18nResources(i18nCtrl.service);
+    const themeCtrl = createTavernThemeService({ initialPreference: 'dark' });
+    const a2ui = createTavernA2UIService();
+    const storyUI = createTavernStoryUIService(DefaultStoryRenderer);
+    const liveSession = createTavernLiveSessionBridge();
 
-    const { rerender } = render(
-      <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
-        <div>
-          <MechanicRollCard
-            invocation={{
-              callId: 'dnd-1',
-              name: 'resolve_mechanic',
-              argumentsRaw:
-                '{"mechanicId":"dnd_ability_check","params":{"ability":"int","skill":"Arcana","dc":13,"mode":"advantage"}}',
-              status: 'success',
-              resultJson: {
-                mechanicId: 'dnd_ability_check',
-                ok: true,
-                valid: true,
-                ability: 'int',
-                skill: 'Arcana',
-                mode: 'advantage',
-                d20Rolls: [9, 17],
-                keptD20: 17,
-                abilityScore: 17,
-                abilityMod: 3,
-                proficiency: 'expertise',
-                appliedProfBonus: 4,
-                bonus: 0,
-                total: 24,
-                dc: 13,
-                outcome: 'success',
-              },
-            }}
-          />
-          <MechanicRollCard
-            invocation={{
-              callId: 'dnd-2',
-              name: 'resolve_mechanic',
-              argumentsRaw:
-                '{"mechanicId":"dnd_attack_roll","params":{"attacker":"Valen","target":"Sir Vaelgor","weaponOrSpell":"Longsword + Divine Smite","targetAc":16,"damageDice":"3d8+3"}}',
-              status: 'success',
-              resultJson: {
-                mechanicId: 'dnd_attack_roll',
-                ok: true,
-                valid: true,
-                attacker: 'Valen',
-                target: 'Sir Vaelgor',
-                weaponOrSpell: 'Longsword + Divine Smite',
-                mode: 'normal',
-                d20Rolls: [20],
-                keptD20: 20,
-                attackBonus: 5,
-                toHitTotal: 25,
-                targetAc: 16,
-                hitOutcome: 'critical_hit',
-                damageFormula: '6d8+3',
-                damageRolls: [6, 5, 7, 4, 8, 3],
-                damageModifier: 3,
-                damageTotal: 36,
-                damageType: 'Radiant',
-              },
-            }}
-          />
-        </div>
-      </LocalizationProvider>,
-    );
+    const shellValue: TavernShellContextValue = {
+      theme: themeCtrl.service,
+      i18n: i18nCtrl.service,
+      a2ui,
+      storyUI,
+      liveSession,
+      rpc: createTavernRpcClient({
+        call: async () => ({
+          ok: false,
+          error: { code: 'UNUSED', message: 'unused', details: {} },
+        }),
+      }),
+      remote: {} as TavernShellContextValue['remote'],
+      activePanel: 'chat',
+      previousWorkspacePanel: 'chat',
+      activeSettingsSection: 'appearance',
+      setActivePanel: () => undefined,
+      openSettings: () => undefined,
+      setSettingsSection: () => undefined,
+      exitSettings: () => undefined,
+      activeSessionId: undefined,
+      setActiveSessionId: () => undefined,
+      renderSlot: () => null,
+      SessionProvider: ({ children }) => <>{children}</>,
+    };
 
-    expect(screen.getByText('D&D Ability Check')).toBeTruthy();
-    expect(screen.getByText('INT · Arcana')).toBeTruthy();
-    expect(screen.getByText('Advantage')).toBeTruthy();
-    expect(screen.getByText('Total 24')).toBeTruthy();
-    expect(screen.getByText('DC 13')).toBeTruthy();
-    expect(screen.getByText('D&D Attack Roll')).toBeTruthy();
-    expect(screen.getByText('Valen · Longsword + Divine Smite → Sir Vaelgor')).toBeTruthy();
-    expect(screen.getByText('To Hit 25 vs AC 16')).toBeTruthy();
-    expect(screen.getByText('Critical Hit! (Nat 20)')).toBeTruthy();
-    expect(screen.getByText('Deals 36 Radiant damage')).toBeTruthy();
+    const customInvocation = {
+      callId: 'custom-mech-1',
+      name: 'resolve_mechanic',
+      argumentsRaw: '{"mechanicId":"fate_compass","params":{"bearing":"north"}}',
+      status: 'success' as const,
+      resultJson: {
+        mechanicId: 'fate_compass',
+        ok: true,
+        bearing: 'north',
+        margin: 4,
+      },
+    };
 
-    i18nCtrl.service.setLocale('zh-CN');
-    rerender(
-      <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
-        <div>
-          <MechanicRollCard
-            invocation={{
-              callId: 'dnd-1-zh',
-              name: 'resolve_mechanic',
-              argumentsRaw: '{}',
-              status: 'success',
-              resultJson: {
-                mechanicId: 'dnd_ability_check',
-                ok: true,
-                valid: true,
-                ability: 'con',
-                skill: '死亡豁免检定',
-                mode: 'normal',
-                d20Rolls: [20],
-                keptD20: 20,
-                abilityScore: 14,
-                abilityMod: 2,
-                proficiency: 'none',
-                appliedProfBonus: 0,
-                bonus: 0,
-                total: 22,
-                dc: 10,
-                outcome: 'critical_success',
-              },
-            }}
-          />
-          <MechanicRollCard
-            invocation={{
-              callId: 'dnd-2-zh',
-              name: 'resolve_mechanic',
-              argumentsRaw: '{}',
-              status: 'success',
-              resultJson: {
-                mechanicId: 'dnd_attack_roll',
-                ok: true,
-                valid: true,
-                attacker: '瓦伦',
-                target: '哥布林伏击者',
-                weaponOrSpell: '长剑',
-                mode: 'normal',
-                d20Rolls: [1],
-                keptD20: 1,
-                attackBonus: 5,
-                toHitTotal: 6,
-                targetAc: 13,
-                hitOutcome: 'critical_miss',
-                damageFormula: '1d8+3',
-                damageRolls: [],
-                damageModifier: 3,
-                damageTotal: 0,
-                damageType: '挥砍',
-              },
-            }}
-          />
-        </div>
-      </LocalizationProvider>,
-    );
+    try {
+      const view = render(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <TavernShellProvider value={shellValue}>
+            <MechanicRollCard invocation={customInvocation} />
+          </TavernShellProvider>
+        </LocalizationProvider>,
+      );
 
-    expect(screen.getByText('D&D 属性检定')).toBeTruthy();
-    expect(screen.getByText('大成功 (Nat 20)')).toBeTruthy();
-    expect(screen.getByText('D&D 攻击检定')).toBeTruthy();
-    expect(screen.getByText('失手 (Nat 1)')).toBeTruthy();
+      // Without a plugin card, renders generic mechanic fallback card
+      expect(screen.getByText('Mechanic: fate_compass')).toBeTruthy();
 
-    disposeSlices();
-    i18nCtrl.dispose();
+      // Mounting a plugin mechanic card reactively switches rendering
+      const disposeCard = storyUI.registerMechanicCard({
+        mechanicId: 'fate_compass',
+        component: ({ invocation }) => (
+          <div data-custom-mechanic-card="fate_compass">{`Custom Compass (${invocation.callId})`}</div>
+        ),
+      });
+
+      await waitFor(() => {
+        expect(screen.getByText('Custom Compass (custom-mech-1)')).toBeTruthy();
+      });
+
+      // Disposing reverts cleanly to generic fallback card
+      disposeCard();
+      await waitFor(() => {
+        expect(screen.getByText('Mechanic: fate_compass')).toBeTruthy();
+      });
+
+      view.unmount();
+    } finally {
+      disposeSlices();
+      i18nCtrl.dispose();
+      themeCtrl.dispose();
+    }
   });
 
   it('validates /virtualism RPC calls with Zod schemas and resolves CAS URLs safely', async () => {
@@ -625,7 +557,8 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
     expect(a2ui?.listComponentNames()).toHaveLength(16);
     const storyUI = rootCtx.get('tavernStoryUI');
     expect(storyUI).toBeDefined();
-    expect(storyUI?.listRendererIds()).toEqual([DND5E_CRPG_RENDERER_ID]);
+    expect(storyUI?.listRendererIds()).toEqual([]);
+    expect(storyUI?.getSnapshot().mechanicCardIds).toEqual([]);
     expect(slotCore.entries('root')).toHaveLength(1);
     expect(slotCore.entries('tavern.main.panel')).toHaveLength(5);
     expect(slotCore.entries('tavern.message.inline')).toHaveLength(1);
@@ -2639,80 +2572,63 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
     }
   });
 
-  it('automatically activates DndCrpgStageRenderer for D&D 5e sessions with enemy target locking, Paladin class hotbar, clickable ability checks, and zero-LLM healing potions', async () => {
+  it('renders data-driven ChatPage quick-start buttons dynamically from generic layer metadata without hardcoded demo IDs', async () => {
     const i18nCtrl = createTavernI18nService({ initialLocale: 'en-US' });
     const disposeSlices = registerBuiltInSliceI18nResources(i18nCtrl.service);
     const themeCtrl = createTavernThemeService({ initialPreference: 'dark' });
     const a2ui = createTavernA2UIService();
     const storyUI = createTavernStoryUIService(DefaultStoryRenderer);
-    const disposeDndRenderer = storyUI.registerRenderer(
-      createDndCrpgRendererRegistration({
-        label: () =>
-          formatFluentMessage(i18nCtrl.service.getSnapshot().l10n, 'dnd-stage-renderer-badge'),
-      }),
-    );
     const liveSession = createTavernLiveSessionBridge();
-    const sid = SessionId('sess-dnd-citadel');
-    const seraphinaId = parseCharacterId('seraphina');
 
-    const localActionsSubmitted: unknown[] = [];
-    const promptsSubmitted: Array<{ readonly text: string }> = [];
-
-    const initialWorldState = {
-      pc: {
-        name: 'Valen',
-        classTitle: 'Dawn Paladin (Lv.3)',
-        level: 3,
-        hp: 18,
-        maxHp: 28,
-        ac: 18,
-        gold: 35,
-        proficiencyBonus: 2,
-        spellSlots1: 3,
-        maxSpellSlots1: 3,
-        potions: 2,
-        abilities: { str: 16, dex: 10, con: 14, int: 10, wis: 12, cha: 16 },
-        conditions: ['Bless (+1d4)'],
-        inventory: ['Longsword (1d8+3)', 'Dawn Crest Shield (+2 AC)', 'Holy Symbol'],
-      },
-      combat: {
-        active: true,
-        round: 1,
-        zone: 'Collapsed Drawbridge',
-        enemies: {
-          goblin_1: {
-            name: 'Goblin Scout',
-            hp: 9,
-            maxHp: 9,
-            ac: 13,
-            note: 'Perched on broken pillar with shortbow',
-          },
-          goblin_2: {
-            name: 'Goblin Cutthroat',
-            hp: 9,
-            maxHp: 9,
-            ac: 13,
-            note: 'Charging the bridgehead with scimitar',
-          },
+    const syntheticLayers: readonly PromptLayerDef[] = [
+      {
+        id: parseLayerId('custom-persona-aria'),
+        version: '1.0.0',
+        title: 'Aria Quiet Tea',
+        archetype: 'persona',
+        openings: {
+          upsert: [
+            {
+              id: 'open-aria',
+              title: 'Tea House',
+              segments: [{ kind: 'narration', id: 'n1', markdown: 'Steam rises.', closed: true }],
+            },
+          ],
         },
       },
-      quest: {
-        stage: 'Bridge Ambush',
-        companionTrust: 28,
-        clues: ['Silvermoon arrowhead found at pier'],
+      {
+        id: parseLayerId('custom-tactical-rules'),
+        version: '1.0.0',
+        title: 'Generic Tactical Rules',
+        archetype: 'rules',
+        capabilities: { [BUILTIN_CAPABILITY_IDS.mechanics]: true },
       },
-    };
+      {
+        id: parseLayerId('custom-campaign-recipe'),
+        version: '1.0.0',
+        title: 'Clockwork Spire',
+        archetype: 'recipe',
+        includes: [parseLayerId('custom-tactical-rules')],
+      },
+      {
+        id: parseLayerId('custom-story-voyage'),
+        version: '1.0.0',
+        title: 'Starlight Crossing',
+        archetype: 'story',
+      },
+    ];
 
+    const createdPayloads: unknown[] = [];
     const rpc = createTavernRpcClient({
       async call(_channel, endpoint, payload) {
         if (endpoint === 'layers/list') {
-          return { ok: true, value: { layers: [] } };
+          return { ok: true, value: { layers: syntheticLayers } };
         }
         if (endpoint === 'assets/list') {
           return {
             ok: true,
             value: {
-              layers: [],
+              layers: syntheticLayers,
               worlds: [],
               characters: [],
               scenarios: [],
@@ -2721,25 +2637,19 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
             },
           };
         }
-        if (endpoint === 'sessions/listBranches') {
-          return { ok: true, value: { branches: [] } };
-        }
-        if (endpoint === 'sessions/submitLocalAction') {
-          localActionsSubmitted.push(payload);
+        if (endpoint === 'sessions/createFromLayers') {
+          createdPayloads.push(payload);
           return {
             ok: true,
             value: {
-              ok: true,
-              publicWorldState: {
-                ...initialWorldState,
-                pc: {
-                  ...initialWorldState.pc,
-                  hp: 25,
-                  potions: 1,
-                },
-              },
-              reconciledNotes: [],
-              pendingSummaries: ['Quaffed a healing potion, restoring 7 HP'],
+              sessionId: SessionId('sess-quick-1'),
+              primaryLayerId: parseLayerId('custom-campaign-recipe'),
+              layerOrder: [
+                parseLayerId('custom-tactical-rules'),
+                parseLayerId('custom-campaign-recipe'),
+              ],
+              mode: 'dm',
+              activeToolNames: ['resolve_mechanic'],
             },
           };
         }
@@ -2749,78 +2659,11 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
 
     const remote = {
       session: {
-        list: async () => ({
-          ok: true,
-          value: {
-            items: [
-              {
-                sessionId: sid,
-                running: false,
-                projections: { values: { title: 'The Sunken Star-Citadel' } },
-              },
-            ],
-            hasMore: false,
-          },
-        }),
-        prompt: async (req: { readonly content?: ReadonlyArray<{ readonly text?: string }> }) => {
-          const text = req.content?.[0]?.text ?? '';
-          promptsSubmitted.push({ text });
-          return { ok: true, value: {} };
-        },
+        list: async () => ({ ok: true, value: { items: [], hasMore: false } }),
+        prompt: async () => ({ ok: true, value: {} }),
         cancel: async () => ({ ok: true, value: {} }),
         follow: (_args: unknown, signal?: AbortSignal) => ({
           async *[Symbol.asyncIterator]() {
-            yield {
-              type: 'snapshot',
-              records: [
-                {
-                  event: {
-                    type: 'plugin:virtualism/scenario-lock',
-                    data: {
-                      schemaVersion: 1,
-                      scenarioId: 'dnd-campaign-sunken-citadel',
-                      mode: 'dm',
-                      worldSnapshot: { title: 'The Sunken Star-Citadel' },
-                      characterSnapshots: {
-                        [seraphinaId]: {
-                          id: seraphinaId,
-                          version: '1.0.0',
-                          name: 'Seraphina',
-                          persona: { coreIdentity: 'Silvermoon Gloom Stalker' },
-                          presentation: {
-                            avatar: formatCasAssetUri(parseCasSha256('d'.repeat(64))),
-                            accentHue: 152,
-                          },
-                        },
-                      },
-                      selectedOpening: {
-                        id: 'opening-bridge-ambush',
-                        title: 'Ambush on the Drawbridge',
-                        segments: [
-                          {
-                            kind: 'speech',
-                            id: 'dnd-open-s1',
-                            characterId: seraphinaId,
-                            attributes: { emotion: 'serious' },
-                            markdown: 'I will pin the archer—hold the bridgehead!',
-                            closed: true,
-                          },
-                        ],
-                      },
-                      initialWorldState,
-                      hasStateTracking: true,
-                      activeToolNames: ['commit_turn_effects', 'resolve_mechanic', 'render_a2ui'],
-                      layerOrder: [
-                        'dnd-5e-srd-rules',
-                        'dnd-world-sunken-citadel',
-                        'dnd-companion-seraphina',
-                        'dnd-pc-valen-paladin',
-                      ],
-                    },
-                  },
-                },
-              ],
-            };
             await new Promise<void>((resolve) => {
               if (signal?.aborted) {
                 resolve();
@@ -2835,15 +2678,9 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         catalog: async () => ({
           ok: true,
           value: {
-            default: { provider: 'deepseek', model: 'deepseek-chat' },
-            routableProviders: ['deepseek'],
-            groups: [
-              {
-                id: 'deepseek',
-                name: 'DeepSeek',
-                models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat' }],
-              },
-            ],
+            default: { provider: 'mock', model: 'mock-1' },
+            routableProviders: ['mock'],
+            groups: [{ id: 'mock', name: 'Mock', models: [{ id: 'mock-1', name: 'Mock 1' }] }],
             failures: [],
           },
         }),
@@ -2851,7 +2688,6 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
     } as unknown as TavernShellContextValue['remote'];
 
     const navStore = createShellNavigationStore({ initialPanel: 'chat' });
-    navStore.setActiveSessionId(sid);
 
     try {
       const view = render(
@@ -2871,108 +2707,23 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         />,
       );
 
-      // 1. Full-screen D&D 5e Game UI mounts with Center Narrative Box + Bottom Skill Dock and ZERO permanent textarea!
       await waitFor(() => {
-        expect(screen.getByText('D&D 5e Game UI')).toBeTruthy();
-        expect(screen.getByText('Combat · Round 1')).toBeTruthy();
-        expect(screen.getByText('18 / 28')).toBeTruthy();
-        expect(screen.getByText('I will pin the archer—hold the bridgehead!')).toBeTruthy();
-      });
-      const storyEl = view.container.querySelector('[data-story-stage="true"]');
-      expect(storyEl?.getAttribute('data-story-renderer-id')).toBe(DND5E_CRPG_RENDERER_ID);
-      expect(view.container.querySelector('[data-dnd-crpg-stage="true"]')).not.toBeNull();
-      expect(view.container.querySelector('[data-dnd-center-narrative-box="true"]')).not.toBeNull();
-      expect(view.container.querySelector('[data-dnd-bottom-skill-dock="true"]')).not.toBeNull();
-      expect(screen.queryByRole('textbox')).toBeNull();
-      expect(document.querySelector('[data-dnd-hero-sheet="true"]')).toBeNull();
-
-      // 2. Click second enemy card (`goblin_2`) on floating enemy stage to lock target, then fire Paladin's Divine Smite tile!
-      const goblin2SelectBtn = view.container.querySelector('[data-dnd-enemy-select="goblin_2"]');
-      expect(goblin2SelectBtn).not.toBeNull();
-      if (goblin2SelectBtn instanceof HTMLElement) {
-        fireEvent.click(goblin2SelectBtn);
-      }
-      await waitFor(() => {
-        expect(screen.getByText('Target: Goblin Cutthroat')).toBeTruthy();
+        expect(screen.getByText('Chat with "Aria Quiet Tea"')).toBeTruthy();
+        expect(screen.getByText('Launch "Clockwork Spire"')).toBeTruthy();
+        expect(screen.getByText('Quick Start "Starlight Crossing"')).toBeTruthy();
+        expect(screen.getByText('0-Layer Pure Chat (Identity)')).toBeTruthy();
       });
 
-      const smiteBtn = view.container.querySelector('[data-dnd-action="divine-smite"]');
-      expect(smiteBtn).not.toBeNull();
-      if (smiteBtn instanceof HTMLElement) {
-        fireEvent.click(smiteBtn);
-      }
+      // Pure rules-only layer without openings is not offered as a standalone quick-start entry
+      expect(screen.queryByText(/Generic Tactical Rules/)).toBeNull();
+
+      fireEvent.click(screen.getByText('Launch "Clockwork Spire"'));
       await waitFor(() => {
-        expect(promptsSubmitted).toHaveLength(1);
-        expect(promptsSubmitted[0]?.text).toContain('Divine Smite');
-        expect(promptsSubmitted[0]?.text).toContain('Goblin Cutthroat');
-        expect(promptsSubmitted[0]?.text).toContain('Longsword');
-      });
-
-      // 3. Click 1-click zero-LLM Quick Potion Belt Tile on bottom skill dock -> immediate heal to 25 / 28 (+7)!
-      const hotbarPotionBtn = view.container.querySelector('[data-dnd-hotbar-potion="true"]');
-      expect(hotbarPotionBtn).not.toBeNull();
-      if (hotbarPotionBtn instanceof HTMLElement) {
-        fireEvent.click(hotbarPotionBtn);
-      }
-      await waitFor(() => {
-        expect(localActionsSubmitted).toHaveLength(1);
-        expect(screen.getByText('25 / 28')).toBeTruthy();
-        expect(screen.getByText('+7')).toBeTruthy();
-        expect(screen.getByText('Queued: Quaffed a healing potion, restoring 7 HP')).toBeTruthy();
-      });
-
-      // 4. Open Character Sheet modal on demand -> check Party & Quest bond, then click STR ability check (auto-closes modal!)
-      const openSheetBtn = view.container.querySelector('[data-dnd-open-sheet-modal="true"]');
-      expect(openSheetBtn).not.toBeNull();
-      if (openSheetBtn instanceof HTMLElement) {
-        fireEvent.click(openSheetBtn);
-      }
-      await waitFor(() => {
-        expect(document.querySelector('[data-dnd-hero-sheet="true"]')).not.toBeNull();
-      });
-
-      const partyTab = screen.getByRole('tab', { name: /Party & Quest/i });
-      fireEvent.mouseDown(partyTab);
-      fireEvent.click(partyTab);
-      await waitFor(() => {
-        expect(screen.getAllByText('Elven Oath').length).toBeGreaterThanOrEqual(1);
-        expect(screen.getByText('28 / 100')).toBeTruthy();
-      });
-
-      const strTile = document.querySelector('[data-dnd-ability="str"]');
-      expect(strTile).not.toBeNull();
-      if (strTile instanceof HTMLElement) {
-        fireEvent.click(strTile);
-      }
-      await waitFor(() => {
-        expect(promptsSubmitted).toHaveLength(2);
-        expect(promptsSubmitted[1]?.text).toContain('STR');
-        expect(document.querySelector('[data-dnd-hero-sheet="true"]')).toBeNull();
-      });
-
-      // 5. Click [Free Action] tile on bottom skill dock -> pops up input modal ONLY on demand & auto-closes on submit!
-      const openInputBtn = view.container.querySelector('[data-dnd-open-input-modal="true"]');
-      expect(openInputBtn).not.toBeNull();
-      if (openInputBtn instanceof HTMLElement) {
-        fireEvent.click(openInputBtn);
-      }
-      const actionTextbox = await screen.findByRole('textbox');
-      expect(document.querySelector('[data-dnd-input-dialog="true"]')).not.toBeNull();
-
-      fireEvent.change(actionTextbox, {
-        target: { value: 'Vault over the broken stone railing' },
-      });
-      fireEvent.keyDown(actionTextbox, { key: 'Enter', code: 'Enter' });
-
-      await waitFor(() => {
-        expect(promptsSubmitted).toHaveLength(3);
-        expect(promptsSubmitted[2]?.text).toBe('Vault over the broken stone railing');
-        expect(screen.queryByRole('textbox')).toBeNull();
+        expect(createdPayloads).toEqual([{ entryLayerIds: ['custom-campaign-recipe'] }]);
       });
 
       view.unmount();
     } finally {
-      disposeDndRenderer();
       navStore.dispose();
       disposeSlices();
       i18nCtrl.dispose();

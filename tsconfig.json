@@ -7,6 +7,9 @@
     { "path": "./packages/state-mechanics" },
     { "path": "./packages/multi-actor" },
     { "path": "./packages/compaction-rp" },
-    { "path": "./apps/web" }
+    { "path": "./apps/web" },
+    { "path": "./demos/companion-lin-wan" },
+    { "path": "./demos/mistport-lantern" },
+    { "path": "./demos/dnd5e" }
   ]
 }

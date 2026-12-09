@@ -76,12 +76,12 @@ function getLineCol(sourceFile, pos) {
 }
 
 /**
- * Rule 1: Ban nested `index.ts` / `index.tsx` anywhere under `packages/*\/src/**` and `apps/*\/src/**`
- * except top-level `src/index.ts`.
+ * Rule 1: Ban nested `index.ts` / `index.tsx` anywhere under `packages/*\/src/**`, `apps/*\/src/**`,
+ * and `demos/*\/src/**` except top-level `src/index.ts` (and top-level `src/client.ts` / `src/client.tsx`).
  */
 export function checkNestedBarrels(repoRoot) {
   const violations = [];
-  for (const group of ['packages', 'apps']) {
+  for (const group of ['packages', 'apps', 'demos']) {
     const groupDir = path.join(repoRoot, group);
     if (!fs.existsSync(groupDir)) continue;
     for (const entry of fs.readdirSync(groupDir, { withFileTypes: true })) {
@@ -280,20 +280,19 @@ function findColorViolationInText(text) {
 
 /**
  * Rule 3: Ban hardcoded hex/rgb/hsl/oklch color literals and raw Tailwind palette utilities
- * under `apps/web/src/**\/*.{ts,tsx,css}` outside `apps/web/src/app/styles/themes/*.css` and tests.
+ * under `apps/web/src/**\/*.{ts,tsx,css}` (outside `app/styles/themes/*.css` and tests)
+ * and under browser client UI & CSS files in `demos/*\/src/client/**`, `demos/*\/src/client.{ts,tsx}`,
+ * and `demos/*\/src/**\/*.css` (outside tests; host SVG packs in `demos/*\/src/pack` are exempt).
  */
 export function checkNoHardcodedColors(repoRoot) {
   const violations = [];
-  const webSrcDir = path.join(repoRoot, 'apps', 'web', 'src');
-  if (!fs.existsSync(webSrcDir)) return violations;
 
-  for (const file of walkFiles(webSrcDir)) {
-    if (isTestFile(file)) continue;
-    const relFromWebSrc = toPosix(path.relative(webSrcDir, file));
+  const checkFile = (file, allowThemeCss) => {
+    if (isTestFile(file)) return;
 
     if (file.endsWith('.css')) {
-      if (/^app\/styles\/themes\/[^/]+\.css$/.test(relFromWebSrc)) {
-        continue;
+      if (allowThemeCss) {
+        return;
       }
       const rawCss = fs.readFileSync(file, 'utf8');
       const stripped = stripCssComments(rawCss);
@@ -309,10 +308,10 @@ export function checkNoHardcodedColors(repoRoot) {
           });
         }
       }
-      continue;
+      return;
     }
 
-    if (!file.endsWith('.ts') && !file.endsWith('.tsx')) continue;
+    if (!file.endsWith('.ts') && !file.endsWith('.tsx')) return;
     const code = fs.readFileSync(file, 'utf8');
     const scriptKind = file.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
     const sourceFile = ts.createSourceFile(file, code, ts.ScriptTarget.Latest, true, scriptKind);
@@ -338,7 +337,7 @@ export function checkNoHardcodedColors(repoRoot) {
           violations.push({
             rule: 'no-hardcoded-color',
             file: `${toPosix(path.relative(repoRoot, file))}:${getLineCol(sourceFile, node.getStart(sourceFile))}`,
-            message: `${found} is forbidden in web source; reference semantic --vt-* tokens instead.`,
+            message: `${found} is forbidden in web/client source; reference semantic --vt-* tokens instead.`,
           });
         }
       }
@@ -346,7 +345,37 @@ export function checkNoHardcodedColors(repoRoot) {
     }
 
     visit(sourceFile);
+  };
+
+  const webSrcDir = path.join(repoRoot, 'apps', 'web', 'src');
+  if (fs.existsSync(webSrcDir)) {
+    for (const file of walkFiles(webSrcDir)) {
+      const relFromWebSrc = toPosix(path.relative(webSrcDir, file));
+      const isThemeCss =
+        file.endsWith('.css') && /^app\/styles\/themes\/[^/]+\.css$/.test(relFromWebSrc);
+      checkFile(file, isThemeCss);
+    }
   }
+
+  const demosDir = path.join(repoRoot, 'demos');
+  if (fs.existsSync(demosDir)) {
+    for (const entry of fs.readdirSync(demosDir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const demoSrcDir = path.join(demosDir, entry.name, 'src');
+      if (!fs.existsSync(demoSrcDir)) continue;
+      for (const file of walkFiles(demoSrcDir)) {
+        const relFromDemoSrc = toPosix(path.relative(demoSrcDir, file));
+        const isClientSurface =
+          relFromDemoSrc === 'client.ts' ||
+          relFromDemoSrc === 'client.tsx' ||
+          relFromDemoSrc.startsWith('client/') ||
+          file.endsWith('.css');
+        if (!isClientSurface) continue;
+        checkFile(file, false);
+      }
+    }
+  }
+
   return violations;
 }
 
@@ -367,56 +396,202 @@ function extractStaticStringLiteral(node) {
 
 /**
  * Rule 4: Ban hardcoded natural-language JSX text and UI copy attributes in `apps/web/src/**\/*.tsx`
- * outside test files.
+ * and `demos/*\/src/**\/*.tsx` outside test files.
  */
 export function checkNoHardcodedUiCopy(repoRoot) {
   const violations = [];
+  const scanRoots = [];
   const webSrcDir = path.join(repoRoot, 'apps', 'web', 'src');
-  if (!fs.existsSync(webSrcDir)) return violations;
+  if (fs.existsSync(webSrcDir)) {
+    scanRoots.push(webSrcDir);
+  }
+  const demosDir = path.join(repoRoot, 'demos');
+  if (fs.existsSync(demosDir)) {
+    for (const entry of fs.readdirSync(demosDir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const demoSrcDir = path.join(demosDir, entry.name, 'src');
+      if (fs.existsSync(demoSrcDir)) {
+        scanRoots.push(demoSrcDir);
+      }
+    }
+  }
 
-  for (const file of walkFiles(webSrcDir)) {
-    if (!file.endsWith('.tsx') || isTestFile(file)) continue;
-    const code = fs.readFileSync(file, 'utf8');
-    const sourceFile = ts.createSourceFile(
-      file,
-      code,
-      ts.ScriptTarget.Latest,
-      true,
-      ts.ScriptKind.TSX,
-    );
+  for (const rootDir of scanRoots) {
+    for (const file of walkFiles(rootDir)) {
+      if (!file.endsWith('.tsx') || isTestFile(file)) continue;
+      const code = fs.readFileSync(file, 'utf8');
+      const sourceFile = ts.createSourceFile(
+        file,
+        code,
+        ts.ScriptTarget.Latest,
+        true,
+        ts.ScriptKind.TSX,
+      );
 
-    function visit(node) {
-      if (ts.isJsxText(node)) {
-        const trimmed = node.text.trim();
-        if (trimmed.length > 0 && NATURAL_LANGUAGE_REGEX.test(trimmed)) {
-          violations.push({
-            rule: 'no-hardcoded-ui-copy',
-            file: `${toPosix(path.relative(repoRoot, file))}:${getLineCol(sourceFile, node.getStart(sourceFile))}`,
-            message: `Hardcoded natural-language JsxText "${trimmed.slice(0, 60)}" is forbidden; author copy in Mozilla Fluent (.ftl) resources.`,
-          });
-        }
-      } else if (ts.isJsxAttribute(node)) {
-        const attrName = getJsxAttributeName(node.name);
-        if (UI_COPY_ATTRIBUTES.has(attrName) && node.initializer) {
-          let staticText = null;
-          if (ts.isStringLiteral(node.initializer)) {
-            staticText = node.initializer.text;
-          } else if (ts.isJsxExpression(node.initializer) && node.initializer.expression) {
-            staticText = extractStaticStringLiteral(node.initializer.expression);
-          }
-          if (staticText !== null && NATURAL_LANGUAGE_REGEX.test(staticText)) {
+      function visit(node) {
+        if (ts.isJsxText(node)) {
+          const trimmed = node.text.trim();
+          if (trimmed.length > 0 && NATURAL_LANGUAGE_REGEX.test(trimmed)) {
             violations.push({
               rule: 'no-hardcoded-ui-copy',
               file: `${toPosix(path.relative(repoRoot, file))}:${getLineCol(sourceFile, node.getStart(sourceFile))}`,
-              message: `Hardcoded natural-language JSX attribute ${attrName}="${staticText.slice(0, 60)}" is forbidden; localize via Mozilla Fluent (.ftl).`,
+              message: `Hardcoded natural-language JsxText "${trimmed.slice(0, 60)}" is forbidden; author copy in Mozilla Fluent (.ftl) resources.`,
+            });
+          }
+        } else if (ts.isJsxAttribute(node)) {
+          const attrName = getJsxAttributeName(node.name);
+          if (UI_COPY_ATTRIBUTES.has(attrName) && node.initializer) {
+            let staticText = null;
+            if (ts.isStringLiteral(node.initializer)) {
+              staticText = node.initializer.text;
+            } else if (ts.isJsxExpression(node.initializer) && node.initializer.expression) {
+              staticText = extractStaticStringLiteral(node.initializer.expression);
+            }
+            if (staticText !== null && NATURAL_LANGUAGE_REGEX.test(staticText)) {
+              violations.push({
+                rule: 'no-hardcoded-ui-copy',
+                file: `${toPosix(path.relative(repoRoot, file))}:${getLineCol(sourceFile, node.getStart(sourceFile))}`,
+                message: `Hardcoded natural-language JSX attribute ${attrName}="${staticText.slice(0, 60)}" is forbidden; localize via Mozilla Fluent (.ftl).`,
+              });
+            }
+          }
+        }
+        ts.forEachChild(node, visit);
+      }
+
+      visit(sourceFile);
+    }
+  }
+  return violations;
+}
+
+const FORBIDDEN_CORE_DEMO_LITERALS = [
+  'lin-wan-companion',
+  'mistport-lantern',
+  'mistport-dm-chronicle',
+  'mistport-multi-room',
+  'dnd-campaign-sunken-citadel',
+  'dnd-5e-srd-core',
+  'dnd_ability_check',
+  'dnd_attack_roll',
+  'dnd5e-crpg',
+];
+
+const FORBIDDEN_DEMO_SPECIFIER_REGEX = /(?:^@virtualism\/demo-|(?:^|\/)demos\/)/;
+
+function findForbiddenDemoLiteral(text) {
+  for (const literal of FORBIDDEN_CORE_DEMO_LITERALS) {
+    if (text.includes(literal)) {
+      return literal;
+    }
+  }
+  return null;
+}
+
+/**
+ * Rule 5: Guarantee universal core (`packages/*\/src/**` and `apps/*\/src/**` outside test files)
+ * never imports/exports `@virtualism/demo-*` or `demos/` and contains zero hardcoded demo literals.
+ */
+export function checkCoreDemoIsolation(repoRoot) {
+  const violations = [];
+  for (const group of ['packages', 'apps']) {
+    const groupDir = path.join(repoRoot, group);
+    if (!fs.existsSync(groupDir)) continue;
+    for (const entry of fs.readdirSync(groupDir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const srcDir = path.join(groupDir, entry.name, 'src');
+      if (!fs.existsSync(srcDir)) continue;
+
+      for (const file of walkFiles(srcDir)) {
+        if (isTestFile(file)) continue;
+        const relFile = toPosix(path.relative(repoRoot, file));
+
+        if (file.endsWith('.ts') || file.endsWith('.tsx')) {
+          const code = fs.readFileSync(file, 'utf8');
+          const scriptKind = file.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
+          const sourceFile = ts.createSourceFile(
+            file,
+            code,
+            ts.ScriptTarget.Latest,
+            true,
+            scriptKind,
+          );
+
+          for (const imp of collectRelativeImports(sourceFile)) {
+            if (FORBIDDEN_DEMO_SPECIFIER_REGEX.test(imp.specifier)) {
+              violations.push({
+                rule: 'core-demo-isolation',
+                file: `${relFile}:${getLineCol(sourceFile, imp.pos)}`,
+                message: `Universal core cannot import/export demo package or path "${imp.specifier}".`,
+              });
+            }
+          }
+
+          function visit(node) {
+            if (
+              ts.isStringLiteral(node) ||
+              ts.isNoSubstitutionTemplateLiteral(node) ||
+              ts.isTemplateHead(node) ||
+              ts.isTemplateMiddle(node) ||
+              ts.isTemplateTail(node)
+            ) {
+              const parent = node.parent;
+              const isModuleSpec =
+                (ts.isImportDeclaration(parent) && parent.moduleSpecifier === node) ||
+                (ts.isExportDeclaration(parent) && parent.moduleSpecifier === node) ||
+                (ts.isLiteralTypeNode(parent) &&
+                  parent.parent &&
+                  ts.isImportTypeNode(parent.parent)) ||
+                (ts.isCallExpression(parent) &&
+                  parent.expression.kind === ts.SyntaxKind.ImportKeyword &&
+                  parent.arguments[0] === node);
+
+              if (!isModuleSpec) {
+                const matchedLiteral = findForbiddenDemoLiteral(node.text);
+                if (matchedLiteral !== null) {
+                  violations.push({
+                    rule: 'core-demo-isolation',
+                    file: `${relFile}:${getLineCol(sourceFile, node.getStart(sourceFile))}`,
+                    message: `Hardcoded demo literal "${matchedLiteral}" is forbidden in universal core.`,
+                  });
+                } else if (FORBIDDEN_DEMO_SPECIFIER_REGEX.test(node.text)) {
+                  violations.push({
+                    rule: 'core-demo-isolation',
+                    file: `${relFile}:${getLineCol(sourceFile, node.getStart(sourceFile))}`,
+                    message: `Demo specifier reference "${node.text}" is forbidden in universal core.`,
+                  });
+                }
+              }
+            }
+            ts.forEachChild(node, visit);
+          }
+
+          visit(sourceFile);
+          continue;
+        }
+
+        // Check non-TS resources (.ftl, .css, .json, etc.) for leaked demo literals
+        const raw = fs.readFileSync(file, 'utf8');
+        const lines = raw.split('\n');
+        for (let idx = 0; idx < lines.length; idx++) {
+          const line = lines[idx] ?? '';
+          const matchedLiteral = findForbiddenDemoLiteral(line);
+          if (matchedLiteral !== null) {
+            violations.push({
+              rule: 'core-demo-isolation',
+              file: `${relFile}:${idx + 1}:1`,
+              message: `Hardcoded demo literal "${matchedLiteral}" is forbidden in universal core.`,
+            });
+          } else if (line.includes('@virtualism/demo-')) {
+            violations.push({
+              rule: 'core-demo-isolation',
+              file: `${relFile}:${idx + 1}:1`,
+              message: 'Reference to "@virtualism/demo-*" is forbidden in universal core.',
             });
           }
         }
       }
-      ts.forEachChild(node, visit);
     }
-
-    visit(sourceFile);
   }
   return violations;
 }
@@ -427,6 +602,7 @@ export function verifyArchitecture(repoRoot) {
     ...checkFsdLayers(repoRoot),
     ...checkNoHardcodedColors(repoRoot),
     ...checkNoHardcodedUiCopy(repoRoot),
+    ...checkCoreDemoIsolation(repoRoot),
   ];
 }
 

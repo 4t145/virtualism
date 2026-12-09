@@ -1,7 +1,7 @@
 import { type CharacterDef, isPlainObject, type JsonObject } from '@virtualism/shared';
-import type { NarrativeTurn, StoryRenderData } from '../../../shared/story-ui.ts';
+import type { NarrativeTurn, StoryRenderData } from '@virtualism/web/client';
 
-export const DND5E_CRPG_RENDERER_ID = 'builtin:dnd5e-crpg';
+export const DND5E_CRPG_RENDERER_ID = 'plugin:dnd5e-crpg';
 
 export const DND_ABILITY_KEYS = ['str', 'dex', 'con', 'int', 'wis', 'cha'] as const;
 export type DndAbilityKey = (typeof DND_ABILITY_KEYS)[number];
@@ -105,7 +105,8 @@ export interface DndCrpgViewModel {
 }
 
 export function computeDndAbilityModifier(score: number): number {
-  return Math.floor((score - 10) / 2);
+  const mod = Math.floor((score - 10) / 2);
+  return mod === 0 ? 0 : mod;
 }
 
 export function formatSignedModifier(mod: number): string {

@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   createTavernStoryUIService,
   DEFAULT_STORY_RENDERER_ID,
+  type MechanicCardComponent,
   type StoryRenderData,
   type StoryRendererComponent,
 } from '../story-ui.ts';
@@ -108,35 +109,35 @@ describe('shared/story-ui (TavernStoryUIService)', () => {
 
   it('routes conditional match(data) renderers over unified conversation + worldState data', () => {
     const defaultRenderer: StoryRendererComponent = () => 'default-ui';
-    const dndTabletopRenderer: StoryRendererComponent = () => 'dnd5e-tabletop-stage';
-    const dndLayer = parseLayerId('dnd-5e-srd-rules');
-    const mistportLayer = parseLayerId('mistport-dm-chronicle');
+    const tacticalRenderer: StoryRendererComponent = () => 'tactical-tabletop-stage';
+    const rulesLayer = parseLayerId('tactical-rules-core');
+    const chronicleLayer = parseLayerId('harbor-chronicle');
 
     const service = createTavernStoryUIService(defaultRenderer);
-    const disposeDnd = service.registerRenderer({
-      id: 'community:dnd5e-tabletop',
-      label: 'D&D 5e Tabletop Stage',
-      match: (data) => data.layerOrder?.includes(dndLayer) ?? false,
-      component: dndTabletopRenderer,
+    const disposeTactical = service.registerRenderer({
+      id: 'community:tactical-stage',
+      label: 'Tactical Tabletop Stage',
+      match: (data) => data.layerOrder?.includes(rulesLayer) ?? false,
+      component: tacticalRenderer,
     });
 
-    const dndSession = makeStoryData({ layerOrder: [dndLayer] });
-    const mistportSession = makeStoryData({ layerOrder: [mistportLayer] });
+    const tacticalSession = makeStoryData({ layerOrder: [rulesLayer] });
+    const chronicleSession = makeStoryData({ layerOrder: [chronicleLayer] });
 
-    expect(service.resolveRenderer(dndSession)).toEqual({
-      id: 'community:dnd5e-tabletop',
+    expect(service.resolveRenderer(tacticalSession)).toEqual({
+      id: 'community:tactical-stage',
       isCustomOverride: true,
-      label: 'D&D 5e Tabletop Stage',
-      component: dndTabletopRenderer,
+      label: 'Tactical Tabletop Stage',
+      component: tacticalRenderer,
     });
-    expect(service.resolveRenderer(mistportSession)).toEqual({
+    expect(service.resolveRenderer(chronicleSession)).toEqual({
       id: DEFAULT_STORY_RENDERER_ID,
       isCustomOverride: false,
       component: defaultRenderer,
     });
 
-    disposeDnd();
-    expect(service.resolveRenderer(dndSession).component).toBe(defaultRenderer);
+    disposeTactical();
+    expect(service.resolveRenderer(tacticalSession).component).toBe(defaultRenderer);
   });
 
   it('rejects blank or reserved builtin:default renderer ids with structured DomainError', () => {
@@ -152,6 +153,76 @@ describe('shared/story-ui (TavernStoryUIService)', () => {
     expect(() =>
       service.registerRenderer({
         id: DEFAULT_STORY_RENDERER_ID,
+        component: () => null,
+      }),
+    ).toThrow(DomainError);
+  });
+
+  it('supports reversible mechanic card registration, priority + LIFO resolution, snapshot revision bumps, and blank id rejection', () => {
+    const service = createTavernStoryUIService(() => null);
+    const cardA: MechanicCardComponent = () => 'card-a';
+    const cardB: MechanicCardComponent = () => 'card-b';
+    const cardHigh: MechanicCardComponent = () => 'card-high';
+    const otherCard: MechanicCardComponent = () => 'card-other';
+
+    expect(service.getSnapshot().mechanicCardIds).toEqual([]);
+    expect(service.getSnapshot().revision).toBe(0);
+    expect(service.resolveMechanicCard('fate_roll')).toBeUndefined();
+
+    const disposeA = service.registerMechanicCard({
+      mechanicId: 'fate_roll',
+      component: cardA,
+    });
+    expect(service.getSnapshot().revision).toBe(1);
+    expect(service.getSnapshot().mechanicCardIds).toEqual(['fate_roll']);
+    expect(service.resolveMechanicCard('fate_roll')).toBe(cardA);
+
+    // LIFO tie-breaker at equal priority
+    const disposeB = service.registerMechanicCard({
+      mechanicId: 'fate_roll',
+      component: cardB,
+    });
+    expect(service.getSnapshot().revision).toBe(2);
+    expect(service.resolveMechanicCard('fate_roll')).toBe(cardB);
+
+    // Higher priority wins over newer lower-priority entry
+    const disposeHigh = service.registerMechanicCard({
+      mechanicId: 'fate_roll',
+      priority: 10,
+      component: cardHigh,
+    });
+    const disposeOther = service.registerMechanicCard({
+      mechanicId: 'skill_test',
+      component: otherCard,
+    });
+    expect(service.getSnapshot().revision).toBe(4);
+    expect(service.getSnapshot().mechanicCardIds).toEqual(['fate_roll', 'skill_test']);
+    expect(service.resolveMechanicCard('fate_roll')).toBe(cardHigh);
+    expect(service.resolveMechanicCard('skill_test')).toBe(otherCard);
+
+    // Reversible disposal cascades back to B -> A -> undefined and bumps revision
+    disposeHigh();
+    expect(service.getSnapshot().revision).toBe(5);
+    expect(service.resolveMechanicCard('fate_roll')).toBe(cardB);
+
+    disposeB();
+    expect(service.resolveMechanicCard('fate_roll')).toBe(cardA);
+    // Idempotent second disposal does not alter revision or remaining entries
+    const revBeforeIdempotent = service.getSnapshot().revision;
+    disposeB();
+    expect(service.getSnapshot().revision).toBe(revBeforeIdempotent);
+    expect(service.resolveMechanicCard('fate_roll')).toBe(cardA);
+
+    disposeA();
+    expect(service.resolveMechanicCard('fate_roll')).toBeUndefined();
+    expect(service.getSnapshot().mechanicCardIds).toEqual(['skill_test']);
+
+    disposeOther();
+    expect(service.getSnapshot().mechanicCardIds).toEqual([]);
+
+    expect(() =>
+      service.registerMechanicCard({
+        mechanicId: '   ',
         component: () => null,
       }),
     ).toThrow(DomainError);

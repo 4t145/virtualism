@@ -1,14 +1,14 @@
 import type { JsonObject } from '@virtualism/shared';
-import { z } from 'zod';
-import type { MechanicExecutionContext, MechanicHandlerResult } from '../mechanics.ts';
 import {
-  computeDndAbilityModifier,
   createSeededDiceRoller,
   type DiceCheckOutcome,
-  DND_ABILITIES,
+  type MechanicExecutionContext,
+  type MechanicHandlerResult,
   readOptionalFiniteNumberPath,
   rollSeededD20,
-} from './seeded-prng.ts';
+} from '@virtualism/state-mechanics';
+import { z } from 'zod';
+import { computeDndAbilityModifier, DND_ABILITIES } from './abilities.ts';
 
 export const DND_ABILITY_CHECK_MECHANIC_ID = 'dnd_ability_check' as const;
 export const DEFAULT_DND_ABILITY_SCORE = 10;
@@ -62,7 +62,7 @@ function resolveProficiencyApplied(level: DndProficiencyLevel, proficiencyBonus:
 }
 
 /**
- * Built-in D&D 5e SRD 5.1 `dnd_ability_check` mechanic: resolves ability checks, skill checks,
+ * D&D 5e SRD 5.1 `dnd_ability_check` mechanic: resolves ability checks, skill checks,
  * and saving throws with deterministic session-seeded d20 rolls, automatic `pc.abilities.<ability>`
  * and `pc.proficiencyBonus` lookup from `worldState`, advantage/disadvantage, and Nat 20 / Nat 1
  * classification.

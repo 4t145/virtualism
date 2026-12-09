@@ -18,18 +18,26 @@ import type {
 } from '@deepseek-ai/dsh-llm';
 import type { SessionId } from '@deepseek-ai/dsh-session';
 import { describe, expect, it } from 'vitest';
+import {
+  DEMO_COMPANION_LAYER_ID,
+  ensureLinWanDemoSeeded,
+} from '../demos/companion-lin-wan/src/index.ts';
+import * as dnd5eDemoPlugin from '../demos/dnd5e/src/index.ts';
+import {
+  DND_ABILITY_CHECK_MECHANIC_ID,
+  DND_ATTACK_ROLL_MECHANIC_ID,
+  DND5E_CAMPAIGN_RECIPE_ID,
+  DND5E_RULES_LAYER_ID,
+  DND5E_SERAPHINA_LAYER_ID,
+  DND5E_WIZARD_LAYER_ID,
+  DND5E_WORLD_LAYER_ID,
+  ensureDnd5eDemoSeeded,
+} from '../demos/dnd5e/src/index.ts';
 import * as assetsPlugin from '../packages/assets/src/index.ts';
 import {
   encodePolyglotPoster,
-  ensureStarterPackSeeded,
   parsePngChunks,
   readVirtualismRefFromPng,
-  STARTER_COMPANION_LAYER_ID,
-  STARTER_DND_CAMPAIGN_RECIPE_ID,
-  STARTER_DND_RULES_LAYER_ID,
-  STARTER_DND_SERAPHINA_LAYER_ID,
-  STARTER_DND_WIZARD_LAYER_ID,
-  STARTER_DND_WORLD_LAYER_ID,
   VirtualismAssetsService,
 } from '../packages/assets/src/index.ts';
 import LiteraryCompactionEngine, {
@@ -38,9 +46,11 @@ import LiteraryCompactionEngine, {
 import VirtualismMultiActorService from '../packages/multi-actor/src/index.ts';
 import VirtualismPromptsService from '../packages/prompt-composer/src/index.ts';
 import {
+  BUILTIN_CAPABILITY_IDS,
   type CharacterId,
   type JsonObject,
   parseCharacterId,
+  parseLayerId,
   parseScenarioId,
   parseWorldId,
   type ScenarioId,
@@ -419,7 +429,6 @@ async function bootFullStackHost(options: {
   readonly rootTempDir: string;
   readonly responder: ScriptedResponder;
   readonly compactionKeepRecentTurns?: number;
-  readonly seedStarterPack?: boolean;
 }): Promise<BootedFullStackHost> {
   const mods = await loadDshRuntimeModules();
   const sessionsDir = join(options.rootTempDir, 'sessions');
@@ -465,11 +474,10 @@ async function bootFullStackHost(options: {
   const { adapter, calls } = createScriptedAdapter(mods, options.responder);
   const disposeAdapter = ctx.llm.registerAdapter(['mock'], adapter);
 
-  // All Virtualism host packages mounted through real Cordis service resolution
+  // All Virtualism host packages mounted through real Cordis service resolution (bare universal core)
   await pluginFn(assetsPlugin, {
     dbPath: virtualismDbPath,
     rootDir: virtualismDir,
-    ...(options.seedStarterPack !== undefined ? { seedStarterPack: options.seedStarterPack } : {}),
   });
   await pluginFn(VirtualismPromptsService);
   await pluginFn(VirtualismStateService, { sessionsRoot: sessionsDir });
@@ -2119,11 +2127,144 @@ describe('Virtualism full-stack Cordis + SQLite E2E narrative engine', () => {
     });
   });
 
-  it('Phase 5 Layer Algebra: runs lin-wan-companion with 0 tools & 0 XML ceremony, natural BM25 recall on Turn 2, and reversible vector TriggerScorer RRF fusion', async () => {
+  it('Bare Universal Core: boots with empty catalog & only universal mechanics, runs 0-layer Identity (Id) session and custom synthetic layer cleanly with zero demo plugins', async () => {
+    await withTempWorkspace('vt-e2e-bare-core-', async (tempDir) => {
+      const host = await bootFullStackHost({
+        rootTempDir: tempDir,
+        responder: (_options, callIndex) => {
+          if (callIndex === 0) {
+            return { text: 'Hello from a pure zero-layer Identity session!' };
+          }
+          if (callIndex === 1) {
+            return {
+              text: '<narration>A brass lantern flickers across the dry dock.</narration>',
+              toolCalls: [
+                {
+                  id: 'bare-commit-1' as ToolCallId,
+                  name: COMMIT_TURN_EFFECTS_TOOL_NAME,
+                  arguments: {
+                    stateMerge: { fuel: { $delta: -2 } },
+                  },
+                },
+              ],
+            };
+          }
+          return { text: 'ok' };
+        },
+      });
+      const signal = new AbortController().signal;
+
+      try {
+        // 1. Bare core starts with a completely empty catalog and zero demo mechanics
+        const catalog = await host.rpc('assets/list', {}, signal);
+        expect(catalog.worlds).toEqual([]);
+        expect(catalog.characters).toEqual([]);
+        expect(catalog.scenarios).toEqual([]);
+        expect(catalog.layers).toEqual([]);
+        expect(host.ctx.virtualismMechanics.listIds()).toEqual([
+          DICE_CHECK_MECHANIC_ID,
+          REVEAL_SECRET_MECHANIC_ID,
+          RECALL_MEMORY_MECHANIC_ID,
+        ]);
+
+        // 2. Run a 0-layer Identity (Id) session cleanly with zero tools and zero XML ceremony
+        const idSessionRes = await host.rpc(
+          'sessions/createFromLayers',
+          { entryLayerIds: [] },
+          signal,
+        );
+        expect(idSessionRes.layerOrder).toEqual([]);
+        expect(idSessionRes.activeToolNames).toEqual([]);
+
+        const idAgent = requireDefined(
+          host.ctx.agents.get(idSessionRes.sessionId),
+          'identity agent',
+        );
+        await host.sendUserTurn(idAgent, 'Just chatting with zero layers.');
+        expect(host.calls).toHaveLength(1);
+        expect(host.calls[0]?.toolNames).toEqual([]);
+        const idSystem = extractMessageText(host.mods, host.calls[0]?.messages[0]);
+        expect(idSystem).not.toContain('<narrative_protocol>');
+
+        // 3. Save a synthetic custom layer directly via RPC and run a turn with state tracking + dice_check
+        const syntheticLayerId = parseLayerId('synthetic-dockyard-test');
+        await host.rpc(
+          'layers/save',
+          {
+            layer: {
+              id: syntheticLayerId,
+              version: '1.0.0',
+              title: 'Synthetic Dry Dock',
+              archetype: 'story',
+              capabilities: {
+                [BUILTIN_CAPABILITY_IDS.dramaXml]: true,
+                [BUILTIN_CAPABILITY_IDS.mechanics]: true,
+              },
+              state: {
+                fieldsPatch: {
+                  fuel: { kind: 'integer', min: 0, max: 10 },
+                },
+                initialStateMerge: {
+                  fuel: 8,
+                },
+              },
+              sections: {
+                'world:dock': {
+                  order: 100,
+                  title: 'Dry Dock Premise',
+                  content: 'A quiet synthetic dry dock for bare-core verification.',
+                },
+              },
+            },
+          },
+          signal,
+        );
+
+        const synthRes = await host.rpc(
+          'sessions/createFromLayers',
+          { entryLayerIds: [syntheticLayerId] },
+          signal,
+        );
+        expect(synthRes.layerOrder).toEqual([syntheticLayerId]);
+        expect(synthRes.activeToolNames).toEqual([
+          COMMIT_TURN_EFFECTS_TOOL_NAME,
+          RESOLVE_MECHANIC_TOOL_NAME,
+        ]);
+
+        const synthAgent = requireDefined(
+          host.ctx.agents.get(synthRes.sessionId),
+          'synthetic agent',
+        );
+        await host.sendUserTurn(synthAgent, 'Ignite the brass lantern.');
+
+        const worldState = host.ctx.virtualismState.worldStateOf(synthAgent.session).worldState;
+        expect(worldState).toEqual({ fuel: 6 });
+
+        const checkRes = await host.ctx.virtualismMechanics.invoke(
+          DICE_CHECK_MECHANIC_ID,
+          { sides: 20, count: 1, dc: 10 },
+          {
+            session: synthAgent.session,
+            stateSession: synthAgent.session,
+            turn: 1,
+            step: 1,
+            callIndex: 0,
+            callId: 'bare-dice-1',
+            worldState,
+            signal,
+          },
+        );
+        expect(checkRes.ok).toBe(true);
+      } finally {
+        await host.dispose();
+      }
+    });
+  });
+
+  it('Phase 5 Layer Algebra: runs lin-wan-companion demo plugin with 0 tools & 0 XML ceremony, natural BM25 recall on Turn 2, and reversible vector TriggerScorer RRF fusion', async () => {
     await withTempWorkspace('vt-e2e-phase5-layers-', async (tempDir) => {
       const host = await bootFullStackHost({
         rootTempDir: tempDir,
-        seedStarterPack: false,
         responder: (_options, callIndex) => {
           if (callIndex === 0) {
             return {
@@ -2149,16 +2290,16 @@ describe('Virtualism full-stack Cordis + SQLite E2E narrative engine', () => {
           throw new Error('Expected VirtualismAssetsService instance');
         }
 
-        // 1. Seed built-in starter pack deterministically & verify lin-wan-companion via layers/list + layers/previewStack
-        const seeded = await ensureStarterPackSeeded(assetsService, signal);
+        // 1. Seed @virtualism/demo-companion-lin-wan deterministically & verify via layers/list + layers/previewStack
+        const seeded = await ensureLinWanDemoSeeded(assetsService, signal);
         expect(seeded?.kind).toBe('imported-fast');
 
         const listedLayers = await host.rpc('layers/list', {}, signal);
-        expect(listedLayers.layers.some((l) => l.id === STARTER_COMPANION_LAYER_ID)).toBe(true);
+        expect(listedLayers.layers.some((l) => l.id === DEMO_COMPANION_LAYER_ID)).toBe(true);
 
         const preview = await host.rpc(
           'layers/previewStack',
-          { entryLayerIds: [STARTER_COMPANION_LAYER_ID] },
+          { entryLayerIds: [DEMO_COMPANION_LAYER_ID] },
           signal,
         );
         expect(preview.folded.activeToolNames).toEqual([]);
@@ -2169,11 +2310,11 @@ describe('Virtualism full-stack Cordis + SQLite E2E narrative engine', () => {
         // 2. Launch 1v1 Companion session via sessions/createFromLayers
         const created = await host.rpc(
           'sessions/createFromLayers',
-          { entryLayerIds: [STARTER_COMPANION_LAYER_ID] },
+          { entryLayerIds: [DEMO_COMPANION_LAYER_ID] },
           signal,
         );
-        expect(created.primaryLayerId).toBe(STARTER_COMPANION_LAYER_ID);
-        expect(created.layerOrder).toEqual([STARTER_COMPANION_LAYER_ID]);
+        expect(created.primaryLayerId).toBe(DEMO_COMPANION_LAYER_ID);
+        expect(created.layerOrder).toEqual([DEMO_COMPANION_LAYER_ID]);
         expect(created.mode).toBe('dm');
         expect(created.activeToolNames).toEqual([]);
 
@@ -2250,7 +2391,7 @@ describe('Virtualism full-stack Cordis + SQLite E2E narrative engine', () => {
         const beforePluginProbe = await host.rpc(
           'triggers/probe',
           {
-            entryLayerIds: [STARTER_COMPANION_LAYER_ID],
+            entryLayerIds: [DEMO_COMPANION_LAYER_ID],
             queryText: paraphraseQuery,
           },
           signal,
@@ -2274,7 +2415,7 @@ describe('Virtualism full-stack Cordis + SQLite E2E narrative engine', () => {
           const withPluginProbe = await host.rpc(
             'triggers/probe',
             {
-              entryLayerIds: [STARTER_COMPANION_LAYER_ID],
+              entryLayerIds: [DEMO_COMPANION_LAYER_ID],
               queryText: paraphraseQuery,
             },
             signal,
@@ -2294,7 +2435,7 @@ describe('Virtualism full-stack Cordis + SQLite E2E narrative engine', () => {
         const afterDisposeProbe = await host.rpc(
           'triggers/probe',
           {
-            entryLayerIds: [STARTER_COMPANION_LAYER_ID],
+            entryLayerIds: [DEMO_COMPANION_LAYER_ID],
             queryText: paraphraseQuery,
           },
           signal,
@@ -2309,28 +2450,40 @@ describe('Virtualism full-stack Cordis + SQLite E2E narrative engine', () => {
     });
   });
 
-  it('launches D&D 5e Sunken Star-Citadel recipe, fires combat/bestiary triggers, swaps PC layers, and resolves d20 mechanics against live worldState', async () => {
+  it('mounts @virtualism/demo-dnd5e plugin, launches Sunken Star-Citadel recipe, fires triggers, swaps PC layers, and resolves d20 mechanics against live worldState', async () => {
     await withTempWorkspace('vt-e2e-dnd5e-', async (tempDir) => {
       const host = await bootFullStackHost({
         rootTempDir: tempDir,
-        seedStarterPack: false,
         responder: () => ({ text: '<narration>ok</narration>' }),
       });
       const signal = new AbortController().signal;
 
       try {
+        // Before mounting @virtualism/demo-dnd5e, D&D mechanics are absent from bare core
+        expect(host.ctx.virtualismMechanics.has(DND_ABILITY_CHECK_MECHANIC_ID)).toBe(false);
+        expect(host.ctx.virtualismMechanics.has(DND_ATTACK_ROLL_MECHANIC_ID)).toBe(false);
+
+        const pluginFn = host.ctx.plugin.bind(host.ctx) as (
+          plugin: unknown,
+          config?: unknown,
+        ) => Promise<unknown>;
+        await pluginFn(dnd5eDemoPlugin, { seedOnStart: false });
+
+        expect(host.ctx.virtualismMechanics.has(DND_ABILITY_CHECK_MECHANIC_ID)).toBe(true);
+        expect(host.ctx.virtualismMechanics.has(DND_ATTACK_ROLL_MECHANIC_ID)).toBe(true);
+
         const assetsService = host.ctx.virtualismAssets;
         expect(assetsService).toBeInstanceOf(VirtualismAssetsService);
         if (!(assetsService instanceof VirtualismAssetsService)) {
           throw new Error('Expected VirtualismAssetsService instance');
         }
-        await ensureStarterPackSeeded(assetsService, signal);
+        await ensureDnd5eDemoSeeded(assetsService, signal);
 
         // 1. Launch D&D 5e recipe with the Round 1 bridge ambush opening
         const ambushSessionRes = await host.rpc(
           'sessions/createFromLayers',
           {
-            entryLayerIds: [STARTER_DND_CAMPAIGN_RECIPE_ID],
+            entryLayerIds: [DND5E_CAMPAIGN_RECIPE_ID],
             openingId: 'opening-bridge-ambush',
           },
           signal,
@@ -2354,7 +2507,7 @@ describe('Virtualism full-stack Cordis + SQLite E2E narrative engine', () => {
         const probeRes = await host.rpc(
           'triggers/probe',
           {
-            entryLayerIds: [STARTER_DND_CAMPAIGN_RECIPE_ID],
+            entryLayerIds: [DND5E_CAMPAIGN_RECIPE_ID],
             queryText: '我冲向断桥上的哥布林斥候，准备先解决高处的短弓手！',
             worldState: ambushState,
             turn: 1,
@@ -2374,7 +2527,7 @@ describe('Virtualism full-stack Cordis + SQLite E2E narrative engine', () => {
         const bossProbeRes = await host.rpc(
           'triggers/probe',
           {
-            entryLayerIds: [STARTER_DND_CAMPAIGN_RECIPE_ID],
+            entryLayerIds: [DND5E_CAMPAIGN_RECIPE_ID],
             queryText: '我们踏入幽影圣坛，骸骨骑士沃尔加斯自王座起身。',
             worldState: ambushState,
             turn: 2,
@@ -2389,7 +2542,7 @@ describe('Virtualism full-stack Cordis + SQLite E2E narrative engine', () => {
         const runeProbeRes = await host.rpc(
           'triggers/probe',
           {
-            entryLayerIds: [STARTER_DND_CAMPAIGN_RECIPE_ID],
+            entryLayerIds: [DND5E_CAMPAIGN_RECIPE_ID],
             queryText: '我凑近回廊石碑，仔细辨认上面发光的星界符文铭文。',
             worldState: ambushState,
             turn: 3,
@@ -2405,10 +2558,10 @@ describe('Virtualism full-stack Cordis + SQLite E2E narrative engine', () => {
           'sessions/createFromLayers',
           {
             entryLayerIds: [
-              STARTER_DND_RULES_LAYER_ID,
-              STARTER_DND_WORLD_LAYER_ID,
-              STARTER_DND_SERAPHINA_LAYER_ID,
-              STARTER_DND_WIZARD_LAYER_ID,
+              DND5E_RULES_LAYER_ID,
+              DND5E_WORLD_LAYER_ID,
+              DND5E_SERAPHINA_LAYER_ID,
+              DND5E_WIZARD_LAYER_ID,
             ],
           },
           signal,
@@ -2427,7 +2580,7 @@ describe('Virtualism full-stack Cordis + SQLite E2E narrative engine', () => {
         });
 
         const arcanaCheck = await host.ctx.virtualismMechanics.invoke(
-          'dnd_ability_check',
+          DND_ABILITY_CHECK_MECHANIC_ID,
           {
             ability: 'int',
             skill: '奥秘 Arcana',
@@ -2453,7 +2606,7 @@ describe('Virtualism full-stack Cordis + SQLite E2E narrative engine', () => {
         }
 
         const fireBolt = await host.ctx.virtualismMechanics.invoke(
-          'dnd_attack_roll',
+          DND_ATTACK_ROLL_MECHANIC_ID,
           {
             attacker: '莱拉',
             target: '哥布林斥候甲',

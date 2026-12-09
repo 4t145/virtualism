@@ -1,4 +1,4 @@
-# D&D 5e Full-Screen CRPG Game UI localization (zh-CN)
+# D&D 5e Full-Screen CRPG Game UI & Roll Cards localization (zh-CN)
 dnd-stage-renderer-badge = D&D 5e 游戏界面
 dnd-hud-open-sheet = 角色卡
 dnd-hud-open-sheet-aria =
@@ -15,6 +15,32 @@ dnd-stage-stance-explore = 探索中
 dnd-stage-clear-highlights = 清除高亮
 dnd-stage-stream-error = 会话流同步异常：{ $message }
 dnd-stage-queued-toast = 就绪微操：{ $summary }
+
+# D&D 5e Roll Result Cards (registered via ctx.tavernStoryUI.registerMechanicCard)
+dnd-card-ability-title = D&D 属性检定
+dnd-card-attack-title = D&D 攻击检定
+dnd-card-total = 总计 { $total }
+dnd-card-dc = 难度 DC { $dc }
+dnd-card-outcome-success = 检定成功
+dnd-card-outcome-failure = 检定失败
+dnd-card-ability-skill = { $ability } · { $skill }
+dnd-card-mode-advantage = 优势
+dnd-card-mode-disadvantage = 劣势
+dnd-card-ability-outcome-critical-success = 大成功 (Nat 20)
+dnd-card-ability-outcome-critical-failure = 大失败 (Nat 1)
+dnd-card-ability-breakdown = d20({ $keptD20 }) { $modifier } = { $total }
+dnd-card-ability-breakdown-multi = 2d20[{ $rolls }] → { $keptD20 } { $modifier } = { $total }
+dnd-card-attack-actor = { $attacker } · { $weapon }
+dnd-card-attack-actor-vs-target = { $attacker } · { $weapon } → { $target }
+dnd-card-attack-to-hit = 命中 { $toHit } vs AC { $ac }
+dnd-card-hit-critical = 重击! (Nat 20)
+dnd-card-hit = 命中
+dnd-card-miss = 未命中
+dnd-card-critical-miss = 失手 (Nat 1)
+dnd-card-damage-typed = 造成 { $damage } 点{ $damageType }伤害
+dnd-card-damage-plain = 造成 { $damage } 点伤害
+dnd-card-attack-breakdown-hit = d20[{ $rolls }] { $bonus } · 伤害 { $formula } [{ $damageRolls }]
+dnd-card-attack-breakdown-miss = d20[{ $rolls }] { $bonus }
 
 # Latest D20 Roll Trophy Banner & In-Scene Dice Plaques
 dnd-roll-d20-chip = d20 = { $d20 }

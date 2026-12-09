@@ -13,10 +13,6 @@ export type DiceRollMode = 'normal' | 'advantage' | 'disadvantage';
 
 export type DiceCheckOutcome = 'critical_success' | 'success' | 'failure' | 'critical_failure';
 
-export const DND_ABILITIES = ['str', 'dex', 'con', 'int', 'wis', 'cha'] as const;
-
-export type DndAbility = (typeof DND_ABILITIES)[number];
-
 /**
  * Unbiased deterministic integer draw in `[1, sides]` using HMAC-SHA256 seeded with
  * `(key = sessionId, data = "${turn}:${step}:${callIndex}:${drawCounter}")`.
@@ -112,10 +108,4 @@ export function sumNumbers(values: readonly number[]): number {
     total += v;
   }
   return total;
-}
-
-/** Standard D&D 5e SRD 5.1 ability score modifier: `floor((score - 10) / 2)`. */
-export function computeDndAbilityModifier(abilityScore: number): number {
-  const mod = Math.floor((abilityScore - 10) / 2);
-  return mod === 0 ? 0 : mod;
 }

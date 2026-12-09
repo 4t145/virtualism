@@ -1,14 +1,15 @@
 import type { JsonObject } from '@virtualism/shared';
-import { z } from 'zod';
-import type { MechanicExecutionContext, MechanicHandlerResult } from '../mechanics.ts';
-import { DEFAULT_DND_ABILITY_SCORE, DEFAULT_DND_PROFICIENCY_BONUS } from './dnd-ability-check.ts';
 import {
-  computeDndAbilityModifier,
   createSeededDiceRoller,
+  type MechanicExecutionContext,
+  type MechanicHandlerResult,
   readOptionalFiniteNumberPath,
   rollSeededD20,
   sumNumbers,
-} from './seeded-prng.ts';
+} from '@virtualism/state-mechanics';
+import { z } from 'zod';
+import { computeDndAbilityModifier } from './abilities.ts';
+import { DEFAULT_DND_ABILITY_SCORE, DEFAULT_DND_PROFICIENCY_BONUS } from './dnd-ability-check.ts';
 
 export const DND_ATTACK_ROLL_MECHANIC_ID = 'dnd_attack_roll' as const;
 export const DEFAULT_DND_ATTACK_BONUS = 5;
@@ -153,7 +154,7 @@ function classifyAttackHitOutcome(
 }
 
 /**
- * Built-in D&D 5e SRD 5.1 `dnd_attack_roll` mechanic: resolves weapon & spell attack rolls
+ * D&D 5e SRD 5.1 `dnd_attack_roll` mechanic: resolves weapon & spell attack rolls
  * against `targetAc` using deterministic session-seeded rolls. Nat 1 always misses, Nat 20
  * always hits and doubles the number of damage dice rolled while keeping flat modifiers once.
  */

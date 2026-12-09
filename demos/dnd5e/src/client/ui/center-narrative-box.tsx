@@ -1,5 +1,16 @@
-import { useLocalization } from '@fluent/react';
 import { type CharacterDef, isPlainObject, type SessionId } from '@virtualism/shared';
+import {
+  Badge,
+  Button,
+  formatFluentAttribute,
+  formatFluentMessage,
+  type NarrativeTurn,
+  resolveCasAssetUrl,
+  SafeMarkdown,
+  type TurnToolInvocation,
+  useLocalization,
+  useTavernShell,
+} from '@virtualism/web/client';
 import {
   ChevronLeft,
   ChevronRight,
@@ -12,10 +23,6 @@ import {
   Swords,
 } from 'lucide-react';
 import { type CSSProperties, type ReactNode, useEffect, useRef, useState } from 'react';
-import { formatFluentAttribute, formatFluentMessage } from '../../../shared/i18n.ts';
-import { resolveCasAssetUrl } from '../../../shared/rpc-client.ts';
-import type { NarrativeTurn, TurnToolInvocation } from '../../../shared/story-ui.ts';
-import { Badge, Button, SafeMarkdown, useTavernShell } from '../../../shared/ui.ts';
 
 interface ActorHueStyle extends CSSProperties {
   readonly '--vt-actor-hue'?: string;
@@ -55,7 +62,6 @@ function renderDiegeticRollPlaque(
   l10n: ReturnType<typeof useLocalization>['l10n'],
   call: TurnToolInvocation,
 ): ReactNode {
-  // Never show internal housekeeping tools (`commit_turn_effects`, `render_a2ui`) inside the RPG story window.
   if (call.name === 'commit_turn_effects' || call.name === 'render_a2ui') {
     return null;
   }
@@ -221,9 +227,6 @@ function renderDiegeticRollPlaque(
 
 /**
  * Center-Screen RPG Narrative & Dialogue Window (`data-dnd-center-narrative-box="true"`).
- * Positioned in the middle of the game viewport, presenting the active scene's dice rolls,
- * DM chronicle prose, character portrait dialogue boxes, and contextual A2UI choices
- * with `◄ / ►` scene stepping—never a sprawling chat-app feed.
  */
 export function CenterNarrativeBox({
   sessionId,
@@ -243,7 +246,6 @@ export function CenterNarrativeBox({
   const prevTurnCountRef = useRef<number>(turns.length);
   const scrollBodyRef = useRef<HTMLDivElement | null>(null);
 
-  // Automatically jump to the newest scene whenever a new turn begins or session reloads.
   useEffect(() => {
     if (turns.length !== prevTurnCountRef.current) {
       setSelectedIndex(Math.max(0, turns.length - 1));
@@ -255,7 +257,6 @@ export function CenterNarrativeBox({
   const activeTurn = turns[clampedIndex];
   const isLatestScene = clampedIndex >= turns.length - 1;
 
-  // Keep streaming prose scrolled cleanly inside the center narrative box.
   const latestTextLength = activeTurn?.segments.reduce((acc, s) => acc + s.markdown.length, 0) ?? 0;
   useEffect(() => {
     if (isStreaming && isLatestScene && scrollBodyRef.current !== null) {
@@ -303,7 +304,6 @@ export function CenterNarrativeBox({
       data-dnd-center-narrative-box="true"
       className="mx-auto my-auto flex max-h-full w-full max-w-3xl flex-col overflow-hidden rounded-2xl border-2 border-border-strong bg-surface-panel/95 shadow-xl backdrop-blur-md"
     >
-      {/* Top Ornate RPG Scene Header & Stepper */}
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-surface-elevated/70 px-4 py-2">
         <div className="flex min-w-0 items-center gap-2">
           <Sparkles className="h-3.5 w-3.5 shrink-0 text-accent-primary" aria-hidden="true" />
@@ -368,9 +368,7 @@ export function CenterNarrativeBox({
         </div>
       </div>
 
-      {/* Scrollable Inner RPG Dialogue & Narration Viewport */}
       <div ref={scrollBodyRef} className="min-h-0 flex-1 space-y-3.5 overflow-y-auto px-5 py-4">
-        {/* Hero's Declared Action Callout for This Scene */}
         {activeTurn.userText !== undefined && activeTurn.userText.trim().length > 0 && (
           <div className="rounded-xl border border-accent-primary/35 bg-accent-primary/10 px-3.5 py-2.5">
             <div className="mb-0.5 flex items-center gap-1.5 text-[11px] font-semibold text-accent-primary">
@@ -383,10 +381,8 @@ export function CenterNarrativeBox({
           </div>
         )}
 
-        {/* Diegetic D20 Dice Roll Plaques */}
         {rollPlaques.length > 0 && <div className="space-y-2">{rollPlaques}</div>}
 
-        {/* DM Narration & Character Portrait Dialogue Boxes */}
         {activeTurn.segments.map((segment) => {
           if (segment.kind === 'narration') {
             return (
@@ -450,7 +446,6 @@ export function CenterNarrativeBox({
           );
         })}
 
-        {/* Multi-Actor Room Transcript Fallback (if a D&D recipe runs in multi-agent mode) */}
         {activeTurn.roomEntries.length > 0 && (
           <div className="space-y-2">
             {activeTurn.roomEntries.map((entry) => (
@@ -465,14 +460,12 @@ export function CenterNarrativeBox({
           </div>
         )}
 
-        {/* Contextual DM Inline Tactical Choice Cards (A2UI slot="inline" for this scene) */}
         {sessionId !== undefined && (
           <div data-dnd-scene-inline-choices="true" className="empty:hidden pt-1">
             {renderSlot('tavern.message.inline', { turn: activeTurn.turn })}
           </div>
         )}
 
-        {/* Live DM Streaming Indicator */}
         {isStreaming && isLatestScene && (
           <div className="flex items-center justify-between gap-2 rounded-xl border border-accent-primary/35 bg-accent-primary/10 px-3.5 py-2 text-xs">
             <div className="flex items-center gap-2 text-accent-primary">
@@ -486,7 +479,6 @@ export function CenterNarrativeBox({
         )}
       </div>
 
-      {/* Queued Instant Action Footer Toast (e.g. Quaffed Healing Potion +7 HP) */}
       {isLatestScene && pendingSummaries.length > 0 && (
         <div
           data-dnd-queued-actions="true"

@@ -1,9 +1,15 @@
-import { useLocalization } from '@fluent/react';
+import {
+  Badge,
+  Button,
+  cn,
+  formatFluentAttribute,
+  formatFluentMessage,
+  Progress,
+  resolveCasAssetUrl,
+  useLocalization,
+} from '@virtualism/web/client';
 import { Compass, Dices, MapPin, ScrollText, Shield, Swords } from 'lucide-react';
 import type { CSSProperties } from 'react';
-import { formatFluentAttribute, formatFluentMessage } from '../../../shared/i18n.ts';
-import { resolveCasAssetUrl } from '../../../shared/rpc-client.ts';
-import { Badge, Button, cn, Progress } from '../../../shared/ui.ts';
 import type {
   DndCombatView,
   DndCompanionView,
@@ -86,9 +92,6 @@ function renderRollOutcomeBadge(
 
 /**
  * Top Floating RPG HUD & Enemy Target Stage.
- * Renders party companion portrait plaque on top-left, dungeon zone & latest D20 roll trophy
- * in top-center, Character Sheet / Chronicle Backlog modal buttons on top-right, and floating
- * interactive enemy target lock cards hovering above the center narrative window during combat.
  */
 export function CombatEncounterBar({
   combat,
@@ -108,9 +111,7 @@ export function CombatEncounterBar({
 
   return (
     <div data-dnd-top-hud="true" className="shrink-0 space-y-2 px-4 pt-3 pb-1">
-      {/* Top Floating Game HUD Row */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        {/* Top-Left: Party Companion Portrait Plaques */}
         <div className="flex flex-wrap items-center gap-2">
           {companions.map((comp) => {
             const avatarUrl = resolveCompanionPortrait(comp);
@@ -170,7 +171,6 @@ export function CombatEncounterBar({
           })}
         </div>
 
-        {/* Top-Center: Stance, Location & Latest D20 Roll Trophy */}
         <div className="flex flex-wrap items-center justify-center gap-2 rounded-2xl border border-border-strong bg-surface-panel/90 px-3 py-1.5 shadow-sm backdrop-blur-md">
           {combat.active ? (
             <Badge variant="danger" className="gap-1 px-2.5 py-0.5 font-semibold">
@@ -237,7 +237,6 @@ export function CombatEncounterBar({
           )}
         </div>
 
-        {/* Top-Right: Game System HUD Modal Triggers */}
         <div className="flex flex-wrap items-center gap-1.5">
           {hasHighlights && (
             <Button variant="ghost" size="sm" onClick={onClearHighlights}>
@@ -271,7 +270,6 @@ export function CombatEncounterBar({
         </div>
       </div>
 
-      {/* Floating Enemy Encounter Plates Above Center Narrative Box */}
       {combat.enemies.length > 0 && (
         <div
           data-dnd-enemy-deck="true"

@@ -1,6 +1,7 @@
 packages:
   - 'packages/*'
   - 'apps/*'
+  - 'demos/*'
   - 'profiles/*'
 overrides:
   zod: '4.6.6'

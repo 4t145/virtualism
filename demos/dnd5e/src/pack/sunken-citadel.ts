@@ -1,3 +1,4 @@
+import type { ArchiveImportOutcome, VirtualismAssetsService } from '@virtualism/assets';
 import {
   BUILTIN_CAPABILITY_IDS,
   type CharacterId,
@@ -6,17 +7,19 @@ import {
   parseLayerId,
   type RawPromptLayerDef,
 } from '@virtualism/shared';
+import { strToU8, zipSync } from 'fflate';
 
-export const STARTER_DND_VERSION = '1.0.0' as const;
+export const DND5E_DEMO_PACKAGE_NAME = '@virtualism/demo-dnd5e' as const;
+export const DND5E_DEMO_VERSION = '1.0.0' as const;
 
-export const STARTER_SERAPHINA_ID: CharacterId = parseCharacterId('seraphina');
+export const DND5E_SERAPHINA_ID: CharacterId = parseCharacterId('seraphina');
 
-export const STARTER_DND_RULES_LAYER_ID: LayerId = parseLayerId('dnd-5e-srd-rules');
-export const STARTER_DND_PALADIN_LAYER_ID: LayerId = parseLayerId('dnd-pc-valen-paladin');
-export const STARTER_DND_WIZARD_LAYER_ID: LayerId = parseLayerId('dnd-pc-lyra-wizard');
-export const STARTER_DND_SERAPHINA_LAYER_ID: LayerId = parseLayerId('dnd-companion-seraphina');
-export const STARTER_DND_WORLD_LAYER_ID: LayerId = parseLayerId('dnd-world-sunken-citadel');
-export const STARTER_DND_CAMPAIGN_RECIPE_ID: LayerId = parseLayerId('dnd-campaign-sunken-citadel');
+export const DND5E_RULES_LAYER_ID: LayerId = parseLayerId('dnd-5e-srd-rules');
+export const DND5E_PALADIN_LAYER_ID: LayerId = parseLayerId('dnd-pc-valen-paladin');
+export const DND5E_WIZARD_LAYER_ID: LayerId = parseLayerId('dnd-pc-lyra-wizard');
+export const DND5E_SERAPHINA_LAYER_ID: LayerId = parseLayerId('dnd-companion-seraphina');
+export const DND5E_WORLD_LAYER_ID: LayerId = parseLayerId('dnd-world-sunken-citadel');
+export const DND5E_CAMPAIGN_RECIPE_ID: LayerId = parseLayerId('dnd-campaign-sunken-citadel');
 
 export const SERAPHINA_AVATAR_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
   <rect width="128" height="128" rx="24" fill="#0f1f1a" />
@@ -31,8 +34,8 @@ export const SERAPHINA_AVATAR_SVG = `<svg xmlns="http://www.w3.org/2000/svg" vie
 
 export function buildDndRulesLayer(): RawPromptLayerDef {
   return {
-    id: STARTER_DND_RULES_LAYER_ID,
-    version: STARTER_DND_VERSION,
+    id: DND5E_RULES_LAYER_ID,
+    version: DND5E_DEMO_VERSION,
     title: 'D&D 5e 核心规则与地下城主引擎 (SRD 5.1)',
     summary:
       '基于 D&D 5e SRD 5.1 的地下城主裁决协议、同态角色与战斗状态契约、条件触发规则，以及实时 A2UI 角色面板与战术选择卡指引。',
@@ -242,8 +245,8 @@ export function buildDndRulesLayer(): RawPromptLayerDef {
 
 export function buildDndPaladinLayer(): RawPromptLayerDef {
   return {
-    id: STARTER_DND_PALADIN_LAYER_ID,
-    version: STARTER_DND_VERSION,
+    id: DND5E_PALADIN_LAYER_ID,
+    version: DND5E_DEMO_VERSION,
     title: 'D&D 角色卡：瓦伦 · 晨曦圣武士 (Lv.3)',
     summary:
       '三级人类晨曦之誓圣武士角色卡（HP 28 / AC 18 / STR 16 / CHA 16），擅长重甲前排、至圣斩爆发与圣疗援助，可在组合器中一键替换为法师角色卡。',
@@ -302,8 +305,8 @@ export function buildDndPaladinLayer(): RawPromptLayerDef {
 
 export function buildDndWizardLayer(): RawPromptLayerDef {
   return {
-    id: STARTER_DND_WIZARD_LAYER_ID,
-    version: STARTER_DND_VERSION,
+    id: DND5E_WIZARD_LAYER_ID,
+    version: DND5E_DEMO_VERSION,
     title: 'D&D 角色卡：莱拉 · 星象法师 (Lv.3)',
     summary:
       '可热插拔替换的三级精灵星象法师角色卡（HP 20 / AC 15 / INT 17 / 一环法术位 4），拥有奥秘专精、火焰箭、魔法飞弹、燃烧之手与护盾术。',
@@ -362,15 +365,15 @@ export function buildDndWizardLayer(): RawPromptLayerDef {
 
 export function buildDndSeraphinaLayer(): RawPromptLayerDef {
   return {
-    id: STARTER_DND_SERAPHINA_LAYER_ID,
-    version: STARTER_DND_VERSION,
+    id: DND5E_SERAPHINA_LAYER_ID,
+    version: DND5E_DEMO_VERSION,
     title: 'D&D 同行伙伴：塞拉芬娜 · 银月游侠',
     summary:
       '敏锐果敢的幽暗地域巡林客（银月游侠）同行伙伴，擅长长弓远程火力掩护、陷阱侦察与遗迹向导，随信任度提升解锁隐藏身世支线。',
     archetype: 'persona',
     actors: {
-      [STARTER_SERAPHINA_ID]: {
-        id: STARTER_SERAPHINA_ID,
+      [DND5E_SERAPHINA_ID]: {
+        id: DND5E_SERAPHINA_ID,
         name: '塞拉芬娜',
         aliases: ['Seraphina', '银月游侠', '游侠'],
         presentation: {
@@ -388,7 +391,7 @@ export function buildDndSeraphinaLayer(): RawPromptLayerDef {
       'companion:seraphina': {
         order: 220,
         title: '同行伙伴 · 塞拉芬娜（银月游侠）',
-        actor: STARTER_SERAPHINA_ID,
+        actor: DND5E_SERAPHINA_ID,
         content: [
           '塞拉芬娜（Seraphina）是受雇并自愿随行的木精灵幽暗追猎者游侠（Gloom Stalker Ranger），披墨绿色林地斗篷，背负一柄镶有银月徽记的紫杉长弓。',
           '- 性格与语风：目光锐利、言简意赅、冷静务实，面对危险总是先听风声与足迹；嘴上克制，却会在生死关头毫不犹豫为玩家拉弓掩护。',
@@ -406,7 +409,7 @@ export function buildDndSeraphinaLayer(): RawPromptLayerDef {
         lifecycle: {
           stickyTurns: 2,
         },
-        actor: STARTER_SERAPHINA_ID,
+        actor: DND5E_SERAPHINA_ID,
         content:
           '【塞拉芬娜的银月誓言（高信任解锁）】：塞拉芬娜已真正信任玩家。她低声吐露自己进入坠星圣坛的真正缘由——三年前她的兄长阿兰尼斯率银月小队深入此地试图封印星界裂隙，却一去不返。她箭囊里留着兄长遗落的月长石破魔箭，并指出若能在幽影圣坛击碎沃尔加斯爵士背后的魂火命匣，便能大幅削弱这位不死骑士的护甲庇护。',
       },
@@ -416,8 +419,8 @@ export function buildDndSeraphinaLayer(): RawPromptLayerDef {
 
 export function buildDndWorldLayer(): RawPromptLayerDef {
   return {
-    id: STARTER_DND_WORLD_LAYER_ID,
-    version: STARTER_DND_VERSION,
+    id: DND5E_WORLD_LAYER_ID,
+    version: DND5E_DEMO_VERSION,
     title: 'D&D 地下城设定：坠星圣坛 (The Sunken Star-Citadel)',
     summary:
       '三段式古典奇幻地下城模组：坍塌钟塔前庭、星界符文回廊与幽影圣坛。怪物图鉴与机关线索全部置于 Tier 2 混合触发层，保持 Prefix KV Cache 精炼高效。',
@@ -506,17 +509,17 @@ export function buildDndWorldLayer(): RawPromptLayerDef {
 
 export function buildDndCampaignRecipeLayer(): RawPromptLayerDef {
   return {
-    id: STARTER_DND_CAMPAIGN_RECIPE_ID,
-    version: STARTER_DND_VERSION,
+    id: DND5E_CAMPAIGN_RECIPE_ID,
+    version: DND5E_DEMO_VERSION,
     title: 'D&D 5e 跑团配方：坠星圣坛远征',
     summary:
       '开箱即玩的 4 层模块化 D&D 5e (SRD 5.1) 跑团配方：核心规则引擎 + 坠星圣坛地下城 + 银月游侠塞拉芬娜 + 瓦伦圣武士（可在组合器中一键切换为星象法师莱拉）。',
     archetype: 'recipe',
     includes: [
-      STARTER_DND_RULES_LAYER_ID,
-      STARTER_DND_WORLD_LAYER_ID,
-      STARTER_DND_SERAPHINA_LAYER_ID,
-      STARTER_DND_PALADIN_LAYER_ID,
+      DND5E_RULES_LAYER_ID,
+      DND5E_WORLD_LAYER_ID,
+      DND5E_SERAPHINA_LAYER_ID,
+      DND5E_PALADIN_LAYER_ID,
     ],
     openings: {
       upsert: [
@@ -545,7 +548,7 @@ export function buildDndCampaignRecipeLayer(): RawPromptLayerDef {
             {
               kind: 'speech',
               id: 'dnd-open-1-s1',
-              characterId: STARTER_SERAPHINA_ID,
+              characterId: DND5E_SERAPHINA_ID,
               attributes: { emotion: 'alert' },
               markdown:
                 '嘘——先压低火把。桥墩阴影里有新鲜的哥布林箭羽，不会超过半小时。我们是先仔细侦察断桥暗处的埋伏，还是直接压上去试探他们的虚实？',
@@ -593,7 +596,7 @@ export function buildDndCampaignRecipeLayer(): RawPromptLayerDef {
             {
               kind: 'speech',
               id: 'dnd-open-2-s1',
-              characterId: STARTER_SERAPHINA_ID,
+              characterId: DND5E_SERAPHINA_ID,
               attributes: { emotion: 'serious' },
               markdown: '高处那个交给我牵制，你挡住桥头冲上来的刀手——准备迎战！',
               closed: true,
@@ -603,4 +606,62 @@ export function buildDndCampaignRecipeLayer(): RawPromptLayerDef {
       ],
     },
   };
+}
+
+/**
+ * Builds an in-memory canonical `.vtavern` fast-data archive containing all 6 modular D&D 5e
+ * Sunken Star-Citadel layers/recipe and Seraphina's SVG avatar.
+ */
+export function buildDnd5eDemoArchiveBytes(): Uint8Array {
+  const pkgManifest = {
+    name: DND5E_DEMO_PACKAGE_NAME,
+    version: DND5E_DEMO_VERSION,
+    description: 'Virtualism demo plugin: D&D 5e SRD 5.1 Sunken Star-Citadel campaign layers',
+    virtualism: {
+      schemaVersion: 1,
+      layers: [
+        './layers/dnd-5e-srd-rules.json',
+        './layers/dnd-pc-valen-paladin.json',
+        './layers/dnd-pc-lyra-wizard.json',
+        './layers/dnd-companion-seraphina.json',
+        './layers/dnd-world-sunken-citadel.json',
+        './layers/dnd-campaign-sunken-citadel.json',
+      ],
+    },
+  };
+
+  return zipSync(
+    {
+      'package.json': strToU8(JSON.stringify(pkgManifest, null, 2)),
+      'layers/media/seraphina.svg': strToU8(SERAPHINA_AVATAR_SVG),
+      'layers/dnd-5e-srd-rules.json': strToU8(JSON.stringify(buildDndRulesLayer(), null, 2)),
+      'layers/dnd-pc-valen-paladin.json': strToU8(JSON.stringify(buildDndPaladinLayer(), null, 2)),
+      'layers/dnd-pc-lyra-wizard.json': strToU8(JSON.stringify(buildDndWizardLayer(), null, 2)),
+      'layers/dnd-companion-seraphina.json': strToU8(
+        JSON.stringify(buildDndSeraphinaLayer(), null, 2),
+      ),
+      'layers/dnd-world-sunken-citadel.json': strToU8(
+        JSON.stringify(buildDndWorldLayer(), null, 2),
+      ),
+      'layers/dnd-campaign-sunken-citadel.json': strToU8(
+        JSON.stringify(buildDndCampaignRecipeLayer(), null, 2),
+      ),
+    },
+    { level: 6 },
+  );
+}
+
+/**
+ * Idempotently seeds the 6 D&D 5e Sunken Star-Citadel layers/recipe + SVG avatar into
+ * `VirtualismAssetsService` whenever `dnd-campaign-sunken-citadel` is not yet present.
+ */
+export async function ensureDnd5eDemoSeeded(
+  assets: VirtualismAssetsService,
+  signal: AbortSignal,
+): Promise<ArchiveImportOutcome | null> {
+  signal.throwIfAborted();
+  if (assets.getLayer(DND5E_CAMPAIGN_RECIPE_ID) !== undefined) {
+    return null;
+  }
+  return assets.importArchive(buildDnd5eDemoArchiveBytes(), { signal });
 }

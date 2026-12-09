@@ -11,6 +11,7 @@ import {
   writeHostIsolationOverlay,
 } from '../scripts/isolate-host-tools.mjs';
 import {
+  checkCoreDemoIsolation,
   checkFsdLayers,
   checkNestedBarrels,
   checkNoHardcodedColors,
@@ -42,13 +43,17 @@ describe('static architecture gate (scripts/verify-architecture.mjs)', () => {
   it('Rule 1: rejects nested index.ts / index.tsx barrels while allowing top-level src/index.ts', async () => {
     await withTempDir((root) => {
       writeFile(root, 'packages/demo/src/index.ts', 'export const ok = 1;\n');
+      writeFile(root, 'demos/sample/src/index.ts', 'export const ok = 2;\n');
+      writeFile(root, 'demos/sample/src/client.ts', 'export const ok = 3;\n');
       writeFile(root, 'packages/demo/src/sub/index.ts', 'export const bad = 1;\n');
       writeFile(root, 'apps/web/src/shared/ui/index.tsx', 'export const bad = 2;\n');
+      writeFile(root, 'demos/sample/src/client/index.ts', 'export const bad = 3;\n');
 
       const violations = checkNestedBarrels(root);
-      expect(violations).toHaveLength(2);
+      expect(violations).toHaveLength(3);
       expect(violations.map((v) => v.file).sort()).toEqual([
         'apps/web/src/shared/ui/index.tsx',
+        'demos/sample/src/client/index.ts',
         'packages/demo/src/sub/index.ts',
       ]);
     });
@@ -98,7 +103,7 @@ describe('static architecture gate (scripts/verify-architecture.mjs)', () => {
 
   it('Rule 3: bans hardcoded colors and raw Tailwind palette utilities outside theme CSS and tests', async () => {
     await withTempDir((root) => {
-      // Allowed: themes/*.css and tests.tsx
+      // Allowed: themes/*.css, tests.tsx, and host SVG pack definitions under demos/*/src/pack/
       writeFile(
         root,
         'apps/web/src/app/styles/themes/obsidian.css',
@@ -109,8 +114,13 @@ describe('static architecture gate (scripts/verify-architecture.mjs)', () => {
         'apps/web/src/shared/theme/tests.tsx',
         'export const fixture = "#ff0000 bg-zinc-900";\n',
       );
+      writeFile(
+        root,
+        'demos/sample/src/pack/avatar.ts',
+        'export const svg = "<rect fill=\\"#112233\\" />";\n',
+      );
 
-      // Forbidden in non-theme CSS and TSX
+      // Forbidden in non-theme CSS, apps/web TSX, and demos/*/src/client/**
       writeFile(root, 'apps/web/src/app/styles/tokens.css', '.bad { color: #123456; }\n');
       writeFile(
         root,
@@ -124,9 +134,15 @@ describe('static architecture gate (scripts/verify-architecture.mjs)', () => {
           '',
         ].join('\n'),
       );
+      writeFile(
+        root,
+        'demos/sample/src/client/ui/bad-card.tsx',
+        'export const bad = () => <div className="bg-amber-500" />;\n',
+      );
+      writeFile(root, 'demos/sample/src/client/styles.css', '.bad { color: #abcdef; }\n');
 
       const violations = checkNoHardcodedColors(root);
-      expect(violations).toHaveLength(3);
+      expect(violations).toHaveLength(5);
       expect(violations.every((v) => v.rule === 'no-hardcoded-color')).toBe(true);
     });
   });
@@ -157,7 +173,7 @@ describe('static architecture gate (scripts/verify-architecture.mjs)', () => {
         'export const testEl = <button title="Test">Hello</button>;\n',
       );
 
-      // Forbidden TSX
+      // Forbidden TSX in apps/web and demos/*/src
       writeFile(
         root,
         'apps/web/src/widgets/bad.tsx',
@@ -173,10 +189,55 @@ describe('static architecture gate (scripts/verify-architecture.mjs)', () => {
           '',
         ].join('\n'),
       );
+      writeFile(
+        root,
+        'demos/sample/src/client/bad-demo.tsx',
+        'export function BadDemo() { return <span>Untranslated Copy</span>; }\n',
+      );
 
       const violations = checkNoHardcodedUiCopy(root);
-      expect(violations).toHaveLength(3);
+      expect(violations).toHaveLength(4);
       expect(violations.every((v) => v.rule === 'no-hardcoded-ui-copy')).toBe(true);
+    });
+  });
+
+  it('Rule 5: enforces strict one-way core/demo isolation across packages/* and apps/*', async () => {
+    await withTempDir((root) => {
+      // Allowed: clean core file and test file referencing demo fixtures
+      writeFile(root, 'packages/assets/src/clean.ts', 'export const genericId = "custom-layer";\n');
+      writeFile(
+        root,
+        'apps/web/src/app/tests.tsx',
+        'export const fixture = "lin-wan-companion dnd_ability_check";\n',
+      );
+
+      // Forbidden: demo package import, relative demos/ path import, and hardcoded demo string literals
+      writeFile(
+        root,
+        'packages/state-mechanics/src/bad-import.ts',
+        "import { x } from '@virtualism/demo-dnd5e';\nexport const v = x;\n",
+      );
+      writeFile(
+        root,
+        'apps/web/src/pages/bad-demo-ref.tsx',
+        [
+          "import * as mod from '../../../demos/dnd5e/src/client.ts';",
+          'export const id1 = "lin-wan-companion";',
+          'export const id2 = "dnd_attack_roll";',
+          'export const id3 = "plugin:dnd5e-crpg";',
+          'export const m = mod;',
+          '',
+        ].join('\n'),
+      );
+      writeFile(
+        root,
+        'apps/web/src/entities/mechanic-roll/i18n/en-US.ftl',
+        'bad-key = Reference to dnd-campaign-sunken-citadel\n',
+      );
+
+      const violations = checkCoreDemoIsolation(root);
+      expect(violations).toHaveLength(6);
+      expect(violations.every((v) => v.rule === 'core-demo-isolation')).toBe(true);
     });
   });
 });
@@ -317,6 +378,65 @@ describe('dsh.client bundle builder (scripts/build-client-bundle.mjs)', () => {
     expect(loadedManifests[0]?.id).toBe('@virtualism/web');
     expect(bundleCode).not.toContain('require("@deepseek-ai/dsh-session")');
   });
+
+  it('builds real @virtualism/demo-dnd5e dsh.client bundle externalizing @virtualism/web/client with zero Node builtins', async () => {
+    const repoRoot = path.resolve(import.meta.dirname, '..');
+    const builtDnd = await buildClientBundle(path.join(repoRoot, 'demos/dnd5e'));
+    expect(builtDnd.id).toBe('@virtualism/demo-dnd5e');
+    expect(builtDnd.stylesheetCount).toBe(1);
+
+    const bundleCode = fs.readFileSync(builtDnd.outPath, 'utf8');
+    expect(bundleCode).not.toMatch(/require\(["']node:/);
+
+    const loadedManifests: Array<{
+      readonly id: string;
+      readonly factory: (req: (id: string) => unknown) => Record<string, unknown>;
+      readonly meta?: () => {
+        readonly stylesheets?: Readonly<Record<string, { readonly text: () => string }>>;
+      };
+    }> = [];
+
+    vm.runInNewContext(bundleCode, {
+      window: {
+        __ModuleLoader__: {
+          load(manifest: (typeof loadedManifests)[number]) {
+            loadedManifests.push(manifest);
+          },
+        },
+      },
+    });
+
+    expect(loadedManifests).toHaveLength(1);
+    const manifest = loadedManifests[0];
+    expect(manifest?.id).toBe('@virtualism/demo-dnd5e');
+
+    const dndRequire = createRequire(path.join(repoRoot, 'demos/dnd5e/package.json'));
+    const requestedExternals: string[] = [];
+    const exportsObj = manifest?.factory((spec) => {
+      requestedExternals.push(spec);
+      if (spec === 'zod' || spec === 'react' || spec === 'react/jsx-runtime') {
+        return dndRequire(spec);
+      }
+      if (spec === '@virtualism/web/client' || spec === '@virtualism/web') {
+        return {};
+      }
+      throw new Error(`Unexpected external specifier in @virtualism/demo-dnd5e bundle: ${spec}`);
+    });
+
+    expect(requestedExternals).toContain('@virtualism/web/client');
+    expect(requestedExternals).toContain('react');
+    expect(requestedExternals).toContain('react/jsx-runtime');
+    expect(requestedExternals).toContain('zod');
+    expect(requestedExternals.every((spec) => !spec.startsWith('node:'))).toBe(true);
+    expect(exportsObj?.['name']).toBe('@virtualism/demo-dnd5e');
+    expect(exportsObj?.['inject']).toEqual(['tavernI18n', 'tavernStoryUI']);
+    expect(typeof exportsObj?.['apply']).toBe('function');
+
+    const cssEntry = manifest?.meta?.().stylesheets?.['src/client/styles.css'];
+    expect(cssEntry).toBeDefined();
+    const compiledCss = cssEntry?.text() ?? '';
+    expect(compiledCss).toContain('var(--vt-');
+  });
 });
 
 describe('Phase 1–4 full host & web profile (profiles/virtualism)', () => {
@@ -339,6 +459,9 @@ describe('Phase 1–4 full host & web profile (profiles/virtualism)', () => {
       '@virtualism/multi-actor',
       '@virtualism/compaction-rp',
       '@virtualism/web',
+      '@virtualism/demo-companion-lin-wan',
+      '@virtualism/demo-mistport-lantern',
+      '@virtualism/demo-dnd5e',
     ]) {
       expect(pkgRaw.dependencies?.[workspacePkg]).toBe('workspace:*');
     }
@@ -387,7 +510,7 @@ describe('Phase 1–4 full host & web profile (profiles/virtualism)', () => {
     expect(patchYml).toContain('- resolve_mechanic');
     expect(patchYml).toContain("- '<unlisted-tools>'");
 
-    // Full Phase 1–4 plugin inserts
+    // Full Phase 1–4 plugin inserts + optional modular demo plugins
     for (const insertedName of [
       '@deepseek-ai/dsh-session-persistence-sqlite',
       '@virtualism/assets',
@@ -396,6 +519,9 @@ describe('Phase 1–4 full host & web profile (profiles/virtualism)', () => {
       '@virtualism/multi-actor',
       '@virtualism/compaction-rp',
       '@virtualism/web',
+      '@virtualism/demo-companion-lin-wan',
+      '@virtualism/demo-mistport-lantern',
+      '@virtualism/demo-dnd5e',
     ]) {
       expect(patchYml).toContain(`name: '${insertedName}'`);
     }

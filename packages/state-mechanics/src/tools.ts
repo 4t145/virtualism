@@ -499,20 +499,20 @@ export function createVirtualismTools(deps: Readonly<VirtualismToolsDeps>): Virt
   const resolveMechanicTool = defineTool({
     name: RESOLVE_MECHANIC_TOOL_NAME,
     description:
-      'Execute a deterministic rule check, seeded dice roll, D&D 5e ability/skill/saving-throw check, D&D 5e weapon/spell attack & damage roll, secret clue verification, or long-term memory recall BEFORE writing the outcome narrative.',
+      'Execute a registered deterministic rule mechanic—such as a seeded dice check, secret clue verification, long-term memory recall, or ruleset-specific check provided by active plugins—BEFORE writing the outcome narrative.',
     parameters: {
       mechanicId: {
         type: 'string',
         required: true,
         description:
-          'Registered mechanic identifier: "dice_check", "dnd_ability_check", "dnd_attack_roll", "reveal_secret", or "recall_memory".',
+          'Registered mechanic identifier (built-in: "dice_check", "reveal_secret", "recall_memory", or any domain mechanic registered by active ruleset plugins).',
       },
       params: {
         type: 'object',
         additionalProperties: true,
         required: true,
         description:
-          'Mechanic-specific arguments. For "dnd_ability_check": {ability:"str"|"dex"|"con"|"int"|"wis"|"cha", skill?, proficient?:"none"|"proficient"|"expertise", abilityScore?, proficiencyBonus?, bonus?, dc?, mode?:"normal"|"advantage"|"disadvantage"}. For "dnd_attack_roll": {attacker, target?, weaponOrSpell, attackBonus?|ability?, proficient?, targetAc, damageDice (e.g."1d8+3"), damageType?, mode?}. For "dice_check": {sides?, count?, modifier?, statPath?, dc?, mode?}. For "reveal_secret": {secretPath, conditionExpr?}.',
+          'Mechanic-specific JSON arguments. For "dice_check": {sides?, count?, modifier?, statPath?, dc?, mode?:"normal"|"advantage"|"disadvantage"}. For "reveal_secret": {secretPath, conditionExpr?}. For "recall_memory": {query, speaker?, limit?}. For plugin-registered mechanics, pass parameters as specified in the active ruleset instructions.',
       },
     },
     output: {

@@ -210,21 +210,52 @@ export interface ResolvedStoryRenderer {
   readonly component: StoryRendererComponent;
 }
 
+export interface MechanicCardInvocationView {
+  readonly callId: string;
+  readonly name: string;
+  readonly argumentsRaw: string;
+  readonly status: 'running' | 'success' | 'error';
+  readonly resultText?: string;
+  readonly resultJson?: unknown;
+  readonly errorReason?: string;
+}
+
+export interface MechanicCardRendererProps {
+  readonly invocation: MechanicCardInvocationView;
+  readonly className?: string;
+}
+
+export type MechanicCardComponent = (props: MechanicCardRendererProps) => ReactNode;
+
+export interface MechanicCardRegistration {
+  readonly mechanicId: string;
+  /**
+   * Precedence among registrations for the same `mechanicId` (default `0`; higher priority wins,
+   * ties resolve in LIFO registration order so newly mounted plugins override older ones).
+   */
+  readonly priority?: number;
+  readonly component: MechanicCardComponent;
+}
+
 export interface TavernStoryUISnapshot {
   readonly revision: number;
   readonly rendererIds: readonly string[];
+  readonly mechanicCardIds: readonly string[];
 }
 
 /**
- * Pluggable Story Stage Renderer registry exposed on Cordis Context as `ctx.tavernStoryUI`.
- * Owns rendering of the unified diegetic Story Stage (Conversation + World State + Cast + HUD).
- * Ships with Virtualism's default integrated Story Stage Renderer; third-party `dsh.client`
- * plugins register custom renderers and receive a reversible `() => void` disposer.
+ * Pluggable Story Stage Renderer & Mechanic Card registry exposed on Cordis Context as
+ * `ctx.tavernStoryUI`. Owns rendering of the unified diegetic Story Stage (Conversation +
+ * World State + Cast + HUD) and custom `resolve_mechanic` result cards. Ships with
+ * Virtualism's default integrated Story Stage Renderer; third-party `dsh.client` plugins
+ * register custom renderers or mechanic cards and receive a reversible `() => void` disposer.
  */
 export interface TavernStoryUIService extends ObservableSnapshot<TavernStoryUISnapshot> {
   registerRenderer(registration: Readonly<StoryRendererRegistration>): () => void;
   resolveRenderer(data: Readonly<StoryRenderData>): ResolvedStoryRenderer;
   listRendererIds(): readonly string[];
+  registerMechanicCard(registration: Readonly<MechanicCardRegistration>): () => void;
+  resolveMechanicCard(mechanicId: string): MechanicCardComponent | undefined;
 }
 
 interface StoredStoryRenderer {
@@ -234,6 +265,13 @@ interface StoredStoryRenderer {
   readonly label?: StoryRendererLabel;
   readonly match?: (data: Readonly<StoryRenderData>) => boolean;
   readonly component: StoryRendererComponent;
+}
+
+interface StoredMechanicCard {
+  readonly seq: number;
+  readonly mechanicId: string;
+  readonly priority: number;
+  readonly component: MechanicCardComponent;
 }
 
 function resolveRendererLabel(label: StoryRendererLabel | undefined): string | undefined {
@@ -249,12 +287,14 @@ function resolveRendererLabel(label: StoryRendererLabel | undefined): string | u
  * Creates a React-free, reversible `TavernStoryUIService` backed by a default
  * `StoryRendererComponent` fallback.
  *
- * @throws {DomainError} `INVALID_STORY_RENDERER_ID` when a registration specifies an empty id or reserves `builtin:default`.
+ * @throws {DomainError} `INVALID_STORY_RENDERER_ID` when a renderer registration specifies an empty id or reserves `builtin:default`.
+ * @throws {DomainError} `INVALID_MECHANIC_CARD_ID` when a mechanic card registration specifies an empty `mechanicId`.
  */
 export function createTavernStoryUIService(
   defaultComponent: StoryRendererComponent,
 ): TavernStoryUIService {
   const entries: StoredStoryRenderer[] = [];
+  const mechanicCards: StoredMechanicCard[] = [];
   let nextSeq = 1;
   let revision = 0;
 
@@ -276,9 +316,28 @@ export function createTavernStoryUIService(
     return unique;
   };
 
+  const listMechanicCardIds = (): readonly string[] => {
+    const ordered = [...mechanicCards].sort((a, b) => {
+      if (b.priority !== a.priority) {
+        return b.priority - a.priority;
+      }
+      return b.seq - a.seq;
+    });
+    const unique: string[] = [];
+    const seen = new Set<string>();
+    for (const item of ordered) {
+      if (!seen.has(item.mechanicId)) {
+        seen.add(item.mechanicId);
+        unique.push(item.mechanicId);
+      }
+    }
+    return unique;
+  };
+
   const store = createObservableStore<TavernStoryUISnapshot>({
     revision: 0,
     rendererIds: [],
+    mechanicCardIds: [],
   });
 
   const publish = (): void => {
@@ -286,6 +345,7 @@ export function createTavernStoryUIService(
     store.set({
       revision,
       rendererIds: listIds(),
+      mechanicCardIds: listMechanicCardIds(),
     });
   };
 
@@ -372,6 +432,62 @@ export function createTavernStoryUIService(
 
     listRendererIds(): readonly string[] {
       return listIds();
+    },
+
+    registerMechanicCard(registration: Readonly<MechanicCardRegistration>): () => void {
+      const normalizedId = registration.mechanicId.trim();
+      if (normalizedId.length === 0) {
+        throw new DomainError(
+          'INVALID_MECHANIC_CARD_ID',
+          `Invalid custom mechanic card id "${registration.mechanicId}"`,
+        );
+      }
+
+      const seq = nextSeq;
+      nextSeq += 1;
+      const priority =
+        registration.priority !== undefined && Number.isFinite(registration.priority)
+          ? registration.priority
+          : 0;
+
+      const stored: StoredMechanicCard = {
+        seq,
+        mechanicId: normalizedId,
+        priority,
+        component: registration.component,
+      };
+
+      mechanicCards.push(stored);
+      publish();
+
+      let disposed = false;
+      return () => {
+        if (disposed) {
+          return;
+        }
+        disposed = true;
+        const idx = mechanicCards.findIndex((item) => item.seq === seq);
+        if (idx !== -1) {
+          mechanicCards.splice(idx, 1);
+          publish();
+        }
+      };
+    },
+
+    resolveMechanicCard(mechanicId: string): MechanicCardComponent | undefined {
+      const normalizedId = mechanicId.trim();
+      if (normalizedId.length === 0 || mechanicCards.length === 0) {
+        return undefined;
+      }
+      const candidates = mechanicCards
+        .filter((item) => item.mechanicId === normalizedId)
+        .sort((a, b) => {
+          if (b.priority !== a.priority) {
+            return b.priority - a.priority;
+          }
+          return b.seq - a.seq;
+        });
+      return candidates[0]?.component;
     },
   };
 }

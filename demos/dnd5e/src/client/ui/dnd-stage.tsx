@@ -1,11 +1,3 @@
-import { useLocalization } from '@fluent/react';
-import { useEffect, useMemo, useState } from 'react';
-import { formatFluentMessage } from '../shared/i18n.ts';
-import type {
-  StoryRendererLabel,
-  StoryRendererProps,
-  StoryRendererRegistration,
-} from '../shared/story-ui.ts';
 import {
   Badge,
   cn,
@@ -14,40 +6,27 @@ import {
   DialogDescription,
   DialogHeader,
   DialogTitle,
-} from '../shared/ui.ts';
+  formatFluentMessage,
+  type StoryRendererLabel,
+  type StoryRendererProps,
+  type StoryRendererRegistration,
+  useLocalization,
+} from '@virtualism/web/client';
+import { useEffect, useMemo, useState } from 'react';
 import {
   DND5E_CRPG_RENDERER_ID,
   type DndEnemyView,
   isDnd5eStorySession,
   projectDndCrpgViewModel,
-} from './dnd-story-stage/model/dnd-projection.ts';
-import { ActionInputModal } from './dnd-story-stage/ui/action-input-modal.tsx';
-import { BottomSkillDock } from './dnd-story-stage/ui/bottom-skill-dock.tsx';
-import { CenterNarrativeBox } from './dnd-story-stage/ui/center-narrative-box.tsx';
-import { CombatEncounterBar } from './dnd-story-stage/ui/combat-encounter-bar.tsx';
-import { HeroCharacterSheet } from './dnd-story-stage/ui/hero-character-sheet.tsx';
-
-export {
-  computeDndAbilityModifier,
-  DND5E_CRPG_RENDERER_ID,
-  type DndAbilityKey,
-  type DndClassArchetype,
-  type DndCrpgViewModel,
-  isDnd5eStorySession,
-  projectDndCrpgViewModel,
-} from './dnd-story-stage/model/dnd-projection.ts';
+} from '../model/dnd-projection.ts';
+import { ActionInputModal } from './action-input-modal.tsx';
+import { BottomSkillDock } from './bottom-skill-dock.tsx';
+import { CenterNarrativeBox } from './center-narrative-box.tsx';
+import { CombatEncounterBar } from './combat-encounter-bar.tsx';
+import { HeroCharacterSheet } from './hero-character-sheet.tsx';
 
 /**
- * Full-Screen Video-Game-Style D&D 5e CRPG Stage Renderer (`builtin:dnd5e-crpg`).
- * Eliminates permanent sidebars and permanent bottom chat `<textarea>` bars in favor of a
- * genuine RPG game screen:
- * - Top Floating HUD: Companion portrait plaque, Dungeon Zone & D20 Roll Trophy, Enemy Target Plates
- * - Center-Screen Narrative Window: Active scene DM prose, character portrait dialogue boxes,
- *   diegetic D20 dice plaques, and inline A2UI tactical choices (`◄ / ►` scene stepper)
- * - Bottom Skill Bar Dock: Clickable Hero Vital Plaque + Square RPG Skill Tiles (`[1]..[5]`) +
- *   Instant 1-Click Healing Potion Belt Tile + `[Free Action]` trigger
- * - On-Demand Modals: Custom Action Input Dialog (pops up ONLY when player clicks `[Free Action]`),
- *   Adventurer Character Sheet Modal, and Chronicle Backlog Modal
+ * Full-Screen Video-Game-Style D&D 5e CRPG Stage Renderer (`plugin:dnd5e-crpg`).
  */
 export function DndCrpgStageRenderer({ data, actions, parts }: StoryRendererProps) {
   const { l10n } = useLocalization();
@@ -60,7 +39,6 @@ export function DndCrpgStageRenderer({ data, actions, parts }: StoryRendererProp
     vm.combat.enemies[0]?.id,
   );
 
-  // Keep locked target pointed at a living enemy whenever encounter roster updates.
   useEffect(() => {
     if (vm.combat.enemies.length === 0) {
       setSelectedEnemyId(undefined);
@@ -114,7 +92,6 @@ export function DndCrpgStageRenderer({ data, actions, parts }: StoryRendererProp
       data-dnd-crpg-stage="true"
       className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col justify-between overflow-hidden bg-surface-canvas"
     >
-      {/* Top Floating Game HUD + Enemy Encounter Stage */}
       <CombatEncounterBar
         combat={vm.combat}
         quest={vm.quest}
@@ -140,7 +117,6 @@ export function DndCrpgStageRenderer({ data, actions, parts }: StoryRendererProp
         </div>
       )}
 
-      {/* Center-Screen RPG Narrative & Dialogue Window */}
       <div className="flex min-h-0 flex-1 flex-col items-center justify-center overflow-hidden px-4 py-2">
         <CenterNarrativeBox
           {...(data.sessionId !== undefined ? { sessionId: data.sessionId } : {})}
@@ -159,7 +135,6 @@ export function DndCrpgStageRenderer({ data, actions, parts }: StoryRendererProp
         />
       </div>
 
-      {/* Optional DM Custom HUD Extension Card (kept mounted cleanly, hidden when unused) */}
       {parts.extensionsSlot !== undefined && (
         <div
           className={cn('mx-auto w-full max-w-3xl shrink-0 px-4 pb-1', !hasHudSurfaces && 'hidden')}
@@ -175,7 +150,6 @@ export function DndCrpgStageRenderer({ data, actions, parts }: StoryRendererProp
         </div>
       )}
 
-      {/* Bottom-Center RPG Game Skill Bar Dock (zero permanent textarea on screen!) */}
       <BottomSkillDock
         pc={vm.pc}
         combat={vm.combat}
@@ -190,7 +164,6 @@ export function DndCrpgStageRenderer({ data, actions, parts }: StoryRendererProp
         onDrinkHealingPotion={handleDrinkHealingPotion}
       />
 
-      {/* 1. On-Demand Pop-Up Custom Action & Spoken Dialogue Input Modal */}
       <ActionInputModal
         open={inputModalOpen}
         onOpenChange={setInputModalOpen}
@@ -206,7 +179,6 @@ export function DndCrpgStageRenderer({ data, actions, parts }: StoryRendererProp
         }}
       />
 
-      {/* 2. On-Demand Adventurer Character Sheet & Inventory Modal */}
       <Dialog open={sheetModalOpen} onOpenChange={setSheetModalOpen}>
         <DialogContent
           data-dnd-sheet-dialog="true"
@@ -234,7 +206,6 @@ export function DndCrpgStageRenderer({ data, actions, parts }: StoryRendererProp
         </DialogContent>
       </Dialog>
 
-      {/* 3. On-Demand Full Chronicle Backlog & Timeline Branch Modal */}
       <Dialog open={backlogModalOpen} onOpenChange={setBacklogModalOpen}>
         <DialogContent
           data-dnd-backlog-dialog="true"
@@ -257,8 +228,7 @@ export function DndCrpgStageRenderer({ data, actions, parts }: StoryRendererProp
 
 /**
  * Builds the `StoryRendererRegistration` for mounting `DndCrpgStageRenderer` onto
- * `ctx.tavernStoryUI` with `priority: 0` (so later community plugins at default priority
- * naturally override via LIFO) and automatic `isDnd5eStorySession` matching.
+ * `ctx.tavernStoryUI` with `priority: 0` and automatic `isDnd5eStorySession` matching.
  */
 export function createDndCrpgRendererRegistration(options?: {
   readonly label?: StoryRendererLabel;

@@ -188,12 +188,12 @@ export async function buildClientBundle(pkgDir) {
 }
 
 /**
- * Discovers all workspace packages under `packages/*` and `apps/*` declaring `dsh.client`
- * and builds each client bundle sequentially.
+ * Discovers all workspace packages under `packages/*`, `apps/*`, and `demos/*` declaring
+ * `dsh.client` and builds each client bundle sequentially.
  */
 export async function buildAllClientBundles(repoRoot) {
   const built = [];
-  for (const group of ['packages', 'apps']) {
+  for (const group of ['packages', 'apps', 'demos']) {
     const groupDir = path.join(repoRoot, group);
     if (!fs.existsSync(groupDir)) continue;
     const entries = fs

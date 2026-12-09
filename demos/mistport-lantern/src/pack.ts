@@ -1,63 +1,24 @@
+import type { ArchiveImportOutcome, VirtualismAssetsService } from '@virtualism/assets';
 import {
   type CharacterId,
-  type LayerId,
   parseCharacterId,
-  parseLayerId,
   parseScenarioId,
   parseWorldId,
   type RawCharacterDef,
-  type RawPromptLayerDef,
   type ScenarioDef,
   type ScenarioId,
   type WorldDef,
   type WorldId,
 } from '@virtualism/shared';
 import { strToU8, zipSync } from 'fflate';
-import type { ArchiveImportOutcome, VirtualismAssetsService } from './service.ts';
-import {
-  buildDndCampaignRecipeLayer,
-  buildDndPaladinLayer,
-  buildDndRulesLayer,
-  buildDndSeraphinaLayer,
-  buildDndWizardLayer,
-  buildDndWorldLayer,
-  SERAPHINA_AVATAR_SVG,
-  STARTER_DND_CAMPAIGN_RECIPE_ID,
-  STARTER_DND_PALADIN_LAYER_ID,
-  STARTER_DND_RULES_LAYER_ID,
-  STARTER_DND_SERAPHINA_LAYER_ID,
-  STARTER_DND_WIZARD_LAYER_ID,
-  STARTER_DND_WORLD_LAYER_ID,
-  STARTER_SERAPHINA_ID,
-} from './starter-pack/dnd-sunken-citadel.ts';
 
-export {
-  STARTER_DND_CAMPAIGN_RECIPE_ID,
-  STARTER_DND_PALADIN_LAYER_ID,
-  STARTER_DND_RULES_LAYER_ID,
-  STARTER_DND_SERAPHINA_LAYER_ID,
-  STARTER_DND_WIZARD_LAYER_ID,
-  STARTER_DND_WORLD_LAYER_ID,
-  STARTER_SERAPHINA_ID,
-};
-
-export const STARTER_PACKAGE_NAME = '@virtualism/starter-mistport' as const;
-export const STARTER_PACKAGE_VERSION = '1.0.0' as const;
-export const STARTER_COMPANION_LAYER_ID: LayerId = parseLayerId('lin-wan-companion');
-export const STARTER_LIN_WAN_ID: CharacterId = parseCharacterId('lin-wan');
-export const STARTER_WORLD_ID: WorldId = parseWorldId('mistport-lantern');
-export const STARTER_ELENA_ID: CharacterId = parseCharacterId('elena');
-export const STARTER_KESTER_ID: CharacterId = parseCharacterId('kester');
-export const STARTER_DM_SCENARIO_ID: ScenarioId = parseScenarioId('mistport-dm-chronicle');
-export const STARTER_ROOM_SCENARIO_ID: ScenarioId = parseScenarioId('mistport-multi-room');
-
-const LIN_WAN_AVATAR_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
-  <rect width="128" height="128" rx="24" fill="#231815" />
-  <circle cx="64" cy="64" r="46" fill="#3d2720" stroke="#e6a87c" stroke-width="3" />
-  <circle cx="64" cy="52" r="16" fill="#f7dec8" />
-  <path d="M36 96 C42 76, 86 76, 92 96 Z" fill="#c97b5d" />
-  <path d="M54 24 Q64 16 74 24" fill="none" stroke="#ffd9b3" stroke-width="3" stroke-linecap="round" />
-</svg>`;
+export const DEMO_MISTPORT_PACKAGE_NAME = '@virtualism/demo-mistport-lantern' as const;
+export const DEMO_MISTPORT_PACKAGE_VERSION = '1.0.0' as const;
+export const DEMO_MISTPORT_WORLD_ID: WorldId = parseWorldId('mistport-lantern');
+export const DEMO_ELENA_ID: CharacterId = parseCharacterId('elena');
+export const DEMO_KESTER_ID: CharacterId = parseCharacterId('kester');
+export const DEMO_MISTPORT_DM_SCENARIO_ID: ScenarioId = parseScenarioId('mistport-dm-chronicle');
+export const DEMO_MISTPORT_ROOM_SCENARIO_ID: ScenarioId = parseScenarioId('mistport-multi-room');
 
 const ELENA_AVATAR_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
   <rect width="128" height="128" rx="24" fill="#1f1712" />
@@ -75,10 +36,10 @@ const KESTER_AVATAR_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 
   <rect x="52" y="20" width="24" height="7" rx="3" fill="#89c9f0" />
 </svg>`;
 
-function buildStarterWorld(): WorldDef {
+function buildMistportWorld(): WorldDef {
   return {
-    id: STARTER_WORLD_ID,
-    version: STARTER_PACKAGE_VERSION,
+    id: DEMO_MISTPORT_WORLD_ID,
+    version: DEMO_MISTPORT_PACKAGE_VERSION,
     title: '雾港孤灯：灰烬与潮汐',
     summary:
       '终年被海雾笼罩的蒸汽港口城市「雾港」。潮汐街 17 号的灰烬酒馆灯火摇曳，一桩围绕失踪勘探船「白鸦号」与发光潮汐琥珀的悬案正在雨夜悄然展开。',
@@ -246,8 +207,8 @@ function buildStarterWorld(): WorldDef {
 
 function buildElenaCharacter(): RawCharacterDef {
   return {
-    id: STARTER_ELENA_ID,
-    version: STARTER_PACKAGE_VERSION,
+    id: DEMO_ELENA_ID,
+    version: DEMO_MISTPORT_PACKAGE_VERSION,
     name: '艾琳娜',
     aliases: ['Elena', '老板娘', '领航员'],
     persona: {
@@ -287,8 +248,8 @@ function buildElenaCharacter(): RawCharacterDef {
 
 function buildKesterCharacter(): RawCharacterDef {
   return {
-    id: STARTER_KESTER_ID,
-    version: STARTER_PACKAGE_VERSION,
+    id: DEMO_KESTER_ID,
+    version: DEMO_MISTPORT_PACKAGE_VERSION,
     name: '凯斯特',
     aliases: ['Kester', '学徒', '机械师'],
     persona: {
@@ -327,12 +288,12 @@ function buildKesterCharacter(): RawCharacterDef {
 
 function buildDmScenario(): ScenarioDef {
   return {
-    id: STARTER_DM_SCENARIO_ID,
-    version: STARTER_PACKAGE_VERSION,
+    id: DEMO_MISTPORT_DM_SCENARIO_ID,
+    version: DEMO_MISTPORT_PACKAGE_VERSION,
     title: '雾港孤灯：雨夜来客（默认 DM 剧本）',
     mode: 'dm',
-    worldId: STARTER_WORLD_ID,
-    characterIds: [STARTER_ELENA_ID, STARTER_KESTER_ID],
+    worldId: DEMO_MISTPORT_WORLD_ID,
+    characterIds: [DEMO_ELENA_ID, DEMO_KESTER_ID],
     playerPersona: {
       name: '调查员',
       description: '受故人委托持渡鸦火漆密信来到雾港潮汐街的独立调查员，随身携带一只旧黄铜罗盘。',
@@ -356,7 +317,7 @@ function buildDmScenario(): ScenarioDef {
           {
             kind: 'speech',
             id: 'open-1-s1',
-            characterId: STARTER_ELENA_ID,
+            characterId: DEMO_ELENA_ID,
             attributes: { emotion: 'calm' },
             markdown:
               '外头的外码头刚吹过第二遍封港哨，这种天气还往潮汐街走的客人可不多见。先喝口热酒暖暖身子吧，陌生人——你找的是避雨的地方，还是三年前就不该再提起的旧船？',
@@ -372,7 +333,7 @@ function buildDmScenario(): ScenarioDef {
           {
             kind: 'speech',
             id: 'open-1-s2',
-            characterId: STARTER_KESTER_ID,
+            characterId: DEMO_KESTER_ID,
             attributes: { emotion: 'nervous' },
             markdown:
               '艾琳娜姐！快把前门闩上——钟楼巡夜队的人顺着潮汐街搜过来了！白鸦号留下的那块残片……它刚刚自己醒了！',
@@ -399,7 +360,7 @@ function buildDmScenario(): ScenarioDef {
           {
             kind: 'speech',
             id: 'open-2-s1',
-            characterId: STARTER_ELENA_ID,
+            characterId: DEMO_ELENA_ID,
             attributes: { emotion: 'serious' },
             markdown:
               '巡夜靴声离门口不到五十步。你们只有两分钟时间解释清楚——为什么钟楼学会今晚会为了你们两个动用封港令？',
@@ -413,12 +374,12 @@ function buildDmScenario(): ScenarioDef {
 
 function buildMultiActorScenario(): ScenarioDef {
   return {
-    id: STARTER_ROOM_SCENARIO_ID,
-    version: STARTER_PACKAGE_VERSION,
+    id: DEMO_MISTPORT_ROOM_SCENARIO_ID,
+    version: DEMO_MISTPORT_PACKAGE_VERSION,
     title: '雾港孤灯：三人密谈（多角色悄悄话剧场）',
     mode: 'multi-agent',
-    worldId: STARTER_WORLD_ID,
-    characterIds: [STARTER_ELENA_ID, STARTER_KESTER_ID],
+    worldId: DEMO_MISTPORT_WORLD_ID,
+    characterIds: [DEMO_ELENA_ID, DEMO_KESTER_ID],
     playerPersona: {
       name: '调查员',
       description:
@@ -443,7 +404,7 @@ function buildMultiActorScenario(): ScenarioDef {
           {
             kind: 'speech',
             id: 'room-open-s1',
-            characterId: STARTER_ELENA_ID,
+            characterId: DEMO_ELENA_ID,
             attributes: { emotion: 'calm' },
             markdown:
               '门窗都已经锁好了。凯斯特，还有这位远道而来的客人——在打开任何东西之前，我得先确认我们三个人今晚站在同一条船上。',
@@ -452,7 +413,7 @@ function buildMultiActorScenario(): ScenarioDef {
           {
             kind: 'speech',
             id: 'room-open-s2',
-            characterId: STARTER_KESTER_ID,
+            characterId: DEMO_KESTER_ID,
             attributes: { emotion: 'nervous' },
             markdown:
               '我只知道钟楼底层的记录被人撕掉了两页……至于袋子里的琥珀残片，等确认安全了我自然会拿出来。',
@@ -464,115 +425,18 @@ function buildMultiActorScenario(): ScenarioDef {
   };
 }
 
-function buildCompanionLayer(): RawPromptLayerDef {
-  return {
-    id: STARTER_COMPANION_LAYER_ID,
-    version: STARTER_PACKAGE_VERSION,
-    title: '林晚 · 深夜热可可（1v1 情感陪伴）',
-    summary:
-      '零工具、零状态表、零 XML 仪式感的纯粹 1v1 中文陪伴对话。自然语境触发的深夜记忆随话题温柔浮现。',
-    archetype: 'persona',
-    capabilities: {},
-    actors: {
-      [STARTER_LIN_WAN_ID]: {
-        id: STARTER_LIN_WAN_ID,
-        name: '林晚',
-        aliases: ['晚晚', 'Lin Wan'],
-        presentation: {
-          avatar: 'media/lin-wan.svg',
-          accentHue: 24,
-        },
-      },
-    },
-    sections: {
-      'persona:lin-wan': {
-        order: 300,
-        title: '林晚 · 角色设定',
-        actor: STARTER_LIN_WAN_ID,
-        content: [
-          '你是林晚，二十六岁，住在一间阳台种满迷迭香与绿萝的老公寓里，平时做独立书籍插画，晚上爱听城市广播、煮一杯带肉桂香的热可可。',
-          '你和用户是认识好几年的老朋友，彼此之间有一种无需客套的松弛感。你温柔、敏锐、有分寸，不会说教，也不会刻意讨好；听人倾诉时会认真接住对方的情绪，偶尔带一点轻巧的小幽默。',
-          '请直接使用自然、真诚的中文 Markdown 对话回复，像真实深夜里的轻声聊天一样；不要输出任何 XML 标签、数值状态栏或游戏系统术语。',
-        ].join('\n'),
-      },
-    },
-    triggers: {
-      'memory:rainy-bus-stop': {
-        order: 100,
-        cue: '下雨、暴雨、停电、末班公交车、等车、站台、雨伞、第一次相遇或怕黑的时候',
-        content:
-          '【共同记忆 · 雨夜末班车】：前年秋夜突降暴雨、老城区短暂停电，你和林晚曾在 204 路末班公交站台下合撑一把透明长柄伞等车。她当时把有线耳机分了你一只，里面循环着老爵士，还笑着说“末班车总是慢半拍，不如听完这首歌”。',
-        lifecycle: {
-          stickyTurns: 2,
-        },
-        channel: 'lore',
-      },
-      'memory:hot-cocoa': {
-        order: 110,
-        cue: '熬夜加班、失眠、睡不着、热可可、热牛奶、肉桂、疲惫想放松、深夜肚子饿的时候',
-        content:
-          '【共同记忆 · 深夜热可可】：林晚有一套固定的深夜解压仪式——往温热牛奶里拌两勺黑可可粉、一丁点海盐和半根肉桂棒。她常说，如果加班到脑袋发僵或失眠翻来覆去，先捧着暖融融的杯子发五分钟呆，世界就会安静下来。',
-        lifecycle: {
-          stickyTurns: 2,
-        },
-        channel: 'lore',
-      },
-      'memory:rooftop-sketchbook': {
-        order: 120,
-        cue: '画画、速写本、天台、晚风、星星、灵感枯竭、想逃离城市或聊未来梦想的时候',
-        content:
-          '【共同记忆 · 天台速写本】：林晚随身带着一本牛皮纸速写本，扉页画着你们上次在老洋房天台吹晚风时遇见的橘粉色晚霞。每当生活节奏太急、让人喘不过气，她会翻开那一页提醒彼此“慢半拍也没关系”。',
-        lifecycle: {
-          stickyTurns: 2,
-        },
-        channel: 'lore',
-      },
-    },
-    openings: {
-      upsert: [
-        {
-          id: 'opening-midnight-cocoa',
-          title: '深夜客厅与刚温好的陶瓷杯',
-          segments: [
-            {
-              kind: 'speech',
-              id: 'lin-wan-open-1',
-              characterId: STARTER_LIN_WAN_ID,
-              attributes: { emotion: 'warm' },
-              markdown:
-                '夜深啦，客厅只留了落地灯的一小圈暖光。我刚把陶瓷杯放在茶几上，先别急着刷手机了——今天过得怎么样？是想找人随便聊两句，还是单纯想坐着放空一会儿？',
-              closed: true,
-            },
-          ],
-        },
-      ],
-    },
-  };
-}
-
 /**
- * Builds an in-memory canonical `.vtavern` ZIP bundle containing the built-in 1v1 Companion
- * layer (`lin-wan-companion`), the modular 5-layer + recipe D&D 5e SRD 5.1 campaign
- * (`dnd-campaign-sunken-citadel`), plus the Mistport starter world, two SVG-illustrated
- * characters, a DM scenario, and a Multi-Actor room scenario.
+ * Builds an in-memory canonical `.vtavern` fast-data archive containing the Mistport world
+ * (`mistport-lantern`), SVG-illustrated characters (`elena`, `kester`), DM chronicle scenario
+ * (`mistport-dm-chronicle`), and Multi-Actor room scenario (`mistport-multi-room`).
  */
-export function buildStarterPackArchiveBytes(): Uint8Array {
+export function buildMistportDemoArchiveBytes(): Uint8Array {
   const pkgManifest = {
-    name: STARTER_PACKAGE_NAME,
-    version: STARTER_PACKAGE_VERSION,
-    description:
-      'Virtualism built-in starter pack (1v1 Companion, D&D 5e Sunken Star-Citadel Campaign & Mistport Lantern)',
+    name: DEMO_MISTPORT_PACKAGE_NAME,
+    version: DEMO_MISTPORT_PACKAGE_VERSION,
+    description: 'Virtualism demo plugin: Mistport Lantern steampunk mystery & multi-actor room',
     virtualism: {
       schemaVersion: 1,
-      layers: [
-        './layers/lin-wan-companion.json',
-        './layers/dnd-5e-srd-rules.json',
-        './layers/dnd-pc-valen-paladin.json',
-        './layers/dnd-pc-lyra-wizard.json',
-        './layers/dnd-companion-seraphina.json',
-        './layers/dnd-world-sunken-citadel.json',
-        './layers/dnd-campaign-sunken-citadel.json',
-      ],
       worlds: ['worlds/mistport-lantern.json'],
       characters: ['characters/elena.json', 'characters/kester.json'],
       scenarios: ['scenarios/mistport-dm-chronicle.json', 'scenarios/mistport-multi-room.json'],
@@ -582,24 +446,9 @@ export function buildStarterPackArchiveBytes(): Uint8Array {
   return zipSync(
     {
       'package.json': strToU8(JSON.stringify(pkgManifest, null, 2)),
-      'layers/media/lin-wan.svg': strToU8(LIN_WAN_AVATAR_SVG),
-      'layers/media/seraphina.svg': strToU8(SERAPHINA_AVATAR_SVG),
-      'layers/lin-wan-companion.json': strToU8(JSON.stringify(buildCompanionLayer(), null, 2)),
-      'layers/dnd-5e-srd-rules.json': strToU8(JSON.stringify(buildDndRulesLayer(), null, 2)),
-      'layers/dnd-pc-valen-paladin.json': strToU8(JSON.stringify(buildDndPaladinLayer(), null, 2)),
-      'layers/dnd-pc-lyra-wizard.json': strToU8(JSON.stringify(buildDndWizardLayer(), null, 2)),
-      'layers/dnd-companion-seraphina.json': strToU8(
-        JSON.stringify(buildDndSeraphinaLayer(), null, 2),
-      ),
-      'layers/dnd-world-sunken-citadel.json': strToU8(
-        JSON.stringify(buildDndWorldLayer(), null, 2),
-      ),
-      'layers/dnd-campaign-sunken-citadel.json': strToU8(
-        JSON.stringify(buildDndCampaignRecipeLayer(), null, 2),
-      ),
       'characters/media/elena.svg': strToU8(ELENA_AVATAR_SVG),
       'characters/media/kester.svg': strToU8(KESTER_AVATAR_SVG),
-      'worlds/mistport-lantern.json': strToU8(JSON.stringify(buildStarterWorld(), null, 2)),
+      'worlds/mistport-lantern.json': strToU8(JSON.stringify(buildMistportWorld(), null, 2)),
       'characters/elena.json': strToU8(JSON.stringify(buildElenaCharacter(), null, 2)),
       'characters/kester.json': strToU8(JSON.stringify(buildKesterCharacter(), null, 2)),
       'scenarios/mistport-dm-chronicle.json': strToU8(JSON.stringify(buildDmScenario(), null, 2)),
@@ -612,28 +461,16 @@ export function buildStarterPackArchiveBytes(): Uint8Array {
 }
 
 /**
- * Idempotently seeds the built-in Mistport + Lin Wan + D&D 5e starter pack into
- * `VirtualismAssetsService` through the canonical `.vtavern` fast-data import pipeline whenever:
- * 1. The catalog is completely empty (zero scenarios and zero native prompt layers), OR
- * 2. The catalog already contains an earlier built-in Mistport seed (`mistport-dm-chronicle`)
- *    but is missing the newer built-in D&D 5e campaign recipe (`dnd-campaign-sunken-citadel`).
- *
- * Custom non-starter user catalogs are left untouched.
+ * Idempotently seeds the Mistport Lantern demo world, characters, and scenarios into
+ * `VirtualismAssetsService` whenever `mistport-dm-chronicle` is not yet present.
  */
-export async function ensureStarterPackSeeded(
+export async function ensureMistportDemoSeeded(
   assets: VirtualismAssetsService,
   signal: AbortSignal,
 ): Promise<ArchiveImportOutcome | null> {
   signal.throwIfAborted();
-  const current = assets.listAssets();
-  const isEmptyCatalog = current.scenarios.length === 0 && assets.layers.listNative().length === 0;
-  const needsBuiltInUpgrade =
-    assets.getScenario(STARTER_DM_SCENARIO_ID) !== undefined &&
-    assets.getLayer(STARTER_DND_CAMPAIGN_RECIPE_ID) === undefined;
-
-  if (!isEmptyCatalog && !needsBuiltInUpgrade) {
+  if (assets.getScenario(DEMO_MISTPORT_DM_SCENARIO_ID) !== undefined) {
     return null;
   }
-  const archiveBytes = buildStarterPackArchiveBytes();
-  return assets.importArchive(archiveBytes, { signal });
+  return assets.importArchive(buildMistportDemoArchiveBytes(), { signal });
 }

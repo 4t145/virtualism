@@ -5,7 +5,6 @@ import { defaultVirtualismRootDir, VirtualismDbService } from './db.ts';
 import { registerAssetsRpcAndFetchRoutes } from './rpc-handlers.ts';
 import { VirtualismRpcRouter } from './rpc-router.ts';
 import { VirtualismAssetsService } from './service.ts';
-import { ensureStarterPackSeeded } from './starter-pack.ts';
 
 export const PACKAGE_NAME = '@virtualism/assets' as const;
 export const name = 'virtualism-assets' as const;
@@ -14,7 +13,6 @@ export const provide: string[] = ['virtualismDb', 'virtualismRpc', 'virtualismAs
 export interface AssetsPluginConfig {
   readonly dbPath?: string;
   readonly rootDir?: string;
-  readonly seedStarterPack?: boolean;
 }
 
 export const Config: Schema<AssetsPluginConfig> = Schema.object({
@@ -24,9 +22,6 @@ export const Config: Schema<AssetsPluginConfig> = Schema.object({
   rootDir: Schema.string().description(
     'Optional root directory for CAS media and staged bundles (defaults to $DSH_HOME/virtualism).',
   ),
-  seedStarterPack: Schema.boolean()
-    .default(true)
-    .description('Idempotently seed the built-in Mistport starter pack when catalog is empty.'),
 });
 
 /**
@@ -53,21 +48,6 @@ export function apply(ctx: Context, config: AssetsPluginConfig = {}): void {
   });
 
   registerAssetsRpcAndFetchRoutes(ctx, rpc, assets);
-
-  if (config.seedStarterPack !== false) {
-    ctx.effect(() => {
-      const abortController = new AbortController();
-      void ensureStarterPackSeeded(assets, abortController.signal).catch((error: unknown) => {
-        if (abortController.signal.aborted) {
-          return;
-        }
-        ctx.logger('@virtualism/assets').warn('Failed to seed starter pack:', error);
-      });
-      return () => {
-        abortController.abort();
-      };
-    });
-  }
 }
 
 export {
@@ -191,23 +171,3 @@ export {
   VirtualismAssetsService,
   type VirtualismAssetsServiceOptions,
 } from './service.ts';
-export {
-  buildStarterPackArchiveBytes,
-  ensureStarterPackSeeded,
-  STARTER_COMPANION_LAYER_ID,
-  STARTER_DM_SCENARIO_ID,
-  STARTER_DND_CAMPAIGN_RECIPE_ID,
-  STARTER_DND_PALADIN_LAYER_ID,
-  STARTER_DND_RULES_LAYER_ID,
-  STARTER_DND_SERAPHINA_LAYER_ID,
-  STARTER_DND_WIZARD_LAYER_ID,
-  STARTER_DND_WORLD_LAYER_ID,
-  STARTER_ELENA_ID,
-  STARTER_KESTER_ID,
-  STARTER_LIN_WAN_ID,
-  STARTER_PACKAGE_NAME,
-  STARTER_PACKAGE_VERSION,
-  STARTER_ROOM_SCENARIO_ID,
-  STARTER_SERAPHINA_ID,
-  STARTER_WORLD_ID,
-} from './starter-pack.ts';

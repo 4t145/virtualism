@@ -1,8 +1,14 @@
+export { LocalizationProvider, useLocalization } from '@fluent/react';
 export {
   BUILT_IN_SLICE_I18N_CONTRIBUTIONS,
   registerBuiltInSliceI18nResources,
 } from './app/i18n-bootstrap.ts';
 export { apply, inject, name } from './app/shell-plugin.ts';
+export {
+  MechanicRollCard,
+  type MechanicRollCardProps,
+  type MechanicToolViewModel,
+} from './entities/mechanic-roll.ts';
 export type {
   A2UICatalogComponent,
   A2UICatalogEntry,
@@ -11,16 +17,19 @@ export type {
   TavernA2UISnapshot,
 } from './shared/a2ui.ts';
 export {
+  createTavernI18nService,
   type FluentResourceContribution,
   formatFluentAttribute,
   formatFluentMessage,
   type SupportedLocale,
+  type TavernI18nController,
   type TavernI18nService,
   type TavernI18nSnapshot,
 } from './shared/i18n.ts';
-export type {
-  TavernLiveSessionBridge,
-  TavernLiveSessionSnapshot,
+export {
+  createTavernLiveSessionBridge,
+  type TavernLiveSessionBridge,
+  type TavernLiveSessionSnapshot,
 } from './shared/live-session.ts';
 export {
   createTavernRpcClient,
@@ -38,6 +47,10 @@ export {
 export {
   createTavernStoryUIService,
   DEFAULT_STORY_RENDERER_ID,
+  type MechanicCardComponent,
+  type MechanicCardInvocationView,
+  type MechanicCardRegistration,
+  type MechanicCardRendererProps,
   type NarrativeTimelineSnapshot,
   type NarrativeTurn,
   type NarrativeTurnStatus,
@@ -64,17 +77,71 @@ export {
 } from './shared/story-ui.ts';
 export {
   type ColorSchemePreference,
+  createTavernThemeService,
   OBSIDIAN_THEME_ID,
   PARCHMENT_THEME_ID,
   type ResolvedColorScheme,
+  type TavernThemeController,
   type TavernThemeService,
   type TavernThemeSnapshot,
   type ThemePresetDefinition,
   type ThemeSemanticTokens,
 } from './shared/theme.ts';
 export {
-  createDndCrpgRendererRegistration,
-  DND5E_CRPG_RENDERER_ID,
-  DndCrpgStageRenderer,
-  isDnd5eStorySession,
-} from './widgets/dnd-story-stage.tsx';
+  AIPromptInput,
+  type AIPromptInputProps,
+  AIToolResultCard,
+  type AIToolResultCardProps,
+  type AIToolStatus,
+  Badge,
+  type BadgeProps,
+  Button,
+  type ButtonProps,
+  badgeVariants,
+  buttonVariants,
+  Card,
+  CardContent,
+  CardDescription,
+  CardFooter,
+  CardHeader,
+  CardTitle,
+  cn,
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+  Input,
+  type InputProps,
+  Progress,
+  type ProgressProps,
+  SafeMarkdown,
+  type SafeMarkdownProps,
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectLabel,
+  SelectSeparator,
+  SelectTrigger,
+  SelectValue,
+  Separator,
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+  type TavernShellContextValue,
+  TavernShellProvider,
+  type TavernShellProviderProps,
+  Textarea,
+  type TextareaProps,
+  useOptionalTavernStoryUI,
+  useTavernI18nState,
+  useTavernLiveSessionState,
+  useTavernShell,
+  useTavernStoryUIState,
+  useTavernThemeState,
+} from './shared/ui.ts';

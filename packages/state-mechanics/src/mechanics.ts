@@ -2,52 +2,25 @@ import { type Context, Service } from '@deepseek-ai/cordis';
 import type { Session } from '@deepseek-ai/dsh-session';
 import { DomainError, type JsonObject, type StateContractDef } from '@virtualism/shared';
 import { DICE_CHECK_MECHANIC_ID, runDiceCheckMechanic } from './mechanics/dice-check.ts';
-import {
-  DND_ABILITY_CHECK_MECHANIC_ID,
-  runDndAbilityCheckMechanic,
-} from './mechanics/dnd-ability-check.ts';
-import {
-  DND_ATTACK_ROLL_MECHANIC_ID,
-  runDndAttackRollMechanic,
-} from './mechanics/dnd-attack-roll.ts';
 import { REVEAL_SECRET_MECHANIC_ID, runRevealSecretMechanic } from './mechanics/reveal-secret.ts';
 
 export {
   DICE_CHECK_MECHANIC_ID,
-  type DiceCheckOutcome,
-  type DiceRollMode,
   MAX_DICE_COUNT,
   MAX_DICE_SIDES,
   MIN_DICE_COUNT,
   MIN_DICE_SIDES,
   runDiceCheckMechanic,
 } from './mechanics/dice-check.ts';
-export {
-  DEFAULT_DND_ABILITY_SCORE,
-  DEFAULT_DND_PROFICIENCY_BONUS,
-  DND_ABILITY_CHECK_MECHANIC_ID,
-  type DndProficiencyLevel,
-  runDndAbilityCheckMechanic,
-} from './mechanics/dnd-ability-check.ts';
-export {
-  DEFAULT_DND_ATTACK_BONUS,
-  DND_ATTACK_ABILITIES,
-  DND_ATTACK_ROLL_MECHANIC_ID,
-  type DndAttackAbility,
-  type DndAttackHitOutcome,
-  MAX_DAMAGE_DICE_COUNT,
-  MAX_DAMAGE_DICE_SIDES,
-  MIN_DAMAGE_DICE_COUNT,
-  MIN_DAMAGE_DICE_SIDES,
-  runDndAttackRollMechanic,
-} from './mechanics/dnd-attack-roll.ts';
 export { REVEAL_SECRET_MECHANIC_ID, runRevealSecretMechanic } from './mechanics/reveal-secret.ts';
 export {
-  computeDndAbilityModifier,
   createSeededDiceRoller,
-  DND_ABILITIES,
-  type DndAbility,
+  type DiceCheckOutcome,
+  type DiceRollMode,
+  readNumericPath,
+  readOptionalFiniteNumberPath,
   rollSeededD20,
+  sumNumbers,
 } from './mechanics/seeded-prng.ts';
 
 export interface MechanicExecutionContext {
@@ -94,8 +67,6 @@ export class VirtualismMechanicsRegistry extends Service {
   constructor(ctx: Context) {
     super(ctx, 'virtualismMechanics');
     this.handlers.set(DICE_CHECK_MECHANIC_ID, runDiceCheckMechanic);
-    this.handlers.set(DND_ABILITY_CHECK_MECHANIC_ID, runDndAbilityCheckMechanic);
-    this.handlers.set(DND_ATTACK_ROLL_MECHANIC_ID, runDndAttackRollMechanic);
     this.handlers.set(REVEAL_SECRET_MECHANIC_ID, runRevealSecretMechanic);
   }
 

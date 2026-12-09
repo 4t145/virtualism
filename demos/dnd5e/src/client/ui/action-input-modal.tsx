@@ -1,7 +1,4 @@
-import { useLocalization } from '@fluent/react';
 import { type CharacterDef, parseCharacterId, type RoomVisibility } from '@virtualism/shared';
-import { useState } from 'react';
-import { formatFluentAttribute, formatFluentMessage } from '../../../shared/i18n.ts';
 import {
   AIPromptInput,
   Dialog,
@@ -9,12 +6,16 @@ import {
   DialogDescription,
   DialogHeader,
   DialogTitle,
+  formatFluentAttribute,
+  formatFluentMessage,
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from '../../../shared/ui.ts';
+  useLocalization,
+} from '@virtualism/web/client';
+import { useState } from 'react';
 
 const PUBLIC_VISIBILITY_VALUE = '__public__';
 

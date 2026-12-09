@@ -1,4 +1,4 @@
-# D&D 5e Full-Screen CRPG Game UI localization (en-US)
+# D&D 5e Full-Screen CRPG Game UI & Roll Cards localization (en-US)
 dnd-stage-renderer-badge = D&D 5e Game UI
 dnd-hud-open-sheet = Character
 dnd-hud-open-sheet-aria =
@@ -15,6 +15,32 @@ dnd-stage-stance-explore = Exploring
 dnd-stage-clear-highlights = Clear Highlights
 dnd-stage-stream-error = Session stream error: { $message }
 dnd-stage-queued-toast = Queued: { $summary }
+
+# D&D 5e Roll Result Cards (registered via ctx.tavernStoryUI.registerMechanicCard)
+dnd-card-ability-title = D&D Ability Check
+dnd-card-attack-title = D&D Attack Roll
+dnd-card-total = Total { $total }
+dnd-card-dc = DC { $dc }
+dnd-card-outcome-success = Success
+dnd-card-outcome-failure = Failure
+dnd-card-ability-skill = { $ability } · { $skill }
+dnd-card-mode-advantage = Advantage
+dnd-card-mode-disadvantage = Disadvantage
+dnd-card-ability-outcome-critical-success = Critical Success (Nat 20)
+dnd-card-ability-outcome-critical-failure = Critical Failure (Nat 1)
+dnd-card-ability-breakdown = d20({ $keptD20 }) { $modifier } = { $total }
+dnd-card-ability-breakdown-multi = 2d20[{ $rolls }] → { $keptD20 } { $modifier } = { $total }
+dnd-card-attack-actor = { $attacker } · { $weapon }
+dnd-card-attack-actor-vs-target = { $attacker } · { $weapon } → { $target }
+dnd-card-attack-to-hit = To Hit { $toHit } vs AC { $ac }
+dnd-card-hit-critical = Critical Hit! (Nat 20)
+dnd-card-hit = Hit
+dnd-card-miss = Miss
+dnd-card-critical-miss = Critical Miss (Nat 1)
+dnd-card-damage-typed = Deals { $damage } { $damageType } damage
+dnd-card-damage-plain = Deals { $damage } damage
+dnd-card-attack-breakdown-hit = d20[{ $rolls }] { $bonus } · Damage { $formula } [{ $damageRolls }]
+dnd-card-attack-breakdown-miss = d20[{ $rolls }] { $bonus }
 
 # Latest D20 Roll Trophy Banner & In-Scene Dice Plaques
 dnd-roll-d20-chip = d20 = { $d20 }

@@ -259,3 +259,13 @@
 
     - id: virtualism-web
       name: '@virtualism/web'
+
+    # Optional showcase/demo plugins (disable or remove these entries to boot a bare universal core)
+    - id: virtualism-demo-companion-lin-wan
+      name: '@virtualism/demo-companion-lin-wan'
+
+    - id: virtualism-demo-mistport-lantern
+      name: '@virtualism/demo-mistport-lantern'
+
+    - id: virtualism-demo-dnd5e
+      name: '@virtualism/demo-dnd5e'
