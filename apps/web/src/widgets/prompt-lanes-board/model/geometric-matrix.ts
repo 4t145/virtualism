@@ -1,4 +1,11 @@
-import { isPlainObject, type LayerId, type PromptLayerDef } from '@virtualism/shared';
+import {
+  type FoldedLayerComposition,
+  isPlainObject,
+  type LayerId,
+  type LayerProvenanceAction,
+  type LayerProvenanceEntry,
+  type PromptLayerDef,
+} from '@virtualism/shared';
 
 export type StudioPrimitiveKey = 'sections' | 'triggers' | 'state' | 'capabilities';
 
@@ -11,14 +18,6 @@ export type StudioPrimitiveKey = 'sections' | 'triggers' | 'state' | 'capabiliti
  */
 export type GeometricOperator = 'transparent' | 'opaque' | 'blend' | 'cutout';
 
-export interface MatrixCellSummary {
-  readonly primaryOperator: GeometricOperator;
-  readonly opaqueCount: number;
-  readonly blendCount: number;
-  readonly cutoutCount: number;
-  readonly totalTouches: number;
-}
-
 export interface FourDotOccupancy {
   readonly sections: GeometricOperator;
   readonly triggers: GeometricOperator;
@@ -26,13 +25,18 @@ export interface FourDotOccupancy {
   readonly capabilities: GeometricOperator;
 }
 
-export interface FilmMatrixRow {
-  readonly layerId: LayerId;
-  readonly title: string;
-  readonly loadOrder: number;
-  readonly isDraftOverlay: boolean;
-  readonly isExplicit: boolean;
-  readonly cells: Readonly<Record<StudioPrimitiveKey, MatrixCellSummary>>;
+export interface CrossLayerOverrideItem {
+  readonly primitive: StudioPrimitiveKey;
+  readonly key: string;
+  readonly itemTitle?: string;
+  readonly originLayerId: LayerId;
+  readonly originLayerTitle: string;
+  readonly winningLayerId: LayerId;
+  readonly winningLayerTitle: string;
+  readonly action: LayerProvenanceAction;
+  readonly active: boolean;
+  readonly stepCount: number;
+  readonly isDraftWinner: boolean;
 }
 
 export interface StackTreeNode {
@@ -48,34 +52,27 @@ export interface StackTreeNode {
   readonly children: readonly StackTreeNode[];
 }
 
-function summarizeCell(
+function summarizeOperator(
   opaqueCount: number,
   blendCount: number,
   cutoutCount: number,
-): MatrixCellSummary {
+): GeometricOperator {
   const totalTouches = opaqueCount + blendCount + cutoutCount;
-  let primaryOperator: GeometricOperator;
   if (totalTouches === 0) {
-    primaryOperator = 'transparent';
-  } else if (cutoutCount > 0 && opaqueCount === 0 && blendCount === 0) {
-    primaryOperator = 'cutout';
-  } else if (blendCount > 0 && opaqueCount === 0) {
-    primaryOperator = 'blend';
-  } else {
-    primaryOperator = 'opaque';
+    return 'transparent';
   }
-  return {
-    primaryOperator,
-    opaqueCount,
-    blendCount,
-    cutoutCount,
-    totalTouches,
-  };
+  if (cutoutCount > 0 && opaqueCount === 0 && blendCount === 0) {
+    return 'cutout';
+  }
+  if (blendCount > 0 && opaqueCount === 0) {
+    return 'blend';
+  }
+  return 'opaque';
 }
 
 /**
  * Computes standalone 4-dot primitive occupancy for a single `PromptLayerDef`
- * (used for Z-axis tree rows and catalog chips).
+ * (used for stack tree rows and catalog chips).
  */
 export function computeLayerOccupancy(layer: Readonly<PromptLayerDef>): FourDotOccupancy {
   let secOpaque = 0;
@@ -159,159 +156,111 @@ export function computeLayerOccupancy(layer: Readonly<PromptLayerDef>): FourDotO
   }
 
   return {
-    sections: summarizeCell(secOpaque, secBlend, secCutout).primaryOperator,
-    triggers: summarizeCell(trigOpaque, trigBlend, trigCutout).primaryOperator,
-    state: summarizeCell(stateOpaque, stateBlend, stateCutout).primaryOperator,
-    capabilities: summarizeCell(capOpaque, capBlend, capCutout).primaryOperator,
+    sections: summarizeOperator(secOpaque, secBlend, secCutout),
+    triggers: summarizeOperator(trigOpaque, trigBlend, trigCutout),
+    state: summarizeOperator(stateOpaque, stateBlend, stateCutout),
+    capabilities: summarizeOperator(capOpaque, capBlend, capCutout),
   };
 }
 
-/**
- * Evaluates the exact bottom-to-top algebraic sheet operators across a linearized layer stack,
- * returning rows ordered Top (highest precedence / wins) down to Bottom (base) for the 2D
- * `(Layer × 4-Primitive)` Geometric Film Matrix.
- */
-export function buildFilmMatrixRows(
-  orderedLayers: readonly PromptLayerDef[],
-  options?: Readonly<{
-    readonly explicitIds?: ReadonlySet<LayerId>;
-    readonly draftOverlayLayerId?: LayerId;
-  }>,
-): readonly FilmMatrixRow[] {
-  const seenSections = new Set<string>();
-  const seenTriggers = new Set<string>();
-  const seenStateKeys = new Set<string>();
-  const seenCapabilities = new Set<string>();
-
-  const rowsBottomToTop: FilmMatrixRow[] = [];
-
-  for (let i = 0; i < orderedLayers.length; i += 1) {
-    const layer = orderedLayers[i];
-    if (layer === undefined) {
+function resolveSectionItemTitle(
+  key: string,
+  entry: Readonly<LayerProvenanceEntry>,
+  activeSectionTitles: ReadonlyMap<string, string>,
+  layerById: ReadonlyMap<LayerId, PromptLayerDef>,
+): string | undefined {
+  const activeTitle = activeSectionTitles.get(key);
+  if (activeTitle !== undefined && activeTitle.trim().length > 0) {
+    return activeTitle.trim();
+  }
+  for (let i = entry.steps.length - 1; i >= 0; i -= 1) {
+    const step = entry.steps[i];
+    if (step === undefined) {
       continue;
     }
-
-    // 1. Sections
-    let secOpaque = 0;
-    let secBlend = 0;
-    let secCutout = 0;
-    if (layer.sections !== undefined) {
-      for (const [key, patch] of Object.entries(layer.sections)) {
-        if (!Object.hasOwn(layer.sections, key)) {
-          continue;
-        }
-        if (patch === null) {
-          secCutout += 1;
-          seenSections.delete(key);
-        } else {
-          const existed = seenSections.has(key);
-          if (existed && (patch.mode === 'append' || patch.mode === 'prepend')) {
-            secBlend += 1;
-          } else {
-            secOpaque += 1;
-          }
-          seenSections.add(key);
-        }
+    const patch = layerById.get(step.layerId)?.sections?.[key];
+    if (patch !== undefined && patch !== null && patch.title !== undefined) {
+      const trimmed = patch.title.trim();
+      if (trimmed.length > 0) {
+        return trimmed;
       }
     }
+  }
+  return undefined;
+}
 
-    // 2. Triggers
-    let trigOpaque = 0;
-    let trigBlend = 0;
-    let trigCutout = 0;
-    if (layer.triggers !== undefined) {
-      for (const [key, patch] of Object.entries(layer.triggers)) {
-        if (!Object.hasOwn(layer.triggers, key)) {
-          continue;
-        }
-        if (patch === null) {
-          trigCutout += 1;
-          seenTriggers.delete(key);
-        } else {
-          const existed = seenTriggers.has(key);
-          if (existed) {
-            trigBlend += 1;
-          } else {
-            trigOpaque += 1;
-          }
-          seenTriggers.add(key);
-        }
-      }
-    }
-
-    // 3. State Contract
-    let stateOpaque = 0;
-    let stateBlend = 0;
-    let stateCutout = 0;
-    const touchedStateInLayer = new Set<string>();
-    if (layer.state?.fieldsPatch !== undefined) {
-      for (const [key, fieldVal] of Object.entries(layer.state.fieldsPatch)) {
-        if (!Object.hasOwn(layer.state.fieldsPatch, key)) {
-          continue;
-        }
-        touchedStateInLayer.add(key);
-        if (fieldVal === null) {
-          stateCutout += 1;
-          seenStateKeys.delete(key);
-        } else {
-          stateOpaque += 1;
-          seenStateKeys.add(key);
-        }
-      }
-    }
-    if (layer.state?.initialStateMerge !== undefined) {
-      for (const key of Object.keys(layer.state.initialStateMerge)) {
-        if (!Object.hasOwn(layer.state.initialStateMerge, key) || touchedStateInLayer.has(key)) {
-          continue;
-        }
-        if (seenStateKeys.has(key)) {
-          stateBlend += 1;
-        } else {
-          stateOpaque += 1;
-          seenStateKeys.add(key);
-        }
-      }
-    }
-
-    // 4. Capabilities (RFC-7396 homomorphic merge)
-    let capOpaque = 0;
-    let capBlend = 0;
-    let capCutout = 0;
-    if (layer.capabilities !== undefined) {
-      for (const [key, capVal] of Object.entries(layer.capabilities)) {
-        if (!Object.hasOwn(layer.capabilities, key)) {
-          continue;
-        }
-        if (capVal === false || capVal === null) {
-          capCutout += 1;
-          seenCapabilities.delete(key);
-        } else if (isPlainObject(capVal) && seenCapabilities.has(key)) {
-          capBlend += 1;
-          seenCapabilities.add(key);
-        } else {
-          capOpaque += 1;
-          seenCapabilities.add(key);
-        }
-      }
-    }
-
-    const isDraftOverlay = options?.draftOverlayLayerId === layer.id;
-    rowsBottomToTop.push({
-      layerId: layer.id,
-      title: layer.title,
-      loadOrder: i + 1,
-      isDraftOverlay,
-      isExplicit: !isDraftOverlay && (options?.explicitIds?.has(layer.id) ?? true),
-      cells: {
-        sections: summarizeCell(secOpaque, secBlend, secCutout),
-        triggers: summarizeCell(trigOpaque, trigBlend, trigCutout),
-        state: summarizeCell(stateOpaque, stateBlend, stateCutout),
-        capabilities: summarizeCell(capOpaque, capBlend, capCutout),
-      },
-    });
+/**
+ * Extracts concrete cross-layer interactions (overrides, appends, prepends, patches,
+ * and suppressions/removals) from `folded.provenance` across all 4 primitives.
+ * Disjoint single-layer insertions (`steps.length === 1 && active`) are omitted so
+ * the studio surfaces only actionable cross-layer collisions and overrides.
+ */
+export function extractCrossLayerOverrides(
+  folded: Readonly<FoldedLayerComposition>,
+  catalog: readonly PromptLayerDef[],
+  options?: Readonly<{
+    readonly draftOverlayLayerId?: LayerId;
+  }>,
+): readonly CrossLayerOverrideItem[] {
+  const layerById = new Map<LayerId, PromptLayerDef>();
+  for (const layer of catalog) {
+    layerById.set(layer.id, layer);
   }
 
-  return rowsBottomToTop.reverse();
+  const activeSectionTitles = new Map<string, string>();
+  for (const section of folded.sections) {
+    if (section.title !== undefined && section.title.trim().length > 0) {
+      activeSectionTitles.set(section.id, section.title.trim());
+    }
+  }
+
+  const results: CrossLayerOverrideItem[] = [];
+
+  const collect = (
+    primitive: StudioPrimitiveKey,
+    entries: Readonly<Record<string, LayerProvenanceEntry>>,
+  ): void => {
+    for (const [key, entry] of Object.entries(entries)) {
+      if (!Object.hasOwn(entries, key)) {
+        continue;
+      }
+      if (entry.steps.length <= 1 && entry.active) {
+        continue;
+      }
+      const lastStep = entry.steps[entry.steps.length - 1];
+      const action: LayerProvenanceAction =
+        lastStep?.action ?? (entry.active ? 'insert' : 'remove');
+      const itemTitle =
+        primitive === 'sections'
+          ? resolveSectionItemTitle(key, entry, activeSectionTitles, layerById)
+          : undefined;
+      const isDraftWinner =
+        options?.draftOverlayLayerId !== undefined &&
+        entry.winningLayerId === options.draftOverlayLayerId &&
+        !layerById.has(entry.winningLayerId);
+
+      results.push({
+        primitive,
+        key,
+        ...(itemTitle !== undefined ? { itemTitle } : {}),
+        originLayerId: entry.originLayerId,
+        originLayerTitle: layerById.get(entry.originLayerId)?.title ?? entry.originLayerId,
+        winningLayerId: entry.winningLayerId,
+        winningLayerTitle: layerById.get(entry.winningLayerId)?.title ?? entry.winningLayerId,
+        action,
+        active: entry.active,
+        stepCount: entry.steps.length,
+        isDraftWinner,
+      });
+    }
+  };
+
+  collect('sections', folded.provenance.sections);
+  collect('triggers', folded.provenance.triggers);
+  collect('state', folded.provenance.stateFields);
+  collect('capabilities', folded.provenance.capabilities);
+
+  return results;
 }
 
 /**
@@ -357,7 +306,7 @@ const TRANSPARENT_OCCUPANCY: FourDotOccupancy = {
 };
 
 /**
- * Builds the collapsible Z-axis `includes` DAG tree for the active stack, ordered from
+ * Builds the collapsible `includes` DAG tree for the active stack, ordered from
  * Top (highest precedence / wins) down to Bottom (base).
  */
 export function buildCollapsibleStackTree(

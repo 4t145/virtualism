@@ -1,5 +1,6 @@
 import {
   BUILTIN_CAPABILITY_IDS,
+  foldLayerStack,
   type PromptLayerDef,
   parseCharacterId,
   parseLayerId,
@@ -20,11 +21,12 @@ import {
 } from './model/capability-editors.ts';
 import {
   buildCollapsibleStackTree,
-  buildFilmMatrixRows,
+  extractCrossLayerOverrides,
   wouldCreateIncludeCycle,
 } from './model/geometric-matrix.ts';
 import {
   createLayerAlgebraStore,
+  DRAFT_TWEAK_LAYER_ID,
   deriveLayerSlugId,
   validateTier0Eligibility,
 } from './model/layer-algebra-store.ts';
@@ -311,15 +313,15 @@ describe('widgets/prompt-lanes-board layer-algebra-store', () => {
     expect(store.getSnapshot().editingRecipe).toBeUndefined();
   });
 
-  it('computes 2D (Layer × 4-Primitive) Film Matrix operators (●, ◐, ✕, ·), collapsible DAG trees, cycle guards, and 100% algebraic closure for recipes', () => {
+  it('extracts concrete cross-layer overrides across all 4 primitives, returns empty for disjoint stacks, and builds collapsible DAG trees with cycle guards', () => {
     const baseLayer: PromptLayerDef = {
       id: parseLayerId('world-base'),
       version: '1.0.0',
       title: 'World Base',
       archetype: 'lore',
       sections: {
-        'world:tone': { order: 10, content: 'Foggy coast.' },
-        'world:rules': { order: 20, content: 'Stay indoors after dusk.' },
+        'world:tone': { order: 10, title: 'World Tone', content: 'Foggy coast.' },
+        'world:rules': { order: 20, title: 'Curfew Rules', content: 'Stay indoors after dusk.' },
       },
       triggers: {
         'lore:bell': { anchors: ['bell'], content: 'The bell rings thrice.' },
@@ -334,6 +336,25 @@ describe('widgets/prompt-lanes-board layer-algebra-store', () => {
       capabilities: {
         [BUILTIN_CAPABILITY_IDS.dramaXml]: true,
         [BUILTIN_CAPABILITY_IDS.mechanics]: true,
+        [BUILTIN_CAPABILITY_IDS.cast]: {
+          actors: {
+            [parseCharacterId('seraphina')]: {
+              id: parseCharacterId('seraphina'),
+              name: 'Seraphina',
+              presentation: { accentHue: 150 },
+            },
+          },
+        },
+      },
+    };
+
+    const disjointLayer: PromptLayerDef = {
+      id: parseLayerId('disjoint-ally'),
+      version: '1.0.0',
+      title: 'Disjoint Ally',
+      archetype: 'persona',
+      sections: {
+        'persona:ally': { order: 30, title: 'Ally', content: 'Quiet lookout on the ridge.' },
       },
     };
 
@@ -356,6 +377,9 @@ describe('widgets/prompt-lanes-board layer-algebra-store', () => {
       },
       capabilities: {
         [BUILTIN_CAPABILITY_IDS.mechanics]: false,
+        [BUILTIN_CAPABILITY_IDS.cast]: {
+          playerPersona: { name: 'Valen' },
+        },
       },
     };
 
@@ -371,42 +395,90 @@ describe('widgets/prompt-lanes-board layer-algebra-store', () => {
     expect(matchesCatalogFilter(patchRecipe, 'all')).toBe(true);
     expect(matchesCatalogFilter(patchRecipe, 'recipe')).toBe(true);
 
-    // 2D Film Matrix rows (ordered Top -> Bottom)
-    const rows = buildFilmMatrixRows([baseLayer, patchRecipe, wrapperRecipe]);
-    expect(rows.map((r) => r.layerId)).toEqual([wrapperRecipe.id, patchRecipe.id, baseLayer.id]);
+    // Disjoint stack -> 0 cross-layer overrides
+    const disjointFolded = foldLayerStack([baseLayer, disjointLayer]);
+    expect(extractCrossLayerOverrides(disjointFolded, [baseLayer, disjointLayer])).toEqual([]);
 
-    // wrapperRecipe is transparent across all 4 planes
-    expect(rows[0]?.cells.sections.primaryOperator).toBe('transparent');
-    expect(rows[0]?.cells.triggers.primaryOperator).toBe('transparent');
-    expect(rows[0]?.cells.state.primaryOperator).toBe('transparent');
-    expect(rows[0]?.cells.capabilities.primaryOperator).toBe('transparent');
-
-    // patchRecipe blends `world:tone` (append) & cuts out `world:rules` (null), blends trigger, blends state, cuts out mechanics
-    expect(rows[1]?.cells.sections).toMatchObject({
-      primaryOperator: 'blend',
-      opaqueCount: 0,
-      blendCount: 1,
-      cutoutCount: 1,
-    });
-    expect(rows[1]?.cells.triggers).toMatchObject({
-      primaryOperator: 'blend',
-      blendCount: 1,
-    });
-    expect(rows[1]?.cells.state).toMatchObject({
-      primaryOperator: 'blend',
-      blendCount: 1,
-    });
-    expect(rows[1]?.cells.capabilities).toMatchObject({
-      primaryOperator: 'cutout',
-      cutoutCount: 1,
-    });
-
-    // baseLayer inserts opaquely across all 4 primitives
-    expect(rows[2]?.cells.sections).toMatchObject({ primaryOperator: 'opaque', opaqueCount: 2 });
-    expect(rows[2]?.cells.capabilities).toMatchObject({
-      primaryOperator: 'opaque',
-      opaqueCount: 2,
-    });
+    // Multi-layer stack with overrides, patches, and suppressions across all 4 primitives
+    const catalog = [baseLayer, patchRecipe, wrapperRecipe];
+    const folded = foldLayerStack(catalog);
+    const overrides = extractCrossLayerOverrides(folded, catalog);
+    expect(overrides).toEqual([
+      {
+        primitive: 'sections',
+        key: 'world:tone',
+        itemTitle: 'World Tone',
+        originLayerId: baseLayer.id,
+        originLayerTitle: 'World Base',
+        winningLayerId: patchRecipe.id,
+        winningLayerTitle: 'Noir Recipe',
+        action: 'append',
+        active: true,
+        stepCount: 2,
+        isDraftWinner: false,
+      },
+      {
+        primitive: 'sections',
+        key: 'world:rules',
+        itemTitle: 'Curfew Rules',
+        originLayerId: baseLayer.id,
+        originLayerTitle: 'World Base',
+        winningLayerId: patchRecipe.id,
+        winningLayerTitle: 'Noir Recipe',
+        action: 'remove',
+        active: false,
+        stepCount: 2,
+        isDraftWinner: false,
+      },
+      {
+        primitive: 'triggers',
+        key: 'lore:bell',
+        originLayerId: baseLayer.id,
+        originLayerTitle: 'World Base',
+        winningLayerId: patchRecipe.id,
+        winningLayerTitle: 'Noir Recipe',
+        action: 'patch',
+        active: true,
+        stepCount: 2,
+        isDraftWinner: false,
+      },
+      {
+        primitive: 'state',
+        key: 'trust',
+        originLayerId: baseLayer.id,
+        originLayerTitle: 'World Base',
+        winningLayerId: patchRecipe.id,
+        winningLayerTitle: 'Noir Recipe',
+        action: 'patch',
+        active: true,
+        stepCount: 2,
+        isDraftWinner: false,
+      },
+      {
+        primitive: 'capabilities',
+        key: BUILTIN_CAPABILITY_IDS.mechanics,
+        originLayerId: baseLayer.id,
+        originLayerTitle: 'World Base',
+        winningLayerId: patchRecipe.id,
+        winningLayerTitle: 'Noir Recipe',
+        action: 'remove',
+        active: false,
+        stepCount: 2,
+        isDraftWinner: false,
+      },
+      {
+        primitive: 'capabilities',
+        key: BUILTIN_CAPABILITY_IDS.cast,
+        originLayerId: baseLayer.id,
+        originLayerTitle: 'World Base',
+        winningLayerId: patchRecipe.id,
+        winningLayerTitle: 'Noir Recipe',
+        action: 'patch',
+        active: true,
+        stepCount: 2,
+        isDraftWinner: false,
+      },
+    ]);
 
     // Collapsible DAG tree preserves nested recipes
     const byId = new Map<PromptLayerDef['id'], PromptLayerDef>([
@@ -429,9 +501,24 @@ describe('widgets/prompt-lanes-board layer-algebra-store', () => {
     expect(wouldCreateIncludeCycle(baseLayer.id, baseLayer.id, byId)).toBe(true);
     expect(wouldCreateIncludeCycle(wrapperRecipe.id, baseLayer.id, byId)).toBe(false);
 
-    // Secret state masking strips visibility: 'secret' fields for Lane 2 preview
+    // Store snapshot tracks crossLayerOverrides and flags inline draft winners
     const store = createLayerAlgebraStore();
-    store.loadCatalog([baseLayer, patchRecipe, wrapperRecipe], [wrapperRecipe.id]);
+    store.loadCatalog(catalog, [wrapperRecipe.id]);
+    expect(store.getSnapshot().crossLayerOverrides).toHaveLength(6);
+
+    store.suppressSection('world:tone');
+    const draftOverride = store
+      .getSnapshot()
+      .crossLayerOverrides.find((item) => item.key === 'world:tone');
+    expect(draftOverride).toMatchObject({
+      primitive: 'sections',
+      winningLayerId: DRAFT_TWEAK_LAYER_ID,
+      action: 'remove',
+      active: false,
+      isDraftWinner: true,
+    });
+
+    // Secret state masking strips visibility: 'secret' fields for Lane 2 preview
     const publicState = filterPublicWorldState(
       store.getSnapshot().folded.initialWorldState,
       store.getSnapshot().folded.stateContract,

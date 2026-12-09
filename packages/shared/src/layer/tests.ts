@@ -286,6 +286,58 @@ describe('Pure 4-Primitive PromptLayerDef Monoid & Universal RFC-7396 Capability
     expect(folded.provenance.capabilities[BUILTIN_CAPABILITY_IDS.mechanics]?.active).toBe(false);
   });
 
+  it('tracks state provenance across both fieldsPatch and initialStateMerge patches', () => {
+    const rules = parsePromptLayerDef({
+      id: 'dnd-rules',
+      version: '1.0.0',
+      title: 'D&D Rules',
+      state: {
+        fieldsPatch: {
+          pc: {
+            kind: 'object',
+            properties: {
+              name: { kind: 'string' },
+              hp: { kind: 'integer', min: 0 },
+            },
+          },
+          combat: {
+            kind: 'object',
+            properties: { active: { kind: 'boolean' } },
+          },
+        },
+        initialStateMerge: {
+          pc: { name: 'Adventurer', hp: 12 },
+          combat: { active: false },
+        },
+      },
+    });
+    const paladin = parsePromptLayerDef({
+      id: 'valen-paladin',
+      version: '1.0.0',
+      title: 'Valen Paladin',
+      state: {
+        initialStateMerge: {
+          pc: { name: 'Valen', hp: 28 },
+        },
+      },
+    });
+
+    const folded = foldLayerStack([rules, paladin]);
+    expect(folded.provenance.stateFields['pc']).toEqual({
+      key: 'pc',
+      originLayerId: parseLayerId('dnd-rules'),
+      winningLayerId: parseLayerId('valen-paladin'),
+      active: true,
+      steps: [
+        { layerId: parseLayerId('dnd-rules'), action: 'insert' },
+        { layerId: parseLayerId('valen-paladin'), action: 'patch' },
+      ],
+    });
+    expect(folded.provenance.stateFields['combat']?.steps).toEqual([
+      { layerId: parseLayerId('dnd-rules'), action: 'insert' },
+    ]);
+  });
+
   it('computes isPlayableLayer and inspectLayerPrimitives accurately and validates RPC schemas', () => {
     const brickLayer = parsePromptLayerDef({
       id: 'world-brick',

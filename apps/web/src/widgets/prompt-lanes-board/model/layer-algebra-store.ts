@@ -23,8 +23,8 @@ import { createObservableStore, type ObservableSnapshot } from '../../../shared/
 import { type CapabilityTriState, defaultEnabledCapabilityValue } from './capability-editors.ts';
 import {
   buildCollapsibleStackTree,
-  buildFilmMatrixRows,
-  type FilmMatrixRow,
+  type CrossLayerOverrideItem,
+  extractCrossLayerOverrides,
   type StackTreeNode,
   type StudioPrimitiveKey,
   wouldCreateIncludeCycle,
@@ -242,7 +242,7 @@ export interface LayerAlgebraWorkbenchState {
   readonly includedBy: Readonly<Record<LayerId, readonly LayerId[]>>;
   readonly linearizedLayers: readonly PromptLayerDef[];
   readonly stackTree: readonly StackTreeNode[];
-  readonly filmMatrix: readonly FilmMatrixRow[];
+  readonly crossLayerOverrides: readonly CrossLayerOverrideItem[];
   readonly draftTweak: DraftTweakState;
   readonly hasDraftChanges: boolean;
   readonly canSaveRecipe: boolean;
@@ -660,9 +660,10 @@ function computeWorkbenchSnapshot(
     topOverlayLayer !== undefined ? [...linearizedLayers, topOverlayLayer] : linearizedLayers;
 
   const folded = layersToFold.length > 0 ? foldLayerStack(layersToFold) : EMPTY_FOLDED;
-  const filmMatrix = buildFilmMatrixRows(layersToFold, {
-    explicitIds: new Set<LayerId>(entryLayerIds),
-    ...(topOverlayLayer !== undefined ? { draftOverlayLayerId: topOverlayLayer.id } : {}),
+  const crossLayerOverrides = extractCrossLayerOverrides(folded, [...effectiveById.values()], {
+    ...(topOverlayLayer !== undefined && topOverlayLayer.id === DRAFT_TWEAK_LAYER_ID
+      ? { draftOverlayLayerId: DRAFT_TWEAK_LAYER_ID }
+      : {}),
   });
 
   const removedSections = Object.values(folded.provenance.sections).filter(
@@ -688,7 +689,7 @@ function computeWorkbenchSnapshot(
     includedBy,
     linearizedLayers,
     stackTree,
-    filmMatrix,
+    crossLayerOverrides,
     draftTweak,
     hasDraftChanges: draftDirty,
     canSaveRecipe,
@@ -709,8 +710,8 @@ function computeWorkbenchSnapshot(
 }
 
 /**
- * React-free Geometric Layer Studio Workbench store (`Z × X × T`) powering `PromptLanesBoardWidget`.
- * Unifies multi-layer stack composition (`∑` Folded Projection with 2D Film Matrix) and
+ * React-free Layer Studio Workbench store powering `PromptLanesBoardWidget`.
+ * Unifies multi-layer stack composition (Merged Overview with Cross-Layer Overrides) and
  * full in-place single-layer authoring across all 4 orthogonal primitives (`sections`,
  * `triggers`, `state`, `includes` & RFC-7396 `capabilities`).
  */
@@ -721,7 +722,7 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
     includedBy: {},
     linearizedLayers: [],
     stackTree: [],
-    filmMatrix: [],
+    crossLayerOverrides: [],
     draftTweak: EMPTY_DRAFT_TWEAK,
     hasDraftChanges: false,
     canSaveRecipe: false,

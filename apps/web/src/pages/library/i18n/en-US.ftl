@@ -1,8 +1,8 @@
 # Library page localization (en-US)
 library-title = Layer Shelf
-library-subtitle = Launch standalone playable experiences in one click, or open modular layer bricks in the Geometric Layer Studio for authoring and stacking
+library-subtitle = Launch standalone playable experiences in one click, or open modular layer bricks in the Layer Studio for editing and stacking
 library-action-new-layer = New Layer
-library-action-identity-chat = 0-Layer Pure Chat (Id)
+library-action-identity-chat = Pure Native Chat
 library-open-canvas = Open Layer Studio
 
 library-filter-all = All ({ $count })
@@ -15,7 +15,7 @@ library-filter-tweak-recipe = Tweaks & Recipes ({ $count })
 library-section-playable-title = Playable Experiences
 library-section-playable-desc = Complete standalone experiences ready to launch directly, or open in the Layer Studio to edit and compose further.
 library-section-bricks-title = Modular Layer Bricks
-library-section-bricks-desc = Reusable personas, worlds, rulesets, and patches designed for in-place authoring and multi-layer stacking in the Studio.
+library-section-bricks-desc = Reusable personas, worlds, rulesets, and patches designed for direct editing and stacking into any mix in the Studio.
 library-section-count =
     { $count ->
         [one] 1 item
@@ -33,10 +33,10 @@ library-archetype-recipe = Recipe
 library-badge-playable = Playable
 library-badge-brick = Brick
 
-library-prim-sections = Sections
+library-prim-sections = Prompts
 library-prim-triggers = Triggers
 library-prim-state = State
-library-prim-capabilities = Caps
+library-prim-capabilities = Features
 library-prim-includes =
     { $count ->
         [one] Includes 1 layer
@@ -48,8 +48,8 @@ library-prim-count-cutout = { $label } · ✕{ $remove }
 library-prim-transparent = { $label } ·
 
 library-layer-pure-chat = Natural Markdown · 0 Tools
-library-layer-drama-tools = Drama XML · { $tools } Tools
-library-layer-markdown-tools = Natural Markdown · { $tools } Tools
+library-layer-drama-tools = Drama XML · { $tools } Auto-Mounted Tools
+library-layer-markdown-tools = Natural Markdown · { $tools } Auto-Mounted Tools
 library-layer-multi-actor = Multi-Actor Room
 library-layer-includes-list = Includes: { $deps }
 

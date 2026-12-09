@@ -1,9 +1,9 @@
-# Geometric Layer Studio localization (zh-CN)
+# Layer Studio localization (zh-CN)
 lanes-board-no-layers = 尚未发现可用提示词图层，点击「新建图层」开始创作，或前往图层书架导入资源包。
 lanes-board-save-error = 操作失败：{ $message }
 
 # Top Studio Header Bar
-lanes-studio-focus-folded = ∑ 合成栈视图
+lanes-studio-focus-folded = 合并总览
 lanes-studio-focus-single-layer = 单层编辑：{ $title }
 lanes-studio-focus-new-layer = 单层编辑：新建图层
 lanes-studio-editing-recipe = 正在编辑配方：{ $title }
@@ -15,10 +15,10 @@ lanes-studio-detach-recipe-aria =
     .title = 脱离当前配方，保留当前层栈用于新建配方
 lanes-studio-draft-title = 自由组合工作台
 lanes-studio-draft-modified = 含未保存微调
-lanes-studio-identity-title = Id 零层基准
-lanes-studio-telemetry-layers = 叠合 { $count } 层
+lanes-studio-identity-title = 纯净原生对话
+lanes-studio-telemetry-layers = 已叠加 { $count } 层
 lanes-studio-telemetry-tokens = 前缀 ~{ $tokens } tok
-lanes-studio-telemetry-tools = { $count } 个涌现工具
+lanes-studio-telemetry-tools = 自动挂载 { $count } 个工具
 lanes-studio-new-layer-btn = 新建图层
 lanes-studio-save-layer-btn = 保存图层
 lanes-studio-save-recipe-btn = 另存为配方…
@@ -38,7 +38,7 @@ lanes-save-mode-create = 另存为新配方
 lanes-save-mode-create-fresh = 保存为我的配方
 lanes-save-mode-create-desc = 打包当前层栈引用与内联微调为独立配方图层
 lanes-save-mode-tweak = 仅将改动存为补丁层
-lanes-save-mode-tweak-desc = 仅保存栈顶内联微调（tweak），不包含下层引用
+lanes-save-mode-tweak-desc = 仅保存栈顶内联微调，不包含下层引用
 lanes-save-field-title-label = 配方名称
 lanes-save-field-title-tweak-label = 补丁层名称
 lanes-save-field-title-input =
@@ -65,18 +65,18 @@ lanes-recipe-updated-notice = 已更新配方「{ $title }」
 lanes-recipe-deleted-notice = 已删除图层「{ $title }」
 lanes-tweak-saved = 已保存补丁层「{ $title }」并压入当前栈顶
 
-# Left Column (Z Axis): Stack Tree & Algebraically Closed Catalog
-lanes-stack-clear-identity = 清空回退至 Id
+# Left Column: Active Layer Stack & Available Layers Catalog
+lanes-stack-clear-identity = 清空层栈
 lanes-stack-start-session = 试跑当前配置
-lanes-stack-start-identity = 0 层纯净试跑
+lanes-stack-start-identity = 试跑纯净原生对话
 lanes-stack-launching = 正在创建会话…
-lanes-stack-heading = Z 轴胶片层栈（{ $count } 层）
-lanes-stack-lww-hint = 栈顶优先覆盖 · 点击任意图层原位编辑
-lanes-stack-folded-selector = 拍平合成投影
-lanes-stack-folded-desc = 透视二维截面矩阵与全部折叠原语
-lanes-stack-identity-badge = Id
-lanes-stack-identity-title = 幺半群单位元（0 层透明基准）
-lanes-stack-identity-desc = 0 段落 · 0 触发 · 0 状态 · 0 工具。从下方目录点击「叠入」组合层栈，或点击「新建图层」从零创作。
+lanes-stack-heading = 当前叠加层栈（{ $count } 层）
+lanes-stack-lww-hint = 上层优先覆盖下层 · 点击任意图层直接编辑
+lanes-stack-folded-selector = 合并总览
+lanes-stack-folded-desc = 查看叠加后的最终生效内容与跨层覆盖关系
+lanes-stack-identity-badge = 0 层
+lanes-stack-identity-title = 纯净原生对话
+lanes-stack-identity-desc = 无附加设定（直接与模型对话）。从下方目录点击「叠入」组合层栈，或点击「新建图层」从零创作。
 lanes-stack-draft-label = 栈顶内联微调
 lanes-stack-draft-unsaved-tag = 未保存
 lanes-stack-draft-recipe-tag = 配方内联
@@ -91,15 +91,15 @@ lanes-stack-move-lower =
 lanes-stack-remove-layer =
     .aria-label = 从层栈移出该层
 lanes-tree-toggle-aria =
-    .aria-label = 展开或折叠「{ $title }」的依赖子树
+    .aria-label = 展开或折叠「{ $title }」的引用图层
 lanes-tree-cycle-badge = 循环引用
 
-lanes-dot-sections-title = 静态段落
-lanes-dot-triggers-title = 瞬态触发
-lanes-dot-state-title = 状态契约
-lanes-dot-capabilities-title = 能力挂载
+lanes-dot-sections-title = 常驻提示词
+lanes-dot-triggers-title = 按需触发词条
+lanes-dot-state-title = 世界状态表
+lanes-dot-capabilities-title = 功能与引用
 
-lanes-catalog-heading = 全闭合图层目录
+lanes-catalog-heading = 全部可用图层
 lanes-catalog-search-input =
     .placeholder = 搜索图层名称或 ID…
     .aria-label = 搜索图层目录
@@ -112,8 +112,8 @@ lanes-catalog-add-btn = 叠入
 lanes-catalog-in-stack = 已叠入
 lanes-catalog-empty = 当前筛选条件下暂无匹配图层。
 lanes-catalog-edit-aria =
-    .aria-label = 在工坊原位编辑「{ $title }」
-    .title = 原位编辑图层
+    .aria-label = 在工坊编辑「{ $title }」
+    .title = 编辑图层
 lanes-recipes-deps-badge = 引 { $count } 层
 lanes-recipes-delete-aria =
     .aria-label = 删除图层「{ $title }」
@@ -126,21 +126,30 @@ lanes-archetype-story = 剧场
 lanes-archetype-tweak = 补丁
 lanes-archetype-recipe = 配方
 
-# Center Column (X Axis): 2D Geometric Film Matrix & 4 Homomorphic Primitive Tabs
-lanes-matrix-heading = Z × X 二维几何截面透视图
-lanes-matrix-legend = ● 写入/覆盖 · ◐ 追加/局部补丁 · ✕ 抹除 · · 透明
-lanes-matrix-col-layer = 胶片层（顶 → 底）
-lanes-matrix-col-sections = 1. 静态段落
-lanes-matrix-col-triggers = 2. 瞬态触发
-lanes-matrix-col-state = 3. 状态契约
-lanes-matrix-col-capabilities = 4. 能力挂载
-lanes-matrix-cell-aria =
-    .aria-label = 跳转编辑「{ $layer }」的{ $primitive }
+# Center Column: Cross-Layer Overrides Bar & 4 Content Tabs
+lanes-overrides-heading = 跨层覆盖与合并（{ $count }）
+lanes-overrides-clean = 各层内容互不冲突（无同名项覆盖或屏蔽）
+lanes-overrides-category-sections = 常驻提示词
+lanes-overrides-category-triggers = 触发词条
+lanes-overrides-category-state = 世界状态
+lanes-overrides-category-capabilities = 功能开关
+lanes-overrides-cap-drama-xml = 戏剧 XML
+lanes-overrides-cap-mechanics = 叙事机制
+lanes-overrides-cap-a2ui = 动态界面
+lanes-overrides-cap-multi-actor = 多角色群聊
+lanes-overrides-cap-cast = 演员表
+lanes-overrides-cap-openings = 开局序幕
+lanes-overrides-pill = { $category } · { $item }：{ $origin } → { $winner }（{ $action }）
+lanes-overrides-pill-single = { $category } · { $item }：{ $winner }（{ $action }）
+lanes-overrides-pill-aria =
+    .aria-label = 查看并编辑「{ $winner }」中的{ $category }「{ $item }」
+lanes-overrides-pill-draft-aria =
+    .aria-label = 切换至「{ $category }」查看内联微调「{ $item }」
 
-lanes-prim-tab-sections = 1. 静态段落
-lanes-prim-tab-triggers = 2. 瞬态触发
-lanes-prim-tab-state = 3. 状态契约
-lanes-prim-tab-capabilities = 4. 依赖与能力
+lanes-prim-tab-sections = 常驻提示词
+lanes-prim-tab-triggers = 按需触发词条
+lanes-prim-tab-state = 世界状态表
+lanes-prim-tab-capabilities = 功能与引用
 
 # Single-Layer Editor Metadata & Controls
 lanes-editor-meta-heading-new = 新建图层元数据
@@ -169,42 +178,42 @@ lanes-editor-order-input =
     .placeholder = 排序权重（默认 500）
     .aria-label = 排序权重
 lanes-editor-actor-input =
-    .placeholder = 可选角色隔离 ID（多智能体用）
+    .placeholder = 可选角色隔离 ID（多角色群聊用）
     .aria-label = 角色隔离 ID
 
-# Single-Layer Editor Tab 1: Sections
-lanes-editor-sections-hint = 本层声明的静态前缀段（t = 0），支持 replace / append / prepend 与 null 抹除
-lanes-editor-sections-empty = 本层在「静态段落」平面当前为透明（·）。点击右上角按钮添加新段落。
-lanes-editor-cutout-section-badge = 抹除继承段落（null）
-lanes-editor-mask-section-heading = 抹除继承段落（写入 null 镂空遮罩）
+# Single-Layer Editor Tab 1: System Prompts
+lanes-editor-sections-hint = 本层声明的常驻提示词，可替换、追加、前置拼接或屏蔽下层同名项
+lanes-editor-sections-empty = 当前图层暂未添加此项内容。点击右上角按钮添加常驻提示词。
+lanes-editor-cutout-section-badge = 已屏蔽下层同名项
+lanes-editor-mask-section-heading = 屏蔽下层同名项
 lanes-editor-mask-section-input =
-    .placeholder = 输入要抹除的下层段落 ID…
-    .aria-label = 要抹除的段落 ID
-lanes-editor-mask-btn = 写入 ✕ 抹除
+    .placeholder = 输入要屏蔽的下层段落 ID…
+    .aria-label = 要屏蔽的段落 ID
+lanes-editor-mask-btn = 添加屏蔽
 
-# Single-Layer Editor Tab 2: Triggers
-lanes-editor-triggers-hint = 本层声明的瞬态按需触发块（t = k），支持门禁谓词、精确锚点、语义线索与生命周期
-lanes-editor-triggers-empty = 本层在「瞬态触发」平面当前为透明（·）。点击右上角按钮添加触发块。
-lanes-editor-trigger-channel-label = 触发通道
+# Single-Layer Editor Tab 2: Triggered Lore & Rules
+lanes-editor-triggers-hint = 对话中按关键词、语义线索或状态条件按需注入的词条与规则，支持驻留与冷却轮数
+lanes-editor-triggers-empty = 当前图层暂未添加此项内容。点击右上角按钮添加触发词条。
+lanes-editor-trigger-channel-label = 词条类型
 lanes-editor-sticky-input =
     .placeholder = 驻留轮数 stickyTurns
     .aria-label = 驻留轮数
 lanes-editor-cooldown-input =
     .placeholder = 冷却轮数 cooldownTurns
     .aria-label = 冷却轮数
-lanes-editor-cutout-trigger-badge = 抹除继承触发器（null）
-lanes-editor-mask-trigger-heading = 抹除继承触发器（写入 null 镂空遮罩）
+lanes-editor-cutout-trigger-badge = 已屏蔽下层同名项
+lanes-editor-mask-trigger-heading = 屏蔽下层同名项
 lanes-editor-mask-trigger-input =
-    .placeholder = 输入要抹除的下层触发器 ID…
-    .aria-label = 要抹除的触发器 ID
+    .placeholder = 输入要屏蔽的下层触发词条 ID…
+    .aria-label = 要屏蔽的触发词条 ID
 
-# Single-Layer Editor Tab 3: State Contract
-lanes-state-section-title = 同态世界状态契约
+# Single-Layer Editor Tab 3: World State
+lanes-state-section-title = 世界状态表
 lanes-state-fields-count = { $count } 个字段
-lanes-state-zero-badge = 无状态模式 · 0 状态工具
-lanes-state-zero-desc = 未声明状态字段与初始值，会话以零状态纯对话运行，不注入 <current_state> 且不激活 commit_turn_effects。
-lanes-state-emergent-active-badge = 非空状态契约 · 自动激活 <current_state> 与 commit_turn_effects
-lanes-state-emergent-active-desc = 检测到有效状态字段或初始世界状态，运行时将自动注入公开状态尾帧并向模型暴露 commit_turn_effects 工具。
+lanes-state-zero-badge = 无状态模式 · 0 个状态工具
+lanes-state-zero-desc = 未声明状态字段与初始值，会话以纯净对话运行，不注入 <current_state> 且不自动挂载 commit_turn_effects。
+lanes-state-emergent-active-badge = 已启用状态追踪 · 自动挂载 commit_turn_effects
+lanes-state-emergent-active-desc = 检测到世界状态字段或初始值，运行时将自动注入公开状态并向模型自动挂载 commit_turn_effects 工具。
 lanes-state-visibility-public = 公开
 lanes-state-visibility-secret = 私密（Secret）
 lanes-state-kind-integer = 整数 (integer)
@@ -213,9 +222,9 @@ lanes-state-kind-string = 文本 (string)
 lanes-state-kind-boolean = 布尔 (boolean)
 lanes-state-kind-object = 嵌套对象 (object)
 lanes-state-kind-collection = 键值集合 (collection)
-lanes-editor-state-fields-heading = 状态字段 Schema 补丁（fieldsPatch）
+lanes-editor-state-fields-heading = 状态字段定义
 lanes-editor-state-add-field = 添加状态字段
-lanes-editor-state-fields-empty = 本层尚未声明状态字段 Schema。
+lanes-editor-state-fields-empty = 当前图层暂未添加此项内容。
 lanes-editor-state-key-input =
     .placeholder = 字段键名（如 hp、trust、inventory）
     .aria-label = 状态字段键名
@@ -235,39 +244,39 @@ lanes-editor-state-collection-items-hint = 以 JSON 对象编辑集合 itemField
 lanes-editor-state-nested-input =
     .aria-label = 嵌套状态字段 Schema JSON
 lanes-editor-state-nested-invalid = 嵌套 Schema 必须是合法的 StateFieldSchema 映射 JSON。
-lanes-editor-mask-state-heading = 抹除继承状态字段（写入 null）
-lanes-editor-initial-state-heading = 初始世界状态合并补丁（initialStateMerge JSON）
+lanes-editor-mask-state-heading = 屏蔽下层同名项
+lanes-editor-initial-state-heading = 初始世界状态（JSON）
 lanes-editor-initial-state-input =
     .aria-label = 初始世界状态 JSON
 lanes-editor-apply-json-btn = 校验并应用 JSON
 lanes-editor-state-json-invalid = 请输入合法的 JSON 对象（例如 { "{ \"trust\": 20 }" }）。
 lanes-editor-state-json-applied = 初始状态 JSON 已更新到草稿
-lanes-folded-initial-state-toggle = 查看折叠后初始世界状态 JSON
+lanes-folded-initial-state-toggle = 查看合并后的初始世界状态 JSON
 
-# Single-Layer Editor Tab 4: Includes & Capabilities + Dynamic Extension Panels
-lanes-editor-includes-heading = 依赖引入（includes 有向无环图）
-lanes-editor-includes-hint = 可引入任意非循环图层（含配方），按后序深度优先展开并作为本层基座。
-lanes-editor-includes-select-aria = 选择要引入的依赖图层
-lanes-editor-includes-add-btn = 添加依赖
+# Single-Layer Editor Tab 4: Features & Includes
+lanes-editor-includes-heading = 引用的底层图层
+lanes-editor-includes-hint = 可引入任意其他非循环图层（含配方）作为基础，当前图层内容会自动覆盖下层同名项。
+lanes-editor-includes-select-aria = 选择要引用的底层图层
+lanes-editor-includes-add-btn = 添加引用
 
-lanes-cap-section-title = 6 大内置能力与按需扩展面板
-lanes-cap-tri-inherit = 继承 ·
-lanes-cap-tri-enable = 开启 ●
-lanes-cap-tri-disable = 关停 ✕
-lanes-cap-inherited-on = 已由下层继承开启
+lanes-cap-section-title = 功能开关与扩展配置
+lanes-cap-tri-inherit = 沿用下层
+lanes-cap-tri-enable = 开启
+lanes-cap-tri-disable = 关闭
+lanes-cap-inherited-on = 已由下层开启
 
 lanes-cap-drama-xml-label = 结构化戏剧 XML（drama-xml）
 lanes-cap-drama-xml-desc = 关闭时使用自然 Markdown 对话；开启后启用 <narration>/<speech> 分镜协议
 lanes-cap-mechanics-label = 叙事机制与掷骰（mechanics）
-lanes-cap-mechanics-desc = 开启后向模型暴露 resolve_mechanic 工具
+lanes-cap-mechanics-desc = 开启后自动挂载 resolve_mechanic 工具
 lanes-cap-a2ui-label = 声明式动态界面（a2ui）
-lanes-cap-a2ui-desc = 开启后向模型暴露 render_a2ui 工具以渲染动态交互界面
-lanes-cap-multi-actor-label = 多智能体群聊调度（multi-actor）
-lanes-cap-multi-actor-desc = 开启后按角色隔离视界并行编排多智能体发言
+lanes-cap-a2ui-desc = 开启后自动挂载 render_a2ui 工具以渲染动态交互界面
+lanes-cap-multi-actor-label = 多角色群聊模式（multi-actor）
+lanes-cap-multi-actor-desc = 开启后按角色隔离视角并行编排多角色发言
 lanes-cap-cast-label = 演员与角色表现（cast）
-lanes-cap-cast-desc = 配置登场角色头像、别名、主题色相及玩家扮演人设（不注入任何 LLM 工具）
+lanes-cap-cast-desc = 配置登场角色头像、别名、主题色相及玩家扮演人设（不挂载额外工具）
 lanes-cap-openings-label = 开局序幕分支（openings）
-lanes-cap-openings-desc = 配置可选开场白分镜与初始状态覆写，赋予图层独立开局体验（不注入任何 LLM 工具）
+lanes-cap-openings-desc = 配置可选开场白分镜与初始状态覆写，赋予图层独立开局体验（不挂载额外工具）
 
 lanes-multi-actor-max-label = 每轮最大并行发言角色数（maxActorsPerTurn）
 
@@ -326,122 +335,122 @@ lanes-openings-overrides-input =
     .aria-label = 开局状态覆写 JSON
 lanes-openings-speech-char-required = 角色台词片段必须填写角色 ID。
 
-# Right Column (T Axis): Runtime 3-Lane Projection & Trigger Probe Lab
-lanes-runtime-pane-heading = T 轴运行时投影
-lanes-runtime-target-folded = ∑ 合成栈
-lanes-runtime-tab-lanes = 三泳道与编译前缀
-lanes-runtime-tab-probe = 触发探针
-lanes-runtime-lane0-title = Lane 0 · 钉住静态前缀（KV 缓存）
-lanes-runtime-lane1-title = Lane 1 · 历史与表达契约
-lanes-runtime-lane2-title = Lane 2 · 瞬态尾帧与公开状态
+# Right Column: Live Compiled Preview & Trigger Probe
+lanes-runtime-pane-heading = 实时编译预览
+lanes-runtime-target-folded = 合并总览
+lanes-runtime-tab-lanes = 实时预览
+lanes-runtime-tab-probe = 触发测试
+lanes-runtime-lane0-title = 固定系统前缀（KV 缓存区）
+lanes-runtime-lane1-title = 对话输出模式
+lanes-runtime-lane2-title = 当轮动态注入区
 lanes-runtime-expr-markdown = 自然 Markdown 对话
 lanes-runtime-expr-drama = 戏剧 XML 分镜
-lanes-runtime-multi-actor-badge = 多智能体 · 最多 { $max } 角色/轮
+lanes-runtime-multi-actor-badge = 多角色群聊 · 最多 { $max } 角色/轮
 lanes-runtime-openings-badge = { $count } 个开局分支
 lanes-runtime-public-state-toggle = 公开 <current_state> 预览（已脱敏私密字段）
 
 # Compiled Preview & Probe
-lanes-compiled-heading = Tier 0 静态系统前缀
+lanes-compiled-heading = 完整系统提示词预览
 lanes-compiled-host-badge = Host 编译
 lanes-compiled-local-badge = 本地预估
 lanes-compiled-copied = 已复制
-lanes-compiled-empty-title = 当前无静态前缀输出（0 层单位元模式）
-lanes-compiled-empty-desc = 系统提示词为空，模型将以纯粹原生对话模式回应。
+lanes-compiled-empty-title = 纯净原生对话（无附加设定）
+lanes-compiled-empty-desc = 无附加系统提示词，直接与基础模型对话。
 
 # Provenance & Errors
 lanes-prov-action-insert = 新增
 lanes-prov-action-replace = 替换覆盖
-lanes-prov-action-append = 追加拼接
-lanes-prov-action-prepend = 前置拼接
-lanes-prov-action-patch = 局部补丁
-lanes-prov-action-remove = 抹除屏蔽
-lanes-prov-tooltip = 起源层：{ $origin } → 生效层：{ $winner }（{ $action }，共 { $steps } 步）
+lanes-prov-action-append = 追加内容
+lanes-prov-action-prepend = 前置内容
+lanes-prov-action-patch = 局部修改
+lanes-prov-action-remove = 已屏蔽
+lanes-prov-tooltip = 来源层：{ $origin } → 生效层：{ $winner }（{ $action }，共 { $steps } 层参与）
 
-lanes-fold-error = 层栈拓扑展开异常 [{ $code }]：{ $message }
-lanes-gate-when-blocked = 已拦截：积木「{ $blockId }」包含动态条件谓词 ({ $when })，不得写入 Tier 0 静态泳道，否则将破坏 Prefix KV Cache 前缀命中！
-lanes-gate-macro-blocked = 已拦截：积木「{ $blockId }」包含动态宏 { $macro }，不得写入 Tier 0 静态泳道，否则每轮前缀都会失效！
+lanes-fold-error = 层栈展开异常 [{ $code }]：{ $message }
+lanes-gate-when-blocked = 已拦截：「{ $blockId }」包含动态条件 ({ $when })，不得写入常驻提示词，否则会破坏 KV 缓存命中。
+lanes-gate-macro-blocked = 已拦截：「{ $blockId }」包含动态变量 { $macro }，不得写入常驻提示词，否则每轮前缀缓存都会失效。
 
-# Lane 0 / Lane 1 / Lane 2 shared labels
-lanes-tier0-heading = Tier 0 · 静态前缀段
-lanes-tier0-hint = 按 (order, id) 折叠展开的静态前缀段与溯源谱系，跨轮保持字节级 KV 缓存命中
-lanes-tier0-section-count = { $count } 个活跃段落
+# Shared Section / Tool / Trigger Labels
+lanes-tier0-heading = 常驻提示词
+lanes-tier0-hint = 按顺序合并生效的常驻系统提示词，跨轮固定以保持 KV 缓存命中
+lanes-tier0-section-count = { $count } 个生效段落
 lanes-prefix-tokens-badge = ~{ $tokens } tok
-lanes-tier0-empty = 当前层栈无静态前缀段（0 层单位元模式）。
-lanes-tier0-add-block = 新增静态段落
+lanes-tier0-empty = 当前为纯净原生对话（无附加设定，直接与模型对话）。
+lanes-tier0-add-block = 新增提示词
 lanes-tier0-block-id =
     .placeholder = 段 ID（如 persona:tone）
-    .aria-label = 静态前缀段 ID
+    .aria-label = 提示词段 ID
 lanes-tier0-block-title =
     .placeholder = 可选标题（如 说话语气）
-    .aria-label = 静态前缀段标题
+    .aria-label = 提示词段标题
 lanes-tier0-block-content =
-    .placeholder = 输入静态设定或叙事公理（禁用动态宏）…
-    .aria-label = 静态前缀段正文
+    .placeholder = 输入常驻设定或指令（禁用动态变量）…
+    .aria-label = 提示词段正文
 lanes-section-mode-label = 叠层方式
 lanes-section-suppress =
-    .aria-label = 在栈顶屏蔽此段
-    .title = 屏蔽此段（写入 null）
-lanes-removed-sections-heading = 已屏蔽前缀段 ({ $count })
+    .aria-label = 屏蔽下层同名项
+    .title = 屏蔽下层同名项
+lanes-removed-sections-heading = 已屏蔽的提示词 ({ $count })
 lanes-action-restore = 恢复
 
-lanes-tools-heading = 涌现工具契约
-lanes-tools-zero-badge = 0 工具（纯粹自然对话）
-lanes-tools-zero-desc = 未声明状态字段且未开启机制/A2UI，零工具 Schema 开销，专注自然交流。
-lanes-openings-heading = 折叠开局序幕
+lanes-tools-heading = 自动挂载工具
+lanes-tools-zero-badge = 0 工具（纯净自然对话）
+lanes-tools-zero-desc = 未启用世界状态表、掷骰机制或动态界面，零工具开销，专注自然交流。
+lanes-openings-heading = 开局序幕
 lanes-openings-empty = 未定义预设开局，用户可直接发送首条消息开启对话。
-lanes-actors-heading = 已挂载演员 ({ $count })
+lanes-actors-heading = 登场角色 ({ $count })
 
-lanes-tier2-hint = 按需召回的记忆/规则触发块与同态世界状态字段契约
-lanes-tier2-when-badge = 门禁：{ $when }
-lanes-tier2-keywords-badge = 锚点：{ $keywords }
+lanes-tier2-hint = 对话中按关键词、语义线索或状态条件自动注入的记忆词条与规则
+lanes-tier2-when-badge = 触发条件：{ $when }
+lanes-tier2-keywords-badge = 关键词：{ $keywords }
 lanes-tier2-sticky-badge = 驻留 { $sticky } 轮
 lanes-tier2-cooldown-badge = 冷却 { $cooldown } 轮
 
-lanes-triggers-section = { $count } 条触发块
-lanes-triggers-empty = 当前层栈无动态触发块。
-lanes-triggers-add = 新增触发块
+lanes-triggers-section = { $count } 条触发词条
+lanes-triggers-empty = 当前层栈暂无按需触发词条。
+lanes-triggers-add = 新增触发词条
 lanes-trigger-channel-lore = 记忆/词条
 lanes-trigger-channel-rule = 规则/状态
 lanes-trigger-cue-preview = 语义线索：{ $cue }
 lanes-trigger-suppress =
-    .aria-label = 在栈顶屏蔽此触发块
-    .title = 屏蔽此触发块（写入 null）
-lanes-removed-triggers-heading = 已屏蔽触发块 ({ $count })
+    .aria-label = 屏蔽下层同名项
+    .title = 屏蔽下层同名项
+lanes-removed-triggers-heading = 已屏蔽的触发词条 ({ $count })
 lanes-trigger-id-input =
-    .placeholder = 触发块 ID（如 mem-rain-bus）
-    .aria-label = 触发块 ID
+    .placeholder = 词条 ID（如 mem-rain-bus）
+    .aria-label = 触发词条 ID
 lanes-trigger-anchors-input =
-    .placeholder = 精确锚点词（逗号分隔，可留空）
-    .aria-label = 触发锚点词
+    .placeholder = 精确关键词（逗号分隔，可留空）
+    .aria-label = 触发关键词
 lanes-trigger-cue-input =
-    .placeholder = 自然语言触发线索（BM25 / 向量召回）
+    .placeholder = 自然语言触发线索（BM25 / 语义召回）
     .aria-label = 自然语言触发线索
 lanes-trigger-guard-input =
-    .placeholder = 可选状态硬门禁（如 state.trust >= 50）
-    .aria-label = 状态硬门禁表达式
+    .placeholder = 可选状态条件（如 state.trust >= 50）
+    .aria-label = 状态触发条件表达式
 lanes-trigger-content-input =
-    .placeholder = 命中后注入尾帧的回忆、设定或行为提示…
-    .aria-label = 触发块正文
+    .placeholder = 命中后动态注入的回忆、设定或行为提示…
+    .aria-label = 触发词条正文
 
-lanes-probe-title = 触发沙盒探针
-lanes-probe-subtitle = 输入模拟玩家台词与可选世界状态，实时检验各触发块的门禁、混合召回得分与尾帧预算分配。
+lanes-probe-title = 触发测试沙盒
+lanes-probe-subtitle = 输入模拟玩家台词与可选世界状态，实时检验各触发词条的条件判断、召回得分与预算分配。
 lanes-probe-candidate-count = { $count } 个候选
 lanes-probe-query-input =
-    .placeholder = 输入模拟玩家台词，测试锚点、BM25 与语义触发…
-    .aria-label = 触发探针模拟输入
-lanes-probe-mock-state-toggle = 模拟世界状态 JSON（测试 guard 门禁）
+    .placeholder = 输入模拟玩家台词，测试关键词、BM25 与语义触发…
+    .aria-label = 触发测试模拟输入
+lanes-probe-mock-state-toggle = 模拟世界状态 JSON（测试状态条件）
 lanes-probe-mock-state-input =
     .aria-label = 模拟世界状态 JSON
-lanes-probe-run-btn = 运行触发探测
-lanes-probe-running = 正在探测…
+lanes-probe-run-btn = 运行触发测试
+lanes-probe-running = 正在测试…
 lanes-probe-invalid-state = 模拟状态必须是合法的 JSON 对象。
 lanes-probe-scorers-label = 活跃评分器：
-lanes-probe-budget = 尾帧预算 { $used } / { $limit } tok
+lanes-probe-budget = 动态注入预算 { $used } / { $limit } tok
 lanes-probe-empty-results = 无触发候选返回。
 lanes-probe-status-selected = 已命中注入
-lanes-probe-status-vetoed = 门禁否决
+lanes-probe-status-vetoed = 条件未满足
 lanes-probe-status-cooldown = 冷却中
 lanes-probe-status-budget-dropped = 超预算裁剪
 lanes-probe-status-skipped = 未达阈值
 lanes-probe-score-tokens = RRF { $score } · ~{ $tokens } tok
-lanes-probe-pinned = 锚点锁定
+lanes-probe-pinned = 关键词锁定

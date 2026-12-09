@@ -459,20 +459,56 @@ export function foldLayerStack(orderedLayers: readonly PromptLayerDef[]): Folded
 
     // 3. Fold homomorphic state contract & initial state
     if (layer.state !== undefined) {
+      const touchedStateKeys = new Set<string>();
       if (layer.state.fieldsPatch !== undefined) {
         for (const [fieldKey, fieldVal] of Object.entries(layer.state.fieldsPatch)) {
           if (FORBIDDEN_KEYS.has(fieldKey) || !Object.hasOwn(layer.state.fieldsPatch, fieldKey)) {
             continue;
           }
+          touchedStateKeys.add(fieldKey);
           if (fieldVal === null) {
             recordProvenance(stateFieldProv, fieldKey, layer.id, 'remove', false);
           } else {
-            const existed = stateAcc !== undefined && Object.hasOwn(stateAcc.fields, fieldKey);
+            const existed =
+              stateAcc !== undefined &&
+              (Object.hasOwn(stateAcc.fields, fieldKey) ||
+                Object.hasOwn(stateAcc.initialState, fieldKey));
             recordProvenance(
               stateFieldProv,
               fieldKey,
               layer.id,
               existed ? 'replace' : 'insert',
+              true,
+            );
+          }
+        }
+      }
+      if (layer.state.initialStateMerge !== undefined) {
+        for (const [stateKey, stateVal] of Object.entries(layer.state.initialStateMerge)) {
+          if (
+            FORBIDDEN_KEYS.has(stateKey) ||
+            !Object.hasOwn(layer.state.initialStateMerge, stateKey) ||
+            touchedStateKeys.has(stateKey)
+          ) {
+            continue;
+          }
+          const hasSchema = stateAcc !== undefined && Object.hasOwn(stateAcc.fields, stateKey);
+          const hasInitial =
+            stateAcc !== undefined && Object.hasOwn(stateAcc.initialState, stateKey);
+          if (stateVal === null) {
+            recordProvenance(
+              stateFieldProv,
+              stateKey,
+              layer.id,
+              hasSchema ? 'patch' : 'remove',
+              hasSchema,
+            );
+          } else {
+            recordProvenance(
+              stateFieldProv,
+              stateKey,
+              layer.id,
+              hasSchema || hasInitial ? 'patch' : 'insert',
               true,
             );
           }

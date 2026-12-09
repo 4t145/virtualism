@@ -389,8 +389,8 @@ export function StackWorkbenchPane({
           )}
         >
           <div className="flex min-w-0 items-center gap-2">
-            <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded bg-accent-primary/20 font-mono text-xs font-bold text-accent-primary">
-              ∑
+            <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded bg-accent-primary/20 text-accent-primary">
+              <Layers className="h-3.5 w-3.5" aria-hidden="true" />
             </span>
             <div className="min-w-0">
               <div className="truncate font-semibold">

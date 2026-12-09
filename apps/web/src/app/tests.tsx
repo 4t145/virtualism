@@ -85,9 +85,11 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
     expect(formatFluentMessage(zh, 'library-title')).toContain('图层书架');
     expect(formatFluentMessage(zh, 'settings-title')).toContain('设置');
     expect(formatFluentMessage(zh, 'market-title')).toContain('市场');
-    expect(formatFluentMessage(zh, 'canvas-title')).toContain('图层工坊');
+    expect(formatFluentMessage(zh, 'canvas-title')).toBe('图层工坊');
     expect(formatFluentMessage(zh, 'a2ui-modal-title')).toContain('交互');
-    expect(formatFluentMessage(zh, 'lanes-tier0-heading')).toContain('Tier 0');
+    expect(formatFluentMessage(zh, 'lanes-tier0-heading')).toBe('常驻提示词');
+    expect(formatFluentMessage(zh, 'lanes-tools-heading')).toBe('自动挂载工具');
+    expect(formatFluentMessage(zh, 'lanes-studio-identity-title')).toBe('纯净原生对话');
     expect(formatFluentMessage(zh, 'cache-diag-title')).toContain('水位线');
 
     i18nController.service.setLocale('en-US');
@@ -95,7 +97,9 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
     expect(formatFluentAttribute(en, 'chat-composer-input', 'placeholder')).toContain(
       'Describe your action',
     );
-    expect(formatFluentMessage(en, 'lanes-tier0-heading')).toContain('Tier 0');
+    expect(formatFluentMessage(en, 'lanes-tier0-heading')).toBe('System Prompts');
+    expect(formatFluentMessage(en, 'lanes-tools-heading')).toBe('Auto-Mounted Tools');
+    expect(formatFluentMessage(en, 'lanes-studio-identity-title')).toBe('Pure Native Chat');
     expect(formatFluentMessage(en, 'cache-diag-title')).toContain('KV Cache');
     expect(formatFluentMessage(en, 'chat-composer-visibility-public')).toContain('Public');
     expect(
@@ -1596,15 +1600,15 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       );
 
       await waitFor(() => {
-        expect(screen.getByText('Geometric Layer Studio')).toBeTruthy();
-        expect(screen.getByText('Z-Axis Film Stack (2 layers)')).toBeTruthy();
+        expect(screen.getByText('Layer Studio')).toBeTruthy();
+        expect(screen.getByText('Active Layer Stack (2)')).toBeTruthy();
       });
 
       // Zero KV Cache Diagnostics tab inside CanvasPage (strict Prompt vs Conversation Observability split)
       expect(screen.queryByText(/Cache Waterline Diagnostics/i)).toBeNull();
       expect(container.querySelector('[data-cache-diagnostics="true"]')).toBeNull();
 
-      // Collapsible Z-axis includes DAG tree & provenance badge (`mistport-lore → mistport-dm-chronicle`)
+      // Collapsible includes DAG tree & provenance badge (`mistport-lore → mistport-dm-chronicle`)
       const stackItems = container.querySelectorAll('[data-stack-layer-id]');
       expect(Array.from(stackItems).map((el) => el.getAttribute('data-stack-layer-id'))).toEqual([
         'mistport-dm-chronicle',
@@ -1613,15 +1617,16 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       expect(screen.getByText('mistport-lore → mistport-dm-chronicle')).toBeTruthy();
       expect(screen.getByText('0 Tools (Pure Conversation)')).toBeTruthy();
 
-      // 2D Geometric Film Matrix renders exact operator counts (◐ +1 blend on top layer, ● +1 opaque on base layer)
-      const matrixEl = container.querySelector('[data-film-matrix="true"]');
-      expect(matrixEl).not.toBeNull();
-      const topSecCell = container.querySelector(
-        '[data-matrix-cell="mistport-dm-chronicle:sections"]',
+      // Low-information FilmMatrixTable is replaced by actionable CrossLayerOverridesBar
+      expect(container.querySelector('[data-film-matrix="true"]')).toBeNull();
+      const overridesBar = container.querySelector('[data-cross-layer-overrides="active"]');
+      expect(overridesBar).not.toBeNull();
+      const toneOverridePill = container.querySelector(
+        '[data-override-pill="sections:world:tone"]',
       );
-      const baseSecCell = container.querySelector('[data-matrix-cell="mistport-lore:sections"]');
-      expect(topSecCell?.textContent).toContain('◐ +1');
-      expect(baseSecCell?.textContent).toContain('● +1');
+      expect(toneOverridePill?.textContent).toContain(
+        'System Prompt · World Tone: Mistport Lore → Mistport Chronicle (appended)',
+      );
 
       // Right Column (T Axis) renders live host-compiled Tier 0 output in Runtime Lanes tab
       await waitFor(() => {
@@ -2375,7 +2380,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
     }
   });
 
-  it('supports 100% algebraic closure for recipes, 2D matrix jump-to-edit, and full 4-primitive + dynamic cast/openings layer authoring in Studio', async () => {
+  it('supports 100% algebraic closure for recipes, CrossLayerOverridesBar jump-to-edit, and full 4-primitive + dynamic cast/openings layer authoring in Studio', async () => {
     const i18nCtrl = createTavernI18nService({ initialLocale: 'en-US' });
     const disposeSlices = registerBuiltInSliceI18nResources(i18nCtrl.service);
     const themeCtrl = createTavernThemeService({ initialPreference: 'dark' });
@@ -2517,50 +2522,50 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         </LocalizationProvider>,
       );
 
-      // 1. Algebraic closure: saved `recipe` appears right in the All-Layers Catalog and can be stacked inside a larger composition!
+      // 1. Single-layer stack renders zero CrossLayerOverridesBar pixels; stacking a disjoint layer shows the 1-line clean status bar
       await waitFor(() => {
         expect(
           view.container.querySelector('[data-catalog-layer-id="saved-noir-mix"]'),
         ).not.toBeNull();
         expect(view.container.querySelector('[data-catalog-layer-id="cozy-rain"]')).not.toBeNull();
       });
+      expect(view.container.querySelector('[data-film-matrix="true"]')).toBeNull();
+      expect(view.container.querySelector('[data-cross-layer-overrides]')).toBeNull();
 
       const recipeRow = view.container.querySelector('[data-catalog-layer-id="saved-noir-mix"]');
       if (recipeRow instanceof HTMLElement) {
         fireEvent.click(within(recipeRow).getByRole('button', { name: 'Stack' }));
       }
+      await waitFor(() => {
+        const cleanBar = view.container.querySelector('[data-cross-layer-overrides="clean"]');
+        expect(cleanBar).not.toBeNull();
+        expect(cleanBar?.textContent).toContain('No conflicts across layers');
+      });
+
       const cozyRow = view.container.querySelector('[data-catalog-layer-id="cozy-rain"]');
       if (cozyRow instanceof HTMLElement) {
         fireEvent.click(within(cozyRow).getByRole('button', { name: 'Stack' }));
       }
 
-      // 2. 2D Film Matrix shows exact operator counts (`◐ +1` on cozy-rain sections, `● +1` on saved-noir-mix capabilities, `·` on untouched cells)
-      await waitFor(() => {
-        expect(
-          view.container.querySelector('[data-matrix-cell="cozy-rain:sections"]')?.textContent,
-        ).toContain('◐ +1');
-        expect(
-          view.container.querySelector('[data-matrix-cell="saved-noir-mix:capabilities"]')
-            ?.textContent,
-        ).toContain('● +1');
-        expect(
-          view.container.querySelector('[data-matrix-cell="cozy-rain:triggers"]')?.textContent,
-        ).toBe('·');
+      // 2. CrossLayerOverridesBar surfaces concrete override pills with layer titles and action
+      const overridePill = await waitFor(() => {
+        const el = view.container.querySelector('[data-override-pill="sections:persona:lin-wan"]');
+        expect(el).not.toBeNull();
+        expect(el?.textContent).toContain(
+          'System Prompt · persona:lin-wan: Lin Wan → Cozy Rain (appended)',
+        );
+        return el;
       });
 
-      // Clicking a matrix cell jumps straight to editing that layer on that primitive tab
-      const matrixCell = view.container.querySelector(
-        '[data-matrix-cell="saved-noir-mix:capabilities"]',
-      );
-      expect(matrixCell).not.toBeNull();
-      if (matrixCell instanceof HTMLElement) {
-        fireEvent.click(matrixCell);
+      // Clicking an override pill jumps straight to editing the winning layer on that primitive tab
+      if (overridePill instanceof HTMLElement) {
+        fireEvent.click(overridePill);
       }
       await waitFor(() => {
         expect(
-          view.container.querySelector('[data-single-layer-editor="saved-noir-mix"]'),
+          view.container.querySelector('[data-single-layer-editor="cozy-rain"]'),
         ).not.toBeNull();
-        expect(view.container.querySelector('[data-editor-panel="capabilities"]')).not.toBeNull();
+        expect(view.container.querySelector('[data-editor-panel="sections"]')).not.toBeNull();
       });
 
       // 3. Create a brand-new layer from scratch across all 4 primitives + dynamic `cast` & `openings` panels!
@@ -2571,12 +2576,12 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       // Mark as playable experience
       fireEvent.click(screen.getByRole('switch', { name: 'Standalone Playable Experience' }));
 
-      // Primitive 1: Sections
-      fireEvent.click(screen.getByRole('button', { name: 'Add Static Section' }));
-      fireEvent.change(screen.getByRole('textbox', { name: 'Static section ID' }), {
+      // Primitive 1: System Prompts
+      fireEvent.click(screen.getByRole('button', { name: 'Add System Prompt' }));
+      fireEvent.change(screen.getByRole('textbox', { name: 'System prompt ID' }), {
         target: { value: 'teahouse:premise' },
       });
-      fireEvent.change(screen.getByRole('textbox', { name: 'Static section content' }), {
+      fireEvent.change(screen.getByRole('textbox', { name: 'System prompt content' }), {
         target: { value: 'Warm lantern light fills the orbital teahouse.' },
       });
       const secForm = view.container.querySelector('[data-section-editor-form="true"]');
@@ -2893,7 +2898,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         expect(screen.getByText('Chat with "Aria Quiet Tea"')).toBeTruthy();
         expect(screen.getByText('Launch "Clockwork Spire"')).toBeTruthy();
         expect(screen.getByText('Quick Start "Starlight Crossing"')).toBeTruthy();
-        expect(screen.getByText('0-Layer Pure Chat (Identity)')).toBeTruthy();
+        expect(screen.getByText('Pure Native Chat')).toBeTruthy();
       });
 
       // Pure rules-only layer without openings is not offered as a standalone quick-start entry

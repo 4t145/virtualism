@@ -7,9 +7,9 @@ import { Button, useTavernShell } from '../shared/ui.ts';
 import { PromptLanesBoardWidget } from '../widgets/prompt-lanes-board.tsx';
 
 /**
- * Geometric Layer Studio workspace (`Z × X × T`): owns the 3-column Layer Algebra IDE
- * supporting both full in-place single-layer authoring across all 4 primitives and
- * multi-layer stack composition (`∑` Folded Projection + 2D Film Matrix + Runtime Lanes).
+ * Layer Studio workspace: owns the 3-column authoring studio supporting both
+ * in-place single-layer editing across all 4 primitives and multi-layer stack
+ * composition (Merged Overview + Cross-Layer Overrides Bar + Live Compiled Preview).
  */
 export function CanvasPage() {
   const { l10n } = useLocalization();

@@ -15,7 +15,7 @@ import {
   createLayerAlgebraStore,
   type LayerAlgebraWorkbenchStore,
 } from './prompt-lanes-board/model/layer-algebra-store.ts';
-import { FilmMatrixTable } from './prompt-lanes-board/ui/film-matrix-table.tsx';
+import { CrossLayerOverridesBar } from './prompt-lanes-board/ui/cross-layer-overrides-bar.tsx';
 import { FoldedPrimitivesView } from './prompt-lanes-board/ui/folded-primitives-view.tsx';
 import { LayerEditorView } from './prompt-lanes-board/ui/layer-editor-view.tsx';
 import {
@@ -28,12 +28,11 @@ import { StudioHeaderBar } from './prompt-lanes-board/ui/studio-header-bar.tsx';
 
 export {
   buildCollapsibleStackTree,
-  buildFilmMatrixRows,
+  type CrossLayerOverrideItem,
   computeLayerOccupancy,
-  type FilmMatrixRow,
+  extractCrossLayerOverrides,
   type FourDotOccupancy,
   type GeometricOperator,
-  type MatrixCellSummary,
   type StackTreeNode,
   type StudioPrimitiveKey,
   wouldCreateIncludeCycle,
@@ -487,7 +486,7 @@ export function PromptLanesBoardWidget({
           onDeleteLayer={handleDeleteLayer}
         />
 
-        {/* Center Column (X Axis): 2D Film Matrix + 4 Homomorphic Primitives (Folded ∑ or Single Sheet L_i) */}
+        {/* Center Column: Cross-Layer Overrides Bar + 4 Content Tabs (Merged Overview or Single Layer) */}
         <section data-composer-detail-stage="true" className="flex min-w-0 flex-col gap-3.5">
           {isSingleLayerMode &&
           state.activeLayerEditor !== undefined &&
@@ -524,13 +523,17 @@ export function PromptLanesBoardWidget({
             />
           ) : (
             <>
-              <FilmMatrixTable
-                rows={state.filmMatrix}
-                onSelectCell={(layerId, primitive, isDraftOverlay) => {
-                  if (isDraftOverlay) {
-                    store.selectFoldedView(primitive);
+              <CrossLayerOverridesBar
+                overrides={state.crossLayerOverrides}
+                linearizedLayerCount={state.linearizedLayers.length}
+                onSelectOverride={(item) => {
+                  if (
+                    item.isDraftWinner ||
+                    !state.catalog.some((layer) => layer.id === item.winningLayerId)
+                  ) {
+                    store.selectFoldedView(item.primitive);
                   } else {
-                    store.selectLayerForEditing(layerId, { tab: primitive });
+                    store.selectLayerForEditing(item.winningLayerId, { tab: item.primitive });
                   }
                 }}
               />
