@@ -29,6 +29,21 @@ import {
   type StudioPrimitiveKey,
   wouldCreateIncludeCycle,
 } from './geometric-matrix.ts';
+import {
+  type CapabilityDiffEntry,
+  computeCapabilityDiffs,
+  computeSectionDiffs,
+  computeSingleLayerCapabilityDiffs,
+  computeSingleLayerSectionDiffs,
+  computeSingleLayerStateTreeDiff,
+  computeSingleLayerTriggerDiffs,
+  computeStateTreeDiff,
+  computeTriggerDiffs,
+  EMPTY_TREE_DIFF,
+  type SectionDiffEntry,
+  type TreeDiffResult,
+  type TriggerDiffEntry,
+} from './tree-diff.ts';
 
 export const DRAFT_TWEAK_LAYER_ID: LayerId = parseLayerId('canvas-draft-tweak');
 
@@ -211,8 +226,13 @@ export interface ActiveLayerEditorState {
 
 export interface ActiveLayerPreviewState {
   readonly linearizedLayers: readonly PromptLayerDef[];
+  readonly stackBaseLayers: readonly PromptLayerDef[];
   readonly folded: FoldedLayerComposition;
   readonly inheritedFolded: FoldedLayerComposition;
+  readonly stateTreeDiff: TreeDiffResult;
+  readonly capabilityDiffs: readonly CapabilityDiffEntry[];
+  readonly sectionDiffs: Readonly<Record<string, SectionDiffEntry>>;
+  readonly triggerDiffs: Readonly<Record<string, TriggerDiffEntry>>;
   readonly estimatedPrefixTokens: number;
   readonly foldError?: LayerFoldError;
 }
@@ -241,8 +261,13 @@ export interface LayerAlgebraWorkbenchState {
   /** Maps each `includes`-expanded layer ID to the parent layer IDs in the active DAG that reference it. */
   readonly includedBy: Readonly<Record<LayerId, readonly LayerId[]>>;
   readonly linearizedLayers: readonly PromptLayerDef[];
+  readonly effectiveLayers: readonly PromptLayerDef[];
   readonly stackTree: readonly StackTreeNode[];
   readonly crossLayerOverrides: readonly CrossLayerOverrideItem[];
+  readonly stateTreeDiff: TreeDiffResult;
+  readonly capabilityDiffs: readonly CapabilityDiffEntry[];
+  readonly sectionDiffs: Readonly<Record<string, SectionDiffEntry>>;
+  readonly triggerDiffs: Readonly<Record<string, TriggerDiffEntry>>;
   readonly draftTweak: DraftTweakState;
   readonly hasDraftChanges: boolean;
   readonly canSaveRecipe: boolean;
@@ -516,6 +541,7 @@ function computeIncludedByMap(
 function computeActiveLayerPreview(
   editor: Readonly<ActiveLayerEditorState>,
   byId: ReadonlyMap<LayerId, PromptLayerDef>,
+  activeStackLinearized: readonly PromptLayerDef[],
 ): ActiveLayerPreviewState {
   const includeIds = editor.draft.includes ?? [];
   let inheritedLayers: readonly PromptLayerDef[] = [];
@@ -546,10 +572,39 @@ function computeActiveLayerPreview(
   const linearizedLayers = [...inheritedLayers, editor.draft];
   const folded = foldLayerStack(linearizedLayers);
 
+  // When editing a layer currently sitting inside the active stack, use all layers strictly
+  // below it in the linearized stack as the lower base so tree diffs show exact changes
+  // against the stack's inherited state (even when the layer does not declare `includes`).
+  let stackBaseLayers: readonly PromptLayerDef[] = inheritedLayers;
+  if (!editor.isNew) {
+    const stackIdx = activeStackLinearized.findIndex((layer) => layer.id === editor.draft.id);
+    if (stackIdx > 0) {
+      stackBaseLayers = activeStackLinearized.slice(0, stackIdx);
+    }
+  }
+
+  const basePlusDraftFolded =
+    stackBaseLayers === inheritedLayers
+      ? folded
+      : foldLayerStack([...stackBaseLayers, editor.draft]);
+  const stateTreeDiff = computeSingleLayerStateTreeDiff(
+    stackBaseLayers,
+    editor.draft,
+    basePlusDraftFolded.stateContract,
+  );
+  const capabilityDiffs = computeSingleLayerCapabilityDiffs(stackBaseLayers, editor.draft);
+  const sectionDiffs = computeSingleLayerSectionDiffs(stackBaseLayers, editor.draft);
+  const triggerDiffs = computeSingleLayerTriggerDiffs(stackBaseLayers, editor.draft);
+
   return {
     linearizedLayers,
+    stackBaseLayers,
     folded,
     inheritedFolded,
+    stateTreeDiff,
+    capabilityDiffs,
+    sectionDiffs,
+    triggerDiffs,
     estimatedPrefixTokens: estimateFoldedPrefixTokens(folded),
     ...(foldError !== undefined ? { foldError } : {}),
   };
@@ -660,7 +715,15 @@ function computeWorkbenchSnapshot(
     topOverlayLayer !== undefined ? [...linearizedLayers, topOverlayLayer] : linearizedLayers;
 
   const folded = layersToFold.length > 0 ? foldLayerStack(layersToFold) : EMPTY_FOLDED;
+  const stateTreeDiff = computeStateTreeDiff(layersToFold, folded.stateContract);
+  const capabilityDiffs = computeCapabilityDiffs(layersToFold);
+  const sectionDiffs = computeSectionDiffs(layersToFold);
+  const triggerDiffs = computeTriggerDiffs(layersToFold);
+
   const crossLayerOverrides = extractCrossLayerOverrides(folded, [...effectiveById.values()], {
+    stateTreeDiff,
+    capabilityDiffs,
+    triggerDiffs,
     ...(topOverlayLayer !== undefined && topOverlayLayer.id === DRAFT_TWEAK_LAYER_ID
       ? { draftOverlayLayerId: DRAFT_TWEAK_LAYER_ID }
       : {}),
@@ -675,7 +738,7 @@ function computeWorkbenchSnapshot(
 
   const activeLayerPreview =
     resolvedActiveEditor !== undefined
-      ? computeActiveLayerPreview(resolvedActiveEditor, effectiveById)
+      ? computeActiveLayerPreview(resolvedActiveEditor, effectiveById, linearizedLayers)
       : undefined;
 
   const activeEstimatedTokens =
@@ -688,8 +751,13 @@ function computeWorkbenchSnapshot(
     entryLayerIds,
     includedBy,
     linearizedLayers,
+    effectiveLayers: layersToFold,
     stackTree,
     crossLayerOverrides,
+    stateTreeDiff,
+    capabilityDiffs,
+    sectionDiffs,
+    triggerDiffs,
     draftTweak,
     hasDraftChanges: draftDirty,
     canSaveRecipe,
@@ -721,8 +789,13 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
     entryLayerIds: [],
     includedBy: {},
     linearizedLayers: [],
+    effectiveLayers: [],
     stackTree: [],
     crossLayerOverrides: [],
+    stateTreeDiff: EMPTY_TREE_DIFF,
+    capabilityDiffs: [],
+    sectionDiffs: {},
+    triggerDiffs: {},
     draftTweak: EMPTY_DRAFT_TWEAK,
     hasDraftChanges: false,
     canSaveRecipe: false,

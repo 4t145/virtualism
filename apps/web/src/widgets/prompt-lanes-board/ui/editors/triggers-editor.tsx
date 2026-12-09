@@ -1,6 +1,7 @@
 import { useLocalization } from '@fluent/react';
 import {
   characterIdSchema,
+  type LayerId,
   type LayerTriggerPatch,
   type PromptLayerDef,
   type ResolvedLayerTrigger,
@@ -20,10 +21,14 @@ import {
   SelectValue,
   Textarea,
 } from '../../../../shared/ui.ts';
+import type { TriggerDiffEntry } from '../../model/tree-diff.ts';
+import { TriggerInlineDiff } from '../text-diff-block.tsx';
 
 export interface TriggersEditorProps {
   readonly draft: PromptLayerDef;
   readonly inheritedTriggers: readonly ResolvedLayerTrigger[];
+  readonly triggerDiffs?: Readonly<Record<string, TriggerDiffEntry>>;
+  readonly layerTitles?: ReadonlyMap<LayerId, string>;
   readonly onUpsertTrigger: (triggerId: string, patch: Readonly<LayerTriggerPatch>) => void;
   readonly onMaskTrigger: (triggerId: string) => void;
   readonly onRemoveTriggerKey: (triggerId: string) => void;
@@ -58,6 +63,8 @@ const EMPTY_FORM: TriggerFormState = {
 export function TriggersEditor({
   draft,
   inheritedTriggers,
+  triggerDiffs,
+  layerTitles,
   onUpsertTrigger,
   onMaskTrigger,
   onRemoveTriggerKey,
@@ -314,33 +321,41 @@ export function TriggersEditor({
         <ul className="space-y-2">
           {triggerEntries.map(([trigId, patch]) => {
             if (patch === null) {
+              const removedDiff = triggerDiffs?.[trigId];
               return (
                 <li
                   key={trigId}
                   data-draft-trigger={trigId}
                   data-draft-trigger-op="cutout"
-                  className="flex items-center justify-between gap-2 rounded-lg border border-status-danger/40 bg-status-danger/10 px-3 py-2"
+                  className="space-y-1.5 rounded-lg border border-status-danger/40 bg-status-danger/10 px-3 py-2"
                 >
-                  <div className="flex min-w-0 items-center gap-2">
-                    <Badge variant="danger" className="font-mono">
-                      ✕
-                    </Badge>
-                    <span className="truncate font-mono text-fg-primary line-through">
-                      {trigId}
-                    </span>
-                    <span className="text-[11px] text-status-danger">
-                      {formatFluentMessage(l10n, 'lanes-editor-cutout-trigger-badge')}
-                    </span>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <Badge variant="danger" className="font-mono">
+                        ✕
+                      </Badge>
+                      <span className="truncate font-mono text-fg-primary line-through">
+                        {trigId}
+                      </span>
+                      <span className="text-[11px] text-status-danger">
+                        {formatFluentMessage(l10n, 'lanes-editor-cutout-trigger-badge')}
+                      </span>
+                    </div>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="h-7 px-2"
+                      onClick={() => onRemoveTriggerKey(trigId)}
+                    >
+                      <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                      <span>{formatFluentMessage(l10n, 'lanes-action-restore')}</span>
+                    </Button>
                   </div>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    className="h-7 px-2"
-                    onClick={() => onRemoveTriggerKey(trigId)}
-                  >
-                    <RotateCcw className="h-3 w-3" aria-hidden="true" />
-                    <span>{formatFluentMessage(l10n, 'lanes-action-restore')}</span>
-                  </Button>
+                  {removedDiff?.previous?.content !== undefined && (
+                    <p className="line-clamp-3 rounded border border-status-danger/30 bg-surface-canvas/70 px-2 py-1 font-mono text-[11px] whitespace-pre-wrap text-status-danger line-through">
+                      {removedDiff.previous.content}
+                    </p>
+                  )}
                 </li>
               );
             }
@@ -350,6 +365,7 @@ export function TriggersEditor({
             }
 
             const channel = patch.channel ?? 'lore';
+            const trigDiff = triggerDiffs?.[trigId];
             return (
               <li
                 key={trigId}
@@ -428,6 +444,13 @@ export function TriggersEditor({
                     </Badge>
                   )}
                 </div>
+
+                {trigDiff !== undefined && trigDiff.status === 'modified' && (
+                  <TriggerInlineDiff
+                    diff={trigDiff}
+                    {...(layerTitles !== undefined ? { layerTitles } : {})}
+                  />
+                )}
 
                 {patch.cue !== undefined && patch.cue !== null && (
                   <p className="rounded bg-surface-panel/70 px-2 py-1 text-[11px] italic text-fg-muted">

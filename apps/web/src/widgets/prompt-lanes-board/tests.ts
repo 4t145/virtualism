@@ -30,6 +30,15 @@ import {
   deriveLayerSlugId,
   validateTier0Eligibility,
 } from './model/layer-algebra-store.ts';
+import {
+  computeCapabilityDiffs,
+  computeLineDiff,
+  computeSectionDiffs,
+  computeSingleLayerStateTreeDiff,
+  computeStackTreeDiff,
+  computeStateTreeDiff,
+  computeTriggerDiffs,
+} from './model/tree-diff.ts';
 
 describe('widgets/prompt-lanes-board layer-algebra-store', () => {
   const loreLayer: PromptLayerDef = {
@@ -642,5 +651,300 @@ describe('widgets/prompt-lanes-board layer-algebra-store', () => {
     expect(store.getSnapshot().activeLayerEditor?.isNew).toBe(false);
     expect(store.getSnapshot().activeLayerEditor?.isDirty).toBe(false);
     expect(store.getPreviewRpcPayload()).toEqual({ entryLayerIds: [draft?.id] });
+  });
+
+  it('computes recursive Git-style tree diffs: leaf replacement, nested recursion, added sibling subtrees, null-deleted ghosts, capability diffs, and section/trigger text diffs', () => {
+    const rulesLayer: PromptLayerDef = {
+      id: parseLayerId('dnd-5e-srd-rules'),
+      version: '1.0.0',
+      title: 'D&D 5e 核心规则',
+      archetype: 'rules',
+      state: {
+        fieldsPatch: {
+          pc: {
+            kind: 'object',
+            visibility: 'public',
+            properties: {
+              name: { kind: 'string', description: '冒险者姓名' },
+              hp: { kind: 'integer', min: 0, maxRef: 'maxHp', description: '当前生命值' },
+              maxHp: { kind: 'integer', min: 1, max: 300 },
+              abilities: {
+                kind: 'object',
+                properties: {
+                  str: { kind: 'integer', min: 1, max: 30 },
+                  dex: { kind: 'integer', min: 1, max: 30 },
+                },
+              },
+            },
+          },
+          secrets: {
+            kind: 'object',
+            visibility: 'secret',
+            properties: {
+              vaultCode: { kind: 'string', visibility: 'secret' },
+            },
+          },
+          legacyFlag: { kind: 'boolean' },
+        },
+        initialStateMerge: {
+          pc: {
+            name: '无名旅人',
+            hp: 12,
+            maxHp: 12,
+            abilities: { str: 10, dex: 10 },
+            inventory: ['火把 ×2', '麻绳 (50尺)'],
+          },
+          secrets: {
+            vaultCode: 'ASTRAL-7',
+          },
+          legacyFlag: true,
+        },
+      },
+      sections: {
+        'rules:core': { order: 10, title: '核心裁决', content: 'Line A\nLine B\nLine C' },
+        'rules:obsolete': { order: 20, title: '旧版条目', content: 'Deprecated rule text.' },
+      },
+      triggers: {
+        'rule:combat': {
+          order: 10,
+          channel: 'rule',
+          guard: 'state.combat.active == true',
+          anchors: ['攻击', 'attack'],
+          cue: '战斗回合',
+          content: 'Roll attack first.',
+        },
+        'rule:legacy': {
+          order: 20,
+          channel: 'lore',
+          anchors: ['old'],
+          content: 'Old lore content.',
+        },
+      },
+      capabilities: {
+        [BUILTIN_CAPABILITY_IDS.mechanics]: true,
+        [BUILTIN_CAPABILITY_IDS.cast]: {
+          actors: {
+            [parseCharacterId('seraphina')]: {
+              id: parseCharacterId('seraphina'),
+              name: '塞拉芬娜',
+              presentation: { accentHue: 152 },
+            },
+          },
+        },
+      },
+    };
+
+    const paladinLayer: PromptLayerDef = {
+      id: parseLayerId('dnd-pc-valen-paladin'),
+      version: '1.0.0',
+      title: '瓦伦 · 晨曦圣武士 (Lv.3)',
+      archetype: 'preset',
+      state: {
+        initialStateMerge: {
+          pc: {
+            name: '瓦伦',
+            hp: 28,
+            maxHp: 28,
+            abilities: { str: 16, dex: 10 },
+            inventory: ['长剑 (1d8+3 挥砍)', '晨曦纹章盾 (+2 AC)'],
+            oath: { title: '晨曦之誓', tenet: '庇护弱者' },
+          },
+          legacyFlag: null,
+        },
+      },
+      sections: {
+        'rules:core': { order: 10, mode: 'replace', content: 'Line A\nLine B (revised)\nLine C' },
+        'rules:obsolete': null,
+      },
+      triggers: {
+        'rule:combat': {
+          guard: 'state.combat.active == true && state.pc.hp > 0',
+          anchors: ['攻击', '至圣斩'],
+          content: 'Roll attack first, then smite if desired.',
+        },
+        'rule:legacy': null,
+      },
+      capabilities: {
+        [BUILTIN_CAPABILITY_IDS.mechanics]: false,
+        [BUILTIN_CAPABILITY_IDS.cast]: {
+          playerPersona: {
+            name: '瓦伦 · 晨曦圣武士 (Lv.3)',
+          },
+        },
+      },
+    };
+
+    const folded = foldLayerStack([rulesLayer, paladinLayer]);
+    const stateDiff = computeStateTreeDiff([rulesLayer, paladinLayer], folded.stateContract);
+
+    // 1. Nested object recursion (`pc` -> `modified-branch`, `abilities` -> `modified-branch`)
+    const pcNode = stateDiff.roots.find((n) => n.key === 'pc');
+    expect(pcNode?.status).toBe('modified-branch');
+    expect(pcNode?.counts.replaced).toBe(5); // name, hp, maxHp, abilities.str, inventory
+    expect(pcNode?.counts.added).toBe(1); // oath subtree
+    expect(pcNode?.counts.unchanged).toBe(1); // abilities.dex (identical 10 -> 10 stays unchanged!)
+
+    const nameNode = pcNode?.children.find((n) => n.key === 'name');
+    expect(nameNode).toMatchObject({
+      path: 'pc.name',
+      status: 'replaced',
+      previousValue: '无名旅人',
+      previousLayerTitle: 'D&D 5e 核心规则',
+      currentValue: '瓦伦',
+      winningLayerTitle: '瓦伦 · 晨曦圣武士 (Lv.3)',
+    });
+    expect(nameNode?.fieldSchema?.kind).toBe('string');
+
+    const abilitiesNode = pcNode?.children.find((n) => n.key === 'abilities');
+    expect(abilitiesNode?.status).toBe('modified-branch');
+    const strNode = abilitiesNode?.children.find((n) => n.key === 'str');
+    const dexNode = abilitiesNode?.children.find((n) => n.key === 'dex');
+    expect(strNode).toMatchObject({
+      path: 'pc.abilities.str',
+      status: 'replaced',
+      previousValue: 10,
+      currentValue: 16,
+    });
+    expect(dexNode).toMatchObject({
+      path: 'pc.abilities.dex',
+      status: 'unchanged',
+      currentValue: 10,
+      originLayerTitle: 'D&D 5e 核心规则',
+    });
+
+    // 2. Added sibling subtree inside existing parent object (`pc.oath`)
+    const oathNode = pcNode?.children.find((n) => n.key === 'oath');
+    expect(oathNode).toMatchObject({
+      path: 'pc.oath',
+      status: 'added',
+      winningLayerTitle: '瓦伦 · 晨曦圣武士 (Lv.3)',
+    });
+    expect(oathNode?.children.map((c) => c.key)).toEqual(['title', 'tenet']);
+
+    // 3. Null-deleted ghost subtree retention (`legacyFlag: null` & nested object null removal)
+    const legacyNode = stateDiff.roots.find((n) => n.key === 'legacyFlag');
+    expect(legacyNode).toMatchObject({
+      path: 'legacyFlag',
+      status: 'removed',
+      previousValue: true,
+      previousLayerTitle: 'D&D 5e 核心规则',
+      removedByLayerTitle: '瓦伦 · 晨曦圣武士 (Lv.3)',
+    });
+    expect(legacyNode?.currentValue).toBeUndefined();
+
+    const ghostObjDiff = computeStackTreeDiff([
+      {
+        layerId: rulesLayer.id,
+        layerTitle: rulesLayer.title,
+        patch: { dungeon: { trap: { dc: 14, damage: '2d6' }, torch: true } },
+      },
+      {
+        layerId: paladinLayer.id,
+        layerTitle: paladinLayer.title,
+        patch: { dungeon: { trap: null } },
+      },
+    ]);
+    const dungeonBranch = ghostObjDiff.roots.find((n) => n.key === 'dungeon');
+    expect(dungeonBranch?.status).toBe('modified-branch');
+    const removedTrap = dungeonBranch?.children.find((n) => n.key === 'trap');
+    expect(removedTrap).toMatchObject({
+      path: 'dungeon.trap',
+      status: 'removed',
+      previousValue: { dc: 14, damage: '2d6' },
+      previousLayerTitle: 'D&D 5e 核心规则',
+      removedByLayerTitle: '瓦伦 · 晨曦圣武士 (Lv.3)',
+    });
+    expect(removedTrap?.children.map((c) => c.key)).toEqual(['dc', 'damage']);
+
+    // Secret visibility propagates down to children
+    const secretsNode = stateDiff.roots.find((n) => n.key === 'secrets');
+    expect(secretsNode?.isSecret).toBe(true);
+    expect(secretsNode?.children[0]?.isSecret).toBe(true);
+
+    // 4. Single-layer diff mode compares base layers against active edited layer
+    const singleLayerDiff = computeSingleLayerStateTreeDiff(
+      [rulesLayer],
+      paladinLayer,
+      folded.stateContract,
+    );
+    expect(singleLayerDiff.roots.find((n) => n.key === 'pc')?.status).toBe('modified-branch');
+    expect(singleLayerDiff.roots.find((n) => n.key === 'secrets')?.status).toBe('unchanged');
+
+    // 5. Capability tree diff (`cast` shows `+ playerPersona`, `mechanics` shows disabled ghost)
+    const capDiffs = computeCapabilityDiffs([rulesLayer, paladinLayer]);
+    const castCap = capDiffs.find((c) => c.capabilityId === BUILTIN_CAPABILITY_IDS.cast);
+    expect(castCap?.status).toBe('modified-branch');
+    const personaNode = castCap?.configTreeDiff?.roots.find((n) => n.key === 'playerPersona');
+    expect(personaNode).toMatchObject({
+      path: 'playerPersona',
+      status: 'added',
+      winningLayerTitle: '瓦伦 · 晨曦圣武士 (Lv.3)',
+    });
+
+    const mechCap = capDiffs.find((c) => c.capabilityId === BUILTIN_CAPABILITY_IDS.mechanics);
+    expect(mechCap).toMatchObject({
+      status: 'removed',
+      active: false,
+      previousLayerTitle: 'D&D 5e 核心规则',
+      removedByLayerTitle: '瓦伦 · 晨曦圣武士 (Lv.3)',
+    });
+
+    // 6. Section & trigger cross-layer text & field diffs + LCS line diff
+    const secDiffs = computeSectionDiffs([rulesLayer, paladinLayer]);
+    expect(secDiffs['rules:core']?.status).toBe('modified');
+    expect(secDiffs['rules:core']?.lineDiff).toEqual([
+      { kind: 'context', text: 'Line A' },
+      { kind: 'removed', text: 'Line B' },
+      { kind: 'added', text: 'Line B (revised)' },
+      { kind: 'context', text: 'Line C' },
+    ]);
+    expect(secDiffs['rules:obsolete']).toMatchObject({
+      status: 'removed',
+      removedByLayerTitle: '瓦伦 · 晨曦圣武士 (Lv.3)',
+      previousLayerTitle: 'D&D 5e 核心规则',
+    });
+    expect(secDiffs['rules:obsolete']?.previous?.content).toBe('Deprecated rule text.');
+
+    const trigDiffs = computeTriggerDiffs([rulesLayer, paladinLayer]);
+    expect(trigDiffs['rule:combat']?.status).toBe('modified');
+    expect(trigDiffs['rule:combat']?.fieldDiffs.map((f) => f.field)).toEqual(['guard', 'anchors']);
+    expect(trigDiffs['rule:combat']?.contentChanged).toBe(true);
+    expect(trigDiffs['rule:legacy']).toMatchObject({
+      status: 'removed',
+      removedByLayerTitle: '瓦伦 · 晨曦圣武士 (Lv.3)',
+    });
+    expect(trigDiffs['rule:legacy']?.previous?.content).toBe('Old lore content.');
+
+    expect(computeLineDiff('alpha\nbeta', 'alpha\ngamma')).toEqual([
+      { kind: 'context', text: 'alpha' },
+      { kind: 'removed', text: 'beta' },
+      { kind: 'added', text: 'gamma' },
+    ]);
+
+    // 7. Store integrates diffSummary into crossLayerOverrides
+    const store = createLayerAlgebraStore();
+    store.loadCatalog([rulesLayer, paladinLayer], [rulesLayer.id, paladinLayer.id]);
+    const pcOverride = store
+      .getSnapshot()
+      .crossLayerOverrides.find((item) => item.primitive === 'state' && item.key === 'pc');
+    expect(pcOverride?.diffSummary).toMatchObject({
+      added: 1,
+      replaced: 5,
+      removed: 0,
+    });
+    expect(pcOverride?.diffSummary?.samplePaths).toEqual(['name', 'hp', 'maxHp']);
+
+    const castOverride = store
+      .getSnapshot()
+      .crossLayerOverrides.find(
+        (item) => item.primitive === 'capabilities' && item.key === BUILTIN_CAPABILITY_IDS.cast,
+      );
+    expect(castOverride?.diffSummary).toEqual({
+      added: 1,
+      replaced: 0,
+      removed: 0,
+      samplePaths: ['playerPersona'],
+      totalPaths: 1,
+    });
   });
 });

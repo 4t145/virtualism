@@ -1,5 +1,6 @@
 import { useLocalization } from '@fluent/react';
 import type {
+  LayerId,
   LayerProvenanceEntry,
   LayerSectionMode,
   ResolvedLayerSection,
@@ -17,11 +18,15 @@ import {
   SelectValue,
   Textarea,
 } from '../../../shared/ui.ts';
+import type { SectionDiffEntry } from '../model/tree-diff.ts';
 import { ProvenanceBadge } from './provenance-badge.tsx';
+import { SectionInlineDiff } from './text-diff-block.tsx';
 
 export interface SectionCardProps {
   readonly section: ResolvedLayerSection;
   readonly provenance?: LayerProvenanceEntry;
+  readonly sectionDiff?: SectionDiffEntry;
+  readonly layerTitles?: ReadonlyMap<LayerId, string>;
   readonly onSavePatch: (
     sectionId: string,
     patch: Readonly<{ mode: LayerSectionMode; content: string; title?: string }>,
@@ -29,7 +34,14 @@ export interface SectionCardProps {
   readonly onSuppress: (sectionId: string) => void;
 }
 
-export function SectionCard({ section, provenance, onSavePatch, onSuppress }: SectionCardProps) {
+export function SectionCard({
+  section,
+  provenance,
+  sectionDiff,
+  layerTitles,
+  onSavePatch,
+  onSuppress,
+}: SectionCardProps) {
   const { l10n } = useLocalization();
   const [editing, setEditing] = useState(false);
   const [mode, setMode] = useState<LayerSectionMode>('replace');
@@ -117,7 +129,14 @@ export function SectionCard({ section, provenance, onSavePatch, onSuppress }: Se
         </div>
       </div>
 
-      <ProvenanceBadge entry={provenance} />
+      <ProvenanceBadge entry={provenance} {...(layerTitles !== undefined ? { layerTitles } : {})} />
+
+      {!editing && sectionDiff !== undefined && sectionDiff.status === 'modified' && (
+        <SectionInlineDiff
+          diff={sectionDiff}
+          {...(layerTitles !== undefined ? { layerTitles } : {})}
+        />
+      )}
 
       {editing ? (
         <div className="space-y-2 border-t border-border-subtle pt-2">

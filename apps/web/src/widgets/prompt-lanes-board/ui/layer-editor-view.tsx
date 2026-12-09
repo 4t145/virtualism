@@ -34,6 +34,12 @@ import { ALL_LAYER_ARCHETYPES, archetypeLabelId } from '../model/archetypes.ts';
 import type { CapabilityTriState } from '../model/capability-editors.ts';
 import type { StudioPrimitiveKey } from '../model/geometric-matrix.ts';
 import type { ActiveLayerEditorState, DraftLayerMetaPatch } from '../model/layer-algebra-store.ts';
+import type {
+  CapabilityDiffEntry,
+  SectionDiffEntry,
+  TreeDiffResult,
+  TriggerDiffEntry,
+} from '../model/tree-diff.ts';
 import { CapabilitiesEditor } from './editors/capabilities-editor.tsx';
 import { SectionsEditor } from './editors/sections-editor.tsx';
 import { StateEditor } from './editors/state-editor.tsx';
@@ -45,6 +51,11 @@ export interface LayerEditorViewProps {
   readonly activeTab: StudioPrimitiveKey;
   readonly inheritedFolded: FoldedLayerComposition;
   readonly effectiveFolded: FoldedLayerComposition;
+  readonly stateTreeDiff: TreeDiffResult;
+  readonly capabilityDiffs: readonly CapabilityDiffEntry[];
+  readonly sectionDiffs: Readonly<Record<string, SectionDiffEntry>>;
+  readonly triggerDiffs: Readonly<Record<string, TriggerDiffEntry>>;
+  readonly layerTitles?: ReadonlyMap<LayerId, string>;
   readonly saving: boolean;
   readonly onTabChange: (tab: StudioPrimitiveKey) => void;
   readonly onUpdateMeta: (patch: Readonly<DraftLayerMetaPatch>) => void;
@@ -76,6 +87,11 @@ export function LayerEditorView({
   activeTab,
   inheritedFolded,
   effectiveFolded,
+  stateTreeDiff,
+  capabilityDiffs,
+  sectionDiffs,
+  triggerDiffs,
+  layerTitles,
   saving,
   onTabChange,
   onUpdateMeta,
@@ -337,6 +353,8 @@ export function LayerEditorView({
             <SectionsEditor
               draft={draft}
               inheritedSections={inheritedFolded.sections}
+              sectionDiffs={sectionDiffs}
+              {...(layerTitles !== undefined ? { layerTitles } : {})}
               onUpsertSection={onUpsertSection}
               onMaskSection={onMaskSection}
               onRemoveSectionKey={onRemoveSectionKey}
@@ -347,6 +365,8 @@ export function LayerEditorView({
             <TriggersEditor
               draft={draft}
               inheritedTriggers={inheritedFolded.triggers}
+              triggerDiffs={triggerDiffs}
+              {...(layerTitles !== undefined ? { layerTitles } : {})}
               onUpsertTrigger={onUpsertTrigger}
               onMaskTrigger={onMaskTrigger}
               onRemoveTriggerKey={onRemoveTriggerKey}
@@ -357,6 +377,8 @@ export function LayerEditorView({
             <StateEditor
               draft={draft}
               hasEffectiveState={effectiveFolded.hasStateTracking}
+              stateTreeDiff={stateTreeDiff}
+              {...(layerTitles !== undefined ? { layerTitles } : {})}
               {...(inheritedFolded.stateContract !== undefined
                 ? { inheritedStateContract: inheritedFolded.stateContract }
                 : {})}
@@ -371,6 +393,8 @@ export function LayerEditorView({
               draft={draft}
               catalog={catalog}
               inheritedCapabilities={inheritedFolded.capabilities}
+              capabilityDiffs={capabilityDiffs}
+              {...(layerTitles !== undefined ? { layerTitles } : {})}
               onAddInclude={onAddInclude}
               onRemoveInclude={onRemoveInclude}
               onMoveInclude={onMoveInclude}

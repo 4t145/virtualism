@@ -6,6 +6,12 @@ import {
   type LayerProvenanceEntry,
   type PromptLayerDef,
 } from '@virtualism/shared';
+import type {
+  CapabilityDiffEntry,
+  TreeDiffNode,
+  TreeDiffResult,
+  TriggerDiffEntry,
+} from './tree-diff.ts';
 
 export type StudioPrimitiveKey = 'sections' | 'triggers' | 'state' | 'capabilities';
 
@@ -25,6 +31,14 @@ export interface FourDotOccupancy {
   readonly capabilities: GeometricOperator;
 }
 
+export interface OverrideDiffSummary {
+  readonly added: number;
+  readonly replaced: number;
+  readonly removed: number;
+  readonly samplePaths: readonly string[];
+  readonly totalPaths: number;
+}
+
 export interface CrossLayerOverrideItem {
   readonly primitive: StudioPrimitiveKey;
   readonly key: string;
@@ -37,6 +51,7 @@ export interface CrossLayerOverrideItem {
   readonly active: boolean;
   readonly stepCount: number;
   readonly isDraftWinner: boolean;
+  readonly diffSummary?: OverrideDiffSummary;
 }
 
 export interface StackTreeNode {
@@ -189,6 +204,109 @@ function resolveSectionItemTitle(
   return undefined;
 }
 
+const MAX_SAMPLE_DIFF_PATHS = 3;
+
+function collectChangedRelativePaths(
+  node: Readonly<TreeDiffNode>,
+  prefixSegments: readonly string[],
+  out: string[],
+): void {
+  if (node.status === 'added' || node.status === 'replaced' || node.status === 'removed') {
+    const rel = prefixSegments.length > 0 ? [...prefixSegments, node.key].join('.') : node.key;
+    out.push(rel);
+    return;
+  }
+  if (node.status === 'modified-branch') {
+    const nextPrefix = [...prefixSegments, node.key];
+    for (const child of node.children) {
+      collectChangedRelativePaths(child, nextPrefix, out);
+    }
+  }
+}
+
+function summarizeTreeRoot(rootNode: Readonly<TreeDiffNode>): OverrideDiffSummary | undefined {
+  if (rootNode.counts.totalChanges === 0) {
+    return undefined;
+  }
+  const paths: string[] = [];
+  if (rootNode.status === 'modified-branch') {
+    for (const child of rootNode.children) {
+      collectChangedRelativePaths(child, [], paths);
+    }
+  } else {
+    paths.push(rootNode.key);
+  }
+  return {
+    added: rootNode.counts.added,
+    replaced: rootNode.counts.replaced,
+    removed: rootNode.counts.removed,
+    samplePaths: paths.slice(0, MAX_SAMPLE_DIFF_PATHS),
+    totalPaths: paths.length,
+  };
+}
+
+function summarizeTreeResult(diff: Readonly<TreeDiffResult>): OverrideDiffSummary | undefined {
+  if (diff.counts.totalChanges === 0) {
+    return undefined;
+  }
+  const paths: string[] = [];
+  for (const root of diff.roots) {
+    collectChangedRelativePaths(root, [], paths);
+  }
+  return {
+    added: diff.counts.added,
+    replaced: diff.counts.replaced,
+    removed: diff.counts.removed,
+    samplePaths: paths.slice(0, MAX_SAMPLE_DIFF_PATHS),
+    totalPaths: paths.length,
+  };
+}
+
+function resolveOverrideDiffSummary(
+  primitive: StudioPrimitiveKey,
+  key: string,
+  options?: Readonly<{
+    readonly stateTreeDiff?: TreeDiffResult;
+    readonly capabilityDiffs?: readonly CapabilityDiffEntry[];
+    readonly triggerDiffs?: Readonly<Record<string, TriggerDiffEntry>>;
+  }>,
+): OverrideDiffSummary | undefined {
+  if (options === undefined) {
+    return undefined;
+  }
+  if (primitive === 'state' && options.stateTreeDiff !== undefined) {
+    const rootNode = options.stateTreeDiff.roots.find((node) => node.key === key);
+    return rootNode !== undefined ? summarizeTreeRoot(rootNode) : undefined;
+  }
+  if (primitive === 'capabilities' && options.capabilityDiffs !== undefined) {
+    const capDiff = options.capabilityDiffs.find((entry) => entry.capabilityId === key);
+    if (capDiff?.configTreeDiff !== undefined && capDiff.active) {
+      return summarizeTreeResult(capDiff.configTreeDiff);
+    }
+    return undefined;
+  }
+  if (primitive === 'triggers' && options.triggerDiffs !== undefined) {
+    const trigDiff = options.triggerDiffs[key];
+    if (trigDiff !== undefined && trigDiff.status === 'modified') {
+      const changedNames: string[] = [
+        ...trigDiff.fieldDiffs.map((d) => d.field),
+        ...(trigDiff.contentChanged ? ['content'] : []),
+      ];
+      if (changedNames.length > 0) {
+        return {
+          added: 0,
+          replaced: changedNames.length,
+          removed: 0,
+          samplePaths: changedNames.slice(0, MAX_SAMPLE_DIFF_PATHS),
+          totalPaths: changedNames.length,
+        };
+      }
+    }
+    return undefined;
+  }
+  return undefined;
+}
+
 /**
  * Extracts concrete cross-layer interactions (overrides, appends, prepends, patches,
  * and suppressions/removals) from `folded.provenance` across all 4 primitives.
@@ -200,6 +318,9 @@ export function extractCrossLayerOverrides(
   catalog: readonly PromptLayerDef[],
   options?: Readonly<{
     readonly draftOverlayLayerId?: LayerId;
+    readonly stateTreeDiff?: TreeDiffResult;
+    readonly capabilityDiffs?: readonly CapabilityDiffEntry[];
+    readonly triggerDiffs?: Readonly<Record<string, TriggerDiffEntry>>;
   }>,
 ): readonly CrossLayerOverrideItem[] {
   const layerById = new Map<LayerId, PromptLayerDef>();
@@ -238,6 +359,7 @@ export function extractCrossLayerOverrides(
         options?.draftOverlayLayerId !== undefined &&
         entry.winningLayerId === options.draftOverlayLayerId &&
         !layerById.has(entry.winningLayerId);
+      const diffSummary = resolveOverrideDiffSummary(primitive, key, options);
 
       results.push({
         primitive,
@@ -251,6 +373,7 @@ export function extractCrossLayerOverrides(
         active: entry.active,
         stepCount: entry.steps.length,
         isDraftWinner,
+        ...(diffSummary !== undefined ? { diffSummary } : {}),
       });
     }
   };

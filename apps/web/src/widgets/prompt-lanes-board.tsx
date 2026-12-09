@@ -13,16 +13,19 @@ import { formatFluentMessage } from '../shared/i18n.ts';
 import { Badge, Button, type CanvasNavigationIntent, useTavernShell } from '../shared/ui.ts';
 import {
   createLayerAlgebraStore,
+  DRAFT_TWEAK_LAYER_ID,
   type LayerAlgebraWorkbenchStore,
 } from './prompt-lanes-board/model/layer-algebra-store.ts';
+import { buildLayerTitleMap } from './prompt-lanes-board/model/tree-diff.ts';
+import { CompilePreviewDialog } from './prompt-lanes-board/ui/compile-preview-dialog.tsx';
 import { CrossLayerOverridesBar } from './prompt-lanes-board/ui/cross-layer-overrides-bar.tsx';
 import { FoldedPrimitivesView } from './prompt-lanes-board/ui/folded-primitives-view.tsx';
 import { LayerEditorView } from './prompt-lanes-board/ui/layer-editor-view.tsx';
+import { LayerPickerDialog } from './prompt-lanes-board/ui/layer-picker-dialog.tsx';
 import {
   RecipeSaveDialog,
   type RecipeSaveRequest,
 } from './prompt-lanes-board/ui/recipe-save-dialog.tsx';
-import { RuntimeProjectionPane } from './prompt-lanes-board/ui/runtime-projection-pane.tsx';
 import { StackWorkbenchPane } from './prompt-lanes-board/ui/stack-workbench-pane.tsx';
 import { StudioHeaderBar } from './prompt-lanes-board/ui/studio-header-bar.tsx';
 
@@ -33,6 +36,7 @@ export {
   extractCrossLayerOverrides,
   type FourDotOccupancy,
   type GeometricOperator,
+  type OverrideDiffSummary,
   type StackTreeNode,
   type StudioPrimitiveKey,
   wouldCreateIncludeCycle,
@@ -58,6 +62,30 @@ export {
   type Tier0GateViolation,
   validateTier0Eligibility,
 } from './prompt-lanes-board/model/layer-algebra-store.ts';
+export {
+  buildLayerTitleMap,
+  type CapabilityDiffEntry,
+  computeCapabilityDiffs,
+  computeLineDiff,
+  computeSectionDiffs,
+  computeSingleLayerCapabilityDiffs,
+  computeSingleLayerSectionDiffs,
+  computeSingleLayerStateTreeDiff,
+  computeSingleLayerTreeDiff,
+  computeSingleLayerTriggerDiffs,
+  computeStackTreeDiff,
+  computeStateTreeDiff,
+  computeTriggerDiffs,
+  type NamedJsonPatchStep,
+  resolveLayerDisplayTitle,
+  type SectionDiffEntry,
+  type TextDiffLine,
+  type TreeDiffCounts,
+  type TreeDiffNode,
+  type TreeDiffResult,
+  type TreeDiffStatus,
+  type TriggerDiffEntry,
+} from './prompt-lanes-board/model/tree-diff.ts';
 
 export interface PromptLanesBoardWidgetProps {
   readonly layers: readonly PromptLayerDef[];
@@ -88,6 +116,8 @@ export function PromptLanesBoardWidget({
   );
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
 
+  const [layerPickerOpen, setLayerPickerOpen] = useState(false);
+  const [compilePreviewOpen, setCompilePreviewOpen] = useState(false);
   const [saveDialogOpen, setSaveDialogOpen] = useState(false);
   const [savingRecipe, setSavingRecipe] = useState(false);
   const [savingLayer, setSavingLayer] = useState(false);
@@ -172,7 +202,7 @@ export function PromptLanesBoardWidget({
     }
   }, [layers, navigationIntent, initialEntryStack, initialRecipeId, intentKey, store]);
 
-  // Live host compilation preview via `layers/previewStack` for active focus (`∑` or single layer $L_i$)
+  // Live host compilation preview via `layers/previewStack` for active focus (Merged Overview or Single Layer)
   const previewPayload = store.getPreviewRpcPayload();
   const previewSignature = JSON.stringify(previewPayload);
   const latestPreviewPayloadRef = useRef(previewPayload);
@@ -196,6 +226,18 @@ export function PromptLanesBoardWidget({
       controller.abort();
     };
   }, [previewSignature, rpc, store]);
+
+  const draftOverlayLabel = formatFluentMessage(l10n, 'lanes-stack-draft-label');
+  const layerTitles = useMemo(
+    () =>
+      buildLayerTitleMap(state.catalog, {
+        draftOverlay: { layerId: DRAFT_TWEAK_LAYER_ID, title: draftOverlayLabel },
+        ...(state.activeLayerEditor !== undefined
+          ? { extraLayers: [state.activeLayerEditor.draft] }
+          : {}),
+      }),
+    [state.catalog, state.activeLayerEditor, draftOverlayLabel],
+  );
 
   const handleSaveActiveLayer = async (): Promise<void> => {
     const editor = state.activeLayerEditor;
@@ -369,11 +411,7 @@ export function PromptLanesBoardWidget({
         availableOpenings={activeOpenings}
         selectedOpeningId={effectiveOpeningId}
         onSelectOpeningId={setSelectedOpeningId}
-        onCreateNewLayer={() => {
-          setStatusNotice(null);
-          setActionError(null);
-          store.startCreateNewLayer();
-        }}
+        onOpenCompilePreview={() => setCompilePreviewOpen(true)}
         onSaveActiveLayer={handleSaveActiveLayer}
         onDetachRecipe={() => store.detachEditingRecipe()}
         onOpenSaveDialog={() => {
@@ -381,6 +419,36 @@ export function PromptLanesBoardWidget({
           setSaveDialogOpen(true);
         }}
         onStartSession={handleStartSession}
+      />
+
+      {/* On-Demand Available Layers Picker Dialog */}
+      <LayerPickerDialog
+        open={layerPickerOpen}
+        onOpenChange={setLayerPickerOpen}
+        catalog={state.catalog}
+        entryLayerIds={state.entryLayerIds}
+        focus={state.focus}
+        {...(state.editingRecipe !== undefined ? { editingRecipe: state.editingRecipe } : {})}
+        deletingLayerId={deletingLayerId}
+        onPushLayer={(layerId) => store.pushLayer(layerId)}
+        onSelectLayerForEdit={(layerId) => {
+          setStatusNotice(null);
+          setActionError(null);
+          store.selectLayerForEditing(layerId);
+        }}
+        onDeleteLayer={handleDeleteLayer}
+      />
+
+      {/* On-Demand Compile Preview & Trigger Probe Dialog */}
+      <CompilePreviewDialog
+        open={compilePreviewOpen}
+        onOpenChange={setCompilePreviewOpen}
+        folded={activePreviewFolded}
+        estimatedPrefixTokens={state.estimatedPrefixTokens}
+        {...(state.hostCompiledTier0 !== undefined
+          ? { hostCompiledTier0: state.hostCompiledTier0 }
+          : {})}
+        targetLabel={runtimeTargetLabel}
       />
 
       <RecipeSaveDialog
@@ -456,14 +524,13 @@ export function PromptLanesBoardWidget({
         </Badge>
       )}
 
-      {/* 3-Column Geometric IDE (Z × X × T) */}
+      {/* Focused 2-Column Master-Detail Layout (Left: Active Layer Stack | Right: Properties & Tree Diff) */}
       <div
         data-geometric-studio-grid="true"
-        className="grid items-start gap-4 lg:grid-cols-[290px_minmax(0,1fr)] xl:grid-cols-[300px_minmax(0,1fr)_370px]"
+        className="grid items-start gap-4 lg:grid-cols-[280px_minmax(0,1fr)]"
       >
-        {/* Left Column (Z Axis): Film Stack DAG Tree + 100% Algebraically Closed Catalog */}
+        {/* Left Pane (280px): Active Layer Stack & Collapsible Dependency Tree */}
         <StackWorkbenchPane
-          catalog={state.catalog}
           entryLayerIds={state.entryLayerIds}
           stackTree={state.stackTree}
           linearizedCount={state.linearizedLayers.length}
@@ -471,22 +538,25 @@ export function PromptLanesBoardWidget({
           focus={state.focus}
           {...(state.editingRecipe !== undefined ? { editingRecipe: state.editingRecipe } : {})}
           isEditingRecipeDirty={state.isEditingRecipeDirty}
-          deletingLayerId={deletingLayerId}
           onSelectFolded={() => store.selectFoldedView()}
           onSelectLayerForEdit={(layerId) => {
             setStatusNotice(null);
             setActionError(null);
             store.selectLayerForEditing(layerId);
           }}
-          onPushLayer={(layerId) => store.pushLayer(layerId)}
           onRemoveLayer={(layerId) => store.removeLayer(layerId)}
           onMoveLayer={(layerId, direction) => store.moveLayer(layerId, direction)}
           onClearStack={() => store.clearStack()}
           onResetDraftTweaks={() => store.resetDraftTweaks()}
-          onDeleteLayer={handleDeleteLayer}
+          onOpenLayerPicker={() => setLayerPickerOpen(true)}
+          onCreateNewLayer={() => {
+            setStatusNotice(null);
+            setActionError(null);
+            store.startCreateNewLayer();
+          }}
         />
 
-        {/* Center Column: Cross-Layer Overrides Bar + 4 Content Tabs (Merged Overview or Single Layer) */}
+        {/* Right Pane (minmax(0, 1fr)): Active Layer Properties & Tree Diff Editor / Merged Overview */}
         <section data-composer-detail-stage="true" className="flex min-w-0 flex-col gap-3.5">
           {isSingleLayerMode &&
           state.activeLayerEditor !== undefined &&
@@ -497,6 +567,11 @@ export function PromptLanesBoardWidget({
               activeTab={state.activePrimitiveTab}
               inheritedFolded={state.activeLayerPreview.inheritedFolded}
               effectiveFolded={state.activeLayerPreview.folded}
+              stateTreeDiff={state.activeLayerPreview.stateTreeDiff}
+              capabilityDiffs={state.activeLayerPreview.capabilityDiffs}
+              sectionDiffs={state.activeLayerPreview.sectionDiffs}
+              triggerDiffs={state.activeLayerPreview.triggerDiffs}
+              layerTitles={layerTitles}
               saving={savingLayer}
               onTabChange={(tab) => store.setActivePrimitiveTab(tab)}
               onUpdateMeta={(patch) => store.updateDraftMeta(patch)}
@@ -526,15 +601,9 @@ export function PromptLanesBoardWidget({
               <CrossLayerOverridesBar
                 overrides={state.crossLayerOverrides}
                 linearizedLayerCount={state.linearizedLayers.length}
+                layerTitles={layerTitles}
                 onSelectOverride={(item) => {
-                  if (
-                    item.isDraftWinner ||
-                    !state.catalog.some((layer) => layer.id === item.winningLayerId)
-                  ) {
-                    store.selectFoldedView(item.primitive);
-                  } else {
-                    store.selectLayerForEditing(item.winningLayerId, { tab: item.primitive });
-                  }
+                  store.selectFoldedView(item.primitive);
                 }}
               />
               <FoldedPrimitivesView
@@ -544,6 +613,11 @@ export function PromptLanesBoardWidget({
                 draftTweak={state.draftTweak}
                 removedSections={state.removedSections}
                 removedTriggers={state.removedTriggers}
+                stateTreeDiff={state.stateTreeDiff}
+                capabilityDiffs={state.capabilityDiffs}
+                sectionDiffs={state.sectionDiffs}
+                triggerDiffs={state.triggerDiffs}
+                layerTitles={layerTitles}
                 onUpsertSectionPatch={(sectionId, patch) =>
                   store.upsertSectionPatch(sectionId, patch)
                 }
@@ -561,16 +635,6 @@ export function PromptLanesBoardWidget({
             </>
           )}
         </section>
-
-        {/* Right Column (T Axis): Runtime 3-Lane Projection, Compiled Tier 0 & Trigger Probe Lab */}
-        <RuntimeProjectionPane
-          folded={activePreviewFolded}
-          estimatedPrefixTokens={state.estimatedPrefixTokens}
-          {...(state.hostCompiledTier0 !== undefined
-            ? { hostCompiledTier0: state.hostCompiledTier0 }
-            : {})}
-          targetLabel={runtimeTargetLabel}
-        />
       </div>
     </div>
   );

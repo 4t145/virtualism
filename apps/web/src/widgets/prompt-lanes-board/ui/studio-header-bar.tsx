@@ -1,6 +1,6 @@
 import { useLocalization } from '@fluent/react';
 import type { LayerOpeningDef } from '@virtualism/shared';
-import { BookMarked, FilePlus2, Layers, Pencil, Play, Save, Unlink } from 'lucide-react';
+import { BookMarked, FileCode2, Layers, Pencil, Play, Save, Unlink } from 'lucide-react';
 import { formatFluentAttribute, formatFluentMessage } from '../../../shared/i18n.ts';
 import {
   Badge,
@@ -32,7 +32,7 @@ export interface StudioHeaderBarProps {
   readonly availableOpenings: readonly LayerOpeningDef[];
   readonly selectedOpeningId: string;
   readonly onSelectOpeningId: (openingId: string) => void;
-  readonly onCreateNewLayer: () => void;
+  readonly onOpenCompilePreview: () => void;
   readonly onSaveActiveLayer: () => Promise<void>;
   readonly onDetachRecipe: () => void;
   readonly onOpenSaveDialog: () => void;
@@ -54,7 +54,7 @@ export function StudioHeaderBar({
   availableOpenings,
   selectedOpeningId,
   onSelectOpeningId,
-  onCreateNewLayer,
+  onOpenCompilePreview,
   onSaveActiveLayer,
   onDetachRecipe,
   onOpenSaveDialog,
@@ -159,7 +159,7 @@ export function StudioHeaderBar({
         )}
       </div>
 
-      {/* Right: Live folded telemetry + primary actions */}
+      {/* Right: Live telemetry + Compile Preview & Probe + Save + Test Run */}
       <div className="flex flex-wrap items-center gap-2">
         <div
           data-studio-telemetry="true"
@@ -182,9 +182,14 @@ export function StudioHeaderBar({
           </Badge>
         </div>
 
-        <Button variant="outline" size="sm" onClick={onCreateNewLayer}>
-          <FilePlus2 className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>{formatFluentMessage(l10n, 'lanes-studio-new-layer-btn')}</span>
+        <Button
+          variant="outline"
+          size="sm"
+          data-open-compile-preview="true"
+          onClick={onOpenCompilePreview}
+        >
+          <FileCode2 className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>{formatFluentMessage(l10n, 'lanes-studio-compile-preview-btn')}</span>
         </Button>
 
         {isLayerMode && activeLayerEditor !== undefined ? (

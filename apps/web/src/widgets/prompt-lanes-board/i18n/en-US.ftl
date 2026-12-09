@@ -30,6 +30,7 @@ lanes-studio-telemetry-tools =
        *[other] { $count } auto-mounted tools
     }
 lanes-studio-new-layer-btn = New Layer
+lanes-studio-compile-preview-btn = Compile Preview & Probe
 lanes-studio-save-layer-btn = Save Layer
 lanes-studio-save-recipe-btn = Save as Recipe…
 lanes-studio-update-recipe-btn = Save as Recipe…
@@ -97,7 +98,9 @@ lanes-stack-folded-selector = Merged Overview
 lanes-stack-folded-desc = View final merged content and cross-layer overrides
 lanes-stack-identity-badge = 0 Layers
 lanes-stack-identity-title = Pure Native Chat
-lanes-stack-identity-desc = No extra layers — chat directly with the base model. Stack layers from the catalog below or click New Layer to create from scratch.
+lanes-stack-identity-desc = No extra layers — chat directly with the base model. Click "Add Layer" below to stack layers or "New Blank Layer" to create from scratch.
+lanes-stack-add-layer-btn = Add Layer
+lanes-stack-new-blank-btn = New Blank Layer
 lanes-stack-draft-label = Top Inline Tweaks
 lanes-stack-draft-unsaved-tag = Unsaved
 lanes-stack-draft-recipe-tag = Recipe inline
@@ -170,6 +173,13 @@ lanes-overrides-pill-aria =
     .aria-label = Edit { $category } "{ $item }" in layer "{ $winner }"
 lanes-overrides-pill-draft-aria =
     .aria-label = View inline tweak for { $category } "{ $item }"
+lanes-overrides-pill-jump-aria =
+    .aria-label = Jump to { $category } tab to inspect changes for "{ $item }"
+lanes-overrides-summary-added = added { $count }: { $paths }
+lanes-overrides-summary-added-one = added { $paths }
+lanes-overrides-summary-replaced = modified { $count }: { $paths }
+lanes-overrides-summary-removed = removed { $count }: { $paths }
+lanes-overrides-summary-mixed = { $parts }: { $paths }
 
 lanes-prim-tab-sections = System Prompts
 lanes-prim-tab-triggers = Triggered Lore & Rules
@@ -507,3 +517,59 @@ lanes-probe-status-budget-dropped = Dropped (Budget)
 lanes-probe-status-skipped = Below Threshold
 lanes-probe-score-tokens = RRF { $score } · ~{ $tokens } tok
 lanes-probe-pinned = Keyword Pinned
+
+# On-Demand Layer Picker & Compile Preview Dialogs
+lanes-picker-dialog-title = Add Available Layer
+lanes-picker-dialog-desc = Pick any available layer (including saved recipes) to add onto the active stack, or open it for in-place editing.
+lanes-picker-add-to-stack-btn = Add to Stack
+lanes-picker-edit-in-place-btn = Edit Layer
+lanes-picker-cycle-blocked = Cycle Blocked
+lanes-picker-playable-badge = Playable
+
+lanes-compile-dialog-title = Compile Preview & Trigger Probe
+lanes-compile-dialog-desc = Inspect the compiled Tier 0 system prefix, auto-mounted tools, and public world state, or run live trigger probe tests.
+
+# Structural Tree & Text Git-Style Diff Views
+lanes-diff-filter-all = Show All Nodes
+lanes-diff-filter-changes = Changes Only
+lanes-diff-expand-all = Expand All
+lanes-diff-collapse-all = Collapse All
+lanes-diff-status-added = + Added Subtree
+lanes-diff-status-replaced = ~ Modified
+lanes-diff-status-removed = - Deleted Subtree
+lanes-diff-branch-added = +{ $count } added
+lanes-diff-branch-replaced = ~{ $count } modified
+lanes-diff-branch-removed = -{ $count } deleted
+lanes-diff-no-changes = No cross-layer diff
+lanes-diff-filter-empty = No changed nodes match this filter. Switch to "Show All Nodes" to inspect the full tree.
+lanes-diff-empty-tree = No structured nodes to display.
+lanes-diff-removed-by = Deleted by { $remover } (from { $origin })
+lanes-diff-removed-by-only = Deleted by { $remover }
+lanes-diff-schema-only = Schema field only (no initial value yet)
+lanes-diff-object-summary =
+    { $count ->
+        [one] 1 key
+       *[other] { $count } keys
+    }
+lanes-diff-toggle-node-aria =
+    .aria-label = Expand or collapse node "{ $path }"
+lanes-diff-single-layer-state-heading = Layer State Tree Diff Preview (vs Lower Base)
+lanes-diff-single-layer-cap-heading = Layer Feature Config Diff Preview (vs Lower Base)
+lanes-diff-cap-disabled-notice = Disabled by { $remover } (previously from { $origin })
+lanes-diff-cap-removed-heading = Disabled by Higher Layers ({ $count })
+lanes-diff-toggle-text-diff = Cross-Layer Diff ({ $origin } → { $winner })
+lanes-diff-old-from = Previous (from { $layer })
+lanes-diff-new-from = Updated (from { $layer })
+lanes-diff-appended-from = Appended (from { $layer })
+lanes-diff-prepended-from = Prepended (from { $layer })
+lanes-diff-deleted-card-badge = Deleted
+lanes-diff-deleted-by = Deleted by { $remover } · originally from { $origin }
+lanes-diff-field-title = Title
+lanes-diff-field-order = Order
+lanes-diff-field-actor = Actor
+lanes-diff-field-channel = Channel
+lanes-diff-field-guard = Guard
+lanes-diff-field-anchors = Anchors
+lanes-diff-field-cue = Cue
+lanes-diff-field-lifecycle = Lifecycle
+lanes-diff-field-empty = (none)

@@ -1,0 +1,345 @@
+import { useLocalization } from '@fluent/react';
+import { isPlayableLayer, type LayerId, type PromptLayerDef } from '@virtualism/shared';
+import { Anchor, Check, Cpu, Database, Pencil, Plus, Search, Sparkles, Trash2 } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { formatFluentAttribute, formatFluentMessage } from '../../../shared/i18n.ts';
+import {
+  Badge,
+  Button,
+  cn,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  Input,
+} from '../../../shared/ui.ts';
+import {
+  archetypeLabelId,
+  CATALOG_FILTER_OPTIONS,
+  type CatalogFilterKey,
+  matchesCatalogFilter,
+} from '../model/archetypes.ts';
+import {
+  computeLayerOccupancy,
+  type GeometricOperator,
+  wouldCreateIncludeCycle,
+} from '../model/geometric-matrix.ts';
+import type { EditingRecipeMeta, StudioFocusMode } from '../model/layer-algebra-store.ts';
+
+export interface LayerPickerDialogProps {
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+  readonly catalog: readonly PromptLayerDef[];
+  readonly entryLayerIds: readonly LayerId[];
+  readonly focus: StudioFocusMode;
+  readonly editingRecipe?: EditingRecipeMeta;
+  readonly deletingLayerId: LayerId | null;
+  readonly onPushLayer: (layerId: LayerId) => void;
+  readonly onSelectLayerForEdit: (layerId: LayerId) => void;
+  readonly onDeleteLayer: (layer: PromptLayerDef) => Promise<void>;
+}
+
+function domainBadgeVariant(op: GeometricOperator): 'accent' | 'warning' | 'danger' | 'muted' {
+  if (op === 'cutout') {
+    return 'danger';
+  }
+  if (op === 'blend') {
+    return 'warning';
+  }
+  if (op === 'opaque') {
+    return 'accent';
+  }
+  return 'muted';
+}
+
+export function LayerPickerDialog({
+  open,
+  onOpenChange,
+  catalog,
+  entryLayerIds,
+  focus,
+  editingRecipe,
+  deletingLayerId,
+  onPushLayer,
+  onSelectLayerForEdit,
+  onDeleteLayer,
+}: LayerPickerDialogProps) {
+  const { l10n } = useLocalization();
+  const [catalogFilter, setCatalogFilter] = useState<CatalogFilterKey>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+
+  const byId = useMemo(() => {
+    const map = new Map<LayerId, PromptLayerDef>();
+    for (const layer of catalog) {
+      map.set(layer.id, layer);
+    }
+    return map;
+  }, [catalog]);
+
+  const filteredLayers = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase();
+    return catalog.filter((layer) => {
+      if (!matchesCatalogFilter(layer, catalogFilter)) {
+        return false;
+      }
+      if (query.length === 0) {
+        return true;
+      }
+      return (
+        layer.title.toLowerCase().includes(query) ||
+        layer.id.toLowerCase().includes(query) ||
+        (layer.summary?.toLowerCase().includes(query) ?? false)
+      );
+    });
+  }, [catalog, catalogFilter, searchQuery]);
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent
+        data-layer-picker-dialog="true"
+        className="flex max-h-[85vh] max-w-2xl flex-col gap-3.5 overflow-hidden"
+      >
+        <DialogHeader>
+          <DialogTitle>{formatFluentMessage(l10n, 'lanes-picker-dialog-title')}</DialogTitle>
+          <DialogDescription>
+            {formatFluentMessage(l10n, 'lanes-picker-dialog-desc')}
+          </DialogDescription>
+        </DialogHeader>
+
+        {/* Search + Category Filter Tabs */}
+        <div className="space-y-2.5">
+          <div className="relative">
+            <Search
+              className="pointer-events-none absolute top-2.5 left-2.5 h-3.5 w-3.5 text-fg-muted"
+              aria-hidden="true"
+            />
+            <Input
+              value={searchQuery}
+              onChange={(event) => setSearchQuery(event.target.value)}
+              placeholder={formatFluentAttribute(l10n, 'lanes-catalog-search-input', 'placeholder')}
+              aria-label={formatFluentAttribute(l10n, 'lanes-catalog-search-input', 'aria-label')}
+              className="h-9 pl-8 text-xs"
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <fieldset
+              className="flex flex-wrap gap-1 border-0 p-0"
+              aria-label={formatFluentMessage(l10n, 'lanes-catalog-heading')}
+            >
+              {CATALOG_FILTER_OPTIONS.map((opt) => {
+                const active = catalogFilter === opt.key;
+                return (
+                  <Button
+                    key={opt.key}
+                    variant={active ? 'default' : 'ghost'}
+                    size="sm"
+                    className="h-7 px-2.5 text-xs"
+                    aria-pressed={active}
+                    onClick={() => setCatalogFilter(opt.key)}
+                  >
+                    {formatFluentMessage(l10n, opt.labelId)}
+                  </Button>
+                );
+              })}
+            </fieldset>
+            <Badge variant="muted" className="font-mono text-[11px]">
+              {filteredLayers.length}
+            </Badge>
+          </div>
+        </div>
+
+        {/* Scrollable Layer Cards */}
+        <div className="min-h-0 flex-1 overflow-y-auto pr-1">
+          {filteredLayers.length === 0 ? (
+            <p className="rounded-lg border border-dashed border-border-subtle bg-surface-canvas/50 p-6 text-center text-xs text-fg-muted">
+              {formatFluentMessage(l10n, 'lanes-catalog-empty')}
+            </p>
+          ) : (
+            <ul className="space-y-2">
+              {filteredLayers.map((layer) => {
+                const inStack = entryLayerIds.includes(layer.id);
+                const isEditingThis =
+                  focus.kind === 'layer' && !focus.isNew && focus.layerId === layer.id;
+                const occupancy = computeLayerOccupancy(layer);
+                const includeCount = layer.includes?.length ?? 0;
+                const playable = isPlayableLayer(layer);
+                const isDeletable = layer.archetype === 'tweak' || layer.archetype === 'recipe';
+                const causesCycle =
+                  editingRecipe !== undefined &&
+                  (editingRecipe.id === layer.id ||
+                    wouldCreateIncludeCycle(editingRecipe.id, layer.id, byId));
+
+                const domains: readonly {
+                  readonly key: 'sections' | 'triggers' | 'state' | 'capabilities';
+                  readonly op: GeometricOperator;
+                  readonly labelKey: string;
+                }[] = [
+                  {
+                    key: 'sections',
+                    op: occupancy.sections,
+                    labelKey: 'lanes-dot-sections-title',
+                  },
+                  {
+                    key: 'triggers',
+                    op: occupancy.triggers,
+                    labelKey: 'lanes-dot-triggers-title',
+                  },
+                  { key: 'state', op: occupancy.state, labelKey: 'lanes-dot-state-title' },
+                  {
+                    key: 'capabilities',
+                    op: occupancy.capabilities,
+                    labelKey: 'lanes-dot-capabilities-title',
+                  },
+                ];
+
+                return (
+                  <li
+                    key={layer.id}
+                    data-catalog-layer-id={layer.id}
+                    className={cn(
+                      'flex flex-col gap-2 rounded-lg border p-3 text-xs transition-colors',
+                      isEditingThis
+                        ? 'border-accent-primary/60 bg-accent-primary/10'
+                        : 'border-border-subtle bg-surface-canvas hover:border-border-strong',
+                    )}
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-semibold text-fg-primary">{layer.title}</span>
+                          {layer.archetype !== undefined && (
+                            <Badge
+                              variant={layer.archetype === 'recipe' ? 'accent' : 'muted'}
+                              className="px-1.5 py-0 text-[10px]"
+                            >
+                              {formatFluentMessage(l10n, archetypeLabelId(layer.archetype))}
+                            </Badge>
+                          )}
+                          {playable && (
+                            <Badge variant="success" className="px-1.5 py-0 text-[10px]">
+                              {formatFluentMessage(l10n, 'lanes-picker-playable-badge')}
+                            </Badge>
+                          )}
+                          {includeCount > 0 && (
+                            <Badge variant="muted" className="px-1.5 py-0 font-mono text-[10px]">
+                              {formatFluentMessage(l10n, 'lanes-recipes-deps-badge', {
+                                count: includeCount,
+                              })}
+                            </Badge>
+                          )}
+                        </div>
+
+                        {layer.summary !== undefined && layer.summary.trim().length > 0 && (
+                          <p className="line-clamp-2 text-[11px] leading-relaxed text-fg-secondary">
+                            {layer.summary}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                        {inStack ? (
+                          <Badge variant="success" className="gap-1 px-2 py-1 text-[11px]">
+                            <Check className="h-3 w-3" aria-hidden="true" />
+                            <span>{formatFluentMessage(l10n, 'lanes-catalog-in-stack')}</span>
+                          </Badge>
+                        ) : causesCycle ? (
+                          <Badge variant="danger" className="px-2 py-1 text-[11px]">
+                            {formatFluentMessage(l10n, 'lanes-picker-cycle-blocked')}
+                          </Badge>
+                        ) : (
+                          <Button
+                            variant="default"
+                            size="sm"
+                            className="h-7 px-2.5 text-xs"
+                            data-picker-add-layer={layer.id}
+                            onClick={() => onPushLayer(layer.id)}
+                          >
+                            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>
+                              {formatFluentMessage(l10n, 'lanes-picker-add-to-stack-btn')}
+                            </span>
+                          </Button>
+                        )}
+
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className="h-7 px-2 text-xs"
+                          data-catalog-edit-layer={layer.id}
+                          onClick={() => {
+                            onSelectLayerForEdit(layer.id);
+                            onOpenChange(false);
+                          }}
+                        >
+                          <Pencil className="h-3 w-3" aria-hidden="true" />
+                          <span>{formatFluentMessage(l10n, 'lanes-picker-edit-in-place-btn')}</span>
+                        </Button>
+
+                        {isDeletable && (
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="h-7 w-7"
+                            disabled={deletingLayerId === layer.id}
+                            aria-label={formatFluentAttribute(
+                              l10n,
+                              'lanes-recipes-delete-aria',
+                              'aria-label',
+                              { title: layer.title },
+                            )}
+                            onClick={() => {
+                              void onDeleteLayer(layer);
+                            }}
+                          >
+                            <Trash2 className="h-3.5 w-3.5 text-status-danger" aria-hidden="true" />
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* 4-Domain Occupancy Badges */}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {domains.map((domain) => {
+                        const active = domain.op !== 'transparent';
+                        return (
+                          <Badge
+                            key={domain.key}
+                            variant={domainBadgeVariant(domain.op)}
+                            className={cn('gap-1 px-1.5 py-0 text-[10px]', !active && 'opacity-45')}
+                          >
+                            {domain.key === 'sections' && (
+                              <Anchor className="h-2.5 w-2.5" aria-hidden="true" />
+                            )}
+                            {domain.key === 'triggers' && (
+                              <Sparkles className="h-2.5 w-2.5" aria-hidden="true" />
+                            )}
+                            {domain.key === 'state' && (
+                              <Database className="h-2.5 w-2.5" aria-hidden="true" />
+                            )}
+                            {domain.key === 'capabilities' && (
+                              <Cpu className="h-2.5 w-2.5" aria-hidden="true" />
+                            )}
+                            <span>{formatFluentMessage(l10n, domain.labelKey)}</span>
+                          </Badge>
+                        );
+                      })}
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+
+        <DialogFooter>
+          <Button variant="secondary" size="sm" onClick={() => onOpenChange(false)}>
+            {formatFluentMessage(l10n, 'common-action-close')}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}

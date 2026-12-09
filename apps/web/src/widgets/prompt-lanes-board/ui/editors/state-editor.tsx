@@ -2,12 +2,13 @@ import { useLocalization } from '@fluent/react';
 import {
   type JsonObject,
   jsonObjectSchema,
+  type LayerId,
   type PromptLayerDef,
   type StateContractDef,
   type StateFieldSchema,
   stateFieldSchema,
 } from '@virtualism/shared';
-import { Ban, Check, Database, Pencil, Plus, RotateCcw, Trash2 } from 'lucide-react';
+import { Ban, Check, Database, GitCompare, Pencil, Plus, RotateCcw, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { z } from 'zod';
 import { formatFluentAttribute, formatFluentMessage } from '../../../../shared/i18n.ts';
@@ -22,10 +23,14 @@ import {
   SelectValue,
   Textarea,
 } from '../../../../shared/ui.ts';
+import type { TreeDiffResult } from '../../model/tree-diff.ts';
+import { StateTreeDiffExplorer } from '../state-tree-diff-explorer.tsx';
 
 export interface StateEditorProps {
   readonly draft: PromptLayerDef;
   readonly hasEffectiveState: boolean;
+  readonly stateTreeDiff?: TreeDiffResult;
+  readonly layerTitles?: ReadonlyMap<LayerId, string>;
   readonly inheritedStateContract?: StateContractDef;
   readonly onUpsertStateField: (fieldKey: string, schema: StateFieldSchema | null) => void;
   readonly onRemoveStateFieldKey: (fieldKey: string) => void;
@@ -59,6 +64,8 @@ const nestedFieldsRecordSchema = z.record(z.string().min(1), stateFieldSchema);
 export function StateEditor({
   draft,
   hasEffectiveState,
+  stateTreeDiff,
+  layerTitles,
   inheritedStateContract,
   onUpsertStateField,
   onRemoveStateFieldKey,
@@ -408,6 +415,24 @@ export function StateEditor({
           </p>
         </div>
       </div>
+
+      {/* Live State Tree Diff Preview vs Lower Base */}
+      {stateTreeDiff !== undefined && stateTreeDiff.roots.length > 0 && (
+        <section
+          data-state-editor-tree-diff="true"
+          className="space-y-2 rounded-lg border border-accent-primary/30 bg-surface-canvas p-3"
+        >
+          <div className="flex items-center gap-1.5 font-semibold text-fg-primary">
+            <GitCompare className="h-3.5 w-3.5 text-accent-primary" aria-hidden="true" />
+            <span>{formatFluentMessage(l10n, 'lanes-diff-single-layer-state-heading')}</span>
+          </div>
+          <StateTreeDiffExplorer
+            diff={stateTreeDiff}
+            {...(layerTitles !== undefined ? { layerTitles } : {})}
+            scope="state-editor-preview"
+          />
+        </section>
+      )}
 
       {/* Visual Field Schema Builder */}
       <div className="space-y-2">

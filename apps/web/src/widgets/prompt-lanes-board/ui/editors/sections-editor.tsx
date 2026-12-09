@@ -1,6 +1,7 @@
 import { useLocalization } from '@fluent/react';
 import {
   characterIdSchema,
+  type LayerId,
   type LayerSectionMode,
   type LayerSectionPatch,
   type PromptLayerDef,
@@ -21,10 +22,14 @@ import {
   Textarea,
 } from '../../../../shared/ui.ts';
 import { validateTier0Eligibility } from '../../model/layer-algebra-store.ts';
+import type { SectionDiffEntry } from '../../model/tree-diff.ts';
+import { SectionInlineDiff } from '../text-diff-block.tsx';
 
 export interface SectionsEditorProps {
   readonly draft: PromptLayerDef;
   readonly inheritedSections: readonly ResolvedLayerSection[];
+  readonly sectionDiffs?: Readonly<Record<string, SectionDiffEntry>>;
+  readonly layerTitles?: ReadonlyMap<LayerId, string>;
   readonly onUpsertSection: (sectionId: string, patch: Readonly<LayerSectionPatch>) => boolean;
   readonly onMaskSection: (sectionId: string) => void;
   readonly onRemoveSectionKey: (sectionId: string) => void;
@@ -51,6 +56,8 @@ const EMPTY_FORM: SectionFormState = {
 export function SectionsEditor({
   draft,
   inheritedSections,
+  sectionDiffs,
+  layerTitles,
   onUpsertSection,
   onMaskSection,
   onRemoveSectionKey,
@@ -272,31 +279,41 @@ export function SectionsEditor({
         <ul className="space-y-2">
           {sectionEntries.map(([secId, patch]) => {
             if (patch === null) {
+              const removedDiff = sectionDiffs?.[secId];
               return (
                 <li
                   key={secId}
                   data-draft-section={secId}
                   data-draft-section-op="cutout"
-                  className="flex items-center justify-between gap-2 rounded-lg border border-status-danger/40 bg-status-danger/10 px-3 py-2"
+                  className="space-y-1.5 rounded-lg border border-status-danger/40 bg-status-danger/10 px-3 py-2"
                 >
-                  <div className="flex min-w-0 items-center gap-2">
-                    <Badge variant="danger" className="font-mono">
-                      ✕
-                    </Badge>
-                    <span className="truncate font-mono text-fg-primary line-through">{secId}</span>
-                    <span className="text-[11px] text-status-danger">
-                      {formatFluentMessage(l10n, 'lanes-editor-cutout-section-badge')}
-                    </span>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <Badge variant="danger" className="font-mono">
+                        ✕
+                      </Badge>
+                      <span className="truncate font-mono text-fg-primary line-through">
+                        {secId}
+                      </span>
+                      <span className="text-[11px] text-status-danger">
+                        {formatFluentMessage(l10n, 'lanes-editor-cutout-section-badge')}
+                      </span>
+                    </div>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="h-7 px-2"
+                      onClick={() => onRemoveSectionKey(secId)}
+                    >
+                      <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                      <span>{formatFluentMessage(l10n, 'lanes-action-restore')}</span>
+                    </Button>
                   </div>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    className="h-7 px-2"
-                    onClick={() => onRemoveSectionKey(secId)}
-                  >
-                    <RotateCcw className="h-3 w-3" aria-hidden="true" />
-                    <span>{formatFluentMessage(l10n, 'lanes-action-restore')}</span>
-                  </Button>
+                  {removedDiff?.previous?.content !== undefined && (
+                    <p className="line-clamp-3 rounded border border-status-danger/30 bg-surface-canvas/70 px-2 py-1 font-mono text-[11px] whitespace-pre-wrap text-status-danger line-through">
+                      {removedDiff.previous.content}
+                    </p>
+                  )}
                 </li>
               );
             }
@@ -306,6 +323,7 @@ export function SectionsEditor({
             }
 
             const mode = patch.mode ?? 'replace';
+            const secDiff = sectionDiffs?.[secId];
             return (
               <li
                 key={secId}
@@ -363,6 +381,12 @@ export function SectionsEditor({
                 </div>
                 {patch.title !== undefined && patch.title !== secId && (
                   <div className="font-mono text-[11px] text-fg-muted">{secId}</div>
+                )}
+                {secDiff !== undefined && secDiff.status === 'modified' && (
+                  <SectionInlineDiff
+                    diff={secDiff}
+                    {...(layerTitles !== undefined ? { layerTitles } : {})}
+                  />
                 )}
                 <p className="line-clamp-4 whitespace-pre-wrap text-fg-secondary">
                   {patch.content}

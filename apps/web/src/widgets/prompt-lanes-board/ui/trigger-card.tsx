@@ -1,5 +1,6 @@
 import { useLocalization } from '@fluent/react';
 import type {
+  LayerId,
   LayerProvenanceEntry,
   LayerTriggerPatch,
   ResolvedLayerTrigger,
@@ -8,16 +9,27 @@ import { Pencil, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { formatFluentAttribute, formatFluentMessage } from '../../../shared/i18n.ts';
 import { Badge, Button, Input, Textarea } from '../../../shared/ui.ts';
+import type { TriggerDiffEntry } from '../model/tree-diff.ts';
 import { ProvenanceBadge } from './provenance-badge.tsx';
+import { TriggerInlineDiff } from './text-diff-block.tsx';
 
 export interface TriggerCardProps {
   readonly trigger: ResolvedLayerTrigger;
   readonly provenance?: LayerProvenanceEntry;
+  readonly triggerDiff?: TriggerDiffEntry;
+  readonly layerTitles?: ReadonlyMap<LayerId, string>;
   readonly onSavePatch: (triggerId: string, patch: Readonly<LayerTriggerPatch>) => void;
   readonly onSuppress: (triggerId: string) => void;
 }
 
-export function TriggerCard({ trigger, provenance, onSavePatch, onSuppress }: TriggerCardProps) {
+export function TriggerCard({
+  trigger,
+  provenance,
+  triggerDiff,
+  layerTitles,
+  onSavePatch,
+  onSuppress,
+}: TriggerCardProps) {
   const { l10n } = useLocalization();
   const [editing, setEditing] = useState(false);
   const [draftContent, setDraftContent] = useState(trigger.content);
@@ -97,7 +109,14 @@ export function TriggerCard({ trigger, provenance, onSavePatch, onSuppress }: Tr
         </div>
       </div>
 
-      <ProvenanceBadge entry={provenance} />
+      <ProvenanceBadge entry={provenance} {...(layerTitles !== undefined ? { layerTitles } : {})} />
+
+      {!editing && triggerDiff !== undefined && triggerDiff.status === 'modified' && (
+        <TriggerInlineDiff
+          diff={triggerDiff}
+          {...(layerTitles !== undefined ? { layerTitles } : {})}
+        />
+      )}
 
       <div className="flex flex-wrap gap-1">
         {trigger.guard !== undefined && (

@@ -1,14 +1,17 @@
 import { useLocalization } from '@fluent/react';
 import {
   assertNever,
+  type LayerId,
   type LayerProvenanceAction,
   type LayerProvenanceEntry,
 } from '@virtualism/shared';
 import { formatFluentMessage } from '../../../shared/i18n.ts';
 import { Badge } from '../../../shared/ui.ts';
+import { resolveLayerDisplayTitle } from '../model/tree-diff.ts';
 
 export interface ProvenanceBadgeProps {
   readonly entry: LayerProvenanceEntry | undefined;
+  readonly layerTitles?: ReadonlyMap<LayerId, string>;
 }
 
 function actionMessageId(action: LayerProvenanceAction): string {
@@ -49,7 +52,7 @@ function actionBadgeVariant(
   }
 }
 
-export function ProvenanceBadge({ entry }: ProvenanceBadgeProps) {
+export function ProvenanceBadge({ entry, layerTitles }: ProvenanceBadgeProps) {
   const { l10n } = useLocalization();
   if (entry === undefined) {
     return null;
@@ -60,13 +63,14 @@ export function ProvenanceBadge({ entry }: ProvenanceBadgeProps) {
   const actionLabel = formatFluentMessage(l10n, actionMessageId(lastAction));
   const isOverridden = entry.originLayerId !== entry.winningLayerId;
 
-  const lineageText = isOverridden
-    ? `${entry.originLayerId} → ${entry.winningLayerId}`
-    : entry.winningLayerId;
+  const originTitle = resolveLayerDisplayTitle(entry.originLayerId, layerTitles);
+  const winnerTitle = resolveLayerDisplayTitle(entry.winningLayerId, layerTitles);
+
+  const lineageText = isOverridden ? `${originTitle} → ${winnerTitle}` : winnerTitle;
 
   const tooltip = formatFluentMessage(l10n, 'lanes-prov-tooltip', {
-    origin: entry.originLayerId,
-    winner: entry.winningLayerId,
+    origin: originTitle,
+    winner: winnerTitle,
     action: actionLabel,
     steps: entry.steps.length,
   });
@@ -78,7 +82,7 @@ export function ProvenanceBadge({ entry }: ProvenanceBadgeProps) {
       data-provenance-winner={entry.winningLayerId}
       className="inline-flex flex-wrap items-center gap-1"
     >
-      <Badge variant={actionBadgeVariant(lastAction)} className="font-mono text-[11px]">
+      <Badge variant={actionBadgeVariant(lastAction)} className="text-[11px]">
         {lineageText}
       </Badge>
       <Badge variant="muted" className="text-[11px]">

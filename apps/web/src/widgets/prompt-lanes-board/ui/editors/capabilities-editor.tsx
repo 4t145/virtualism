@@ -14,7 +14,19 @@ import {
   readCastCapability,
   readOpeningsCapability,
 } from '@virtualism/shared';
-import { ArrowDown, ArrowUp, BookOpen, Link2, Pencil, Plus, Trash2, Users, X } from 'lucide-react';
+import {
+  ArrowDown,
+  ArrowUp,
+  Ban,
+  BookOpen,
+  GitCompare,
+  Link2,
+  Pencil,
+  Plus,
+  Trash2,
+  Users,
+  X,
+} from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { formatFluentAttribute, formatFluentMessage } from '../../../../shared/i18n.ts';
 import {
@@ -43,11 +55,15 @@ import {
   upsertOpeningInConfig,
 } from '../../model/capability-editors.ts';
 import { wouldCreateIncludeCycle } from '../../model/geometric-matrix.ts';
+import { type CapabilityDiffEntry, resolveLayerDisplayTitle } from '../../model/tree-diff.ts';
+import { StateTreeDiffExplorer } from '../state-tree-diff-explorer.tsx';
 
 export interface CapabilitiesEditorProps {
   readonly draft: PromptLayerDef;
   readonly catalog: readonly PromptLayerDef[];
   readonly inheritedCapabilities: Readonly<Record<string, true | JsonObject>>;
+  readonly capabilityDiffs?: readonly CapabilityDiffEntry[];
+  readonly layerTitles?: ReadonlyMap<LayerId, string>;
   readonly onAddInclude: (depId: LayerId) => boolean;
   readonly onRemoveInclude: (depId: LayerId) => void;
   readonly onMoveInclude: (depId: LayerId, direction: 'up' | 'down') => void;
@@ -148,6 +164,8 @@ export function CapabilitiesEditor({
   draft,
   catalog,
   inheritedCapabilities,
+  capabilityDiffs,
+  layerTitles,
   onAddInclude,
   onRemoveInclude,
   onMoveInclude,
@@ -194,6 +212,24 @@ export function CapabilitiesEditor({
     availableIncludeCandidates.some((c) => c.id === selectedIncludeId)
       ? selectedIncludeId
       : (availableIncludeCandidates[0]?.id ?? '');
+
+  const capDiffById = useMemo(() => {
+    const map = new Map<string, CapabilityDiffEntry>();
+    for (const item of capabilityDiffs ?? []) {
+      map.set(item.capabilityId, item);
+    }
+    return map;
+  }, [capabilityDiffs]);
+
+  const activeChangedCapDiffs = useMemo(
+    () =>
+      (capabilityDiffs ?? []).filter(
+        (item) =>
+          item.status === 'removed' ||
+          (item.configTreeDiff !== undefined && item.configTreeDiff.counts.totalChanges > 0),
+      ),
+    [capabilityDiffs],
+  );
 
   const castMode = readCapabilityTriState(draft.capabilities, BUILTIN_CAPABILITY_IDS.cast);
   const openingsMode = readCapabilityTriState(draft.capabilities, BUILTIN_CAPABILITY_IDS.openings);
@@ -512,6 +548,76 @@ export function CapabilitiesEditor({
         )}
       </section>
 
+      {/* 1.5 Live Capability Config Tree Diff Preview vs Lower Base */}
+      {activeChangedCapDiffs.length > 0 && (
+        <section
+          data-capabilities-editor-tree-diff="true"
+          className="space-y-2.5 rounded-lg border border-accent-primary/30 bg-surface-canvas p-3"
+        >
+          <div className="flex items-center gap-1.5 font-semibold text-fg-primary">
+            <GitCompare className="h-3.5 w-3.5 text-accent-primary" aria-hidden="true" />
+            <span>{formatFluentMessage(l10n, 'lanes-diff-single-layer-cap-heading')}</span>
+          </div>
+          <div className="space-y-2">
+            {activeChangedCapDiffs.map((capDiff) => {
+              const removerTitle =
+                capDiff.removedByLayerId !== undefined
+                  ? resolveLayerDisplayTitle(
+                      capDiff.removedByLayerId,
+                      layerTitles,
+                      capDiff.removedByLayerTitle,
+                    )
+                  : undefined;
+              const prevTitle =
+                capDiff.previousLayerId !== undefined
+                  ? resolveLayerDisplayTitle(
+                      capDiff.previousLayerId,
+                      layerTitles,
+                      capDiff.previousLayerTitle,
+                    )
+                  : resolveLayerDisplayTitle(
+                      capDiff.originLayerId,
+                      layerTitles,
+                      capDiff.originLayerTitle,
+                    );
+
+              return (
+                <div
+                  key={capDiff.capabilityId}
+                  data-editor-cap-diff={capDiff.capabilityId}
+                  className="space-y-1.5 rounded-md border border-border-subtle bg-surface-panel p-2.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                    <span className="font-mono font-semibold text-fg-primary">
+                      {capDiff.capabilityId}
+                    </span>
+                    {capDiff.status === 'removed' && removerTitle !== undefined && (
+                      <span className="inline-flex items-center gap-1 text-[11px] text-status-danger">
+                        <Ban className="h-3 w-3 shrink-0" aria-hidden="true" />
+                        <span>
+                          {formatFluentMessage(l10n, 'lanes-diff-cap-disabled-notice', {
+                            remover: removerTitle,
+                            origin: prevTitle,
+                          })}
+                        </span>
+                      </span>
+                    )}
+                  </div>
+                  {capDiff.configTreeDiff !== undefined && (
+                    <StateTreeDiffExplorer
+                      diff={capDiff.configTreeDiff}
+                      {...(layerTitles !== undefined ? { layerTitles } : {})}
+                      scope={`editor-cap:${capDiff.capabilityId}`}
+                      compact={true}
+                    />
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
       {/* 2. 6 Built-in Capability Cards with 3-State Controls */}
       <section className="space-y-2">
         <div className="font-semibold text-fg-primary">
@@ -521,7 +627,10 @@ export function CapabilitiesEditor({
         <div className="space-y-2">
           {BUILTIN_CAPABILITY_CARDS.map((cap) => {
             const triState = readCapabilityTriState(draft.capabilities, cap.id);
-            const inheritedOn = Object.hasOwn(inheritedCapabilities, cap.id);
+            const capDiff = capDiffById.get(cap.id);
+            const inheritedOn =
+              Object.hasOwn(inheritedCapabilities, cap.id) ||
+              (capDiff !== undefined && capDiff.previousLayerId !== undefined);
 
             return (
               <div

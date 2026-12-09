@@ -1608,14 +1608,13 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       expect(screen.queryByText(/Cache Waterline Diagnostics/i)).toBeNull();
       expect(container.querySelector('[data-cache-diagnostics="true"]')).toBeNull();
 
-      // Collapsible includes DAG tree & provenance badge (`mistport-lore → mistport-dm-chronicle`)
+      // Collapsible includes DAG tree & human-titled provenance badge (`Mistport Lore → Mistport Chronicle`)
       const stackItems = container.querySelectorAll('[data-stack-layer-id]');
       expect(Array.from(stackItems).map((el) => el.getAttribute('data-stack-layer-id'))).toEqual([
         'mistport-dm-chronicle',
         'mistport-lore',
       ]);
-      expect(screen.getByText('mistport-lore → mistport-dm-chronicle')).toBeTruthy();
-      expect(screen.getByText('0 Tools (Pure Conversation)')).toBeTruthy();
+      expect(screen.getByText('Mistport Lore → Mistport Chronicle')).toBeTruthy();
 
       // Low-information FilmMatrixTable is replaced by actionable CrossLayerOverridesBar
       expect(container.querySelector('[data-film-matrix="true"]')).toBeNull();
@@ -1628,14 +1627,25 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         'System Prompt · World Tone: Mistport Lore → Mistport Chronicle (appended)',
       );
 
-      // Right Column (T Axis) renders live host-compiled Tier 0 output in Runtime Lanes tab
+      // Section card displays inline cross-layer Git diff for appended content
+      const inlineDiff = container.querySelector('[data-section-inline-diff="world:tone"]');
+      expect(inlineDiff).not.toBeNull();
+      expect(inlineDiff?.textContent).toContain('Mistport Lore → Mistport Chronicle');
+
+      // On-demand CompilePreviewDialog renders live host-compiled Tier 0 output, 0 tools, and Trigger Probe
+      expect(container.querySelector('[data-runtime-projection-pane="true"]')).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Compile Preview & Probe' }));
+
       await waitFor(() => {
-        const compiledEl = container.querySelector('[data-compiled-tier0-text="true"]');
+        const dialogEl = document.querySelector('[data-compile-preview-dialog="true"]');
+        expect(dialogEl).not.toBeNull();
+        const compiledEl = dialogEl?.querySelector('[data-compiled-tier0-text="true"]');
         expect(compiledEl?.textContent).toContain('Lanterns hum in the drizzle.');
         expect(screen.getByText('Host Compiled')).toBeTruthy();
+        expect(screen.getByText('0 Tools (Pure Conversation)')).toBeTruthy();
       });
 
-      // Switch Right Column to Trigger Probe tab and run Live Trigger Probe
+      // Switch CompilePreviewDialog to Trigger Probe tab and run Live Trigger Probe
       const probeTab = screen.getByRole('tab', { name: /Trigger Probe/i });
       fireEvent.mouseDown(probeTab);
       fireEvent.click(probeTab);
@@ -1651,7 +1661,14 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         expect(screen.getByText('Tail Budget 140 / 1,600 tok')).toBeTruthy();
       });
 
-      // 1-Click Test Run Config launches session from active stack
+      // Close CompilePreviewDialog and launch session via 1-Click Test Run Config
+      const dialogToClose = document.querySelector('[data-compile-preview-dialog="true"]');
+      if (dialogToClose instanceof HTMLElement) {
+        const closeBtn = within(dialogToClose).getAllByRole('button', { name: 'Close' })[0];
+        if (closeBtn !== undefined) {
+          fireEvent.click(closeBtn);
+        }
+      }
       fireEvent.click(screen.getByRole('button', { name: 'Test Run Config' }));
       await waitFor(() => {
         expect(launchedStacks).toHaveLength(1);
@@ -2380,7 +2397,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
     }
   });
 
-  it('supports 100% algebraic closure for recipes, CrossLayerOverridesBar jump-to-edit, and full 4-primitive + dynamic cast/openings layer authoring in Studio', async () => {
+  it('supports 2-pane Layer Studio with on-demand LayerPickerDialog, CompilePreviewDialog, recursive StateTreeDiffExplorer (- old -> + new / - deleted), and full 4-primitive layer authoring', async () => {
     const i18nCtrl = createTavernI18nService({ initialLocale: 'en-US' });
     const disposeSlices = registerBuiltInSliceI18nResources(i18nCtrl.service);
     const themeCtrl = createTavernThemeService({ initialPreference: 'dark' });
@@ -2396,6 +2413,23 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       sections: {
         'persona:lin-wan': { order: 100, content: 'You are Lin Wan.' },
       },
+      state: {
+        fieldsPatch: {
+          pc: {
+            kind: 'object',
+            visibility: 'public',
+            properties: {
+              name: { kind: 'string' },
+              hp: { kind: 'integer', min: 0, max: 100 },
+            },
+          },
+          legacyFlag: { kind: 'boolean' },
+        },
+        initialStateMerge: {
+          pc: { name: 'Traveler', hp: 12 },
+          legacyFlag: true,
+        },
+      },
     };
     const toneTweak: PromptLayerDef = {
       id: parseLayerId('cozy-rain'),
@@ -2405,6 +2439,12 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       playable: false,
       sections: {
         'persona:lin-wan': { mode: 'append', content: 'Rain taps softly on the glass.' },
+      },
+      state: {
+        initialStateMerge: {
+          pc: { name: 'Valen', hp: 28 },
+          legacyFlag: null,
+        },
       },
     };
     const existingRecipe: PromptLayerDef = {
@@ -2522,54 +2562,98 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         </LocalizationProvider>,
       );
 
-      // 1. Single-layer stack renders zero CrossLayerOverridesBar pixels; stacking a disjoint layer shows the 1-line clean status bar
+      // 1. Clean 2-pane layout: NO permanent catalog section and NO permanent 3rd runtime preview column
       await waitFor(() => {
-        expect(
-          view.container.querySelector('[data-catalog-layer-id="saved-noir-mix"]'),
-        ).not.toBeNull();
-        expect(view.container.querySelector('[data-catalog-layer-id="cozy-rain"]')).not.toBeNull();
+        expect(view.container.querySelector('[data-active-stack-section="true"]')).not.toBeNull();
       });
+      expect(view.container.querySelector('[data-layer-catalog-section="true"]')).toBeNull();
+      expect(view.container.querySelector('[data-runtime-projection-pane="true"]')).toBeNull();
       expect(view.container.querySelector('[data-film-matrix="true"]')).toBeNull();
       expect(view.container.querySelector('[data-cross-layer-overrides]')).toBeNull();
 
-      const recipeRow = view.container.querySelector('[data-catalog-layer-id="saved-noir-mix"]');
-      if (recipeRow instanceof HTMLElement) {
-        fireEvent.click(within(recipeRow).getByRole('button', { name: 'Stack' }));
-      }
-      await waitFor(() => {
-        const cleanBar = view.container.querySelector('[data-cross-layer-overrides="clean"]');
-        expect(cleanBar).not.toBeNull();
-        expect(cleanBar?.textContent).toContain('No conflicts across layers');
-      });
-
-      const cozyRow = view.container.querySelector('[data-catalog-layer-id="cozy-rain"]');
-      if (cozyRow instanceof HTMLElement) {
-        fireEvent.click(within(cozyRow).getByRole('button', { name: 'Stack' }));
-      }
-
-      // 2. CrossLayerOverridesBar surfaces concrete override pills with layer titles and action
-      const overridePill = await waitFor(() => {
-        const el = view.container.querySelector('[data-override-pill="sections:persona:lin-wan"]');
+      // Open on-demand LayerPickerDialog via [+ Add Layer] (100% algebraic closure includes recipes!)
+      fireEvent.click(screen.getByRole('button', { name: 'Add Layer' }));
+      const pickerDialog = await waitFor(() => {
+        const el = document.querySelector('[data-layer-picker-dialog="true"]');
         expect(el).not.toBeNull();
-        expect(el?.textContent).toContain(
+        return el;
+      });
+      if (pickerDialog instanceof HTMLElement) {
+        const recipeRow = pickerDialog.querySelector('[data-catalog-layer-id="saved-noir-mix"]');
+        expect(recipeRow).not.toBeNull();
+        if (recipeRow instanceof HTMLElement) {
+          fireEvent.click(within(recipeRow).getByRole('button', { name: 'Add to Stack' }));
+        }
+        const cozyRow = pickerDialog.querySelector('[data-catalog-layer-id="cozy-rain"]');
+        expect(cozyRow).not.toBeNull();
+        if (cozyRow instanceof HTMLElement) {
+          fireEvent.click(within(cozyRow).getByRole('button', { name: 'Add to Stack' }));
+        }
+        const closeBtn = within(pickerDialog).getAllByRole('button', { name: 'Close' })[0];
+        if (closeBtn !== undefined) {
+          fireEvent.click(closeBtn);
+        }
+      }
+
+      // 2. CrossLayerOverridesBar surfaces concrete summaries with human titles & changed paths
+      await waitFor(() => {
+        const secPill = view.container.querySelector(
+          '[data-override-pill="sections:persona:lin-wan"]',
+        );
+        expect(secPill).not.toBeNull();
+        expect(secPill?.textContent).toContain(
           'System Prompt · persona:lin-wan: Lin Wan → Cozy Rain (appended)',
         );
+      });
+
+      const stateOverridePill = await waitFor(() => {
+        const el = view.container.querySelector('[data-override-pill="state:pc"]');
+        expect(el).not.toBeNull();
+        expect(el?.textContent).toContain('Lin Wan → Cozy Rain');
+        expect(el?.textContent).toContain('name, hp');
         return el;
       });
 
-      // Clicking an override pill jumps straight to editing the winning layer on that primitive tab
-      if (overridePill instanceof HTMLElement) {
-        fireEvent.click(overridePill);
+      // Clicking the state override pill jumps straight to the World State tab showing StateTreeDiffExplorer!
+      if (stateOverridePill instanceof HTMLElement) {
+        fireEvent.click(stateOverridePill);
       }
+
       await waitFor(() => {
-        expect(
-          view.container.querySelector('[data-single-layer-editor="cozy-rain"]'),
-        ).not.toBeNull();
-        expect(view.container.querySelector('[data-editor-panel="sections"]')).not.toBeNull();
+        const explorer = view.container.querySelector('[data-tree-diff-explorer="folded-state"]');
+        expect(explorer).not.toBeNull();
+        const nameOld = explorer?.querySelector('[data-tree-diff-old="pc.name"]');
+        const nameNew = explorer?.querySelector('[data-tree-diff-new="pc.name"]');
+        expect(nameOld?.textContent).toContain('"Traveler"');
+        expect(nameOld?.textContent).toContain('Lin Wan');
+        expect(nameNew?.textContent).toContain('"Valen"');
+        expect(nameNew?.textContent).toContain('Cozy Rain');
+        const hpOld = explorer?.querySelector('[data-tree-diff-old="pc.hp"]');
+        const hpNew = explorer?.querySelector('[data-tree-diff-new="pc.hp"]');
+        expect(hpOld?.textContent).toContain('12');
+        expect(hpNew?.textContent).toContain('28');
+        const deletedFlag = explorer?.querySelector('[data-tree-diff-node="legacyFlag"]');
+        expect(deletedFlag?.getAttribute('data-tree-diff-status')).toBe('removed');
+        expect(deletedFlag?.textContent).toContain('Deleted by Cozy Rain');
       });
 
-      // 3. Create a brand-new layer from scratch across all 4 primitives + dynamic `cast` & `openings` panels!
-      fireEvent.click(screen.getByRole('button', { name: 'New Layer' }));
+      // 2b. On-demand CompilePreviewDialog opens from header bar and renders RuntimeProjectionPane
+      fireEvent.click(screen.getByRole('button', { name: 'Compile Preview & Probe' }));
+      const compileDialog = await waitFor(() => {
+        const el = document.querySelector('[data-compile-preview-dialog="true"]');
+        expect(el).not.toBeNull();
+        expect(el?.querySelector('[data-runtime-projection-pane="true"]')).not.toBeNull();
+        return el;
+      });
+      if (compileDialog instanceof HTMLElement) {
+        const closeBtn = within(compileDialog).getAllByRole('button', { name: 'Close' })[0];
+        if (closeBtn !== undefined) {
+          fireEvent.click(closeBtn);
+        }
+      }
+
+      // 3. Create a brand-new layer from scratch via [New Blank Layer] across all 4 primitives + dynamic `cast` & `openings` panels!
+      fireEvent.click(screen.getByRole('button', { name: 'New Blank Layer' }));
       const titleInput = await screen.findByRole('textbox', { name: 'Layer title' });
       fireEvent.change(titleInput, { target: { value: 'Moonlit Teahouse' } });
 
@@ -2745,8 +2829,18 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         expect(launch.entryLayerIds).toEqual([savedLayers[0]?.id]);
       });
 
-      // Delete the saved recipe from the Studio catalog
-      fireEvent.click(screen.getByRole('button', { name: 'Delete layer "Saved Noir Mix"' }));
+      // Delete the saved recipe from the on-demand LayerPickerDialog
+      fireEvent.click(screen.getByRole('button', { name: 'Add Layer' }));
+      const pickerForDelete = await waitFor(() => {
+        const el = document.querySelector('[data-layer-picker-dialog="true"]');
+        expect(el).not.toBeNull();
+        return el;
+      });
+      if (pickerForDelete instanceof HTMLElement) {
+        fireEvent.click(
+          within(pickerForDelete).getByRole('button', { name: 'Delete layer "Saved Noir Mix"' }),
+        );
+      }
       await waitFor(() => {
         expect(deletedLayerIds).toEqual(['saved-noir-mix']);
       });

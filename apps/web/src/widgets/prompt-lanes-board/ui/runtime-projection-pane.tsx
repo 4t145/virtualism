@@ -25,6 +25,7 @@ export interface RuntimeProjectionPaneProps {
   readonly estimatedPrefixTokens: number;
   readonly hostCompiledTier0?: string;
   readonly targetLabel: string;
+  readonly embedded?: boolean;
 }
 
 type RuntimeTab = 'lanes' | 'probe';
@@ -34,6 +35,7 @@ export function RuntimeProjectionPane({
   estimatedPrefixTokens,
   hostCompiledTier0,
   targetLabel,
+  embedded = false,
 }: RuntimeProjectionPaneProps) {
   const { l10n } = useLocalization();
   const [activeTab, setActiveTab] = useState<RuntimeTab>('lanes');
@@ -59,16 +61,22 @@ export function RuntimeProjectionPane({
   return (
     <aside
       data-runtime-projection-pane="true"
-      className="flex min-h-0 flex-col gap-3 rounded-xl border border-border-subtle bg-surface-panel p-3"
+      className={
+        embedded
+          ? 'flex min-h-0 flex-col gap-3'
+          : 'flex min-h-0 flex-col gap-3 rounded-xl border border-border-subtle bg-surface-panel p-3'
+      }
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-        <span className="font-semibold text-fg-primary">
-          {formatFluentMessage(l10n, 'lanes-runtime-pane-heading')}
-        </span>
-        <Badge variant="muted" className="max-w-[180px] truncate font-mono text-[10px]">
-          {targetLabel}
-        </Badge>
-      </div>
+      {!embedded && (
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span className="font-semibold text-fg-primary">
+            {formatFluentMessage(l10n, 'lanes-runtime-pane-heading')}
+          </span>
+          <Badge variant="muted" className="max-w-[180px] truncate text-[10px]">
+            {targetLabel}
+          </Badge>
+        </div>
+      )}
 
       <Tabs
         value={activeTab}

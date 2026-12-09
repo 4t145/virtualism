@@ -7,9 +7,9 @@ import { Button, useTavernShell } from '../shared/ui.ts';
 import { PromptLanesBoardWidget } from '../widgets/prompt-lanes-board.tsx';
 
 /**
- * Layer Studio workspace: owns the 3-column authoring studio supporting both
- * in-place single-layer editing across all 4 primitives and multi-layer stack
- * composition (Merged Overview + Cross-Layer Overrides Bar + Live Compiled Preview).
+ * Layer Studio workspace: owns the focused 2-column authoring studio supporting
+ * in-place single-layer editing across all 4 primitives, structural tree/text diffs,
+ * on-demand Layer Picker, and on-demand Compile Preview & Trigger Probe dialogs.
  */
 export function CanvasPage() {
   const { l10n } = useLocalization();

@@ -2,16 +2,23 @@ import { type ReactLocalization, useLocalization } from '@fluent/react';
 import {
   assertNever,
   BUILTIN_CAPABILITY_IDS,
+  type LayerId,
   type LayerProvenanceAction,
 } from '@virtualism/shared';
 import { ArrowUpRight, CheckCircle2, GitMerge } from 'lucide-react';
 import { formatFluentAttribute, formatFluentMessage } from '../../../shared/i18n.ts';
 import { cn } from '../../../shared/ui.ts';
-import type { CrossLayerOverrideItem, StudioPrimitiveKey } from '../model/geometric-matrix.ts';
+import type {
+  CrossLayerOverrideItem,
+  OverrideDiffSummary,
+  StudioPrimitiveKey,
+} from '../model/geometric-matrix.ts';
+import { resolveLayerDisplayTitle } from '../model/tree-diff.ts';
 
 export interface CrossLayerOverridesBarProps {
   readonly overrides: readonly CrossLayerOverrideItem[];
   readonly linearizedLayerCount: number;
+  readonly layerTitles?: ReadonlyMap<LayerId, string>;
   readonly onSelectOverride: (item: CrossLayerOverrideItem) => void;
 }
 
@@ -84,6 +91,52 @@ function resolveItemDisplayLabel(
   return item.key;
 }
 
+function formatDiffSummaryLabel(
+  l10n: ReactLocalization,
+  summary: Readonly<OverrideDiffSummary>,
+): string {
+  const joinedPaths =
+    summary.samplePaths.join(', ') + (summary.totalPaths > summary.samplePaths.length ? '…' : '');
+
+  if (summary.added > 0 && summary.replaced === 0 && summary.removed === 0) {
+    return summary.added === 1
+      ? formatFluentMessage(l10n, 'lanes-overrides-summary-added-one', { paths: joinedPaths })
+      : formatFluentMessage(l10n, 'lanes-overrides-summary-added', {
+          count: summary.added,
+          paths: joinedPaths,
+        });
+  }
+  if (summary.replaced > 0 && summary.added === 0 && summary.removed === 0) {
+    return formatFluentMessage(l10n, 'lanes-overrides-summary-replaced', {
+      count: summary.replaced,
+      paths: joinedPaths,
+    });
+  }
+  if (summary.removed > 0 && summary.added === 0 && summary.replaced === 0) {
+    return formatFluentMessage(l10n, 'lanes-overrides-summary-removed', {
+      count: summary.removed,
+      paths: joinedPaths,
+    });
+  }
+
+  const parts: string[] = [];
+  if (summary.added > 0) {
+    parts.push(formatFluentMessage(l10n, 'lanes-diff-branch-added', { count: summary.added }));
+  }
+  if (summary.replaced > 0) {
+    parts.push(
+      formatFluentMessage(l10n, 'lanes-diff-branch-replaced', { count: summary.replaced }),
+    );
+  }
+  if (summary.removed > 0) {
+    parts.push(formatFluentMessage(l10n, 'lanes-diff-branch-removed', { count: summary.removed }));
+  }
+  return formatFluentMessage(l10n, 'lanes-overrides-summary-mixed', {
+    parts: parts.join(' · '),
+    paths: joinedPaths,
+  });
+}
+
 function pillToneClass(action: LayerProvenanceAction): string {
   switch (action) {
     case 'remove':
@@ -104,6 +157,7 @@ function pillToneClass(action: LayerProvenanceAction): string {
 export function CrossLayerOverridesBar({
   overrides,
   linearizedLayerCount,
+  layerTitles,
   onSelectOverride,
 }: CrossLayerOverridesBarProps) {
   const { l10n } = useLocalization();
@@ -145,10 +199,18 @@ export function CrossLayerOverridesBar({
         {overrides.map((item) => {
           const category = formatFluentMessage(l10n, categoryMessageId(item.primitive));
           const itemLabel = resolveItemDisplayLabel(l10n, item);
-          const actionLabel = formatFluentMessage(l10n, actionMessageId(item.action));
+          const actionLabel =
+            item.diffSummary !== undefined
+              ? formatDiffSummaryLabel(l10n, item.diffSummary)
+              : formatFluentMessage(l10n, actionMessageId(item.action));
+          const originLabel = resolveLayerDisplayTitle(
+            item.originLayerId,
+            layerTitles,
+            item.originLayerTitle,
+          );
           const winnerLabel = item.isDraftWinner
             ? formatFluentMessage(l10n, 'lanes-stack-draft-label')
-            : item.winningLayerTitle;
+            : resolveLayerDisplayTitle(item.winningLayerId, layerTitles, item.winningLayerTitle);
           const sameLayer = item.originLayerId === item.winningLayerId && !item.isDraftWinner;
           const pillText = sameLayer
             ? formatFluentMessage(l10n, 'lanes-overrides-pill-single', {
@@ -160,18 +222,17 @@ export function CrossLayerOverridesBar({
             : formatFluentMessage(l10n, 'lanes-overrides-pill', {
                 category,
                 item: itemLabel,
-                origin: item.originLayerTitle,
+                origin: originLabel,
                 winner: winnerLabel,
                 action: actionLabel,
               });
           const ariaLabel = formatFluentAttribute(
             l10n,
-            item.isDraftWinner ? 'lanes-overrides-pill-draft-aria' : 'lanes-overrides-pill-aria',
+            'lanes-overrides-pill-jump-aria',
             'aria-label',
             {
               category,
               item: itemLabel,
-              winner: winnerLabel,
             },
           );
 
