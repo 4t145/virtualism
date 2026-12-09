@@ -2871,9 +2871,9 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         />,
       );
 
-      // 1. D&D 5e CRPG Stage automatically mounts via match(isDnd5eStorySession)
+      // 1. Full-screen D&D 5e Game UI mounts with Center Narrative Box + Bottom Skill Dock and ZERO permanent textarea!
       await waitFor(() => {
-        expect(screen.getByText('D&D 5e RPG UI')).toBeTruthy();
+        expect(screen.getByText('D&D 5e Game UI')).toBeTruthy();
         expect(screen.getByText('Combat · Round 1')).toBeTruthy();
         expect(screen.getByText('18 / 28')).toBeTruthy();
         expect(screen.getByText('I will pin the archer—hold the bridgehead!')).toBeTruthy();
@@ -2881,8 +2881,12 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       const storyEl = view.container.querySelector('[data-story-stage="true"]');
       expect(storyEl?.getAttribute('data-story-renderer-id')).toBe(DND5E_CRPG_RENDERER_ID);
       expect(view.container.querySelector('[data-dnd-crpg-stage="true"]')).not.toBeNull();
+      expect(view.container.querySelector('[data-dnd-center-narrative-box="true"]')).not.toBeNull();
+      expect(view.container.querySelector('[data-dnd-bottom-skill-dock="true"]')).not.toBeNull();
+      expect(screen.queryByRole('textbox')).toBeNull();
+      expect(document.querySelector('[data-dnd-hero-sheet="true"]')).toBeNull();
 
-      // 2. Click second enemy card (`goblin_2`) to lock target, then fire Paladin's Divine Smite!
+      // 2. Click second enemy card (`goblin_2`) on floating enemy stage to lock target, then fire Paladin's Divine Smite tile!
       const goblin2SelectBtn = view.container.querySelector('[data-dnd-enemy-select="goblin_2"]');
       expect(goblin2SelectBtn).not.toBeNull();
       if (goblin2SelectBtn instanceof HTMLElement) {
@@ -2904,8 +2908,38 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         expect(promptsSubmitted[0]?.text).toContain('Longsword');
       });
 
-      // 3. Click STR ability medallion on Hero Character Sheet to roll an ability check
-      const strTile = view.container.querySelector('[data-dnd-ability="str"]');
+      // 3. Click 1-click zero-LLM Quick Potion Belt Tile on bottom skill dock -> immediate heal to 25 / 28 (+7)!
+      const hotbarPotionBtn = view.container.querySelector('[data-dnd-hotbar-potion="true"]');
+      expect(hotbarPotionBtn).not.toBeNull();
+      if (hotbarPotionBtn instanceof HTMLElement) {
+        fireEvent.click(hotbarPotionBtn);
+      }
+      await waitFor(() => {
+        expect(localActionsSubmitted).toHaveLength(1);
+        expect(screen.getByText('25 / 28')).toBeTruthy();
+        expect(screen.getByText('+7')).toBeTruthy();
+        expect(screen.getByText('Queued: Quaffed a healing potion, restoring 7 HP')).toBeTruthy();
+      });
+
+      // 4. Open Character Sheet modal on demand -> check Party & Quest bond, then click STR ability check (auto-closes modal!)
+      const openSheetBtn = view.container.querySelector('[data-dnd-open-sheet-modal="true"]');
+      expect(openSheetBtn).not.toBeNull();
+      if (openSheetBtn instanceof HTMLElement) {
+        fireEvent.click(openSheetBtn);
+      }
+      await waitFor(() => {
+        expect(document.querySelector('[data-dnd-hero-sheet="true"]')).not.toBeNull();
+      });
+
+      const partyTab = screen.getByRole('tab', { name: /Party & Quest/i });
+      fireEvent.mouseDown(partyTab);
+      fireEvent.click(partyTab);
+      await waitFor(() => {
+        expect(screen.getAllByText('Elven Oath').length).toBeGreaterThanOrEqual(1);
+        expect(screen.getByText('28 / 100')).toBeTruthy();
+      });
+
+      const strTile = document.querySelector('[data-dnd-ability="str"]');
       expect(strTile).not.toBeNull();
       if (strTile instanceof HTMLElement) {
         fireEvent.click(strTile);
@@ -2913,28 +2947,27 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       await waitFor(() => {
         expect(promptsSubmitted).toHaveLength(2);
         expect(promptsSubmitted[1]?.text).toContain('STR');
+        expect(document.querySelector('[data-dnd-hero-sheet="true"]')).toBeNull();
       });
 
-      // 4. Click 1-click zero-LLM Quaff Healing Potion (+7 HP) -> immediate state update & +7 badge!
-      const quaffBtn = view.container.querySelector('[data-dnd-drink-potion="true"]');
-      expect(quaffBtn).not.toBeNull();
-      if (quaffBtn instanceof HTMLElement) {
-        fireEvent.click(quaffBtn);
+      // 5. Click [Free Action] tile on bottom skill dock -> pops up input modal ONLY on demand & auto-closes on submit!
+      const openInputBtn = view.container.querySelector('[data-dnd-open-input-modal="true"]');
+      expect(openInputBtn).not.toBeNull();
+      if (openInputBtn instanceof HTMLElement) {
+        fireEvent.click(openInputBtn);
       }
-      await waitFor(() => {
-        expect(localActionsSubmitted).toHaveLength(1);
-        expect(screen.getByText('25 / 28')).toBeTruthy();
-        expect(screen.getByText('+7')).toBeTruthy();
-        expect(screen.getByText('Quaffed a healing potion, restoring 7 HP')).toBeTruthy();
-      });
+      const actionTextbox = await screen.findByRole('textbox');
+      expect(document.querySelector('[data-dnd-input-dialog="true"]')).not.toBeNull();
 
-      // 5. Switch to Party & Quest tab in Hero Sheet -> shows Seraphina portrait, 28/100 Trust & Elven Oath Unlocked!
-      const partyTab = screen.getByRole('tab', { name: /Party & Quest/i });
-      fireEvent.mouseDown(partyTab);
-      fireEvent.click(partyTab);
+      fireEvent.change(actionTextbox, {
+        target: { value: 'Vault over the broken stone railing' },
+      });
+      fireEvent.keyDown(actionTextbox, { key: 'Enter', code: 'Enter' });
+
       await waitFor(() => {
-        expect(screen.getByText('Elven Oath Unlocked')).toBeTruthy();
-        expect(screen.getByText('28 / 100')).toBeTruthy();
+        expect(promptsSubmitted).toHaveLength(3);
+        expect(promptsSubmitted[2]?.text).toBe('Vault over the broken stone railing');
+        expect(screen.queryByRole('textbox')).toBeNull();
       });
 
       view.unmount();

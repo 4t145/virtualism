@@ -6,16 +6,26 @@ import type {
   StoryRendererProps,
   StoryRendererRegistration,
 } from '../shared/story-ui.ts';
-import { Badge } from '../shared/ui.ts';
+import {
+  Badge,
+  cn,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '../shared/ui.ts';
 import {
   DND5E_CRPG_RENDERER_ID,
   type DndEnemyView,
   isDnd5eStorySession,
   projectDndCrpgViewModel,
 } from './dnd-story-stage/model/dnd-projection.ts';
+import { ActionInputModal } from './dnd-story-stage/ui/action-input-modal.tsx';
+import { BottomSkillDock } from './dnd-story-stage/ui/bottom-skill-dock.tsx';
+import { CenterNarrativeBox } from './dnd-story-stage/ui/center-narrative-box.tsx';
 import { CombatEncounterBar } from './dnd-story-stage/ui/combat-encounter-bar.tsx';
 import { HeroCharacterSheet } from './dnd-story-stage/ui/hero-character-sheet.tsx';
-import { TacticalActionDeck } from './dnd-story-stage/ui/tactical-action-deck.tsx';
 
 export {
   computeDndAbilityModifier,
@@ -28,18 +38,24 @@ export {
 } from './dnd-story-stage/model/dnd-projection.ts';
 
 /**
- * Full-stage D&D 5e Tactical CRPG Renderer (`builtin:dnd5e-crpg`).
- * Transforms any D&D 5e campaign session into an interactive CRPG interface combining:
- * - Zone A: Dungeon Zone, Quest Tracker, Latest D20 Roll Medallion & Enemy Target Lock Plates
- * - Zone B: Adventurer Character Sheet (HP/Bloodied/Downed, AC/Prof/GP shields, Spell Slot pips,
- *   clickable 6-Ability Score checks, 1-click zero-LLM Healing Potion, Inventory, & Companion Bond)
- * - Zone C & D: Fantasy Adventure Chronicle Stream + Class-Aware Tactical Action Hotbar + Composer
+ * Full-Screen Video-Game-Style D&D 5e CRPG Stage Renderer (`builtin:dnd5e-crpg`).
+ * Eliminates permanent sidebars and permanent bottom chat `<textarea>` bars in favor of a
+ * genuine RPG game screen:
+ * - Top Floating HUD: Companion portrait plaque, Dungeon Zone & D20 Roll Trophy, Enemy Target Plates
+ * - Center-Screen Narrative Window: Active scene DM prose, character portrait dialogue boxes,
+ *   diegetic D20 dice plaques, and inline A2UI tactical choices (`◄ / ►` scene stepper)
+ * - Bottom Skill Bar Dock: Clickable Hero Vital Plaque + Square RPG Skill Tiles (`[1]..[5]`) +
+ *   Instant 1-Click Healing Potion Belt Tile + `[Free Action]` trigger
+ * - On-Demand Modals: Custom Action Input Dialog (pops up ONLY when player clicks `[Free Action]`),
+ *   Adventurer Character Sheet Modal, and Chronicle Backlog Modal
  */
 export function DndCrpgStageRenderer({ data, actions, parts }: StoryRendererProps) {
   const { l10n } = useLocalization();
   const vm = useMemo(() => projectDndCrpgViewModel(data), [data]);
 
-  const [heroSheetOpen, setHeroSheetOpen] = useState(true);
+  const [inputModalOpen, setInputModalOpen] = useState(false);
+  const [sheetModalOpen, setSheetModalOpen] = useState(false);
+  const [backlogModalOpen, setBacklogModalOpen] = useState(false);
   const [selectedEnemyId, setSelectedEnemyId] = useState<string | undefined>(
     vm.combat.enemies[0]?.id,
   );
@@ -65,6 +81,7 @@ export function DndCrpgStageRenderer({ data, actions, parts }: StoryRendererProp
 
   const isBusy = data.conversation.isStreaming || data.sessionId === undefined;
   const hasHighlights = Object.keys(data.worldState.recentChanges).length > 0;
+  const hasHudSurfaces = data.hudSurfaces.length > 0;
   const weaponLabel = vm.pc.primaryWeapon ?? formatFluentMessage(l10n, 'dnd-act-weapon-default');
 
   const handleDrinkHealingPotion = (healAmount: number): void => {
@@ -95,92 +112,145 @@ export function DndCrpgStageRenderer({ data, actions, parts }: StoryRendererProp
   return (
     <div
       data-dnd-crpg-stage="true"
-      className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-surface-canvas"
+      className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col justify-between overflow-hidden bg-surface-canvas"
     >
+      {/* Top Floating Game HUD + Enemy Encounter Stage */}
       <CombatEncounterBar
         combat={vm.combat}
-        questStage={vm.quest.stage}
+        quest={vm.quest}
+        companions={vm.companions}
         {...(vm.latestRoll !== undefined ? { latestRoll: vm.latestRoll } : {})}
         selectedEnemyId={lockedEnemy?.id}
-        heroSheetOpen={heroSheetOpen}
         hasHighlights={hasHighlights}
         disabled={isBusy}
-        onToggleHeroSheet={() => setHeroSheetOpen((prev) => !prev)}
+        onOpenHeroSheet={() => setSheetModalOpen(true)}
+        onOpenBacklog={() => setBacklogModalOpen(true)}
         onSelectEnemy={(enemy) => setSelectedEnemyId(enemy.id)}
         onStrikeEnemy={handleStrikeEnemy}
         onClearHighlights={actions.clearHighlights}
       />
 
-      <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
-        {heroSheetOpen && (
+      {data.conversation.streamError !== null && (
+        <div className="mx-auto shrink-0 px-4 py-1">
+          <Badge variant="danger">
+            {formatFluentMessage(l10n, 'dnd-stage-stream-error', {
+              message: data.conversation.streamError,
+            })}
+          </Badge>
+        </div>
+      )}
+
+      {/* Center-Screen RPG Narrative & Dialogue Window */}
+      <div className="flex min-h-0 flex-1 flex-col items-center justify-center overflow-hidden px-4 py-2">
+        <CenterNarrativeBox
+          {...(data.sessionId !== undefined ? { sessionId: data.sessionId } : {})}
+          heroName={vm.pc.name}
+          turns={data.conversation.turns}
+          characters={data.characters}
+          isStreaming={data.conversation.isStreaming}
+          pendingSummaries={data.worldState.pendingSummaries}
+          onOpenCustomInput={() => setInputModalOpen(true)}
+          onCancelTurn={() => {
+            void actions.cancelTurn();
+          }}
+          onRegenerateTurn={(turnNumber) => {
+            void actions.regenerateTurn(turnNumber);
+          }}
+        />
+      </div>
+
+      {/* Optional DM Custom HUD Extension Card (kept mounted cleanly, hidden when unused) */}
+      {parts.extensionsSlot !== undefined && (
+        <div
+          className={cn('mx-auto w-full max-w-3xl shrink-0 px-4 pb-1', !hasHudSurfaces && 'hidden')}
+        >
+          <div className="rounded-xl border border-border-strong bg-surface-panel/90 p-2.5 shadow-sm">
+            {hasHudSurfaces && (
+              <div className="mb-1 text-[11px] font-semibold text-fg-secondary">
+                {formatFluentMessage(l10n, 'dnd-a2ui-hud-heading')}
+              </div>
+            )}
+            {parts.extensionsSlot}
+          </div>
+        </div>
+      )}
+
+      {/* Bottom-Center RPG Game Skill Bar Dock (zero permanent textarea on screen!) */}
+      <BottomSkillDock
+        pc={vm.pc}
+        combat={vm.combat}
+        lockedEnemy={lockedEnemy}
+        hasCompanion={vm.companions.length > 0}
+        disabled={isBusy}
+        onOpenHeroSheet={() => setSheetModalOpen(true)}
+        onOpenCustomInput={() => setInputModalOpen(true)}
+        onDispatchPrompt={(prompt) => {
+          void actions.sendTurn(prompt);
+        }}
+        onDrinkHealingPotion={handleDrinkHealingPotion}
+      />
+
+      {/* 1. On-Demand Pop-Up Custom Action & Spoken Dialogue Input Modal */}
+      <ActionInputModal
+        open={inputModalOpen}
+        onOpenChange={setInputModalOpen}
+        mode={data.mode}
+        characters={data.characters}
+        isStreaming={data.conversation.isStreaming}
+        disabled={isBusy}
+        onSubmitAction={(prompt, visibility) => {
+          void actions.sendTurn(prompt, visibility !== undefined ? { visibility } : undefined);
+        }}
+        onCancelTurn={() => {
+          void actions.cancelTurn();
+        }}
+      />
+
+      {/* 2. On-Demand Adventurer Character Sheet & Inventory Modal */}
+      <Dialog open={sheetModalOpen} onOpenChange={setSheetModalOpen}>
+        <DialogContent
+          data-dnd-sheet-dialog="true"
+          className="max-h-[86vh] max-w-lg overflow-y-auto"
+        >
+          <DialogHeader>
+            <DialogTitle>{formatFluentMessage(l10n, 'dnd-sheet-modal-title')}</DialogTitle>
+            <DialogDescription>
+              {formatFluentMessage(l10n, 'dnd-sheet-modal-desc')}
+            </DialogDescription>
+          </DialogHeader>
           <HeroCharacterSheet
             pc={vm.pc}
             quest={vm.quest}
             companions={vm.companions}
-            hasHudSurfaces={data.hudSurfaces.length > 0}
-            {...(parts.extensionsSlot !== undefined
-              ? { extensionsSlot: parts.extensionsSlot }
-              : {})}
             disabled={isBusy}
             onRollAbilityCheck={(_abilityKey, abilityLabel) => {
+              setSheetModalOpen(false);
               void actions.sendTurn(
                 formatFluentMessage(l10n, 'dnd-prompt-ability-check', { ability: abilityLabel }),
               );
             }}
             onDrinkHealingPotion={handleDrinkHealingPotion}
           />
-        )}
+        </DialogContent>
+      </Dialog>
 
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-          {data.conversation.streamError !== null && (
-            <div className="shrink-0 border-b border-border-subtle bg-surface-panel px-4 py-2">
-              <div className="mx-auto max-w-4xl">
-                <Badge variant="danger">
-                  {formatFluentMessage(l10n, 'dnd-stage-stream-error', {
-                    message: data.conversation.streamError,
-                  })}
-                </Badge>
-              </div>
-            </div>
-          )}
-
-          {data.worldState.pendingSummaries.length > 0 && (
-            <div
-              data-dnd-queued-actions="true"
-              className="shrink-0 border-b border-status-success/40 bg-status-success/10 px-4 py-1.5"
-            >
-              <div className="mx-auto flex max-w-4xl flex-wrap items-center gap-1.5 text-xs">
-                <span className="font-semibold text-status-success">
-                  {formatFluentMessage(l10n, 'dnd-stage-queued-heading')}
-                </span>
-                {data.worldState.pendingSummaries.map((summary, idx) => (
-                  <Badge key={`queued-${idx}`} variant="success">
-                    {summary}
-                  </Badge>
-                ))}
-              </div>
-            </div>
-          )}
-
-          <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+      {/* 3. On-Demand Full Chronicle Backlog & Timeline Branch Modal */}
+      <Dialog open={backlogModalOpen} onOpenChange={setBacklogModalOpen}>
+        <DialogContent
+          data-dnd-backlog-dialog="true"
+          className="flex max-h-[86vh] max-w-3xl flex-col overflow-hidden"
+        >
+          <DialogHeader>
+            <DialogTitle>{formatFluentMessage(l10n, 'dnd-backlog-modal-title')}</DialogTitle>
+            <DialogDescription>
+              {formatFluentMessage(l10n, 'dnd-backlog-modal-desc')}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-border-subtle bg-surface-canvas">
             {parts.conversationStream}
           </div>
-
-          <TacticalActionDeck
-            pc={vm.pc}
-            combat={vm.combat}
-            lockedEnemy={lockedEnemy}
-            hasCompanion={vm.companions.length > 0}
-            disabled={isBusy}
-            onDispatchPrompt={(prompt) => {
-              void actions.sendTurn(prompt);
-            }}
-            onDrinkHealingPotion={handleDrinkHealingPotion}
-          />
-
-          {parts.composer}
-        </div>
-      </div>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

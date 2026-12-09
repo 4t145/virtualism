@@ -40,8 +40,6 @@ export interface HeroCharacterSheetProps {
   readonly pc: DndHeroSheetView;
   readonly quest: DndQuestView;
   readonly companions: readonly DndCompanionView[];
-  readonly hasHudSurfaces: boolean;
-  readonly extensionsSlot?: ReactNode;
   readonly disabled: boolean;
   readonly onRollAbilityCheck: (ability: DndAbilityKey, abilityLabel: string) => void;
   readonly onDrinkHealingPotion: (healAmount: number) => void;
@@ -72,8 +70,6 @@ export function HeroCharacterSheet({
   pc,
   quest,
   companions,
-  hasHudSurfaces,
-  extensionsSlot,
   disabled,
   onRollAbilityCheck,
   onDrinkHealingPotion,
@@ -93,10 +89,7 @@ export function HeroCharacterSheet({
   }
 
   return (
-    <aside
-      data-dnd-hero-sheet="true"
-      className="flex h-full w-76 shrink-0 flex-col overflow-y-auto border-r border-border-subtle bg-surface-panel p-3.5 xl:w-82"
-    >
+    <div data-dnd-hero-sheet="true" className="space-y-3">
       {/* Hero Crest & Identity */}
       <div className="flex items-start justify-between gap-2.5 rounded-xl border border-border-subtle bg-surface-canvas p-3">
         <div className="flex min-w-0 items-center gap-2.5">
@@ -455,18 +448,6 @@ export function HeroCharacterSheet({
           </div>
         </TabsContent>
       </Tabs>
-
-      {/* Keep session-scoped extensionsSlot mounted cleanly; show heading when DM renders custom HUD */}
-      {extensionsSlot !== undefined && (
-        <div className={cn('mt-3 space-y-1.5', !hasHudSurfaces && 'hidden')}>
-          {hasHudSurfaces && (
-            <div className="text-[11px] font-semibold text-fg-secondary">
-              {formatFluentMessage(l10n, 'dnd-a2ui-hud-heading')}
-            </div>
-          )}
-          {extensionsSlot}
-        </div>
-      )}
-    </aside>
+    </div>
   );
 }

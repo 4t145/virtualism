@@ -1,23 +1,29 @@
-# D&D 5e Tactical CRPG Stage Renderer localization (en-US)
-dnd-stage-renderer-badge = D&D 5e RPG UI
-dnd-stage-toggle-sheet =
-    .aria-label = Toggle adventurer character sheet pane
-    .title = Character Sheet
-dnd-stage-sheet-btn = Sheet
+# D&D 5e Full-Screen CRPG Game UI localization (en-US)
+dnd-stage-renderer-badge = D&D 5e Game UI
+dnd-hud-open-sheet = Character
+dnd-hud-open-sheet-aria =
+    .aria-label = Open adventurer character sheet and inventory modal
+    .title = Character Sheet & Inventory
+dnd-hud-open-backlog = Chronicle
+dnd-hud-open-backlog-aria =
+    .aria-label = Open full chronicle backlog and branch timeline
+    .title = Chronicle Backlog & Branches
 dnd-stage-zone-label = Zone
 dnd-stage-quest-label = Quest
 dnd-stage-stance-combat = Combat · Round { $round }
-dnd-stage-stance-explore = Exploration
+dnd-stage-stance-explore = Exploring
 dnd-stage-clear-highlights = Clear Highlights
 dnd-stage-stream-error = Session stream error: { $message }
-dnd-stage-queued-heading = Queued Quick Actions (woven into next turn):
+dnd-stage-queued-toast = Queued: { $summary }
 
-# Latest D20 Roll Trophy Banner
+# Latest D20 Roll Trophy Banner & In-Scene Dice Plaques
 dnd-roll-d20-chip = d20 = { $d20 }
 dnd-roll-attack-summary = { $weapon } · To Hit { $toHit } vs AC { $ac }
 dnd-roll-attack-damage = { $damage } dmg
 dnd-roll-ability-summary = { $label } · Total { $total }
 dnd-roll-ability-dc = vs DC { $dc }
+dnd-roll-secret-unlocked = Secret Unlocked: { $secret }
+dnd-roll-running = Rolling dice…
 dnd-roll-outcome-crit-hit = Crit!
 dnd-roll-outcome-hit = Hit
 dnd-roll-outcome-crit-miss = Nat 1
@@ -27,27 +33,55 @@ dnd-roll-outcome-success = Success
 dnd-roll-outcome-crit-fail = Nat 1
 dnd-roll-outcome-fail = Failure
 
-# Enemy Target Lock Deck
-dnd-enemy-deck-label = Hostile Targets (click to lock target)
+# Floating Enemy Encounter Stage
 dnd-enemy-locked-badge = Locked
 dnd-enemy-ac-badge = AC { $ac }
-dnd-enemy-hp-text = { $hp } / { $maxHp } HP
+dnd-enemy-hp-text = { $hp } / { $maxHp }
 dnd-enemy-strike-btn = Strike
 dnd-enemy-strike-aria =
     .aria-label = Lock and attack { $name }
     .title = Attack { $name } immediately
 
-# Hero Character Sheet
+# Center-Screen RPG Narrative Box
+dnd-scene-prologue = Prologue
+dnd-scene-chapter = Scene { $turn }
+dnd-scene-counter = { $current } / { $total }
+dnd-scene-prev-aria =
+    .aria-label = View previous narrative scene
+    .title = Previous Scene
+dnd-scene-next-aria =
+    .aria-label = View next narrative scene
+    .title = Next Scene
+dnd-scene-latest-btn = Latest Scene
+dnd-scene-reroll-aria =
+    .aria-label = Regenerate this scene branch
+    .title = Reroll Scene
+dnd-scene-player-action-label = { $name }'s Action
+dnd-scene-dm-streaming = The Dungeon Master is weaving fate…
+dnd-scene-cancel-btn = Stop
+dnd-scene-empty-title = Enter the Dungeon Depths
+dnd-scene-empty-desc = Trigger a tactical skill from the bottom hotbar or open Free Action to declare your opening move.
+dnd-scene-empty-input-btn = Declare Opening Action
+dnd-scene-narrator-badge = Dungeon Master
+
+# Hero Character Sheet Modal & Bottom Hero Orb Plaque
+dnd-sheet-modal-title = Adventurer Sheet & Pack
+dnd-sheet-modal-desc = Inspect vitals, armor, clickable ability checks, gear, and companion bonds.
+dnd-backlog-modal-title = Adventure Chronicle & Timeline Branches
+dnd-backlog-modal-desc = Review the complete turn history, fork past actions, or switch timeline branches.
 dnd-hero-vital-healthy = Healthy
 dnd-hero-vital-bloodied = Bloodied
-dnd-hero-vital-downed = Downed · Death Save
+dnd-hero-vital-downed = Downed
 dnd-hero-hp-label = Hit Points
 dnd-hero-stat-ac = Armor AC
-dnd-hero-stat-prof = Prof Bonus
+dnd-hero-stat-prof = Prof
 dnd-hero-stat-gold = Gold GP
+dnd-hero-ac-short = AC { $ac }
+dnd-hero-gp-short = { $gold } GP
+dnd-hero-slots-short = Slots
 dnd-hero-spell-slots-label = Lv.1 Spell Slots
 dnd-hero-spell-slots-depleted = Depleted
-dnd-hero-conditions-label = Active Conditions
+dnd-hero-conditions-label = Conditions
 dnd-hero-abilities-label = Ability Scores (click to roll check)
 dnd-ability-str = STR
 dnd-ability-dex = DEX
@@ -57,7 +91,7 @@ dnd-ability-wis = WIS
 dnd-ability-cha = CHA
 dnd-ability-check-aria =
     .aria-label = Roll a { $ability } ability check
-    .title = Roll a { $ability } check in the current scene
+    .title = Roll a { $ability } check
 
 # Hero Sheet Drawers (Inventory & Party)
 dnd-tab-inventory = Gear & Items
@@ -73,40 +107,54 @@ dnd-inventory-empty = No items recorded in pack
 dnd-companion-heading = Party Companions
 dnd-companion-avatar-alt = Avatar of { $name }
 dnd-companion-trust-label = Companion Bond
-dnd-companion-oath-unlocked = Elven Oath Unlocked
-dnd-companion-oath-locked = Unlocks story oath at 25
+dnd-companion-trust-short = Bond { $trust }
+dnd-companion-oath-unlocked = Elven Oath
+dnd-companion-oath-locked = Oath at 25
 dnd-clues-heading = Clues & True Words
 dnd-clues-empty = Roll Perception or Arcana checks to uncover dungeon secrets
 dnd-a2ui-hud-heading = DM Interactive Panel
 
-# BG3-Style Tactical Action Hotbar
-dnd-hotbar-title = Tactical Hotbar
-dnd-hotbar-target-enemy = Target: { $target }
-dnd-hotbar-target-none = Stance: Free Exploration
-dnd-hotbar-cat-combat = Combat & Class
-dnd-hotbar-cat-skills = Skill Checks
-dnd-hotbar-cat-utility = Items & Rest
-dnd-hotbar-toggle =
-    .aria-label = Toggle tactical action hotbar
-    .title = Toggle Tactical Hotbar
-
-# Hotbar Buttons & Dispatched Turn Prompts
-dnd-act-weapon-strike = Strike ({ $weapon })
+# Bottom RPG Skill Bar Dock
+dnd-dock-cat-combat = Combat Skills
+dnd-dock-cat-skills = Skill Checks
+dnd-dock-cat-utility = Party & Items
+dnd-dock-target-enemy = Target: { $target }
+dnd-dock-target-explore = Free Stance
+dnd-skill-cost-slot1 = Lv.1
+dnd-skill-cost-cantrip = Cantrip
+dnd-skill-cost-instant = Instant
+dnd-skill-weapon-tile = Strike
+dnd-skill-smite-tile = Divine Smite
+dnd-skill-lay-hands-tile = Lay on Hands
+dnd-skill-fire-bolt-tile = Fire Bolt
+dnd-skill-missile-tile = Magic Missile
+dnd-skill-burning-tile = Burning Hands
+dnd-skill-dodge-tile = Dodge
+dnd-skill-perception-tile = Perception
+dnd-skill-arcana-tile = Arcana
+dnd-skill-stealth-tile = Stealth
+dnd-skill-investigation-tile = Investigate
+dnd-skill-persuasion-tile = Persuade
+dnd-skill-potion-tile = Heal Potion
+dnd-skill-companion-tile = Ask Ally
+dnd-skill-rest-tile = Short Rest
+dnd-skill-custom-tile = Free Action
+dnd-skill-custom-sub = Type Move
+dnd-skill-custom-aria =
+    .aria-label = Open custom action and dialogue input modal
+    .title = Type custom action or spoken dialogue
 dnd-act-weapon-default = Weapon
-dnd-act-smite = Divine Smite (1 Slot)
-dnd-act-lay-on-hands = Lay on Hands
-dnd-act-fire-bolt = Fire Bolt (Cantrip)
-dnd-act-magic-missile = Magic Missile (1 Slot)
-dnd-act-burning-hands = Burning Hands (1 Slot)
-dnd-act-dodge = Dodge & Take Cover
-dnd-act-skill-perception = Perception (WIS)
-dnd-act-skill-arcana = Arcana (INT)
-dnd-act-skill-stealth = Stealth (DEX)
-dnd-act-skill-investigation = Investigation (INT)
-dnd-act-skill-persuasion = Persuasion (CHA)
-dnd-act-drink-potion = Quaff Potion (+{ $heal } HP · ×{ $count })
-dnd-act-ask-companion = Ask Companion Advice
-dnd-act-short-rest = Short Rest
+
+# Pop-up Custom Action & Dialogue Input Modal
+dnd-input-modal-title = Declare Custom Action or Dialogue
+dnd-input-modal-desc = Describe any tactical maneuver, environmental interaction, or spoken line (press Enter to dispatch and return to the stage).
+dnd-input-modal-placeholder =
+    .placeholder = e.g. Examine the third star-carved stone behind the altar, or cover Seraphina's flank…
+    .aria-label = Type your custom TRPG action or dialogue
+dnd-input-visibility-label =
+    .aria-label = Select action visibility
+dnd-input-visibility-public = Public Action / Dialogue
+dnd-input-visibility-whisper = Whisper → { $name }
 
 # Prompt Templates Sent to DM
 dnd-prompt-weapon-target = I attack "{ $target }" with my { $weapon }. Please resolve the attack and damage roll!
