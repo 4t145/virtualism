@@ -6,12 +6,13 @@ import {
   type LayerProvenanceEntry,
   type LayerSectionPatch,
   type LayerTriggerPatch,
+  type PromptLayerDef,
   type ResolvedLayerSection,
   type ResolvedLayerTrigger,
   readCastCapability,
   readOpeningsCapability,
 } from '@virtualism/shared';
-import { Anchor, Ban, Cpu, Database, Plus, Sparkles, Wrench } from 'lucide-react';
+import { Anchor, Ban, Cpu, Database, Info, Plus, Sparkles, Wrench } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { formatFluentMessage } from '../../../shared/i18n.ts';
 import {
@@ -26,7 +27,6 @@ import {
   TavernJsonTree,
 } from '../../../shared/ui.ts';
 import type { StudioPrimitiveKey } from '../model/geometric-matrix.ts';
-import type { DraftTweakState } from '../model/layer-algebra-store.ts';
 import {
   type CapabilityDiffEntry,
   resolveLayerDisplayTitle,
@@ -46,7 +46,8 @@ export interface FoldedPrimitivesViewProps {
   readonly activeTab: StudioPrimitiveKey;
   readonly onTabChange: (tab: StudioPrimitiveKey) => void;
   readonly folded: FoldedLayerComposition;
-  readonly draftTweak: DraftTweakState;
+  readonly inheritedFolded: FoldedLayerComposition;
+  readonly selfDraft: PromptLayerDef;
   readonly removedSections: readonly LayerProvenanceEntry[];
   readonly removedTriggers: readonly LayerProvenanceEntry[];
   readonly stateTreeDiff: TreeDiffResult;
@@ -113,7 +114,8 @@ export function FoldedPrimitivesView({
   activeTab,
   onTabChange,
   folded,
-  draftTweak,
+  inheritedFolded,
+  selfDraft,
   removedSections,
   removedTriggers,
   stateTreeDiff,
@@ -137,6 +139,15 @@ export function FoldedPrimitivesView({
     null,
   );
 
+  const inheritedSectionIds = useMemo(
+    () => new Set(inheritedFolded.sections.map((s) => s.id)),
+    [inheritedFolded.sections],
+  );
+  const inheritedTriggerIds = useMemo(
+    () => new Set(inheritedFolded.triggers.map((t) => t.id)),
+    [inheritedFolded.triggers],
+  );
+
   const openNewSectionDialog = (): void => {
     setSectionDialogInitial({
       id: '',
@@ -150,15 +161,15 @@ export function FoldedPrimitivesView({
   };
 
   const openEditSectionDialog = (section: ResolvedLayerSection): void => {
-    const existingDraftPatch = draftTweak.sections[section.id];
+    const existingSelfPatch = selfDraft.sections?.[section.id];
     const diff = sectionDiffs[section.id];
     const prov = folded.provenance.sections[section.id];
-    const hasDraftPatch = existingDraftPatch !== undefined && existingDraftPatch !== null;
-    const baseContent = hasDraftPatch
+    const hasSelfPatch = existingSelfPatch !== undefined && existingSelfPatch !== null;
+    const baseContent = hasSelfPatch
       ? (diff?.previous?.content ?? section.content)
       : section.content;
     const baseLabel =
-      hasDraftPatch && diff?.previousLayerId !== undefined
+      hasSelfPatch && diff?.previousLayerId !== undefined
         ? resolveLayerDisplayTitle(diff.previousLayerId, layerTitles, diff.previousLayerTitle)
         : prov !== undefined
           ? resolveLayerDisplayTitle(prov.winningLayerId, layerTitles)
@@ -167,11 +178,11 @@ export function FoldedPrimitivesView({
     setSectionDialogInitial({
       id: section.id,
       isNew: false,
-      title: (hasDraftPatch ? existingDraftPatch.title : undefined) ?? section.title ?? '',
-      order: (hasDraftPatch ? existingDraftPatch.order : undefined) ?? section.order,
-      mode: (hasDraftPatch ? existingDraftPatch.mode : undefined) ?? 'replace',
+      title: (hasSelfPatch ? existingSelfPatch.title : undefined) ?? section.title ?? '',
+      order: (hasSelfPatch ? existingSelfPatch.order : undefined) ?? section.order,
+      mode: (hasSelfPatch ? existingSelfPatch.mode : undefined) ?? 'replace',
       actor: section.actor ?? '',
-      content: hasDraftPatch ? existingDraftPatch.content : section.content,
+      content: hasSelfPatch ? existingSelfPatch.content : section.content,
       baseContent,
       ...(baseLabel !== undefined ? { baseLabel } : {}),
     });
@@ -194,15 +205,15 @@ export function FoldedPrimitivesView({
   };
 
   const openEditTriggerDialog = (trigger: ResolvedLayerTrigger): void => {
-    const existingDraftPatch = draftTweak.triggers[trigger.id];
+    const existingSelfPatch = selfDraft.triggers?.[trigger.id];
     const diff = triggerDiffs[trigger.id];
     const prov = folded.provenance.triggers[trigger.id];
-    const hasDraftPatch = existingDraftPatch !== undefined && existingDraftPatch !== null;
-    const baseContent = hasDraftPatch
+    const hasSelfPatch = existingSelfPatch !== undefined && existingSelfPatch !== null;
+    const baseContent = hasSelfPatch
       ? (diff?.previous?.content ?? trigger.content)
       : trigger.content;
     const baseLabel =
-      hasDraftPatch && diff?.previousLayerId !== undefined
+      hasSelfPatch && diff?.previousLayerId !== undefined
         ? resolveLayerDisplayTitle(diff.previousLayerId, layerTitles, diff.previousLayerTitle)
         : prov !== undefined
           ? resolveLayerDisplayTitle(prov.winningLayerId, layerTitles)
@@ -268,8 +279,17 @@ export function FoldedPrimitivesView({
   return (
     <section
       data-folded-primitives-view="true"
-      className="rounded-xl border border-border-subtle bg-surface-panel p-3.5"
+      className="space-y-3 rounded-xl border border-border-subtle bg-surface-panel p-3.5"
     >
+      {/* Compact Context Banner: Direct Write-Through into ★ Self Layer */}
+      <div
+        data-merged-context-banner="true"
+        className="flex items-start gap-2 rounded-lg border border-accent-primary/30 bg-accent-primary/10 px-3 py-2 text-[11px] leading-relaxed text-fg-secondary"
+      >
+        <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent-primary" aria-hidden="true" />
+        <span>{formatFluentMessage(l10n, 'lanes-merged-context-banner')}</span>
+      </div>
+
       <Tabs
         value={activeTab}
         onValueChange={(next) => {
@@ -335,6 +355,10 @@ export function FoldedPrimitivesView({
               {folded.sections.map((section) => {
                 const prov = folded.provenance.sections[section.id];
                 const diff = sectionDiffs[section.id];
+                const canRevertSelf =
+                  selfDraft.sections !== undefined &&
+                  Object.hasOwn(selfDraft.sections, section.id) &&
+                  inheritedSectionIds.has(section.id);
                 return (
                   <SectionCard
                     key={section.id}
@@ -342,15 +366,18 @@ export function FoldedPrimitivesView({
                     {...(prov !== undefined ? { provenance: prov } : {})}
                     {...(diff !== undefined ? { sectionDiff: diff } : {})}
                     {...(layerTitles !== undefined ? { layerTitles } : {})}
+                    canRevertSelf={canRevertSelf}
                     onEdit={openEditSectionDialog}
                     onSuppress={onSuppressSection}
+                    onRevertSelf={onRestoreSection}
                   />
                 );
               })}
 
               {removedSections.map((entry) => {
                 const diff = sectionDiffs[entry.key];
-                const canRestore = Object.hasOwn(draftTweak.sections, entry.key);
+                const canRestore =
+                  selfDraft.sections !== undefined && Object.hasOwn(selfDraft.sections, entry.key);
                 return (
                   <DeletedDiffCard
                     key={entry.key}
@@ -403,6 +430,10 @@ export function FoldedPrimitivesView({
               {folded.triggers.map((trigger) => {
                 const prov = folded.provenance.triggers[trigger.id];
                 const diff = triggerDiffs[trigger.id];
+                const canRevertSelf =
+                  selfDraft.triggers !== undefined &&
+                  Object.hasOwn(selfDraft.triggers, trigger.id) &&
+                  inheritedTriggerIds.has(trigger.id);
                 return (
                   <TriggerCard
                     key={trigger.id}
@@ -410,15 +441,18 @@ export function FoldedPrimitivesView({
                     {...(prov !== undefined ? { provenance: prov } : {})}
                     {...(diff !== undefined ? { triggerDiff: diff } : {})}
                     {...(layerTitles !== undefined ? { layerTitles } : {})}
+                    canRevertSelf={canRevertSelf}
                     onEdit={openEditTriggerDialog}
                     onSuppress={onSuppressTrigger}
+                    onRevertSelf={onRestoreTrigger}
                   />
                 );
               })}
 
               {removedTriggers.map((entry) => {
                 const diff = triggerDiffs[entry.key];
-                const canRestore = Object.hasOwn(draftTweak.triggers, entry.key);
+                const canRestore =
+                  selfDraft.triggers !== undefined && Object.hasOwn(selfDraft.triggers, entry.key);
                 const metaParts: string[] = [];
                 if (diff?.previous?.guard !== undefined) {
                   metaParts.push(

@@ -1,6 +1,6 @@
 import { useLocalization } from '@fluent/react';
 import type { LayerId, LayerProvenanceEntry, ResolvedLayerTrigger } from '@virtualism/shared';
-import { Pencil, Trash2 } from 'lucide-react';
+import { Pencil, RotateCcw, Trash2 } from 'lucide-react';
 import { formatFluentAttribute, formatFluentMessage } from '../../../shared/i18n.ts';
 import { Badge, Button } from '../../../shared/ui.ts';
 import type { TriggerDiffEntry } from '../model/tree-diff.ts';
@@ -13,8 +13,10 @@ export interface TriggerCardProps {
   readonly provenance?: LayerProvenanceEntry;
   readonly triggerDiff?: TriggerDiffEntry;
   readonly layerTitles?: ReadonlyMap<LayerId, string>;
+  readonly canRevertSelf?: boolean;
   readonly onEdit: (trigger: ResolvedLayerTrigger) => void;
   readonly onSuppress: (triggerId: string) => void;
+  readonly onRevertSelf?: (triggerId: string) => void;
 }
 
 export function TriggerCard({
@@ -22,8 +24,10 @@ export function TriggerCard({
   provenance,
   triggerDiff,
   layerTitles,
+  canRevertSelf = false,
   onEdit,
   onSuppress,
+  onRevertSelf,
 }: TriggerCardProps) {
   const { l10n } = useLocalization();
 
@@ -51,6 +55,19 @@ export function TriggerCard({
         </div>
 
         <div className="flex shrink-0 items-center gap-0.5">
+          {canRevertSelf && onRevertSelf !== undefined && (
+            <Button
+              variant="ghost"
+              size="icon"
+              className="h-6 w-6"
+              data-revert-trigger={trigger.id}
+              aria-label={formatFluentAttribute(l10n, 'lanes-trigger-revert-self', 'aria-label')}
+              title={formatFluentAttribute(l10n, 'lanes-trigger-revert-self', 'title')}
+              onClick={() => onRevertSelf(trigger.id)}
+            >
+              <RotateCcw className="h-3 w-3 text-accent-primary" aria-hidden="true" />
+            </Button>
+          )}
           <Button
             variant="ghost"
             size="icon"

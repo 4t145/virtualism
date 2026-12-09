@@ -1,6 +1,16 @@
 import { useLocalization } from '@fluent/react';
 import { isPlayableLayer, type LayerId, type PromptLayerDef } from '@virtualism/shared';
-import { Anchor, Check, Cpu, Database, Pencil, Plus, Search, Sparkles, Trash2 } from 'lucide-react';
+import {
+  Anchor,
+  Check,
+  Cpu,
+  Database,
+  FolderOpen,
+  Plus,
+  Search,
+  Sparkles,
+  Trash2,
+} from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { formatFluentAttribute, formatFluentMessage } from '../../../shared/i18n.ts';
 import {
@@ -26,18 +36,20 @@ import {
   type GeometricOperator,
   wouldCreateIncludeCycle,
 } from '../model/geometric-matrix.ts';
-import type { EditingRecipeMeta, StudioFocusMode } from '../model/layer-algebra-store.ts';
+import type { ActiveLayerEditorState } from '../model/layer-algebra-store.ts';
+
+export type LayerPickerMode = 'add-base' | 'open-doc';
 
 export interface LayerPickerDialogProps {
   readonly open: boolean;
+  readonly mode: LayerPickerMode;
   readonly onOpenChange: (open: boolean) => void;
   readonly catalog: readonly PromptLayerDef[];
-  readonly entryLayerIds: readonly LayerId[];
-  readonly focus: StudioFocusMode;
-  readonly editingRecipe?: EditingRecipeMeta;
+  readonly activeWork: ActiveLayerEditorState;
+  readonly baseEntryIds: readonly LayerId[];
   readonly deletingLayerId: LayerId | null;
-  readonly onPushLayer: (layerId: LayerId) => void;
-  readonly onSelectLayerForEdit: (layerId: LayerId) => void;
+  readonly onAddBaseLayer: (layerId: LayerId) => void;
+  readonly onOpenLayerAsWork: (layerId: LayerId) => void;
   readonly onDeleteLayer: (layer: PromptLayerDef) => Promise<void>;
 }
 
@@ -56,14 +68,14 @@ function domainBadgeVariant(op: GeometricOperator): 'accent' | 'warning' | 'dang
 
 export function LayerPickerDialog({
   open,
+  mode,
   onOpenChange,
   catalog,
-  entryLayerIds,
-  focus,
-  editingRecipe,
+  activeWork,
+  baseEntryIds,
   deletingLayerId,
-  onPushLayer,
-  onSelectLayerForEdit,
+  onAddBaseLayer,
+  onOpenLayerAsWork,
   onDeleteLayer,
 }: LayerPickerDialogProps) {
   const { l10n } = useLocalization();
@@ -95,16 +107,27 @@ export function LayerPickerDialog({
     });
   }, [catalog, catalogFilter, searchQuery]);
 
+  const isAddBaseMode = mode === 'add-base';
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         data-layer-picker-dialog="true"
+        data-layer-picker-mode={mode}
         className="flex max-h-[85vh] max-w-2xl flex-col gap-3.5 overflow-hidden"
       >
         <DialogHeader>
-          <DialogTitle>{formatFluentMessage(l10n, 'lanes-picker-dialog-title')}</DialogTitle>
+          <DialogTitle>
+            {formatFluentMessage(
+              l10n,
+              isAddBaseMode ? 'lanes-picker-base-title' : 'lanes-picker-open-title',
+            )}
+          </DialogTitle>
           <DialogDescription>
-            {formatFluentMessage(l10n, 'lanes-picker-dialog-desc')}
+            {formatFluentMessage(
+              l10n,
+              isAddBaseMode ? 'lanes-picker-base-desc' : 'lanes-picker-open-desc',
+            )}
           </DialogDescription>
         </DialogHeader>
 
@@ -151,7 +174,7 @@ export function LayerPickerDialog({
           </div>
         </div>
 
-        {/* Scrollable Layer Cards */}
+        {/* Scrollable Layer Cards (Single-Purpose Actions per Mode) */}
         <div className="min-h-0 flex-1 overflow-y-auto pr-1">
           {filteredLayers.length === 0 ? (
             <p className="rounded-lg border border-dashed border-border-subtle bg-surface-canvas/50 p-6 text-center text-xs text-fg-muted">
@@ -160,17 +183,22 @@ export function LayerPickerDialog({
           ) : (
             <ul className="space-y-2">
               {filteredLayers.map((layer) => {
-                const inStack = entryLayerIds.includes(layer.id);
-                const isEditingThis =
-                  focus.kind === 'layer' && !focus.isNew && focus.layerId === layer.id;
+                const isCurrentWork =
+                  (!activeWork.isNew && activeWork.originalId === layer.id) ||
+                  activeWork.draft.id === layer.id;
+                const inBaseStack = baseEntryIds.includes(layer.id);
                 const occupancy = computeLayerOccupancy(layer);
                 const includeCount = layer.includes?.length ?? 0;
                 const playable = isPlayableLayer(layer);
                 const isDeletable = layer.archetype === 'tweak' || layer.archetype === 'recipe';
                 const causesCycle =
-                  editingRecipe !== undefined &&
-                  (editingRecipe.id === layer.id ||
-                    wouldCreateIncludeCycle(editingRecipe.id, layer.id, byId));
+                  !isCurrentWork &&
+                  wouldCreateIncludeCycle(
+                    activeWork.draft.id,
+                    layer.id,
+                    byId,
+                    activeWork.draft.includes,
+                  );
 
                 const domains: readonly {
                   readonly key: 'sections' | 'triggers' | 'state' | 'capabilities';
@@ -201,7 +229,7 @@ export function LayerPickerDialog({
                     data-catalog-layer-id={layer.id}
                     className={cn(
                       'flex flex-col gap-2 rounded-lg border p-3 text-xs transition-colors',
-                      isEditingThis
+                      isCurrentWork
                         ? 'border-accent-primary/60 bg-accent-primary/10'
                         : 'border-border-subtle bg-surface-canvas hover:border-border-strong',
                     )}
@@ -240,62 +268,82 @@ export function LayerPickerDialog({
                       </div>
 
                       <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                        {inStack ? (
-                          <Badge variant="success" className="gap-1 px-2 py-1 text-[11px]">
-                            <Check className="h-3 w-3" aria-hidden="true" />
-                            <span>{formatFluentMessage(l10n, 'lanes-catalog-in-stack')}</span>
-                          </Badge>
-                        ) : causesCycle ? (
-                          <Badge variant="danger" className="px-2 py-1 text-[11px]">
-                            {formatFluentMessage(l10n, 'lanes-picker-cycle-blocked')}
-                          </Badge>
+                        {isAddBaseMode ? (
+                          isCurrentWork ? (
+                            <Badge variant="accent" className="px-2 py-1 text-[11px]">
+                              {formatFluentMessage(l10n, 'lanes-picker-current-self-badge')}
+                            </Badge>
+                          ) : inBaseStack ? (
+                            <Badge variant="success" className="gap-1 px-2 py-1 text-[11px]">
+                              <Check className="h-3 w-3" aria-hidden="true" />
+                              <span>{formatFluentMessage(l10n, 'lanes-picker-in-base-badge')}</span>
+                            </Badge>
+                          ) : causesCycle ? (
+                            <Badge variant="danger" className="px-2 py-1 text-[11px]">
+                              {formatFluentMessage(l10n, 'lanes-picker-cycle-blocked')}
+                            </Badge>
+                          ) : (
+                            <Button
+                              variant="default"
+                              size="sm"
+                              className="h-7 px-2.5 text-xs"
+                              data-picker-add-base={layer.id}
+                              onClick={() => onAddBaseLayer(layer.id)}
+                            >
+                              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>{formatFluentMessage(l10n, 'lanes-picker-add-base-btn')}</span>
+                            </Button>
+                          )
                         ) : (
-                          <Button
-                            variant="default"
-                            size="sm"
-                            className="h-7 px-2.5 text-xs"
-                            data-picker-add-layer={layer.id}
-                            onClick={() => onPushLayer(layer.id)}
-                          >
-                            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                            <span>
-                              {formatFluentMessage(l10n, 'lanes-picker-add-to-stack-btn')}
-                            </span>
-                          </Button>
-                        )}
-
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          className="h-7 px-2 text-xs"
-                          data-catalog-edit-layer={layer.id}
-                          onClick={() => {
-                            onSelectLayerForEdit(layer.id);
-                            onOpenChange(false);
-                          }}
-                        >
-                          <Pencil className="h-3 w-3" aria-hidden="true" />
-                          <span>{formatFluentMessage(l10n, 'lanes-picker-edit-in-place-btn')}</span>
-                        </Button>
-
-                        {isDeletable && (
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            className="h-7 w-7"
-                            disabled={deletingLayerId === layer.id}
-                            aria-label={formatFluentAttribute(
-                              l10n,
-                              'lanes-recipes-delete-aria',
-                              'aria-label',
-                              { title: layer.title },
+                          <>
+                            {!activeWork.isNew && activeWork.originalId === layer.id ? (
+                              <Badge variant="success" className="gap-1 px-2 py-1 text-[11px]">
+                                <Check className="h-3 w-3" aria-hidden="true" />
+                                <span>
+                                  {formatFluentMessage(l10n, 'lanes-picker-currently-open-badge')}
+                                </span>
+                              </Badge>
+                            ) : (
+                              <Button
+                                variant="default"
+                                size="sm"
+                                className="h-7 px-2.5 text-xs"
+                                data-picker-open-doc={layer.id}
+                                onClick={() => {
+                                  onOpenLayerAsWork(layer.id);
+                                  onOpenChange(false);
+                                }}
+                              >
+                                <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                                <span>
+                                  {formatFluentMessage(l10n, 'lanes-picker-open-doc-btn')}
+                                </span>
+                              </Button>
                             )}
-                            onClick={() => {
-                              void onDeleteLayer(layer);
-                            }}
-                          >
-                            <Trash2 className="h-3.5 w-3.5 text-status-danger" aria-hidden="true" />
-                          </Button>
+
+                            {isDeletable && (
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="h-7 w-7"
+                                disabled={deletingLayerId === layer.id}
+                                aria-label={formatFluentAttribute(
+                                  l10n,
+                                  'lanes-recipes-delete-aria',
+                                  'aria-label',
+                                  { title: layer.title },
+                                )}
+                                onClick={() => {
+                                  void onDeleteLayer(layer);
+                                }}
+                              >
+                                <Trash2
+                                  className="h-3.5 w-3.5 text-status-danger"
+                                  aria-hidden="true"
+                                />
+                              </Button>
+                            )}
+                          </>
                         )}
                       </div>
                     </div>

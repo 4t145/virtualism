@@ -13,21 +13,25 @@ import { formatFluentMessage } from '../shared/i18n.ts';
 import { Badge, Button, type CanvasNavigationIntent, useTavernShell } from '../shared/ui.ts';
 import {
   createLayerAlgebraStore,
-  DRAFT_TWEAK_LAYER_ID,
   type LayerAlgebraWorkbenchStore,
 } from './prompt-lanes-board/model/layer-algebra-store.ts';
 import { buildLayerTitleMap } from './prompt-lanes-board/model/tree-diff.ts';
+import { BaseLayerReadonlyView } from './prompt-lanes-board/ui/base-layer-readonly-view.tsx';
 import { CompilePreviewDialog } from './prompt-lanes-board/ui/compile-preview-dialog.tsx';
 import { CrossLayerOverridesBar } from './prompt-lanes-board/ui/cross-layer-overrides-bar.tsx';
 import { FoldedPrimitivesView } from './prompt-lanes-board/ui/folded-primitives-view.tsx';
 import { LayerEditorView } from './prompt-lanes-board/ui/layer-editor-view.tsx';
-import { LayerPickerDialog } from './prompt-lanes-board/ui/layer-picker-dialog.tsx';
 import {
-  RecipeSaveDialog,
-  type RecipeSaveRequest,
-} from './prompt-lanes-board/ui/recipe-save-dialog.tsx';
+  LayerPickerDialog,
+  type LayerPickerMode,
+} from './prompt-lanes-board/ui/layer-picker-dialog.tsx';
 import { StackWorkbenchPane } from './prompt-lanes-board/ui/stack-workbench-pane.tsx';
 import { StudioHeaderBar } from './prompt-lanes-board/ui/studio-header-bar.tsx';
+import {
+  WorkSaveDialog,
+  type WorkSaveMode,
+  type WorkSaveRequest,
+} from './prompt-lanes-board/ui/work-save-dialog.tsx';
 
 export {
   buildCollapsibleStackTree,
@@ -43,20 +47,15 @@ export {
 } from './prompt-lanes-board/model/geometric-matrix.ts';
 export {
   type ActiveLayerEditorState,
-  type ActiveLayerPreviewState,
   createLayerAlgebraStore,
-  DRAFT_TWEAK_LAYER_ID,
   type DraftLayerMetaPatch,
-  type DraftTweakState,
   deriveLayerSlugId,
-  type EditingRecipeMeta,
   estimateFoldedPrefixTokens,
+  hasOwnLayerPatches,
   type LayerAlgebraWorkbenchState,
   type LayerAlgebraWorkbenchStore,
   type LayerFoldError,
-  type SaveRecipeInput,
-  type SaveTweakLayerInput,
-  type StudioFocusMode,
+  type StudioStackFocus,
   TIER0_DYNAMIC_MACRO_REGEX,
   type Tier0GateResult,
   type Tier0GateViolation,
@@ -116,11 +115,10 @@ export function PromptLanesBoardWidget({
   );
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
 
-  const [layerPickerOpen, setLayerPickerOpen] = useState(false);
+  const [layerPickerMode, setLayerPickerMode] = useState<LayerPickerMode | null>(null);
   const [compilePreviewOpen, setCompilePreviewOpen] = useState(false);
-  const [saveDialogOpen, setSaveDialogOpen] = useState(false);
-  const [savingRecipe, setSavingRecipe] = useState(false);
-  const [savingLayer, setSavingLayer] = useState(false);
+  const [workSaveMode, setWorkSaveMode] = useState<WorkSaveMode | null>(null);
+  const [savingWork, setSavingWork] = useState(false);
   const [saveDialogError, setSaveDialogError] = useState<string | null>(null);
   const [deletingLayerId, setDeletingLayerId] = useState<LayerId | null>(null);
   const [launchingSession, setLaunchingSession] = useState(false);
@@ -152,31 +150,24 @@ export function PromptLanesBoardWidget({
           appliedIntentKeyRef.current = intentKey;
           return;
         case 'edit-layer':
-          if (
-            layers.length > 0 &&
-            store.selectLayerForEditing(navigationIntent.layerId, { ensureInStack: 'replace' })
-          ) {
+          if (layers.length > 0 && store.openLayerForEditing(navigationIntent.layerId)) {
             appliedIntentKeyRef.current = intentKey;
           }
           return;
         case 'push-to-stack':
           if (layers.some((l) => l.id === navigationIntent.layerId)) {
-            store.pushLayer(navigationIntent.layerId);
-            store.selectFoldedView();
+            store.pushToWorkBaseStack(navigationIntent.layerId);
             appliedIntentKeyRef.current = intentKey;
           }
           return;
         case 'set-stack':
           if (layers.length > 0 || navigationIntent.layerIds.length === 0) {
-            store.setEntryStack(navigationIntent.layerIds);
+            store.openWorkWithBaseStack(navigationIntent.layerIds);
             appliedIntentKeyRef.current = intentKey;
           }
           return;
         case 'edit-recipe':
-          if (
-            layers.length > 0 &&
-            store.selectLayerForEditing(navigationIntent.recipeId, { ensureInStack: 'replace' })
-          ) {
+          if (layers.length > 0 && store.openLayerForEditing(navigationIntent.recipeId)) {
             appliedIntentKeyRef.current = intentKey;
           }
           return;
@@ -190,19 +181,19 @@ export function PromptLanesBoardWidget({
     }
 
     if (initialRecipeId !== undefined) {
-      if (store.selectLayerForEditing(initialRecipeId, { ensureInStack: 'replace' })) {
+      if (store.openLayerForEditing(initialRecipeId)) {
         appliedIntentKeyRef.current = intentKey;
       }
       return;
     }
 
     if (initialEntryStack !== undefined) {
-      store.setEntryStack(initialEntryStack);
+      store.openWorkWithBaseStack(initialEntryStack);
       appliedIntentKeyRef.current = intentKey;
     }
   }, [layers, navigationIntent, initialEntryStack, initialRecipeId, intentKey, store]);
 
-  // Live host compilation preview via `layers/previewStack` for active focus (Merged Overview or Single Layer)
+  // Live host compilation preview via `layers/previewStack` for the unified active work
   const previewPayload = store.getPreviewRpcPayload();
   const previewSignature = JSON.stringify(previewPayload);
   const latestPreviewPayloadRef = useRef(previewPayload);
@@ -227,108 +218,99 @@ export function PromptLanesBoardWidget({
     };
   }, [previewSignature, rpc, store]);
 
-  const draftOverlayLabel = formatFluentMessage(l10n, 'lanes-stack-draft-label');
+  const untitledLayerLabel = formatFluentMessage(l10n, 'lanes-studio-untitled-layer');
+  const activeWorkDisplayTitle = state.activeWork.draft.title.trim() || untitledLayerLabel;
+
   const layerTitles = useMemo(
     () =>
       buildLayerTitleMap(state.catalog, {
-        draftOverlay: { layerId: DRAFT_TWEAK_LAYER_ID, title: draftOverlayLabel },
-        ...(state.activeLayerEditor !== undefined
-          ? { extraLayers: [state.activeLayerEditor.draft] }
-          : {}),
+        extraLayers: [{ ...state.activeWork.draft, title: activeWorkDisplayTitle }],
       }),
-    [state.catalog, state.activeLayerEditor, draftOverlayLabel],
+    [state.catalog, state.activeWork.draft, activeWorkDisplayTitle],
   );
 
-  const handleSaveActiveLayer = async (): Promise<void> => {
-    const editor = state.activeLayerEditor;
-    if (editor === undefined) {
-      return;
-    }
+  const persistLayer = async (
+    candidate: PromptLayerDef,
+    noticeKey: 'lanes-layer-saved-notice' | 'lanes-layer-saved-copy-notice',
+    fromDialog: boolean,
+  ): Promise<boolean> => {
     setActionError(null);
+    setSaveDialogError(null);
     setStatusNotice(null);
 
-    const parsed = promptLayerDefSchema.safeParse(editor.draft);
+    const parsed = promptLayerDefSchema.safeParse(candidate);
     if (!parsed.success) {
-      setActionError(parsed.error.message);
-      return;
+      if (fromDialog) {
+        setSaveDialogError(parsed.error.message);
+      } else {
+        setActionError(parsed.error.message);
+      }
+      return false;
     }
 
-    setSavingLayer(true);
+    setSavingWork(true);
     try {
       const res = await rpc.call('layers/save', { layer: parsed.data });
       if (!res.ok) {
-        setActionError(res.error.message);
-        return;
+        if (fromDialog) {
+          setSaveDialogError(res.error.message);
+        } else {
+          setActionError(res.error.message);
+        }
+        return false;
       }
       const saved = res.value.layer;
-      store.applySavedLayer(saved);
-      setStatusNotice(
-        formatFluentMessage(l10n, 'lanes-layer-saved-notice', { title: saved.title }),
-      );
+      store.applySavedWork(saved);
+      setStatusNotice(formatFluentMessage(l10n, noticeKey, { title: saved.title }));
       onSavedLayer?.(saved);
+      return true;
     } finally {
-      setSavingLayer(false);
+      setSavingWork(false);
     }
   };
 
-  const handleSaveRecipeSubmit = async (request: RecipeSaveRequest): Promise<void> => {
-    setSaveDialogError(null);
-    setActionError(null);
-    setStatusNotice(null);
-
-    let layerToSave: PromptLayerDef | undefined;
-    switch (request.mode) {
-      case 'update-recipe':
-      case 'create-recipe':
-        layerToSave = store.buildRecipeLayerDef({
-          id: request.id,
-          title: request.title,
-          ...(request.summary !== undefined ? { summary: request.summary } : {}),
-        });
-        break;
-      case 'create-tweak':
-        layerToSave = store.buildTweakLayerDef({
-          id: request.id,
-          title: request.title,
-          ...(request.summary !== undefined ? { summary: request.summary } : {}),
-        });
-        break;
-      default:
-        assertNever(request);
-    }
-
-    if (layerToSave === undefined) {
+  const handleSaveWork = (): void => {
+    const draft = state.activeWork.draft;
+    if (draft.title.trim().length === 0) {
+      setSaveDialogError(null);
+      setWorkSaveMode('save-untitled');
       return;
     }
+    void persistLayer(draft, 'lanes-layer-saved-notice', false);
+  };
 
-    setSavingRecipe(true);
-    try {
-      const res = await rpc.call('layers/save', { layer: layerToSave });
-      if (!res.ok) {
-        setSaveDialogError(res.error.message);
-        return;
-      }
+  const handleSaveWorkAsCopy = (): void => {
+    setSaveDialogError(null);
+    setWorkSaveMode('save-copy');
+  };
 
-      const saved = res.value.layer;
-      if (request.mode === 'create-tweak') {
-        store.applySavedTweak(saved);
-        setStatusNotice(formatFluentMessage(l10n, 'lanes-tweak-saved', { title: saved.title }));
-      } else {
-        store.applySavedRecipe(saved);
-        setStatusNotice(
-          formatFluentMessage(
-            l10n,
-            request.mode === 'update-recipe'
-              ? 'lanes-recipe-updated-notice'
-              : 'lanes-recipe-saved-notice',
-            { title: saved.title },
-          ),
-        );
-      }
-      setSaveDialogOpen(false);
-      onSavedLayer?.(saved);
-    } finally {
-      setSavingRecipe(false);
+  const handleWorkSaveDialogSubmit = async (request: WorkSaveRequest): Promise<void> => {
+    const { summary: _prevSummary, ...draftRest } = state.activeWork.draft;
+    const candidate: PromptLayerDef = {
+      ...draftRest,
+      id: request.id,
+      title: request.title,
+      playable: request.playable,
+      ...(request.summary !== undefined ? { summary: request.summary } : {}),
+    };
+
+    if (request.mode === 'save-untitled') {
+      store.updateDraftMeta({
+        id: request.id,
+        title: request.title,
+        playable: request.playable,
+        ...(request.summary !== undefined ? { summary: request.summary } : { summary: '' }),
+        ...(request.hasCustomId ? { markCustomId: true } : {}),
+      });
+    }
+
+    const ok = await persistLayer(
+      candidate,
+      request.mode === 'save-copy' ? 'lanes-layer-saved-copy-notice' : 'lanes-layer-saved-notice',
+      true,
+    );
+    if (ok) {
+      setWorkSaveMode(null);
     }
   };
 
@@ -352,12 +334,7 @@ export function PromptLanesBoardWidget({
     }
   };
 
-  const isSingleLayerMode = state.focus.kind === 'layer' && state.activeLayerEditor !== undefined;
-  const activePreviewFolded =
-    isSingleLayerMode && state.activeLayerPreview !== undefined
-      ? state.activeLayerPreview.folded
-      : state.folded;
-  const activeOpenings = readOpeningsCapability(activePreviewFolded.capabilities);
+  const activeOpenings = readOpeningsCapability(state.folded.capabilities);
   const effectiveOpeningId =
     selectedOpeningId.length > 0 && activeOpenings.some((o) => o.id === selectedOpeningId)
       ? selectedOpeningId
@@ -384,57 +361,157 @@ export function PromptLanesBoardWidget({
     }
   };
 
-  const effectiveLayerCount = isSingleLayerMode
-    ? (state.activeLayerPreview?.linearizedLayers.length ?? 1)
-    : state.linearizedLayers.length + (state.hasDraftChanges ? 1 : 0);
   const existingLayerIds = state.catalog.map((item) => item.id);
-  const runtimeTargetLabel = isSingleLayerMode
-    ? state.activeLayerEditor.draft.title.trim() || state.activeLayerEditor.draft.id
-    : formatFluentMessage(l10n, 'lanes-runtime-target-folded');
+  const focusedBaseLayerId = state.focus.kind === 'base' ? state.focus.layerId : undefined;
+  const focusedBaseLayer =
+    focusedBaseLayerId !== undefined
+      ? state.catalog.find((item) => item.id === focusedBaseLayerId)
+      : undefined;
+
+  const renderRightDetailPane = () => {
+    switch (state.focus.kind) {
+      case 'self':
+        return (
+          <LayerEditorView
+            editor={state.activeWork}
+            activeTab={state.activePrimitiveTab}
+            inheritedFolded={state.inheritedFolded}
+            effectiveFolded={state.folded}
+            stateTreeDiff={state.selfStateTreeDiff}
+            capabilityDiffs={state.selfCapabilityDiffs}
+            sectionDiffs={state.selfSectionDiffs}
+            triggerDiffs={state.selfTriggerDiffs}
+            layerTitles={layerTitles}
+            saving={savingWork}
+            onTabChange={(tab) => store.setActivePrimitiveTab(tab)}
+            onUpdateMeta={(patch) => store.updateDraftMeta(patch)}
+            onUpsertSection={(sectionId, patch) => store.upsertDraftSection(sectionId, patch)}
+            onMaskSection={(sectionId) => store.maskDraftSection(sectionId)}
+            onRemoveSectionKey={(sectionId) => store.removeDraftSectionKey(sectionId)}
+            onUpsertTrigger={(triggerId, patch) => store.upsertDraftTrigger(triggerId, patch)}
+            onMaskTrigger={(triggerId) => store.maskDraftTrigger(triggerId)}
+            onRemoveTriggerKey={(triggerId) => store.removeDraftTriggerKey(triggerId)}
+            onUpsertStateField={(fieldKey, schema) => store.upsertDraftStateField(fieldKey, schema)}
+            onRemoveStateFieldKey={(fieldKey) => store.removeDraftStateFieldKey(fieldKey)}
+            onSetInitialStateMerge={(initialStateMerge) =>
+              store.setDraftInitialStateMerge(initialStateMerge)
+            }
+            onSetCapabilityMode={(capId, mode) => store.setDraftCapabilityMode(capId, mode)}
+            onSetCapabilityConfig={(capId, value) => store.setDraftCapabilityConfig(capId, value)}
+            onSaveLayer={handleSaveWork}
+            onResetDraft={() => store.resetActiveWorkDraft()}
+          />
+        );
+
+      case 'merged':
+        return (
+          <>
+            <CrossLayerOverridesBar
+              overrides={state.crossLayerOverrides}
+              linearizedLayerCount={state.totalLayerCount}
+              layerTitles={layerTitles}
+              onSelectOverride={(item) => {
+                store.selectMergedOverview(item.primitive);
+              }}
+            />
+            <FoldedPrimitivesView
+              activeTab={state.activePrimitiveTab}
+              onTabChange={(tab) => store.setActivePrimitiveTab(tab)}
+              folded={state.folded}
+              inheritedFolded={state.inheritedFolded}
+              selfDraft={state.activeWork.draft}
+              removedSections={state.removedSections}
+              removedTriggers={state.removedTriggers}
+              stateTreeDiff={state.mergedStateTreeDiff}
+              capabilityDiffs={state.mergedCapabilityDiffs}
+              sectionDiffs={state.mergedSectionDiffs}
+              triggerDiffs={state.mergedTriggerDiffs}
+              layerTitles={layerTitles}
+              onUpsertSectionPatch={(sectionId, patch) =>
+                store.upsertDraftSection(sectionId, patch)
+              }
+              onSuppressSection={(sectionId) => store.suppressSection(sectionId)}
+              onRestoreSection={(sectionId) => store.restoreSection(sectionId)}
+              onUpsertTriggerPatch={(triggerId, patch) =>
+                store.upsertDraftTrigger(triggerId, patch)
+              }
+              onSuppressTrigger={(triggerId) => store.suppressTrigger(triggerId)}
+              onRestoreTrigger={(triggerId) => store.restoreTrigger(triggerId)}
+              onToggleCapability={(capabilityId, enabled) =>
+                store.toggleCapability(capabilityId, enabled)
+              }
+            />
+          </>
+        );
+
+      case 'base':
+        if (focusedBaseLayer === undefined) {
+          return null;
+        }
+        return (
+          <BaseLayerReadonlyView
+            layer={focusedBaseLayer}
+            activeTab={state.activePrimitiveTab}
+            layerTitles={layerTitles}
+            onTabChange={(tab) => store.setActivePrimitiveTab(tab)}
+            onOpenStandalone={(layerId) => {
+              setStatusNotice(null);
+              setActionError(null);
+              store.openLayerForEditing(layerId);
+            }}
+          />
+        );
+
+      default:
+        return assertNever(state.focus);
+    }
+  };
 
   return (
     <div className="flex flex-col gap-3.5" data-layer-algebra-workbench="true">
+      {/* Area 1: Top Document Bar */}
       <StudioHeaderBar
-        focus={state.focus}
-        {...(state.activeLayerEditor !== undefined
-          ? { activeLayerEditor: state.activeLayerEditor }
-          : {})}
-        {...(state.editingRecipe !== undefined ? { editingRecipe: state.editingRecipe } : {})}
-        isEditingRecipeDirty={state.isEditingRecipeDirty}
-        effectiveLayerCount={effectiveLayerCount}
+        activeWork={state.activeWork}
+        totalLayerCount={state.totalLayerCount}
         estimatedPrefixTokens={state.estimatedPrefixTokens}
-        activeToolCount={activePreviewFolded.activeToolNames.length}
-        hasDraftChanges={state.hasDraftChanges}
-        canSaveRecipe={state.canSaveRecipe}
-        savingLayer={savingLayer}
+        activeToolCount={state.folded.activeToolNames.length}
+        saving={savingWork}
         launchingSession={launchingSession}
         availableOpenings={activeOpenings}
         selectedOpeningId={effectiveOpeningId}
         onSelectOpeningId={setSelectedOpeningId}
-        onOpenCompilePreview={() => setCompilePreviewOpen(true)}
-        onSaveActiveLayer={handleSaveActiveLayer}
-        onDetachRecipe={() => store.detachEditingRecipe()}
-        onOpenSaveDialog={() => {
-          setSaveDialogError(null);
-          setSaveDialogOpen(true);
+        onCreateNewWork={() => {
+          setStatusNotice(null);
+          setActionError(null);
+          store.startCreateNewLayer();
         }}
+        onOpenExistingWork={() => setLayerPickerMode('open-doc')}
+        onOpenCompilePreview={() => setCompilePreviewOpen(true)}
+        onSaveWork={handleSaveWork}
+        onSaveWorkAsCopy={handleSaveWorkAsCopy}
         onStartSession={handleStartSession}
       />
 
-      {/* On-Demand Available Layers Picker Dialog */}
+      {/* Single-Purpose Layer Picker Dialog ('add-base' vs 'open-doc') */}
       <LayerPickerDialog
-        open={layerPickerOpen}
-        onOpenChange={setLayerPickerOpen}
+        open={layerPickerMode !== null}
+        mode={layerPickerMode ?? 'add-base'}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) {
+            setLayerPickerMode(null);
+          }
+        }}
         catalog={state.catalog}
-        entryLayerIds={state.entryLayerIds}
-        focus={state.focus}
-        {...(state.editingRecipe !== undefined ? { editingRecipe: state.editingRecipe } : {})}
+        activeWork={state.activeWork}
+        baseEntryIds={state.baseEntryIds}
         deletingLayerId={deletingLayerId}
-        onPushLayer={(layerId) => store.pushLayer(layerId)}
-        onSelectLayerForEdit={(layerId) => {
+        onAddBaseLayer={(layerId) => {
+          store.addBaseLayer(layerId);
+        }}
+        onOpenLayerAsWork={(layerId) => {
           setStatusNotice(null);
           setActionError(null);
-          store.selectLayerForEditing(layerId);
+          store.openLayerForEditing(layerId);
         }}
         onDeleteLayer={handleDeleteLayer}
       />
@@ -443,25 +520,30 @@ export function PromptLanesBoardWidget({
       <CompilePreviewDialog
         open={compilePreviewOpen}
         onOpenChange={setCompilePreviewOpen}
-        folded={activePreviewFolded}
+        folded={state.folded}
         estimatedPrefixTokens={state.estimatedPrefixTokens}
         {...(state.hostCompiledTier0 !== undefined
           ? { hostCompiledTier0: state.hostCompiledTier0 }
           : {})}
-        targetLabel={runtimeTargetLabel}
+        targetLabel={activeWorkDisplayTitle}
       />
 
-      <RecipeSaveDialog
-        open={saveDialogOpen}
-        onOpenChange={setSaveDialogOpen}
-        {...(state.editingRecipe !== undefined ? { editingRecipe: state.editingRecipe } : {})}
-        entryLayerIds={state.entryLayerIds}
-        draftTweak={state.draftTweak}
-        hasDraftChanges={state.hasDraftChanges}
+      {/* Unified Work Save / Save As Copy Dialog */}
+      <WorkSaveDialog
+        open={workSaveMode !== null}
+        mode={workSaveMode ?? 'save-untitled'}
+        draft={state.activeWork.draft}
+        hasCustomId={state.activeWork.hasCustomId}
+        baseLayerCount={state.baseEntryIds.length}
         existingLayerIds={existingLayerIds}
-        saving={savingRecipe}
+        saving={savingWork}
         errorMessage={saveDialogError}
-        onSubmit={handleSaveRecipeSubmit}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) {
+            setWorkSaveMode(null);
+          }
+        }}
+        onSubmit={handleWorkSaveDialogSubmit}
       />
 
       {state.foldError !== undefined && (
@@ -524,119 +606,34 @@ export function PromptLanesBoardWidget({
         </Badge>
       )}
 
-      {/* Focused 2-Column Master-Detail Layout (Left: Active Layer Stack | Right: Properties & Tree Diff) */}
+      {/* Focused 2-Column Master-Detail Layout (Left: Work Structure Stack | Right: Active Detail Pane) */}
       <div
         data-geometric-studio-grid="true"
         className="grid items-start gap-4 lg:grid-cols-[280px_minmax(0,1fr)]"
       >
-        {/* Left Pane (280px): Active Layer Stack & Collapsible Dependency Tree */}
+        {/* Area 2: Left Work Structure Stack (Pinned ★ Self Layer + Underneath Base Stack) */}
         <StackWorkbenchPane
-          entryLayerIds={state.entryLayerIds}
+          draft={state.activeWork.draft}
+          selfOccupancy={state.selfOccupancy}
+          baseEntryIds={state.baseEntryIds}
           stackTree={state.stackTree}
-          linearizedCount={state.linearizedLayers.length}
-          hasDraftChanges={state.hasDraftChanges}
+          totalLayerCount={state.totalLayerCount}
           focus={state.focus}
-          {...(state.editingRecipe !== undefined ? { editingRecipe: state.editingRecipe } : {})}
-          isEditingRecipeDirty={state.isEditingRecipeDirty}
-          onSelectFolded={() => store.selectFoldedView()}
-          onSelectLayerForEdit={(layerId) => {
-            setStatusNotice(null);
-            setActionError(null);
-            store.selectLayerForEditing(layerId);
-          }}
-          onRemoveLayer={(layerId) => store.removeLayer(layerId)}
-          onMoveLayer={(layerId, direction) => store.moveLayer(layerId, direction)}
-          onReorderLayer={(sourceLayerId, targetIndex) =>
-            store.reorderLayer(sourceLayerId, targetIndex)
+          onSelectMergedOverview={() => store.selectMergedOverview()}
+          onSelectSelfLayer={() => store.selectSelfLayer()}
+          onSelectBaseLayer={(layerId) => store.selectBaseLayer(layerId)}
+          onRemoveBaseLayer={(layerId) => store.removeBaseLayer(layerId)}
+          onMoveBaseLayer={(layerId, direction) => store.moveBaseLayer(layerId, direction)}
+          onReorderBaseLayer={(sourceLayerId, targetIndex) =>
+            store.reorderBaseLayer(sourceLayerId, targetIndex)
           }
-          onClearStack={() => store.clearStack()}
-          onResetDraftTweaks={() => store.resetDraftTweaks()}
-          onOpenLayerPicker={() => setLayerPickerOpen(true)}
-          onCreateNewLayer={() => {
-            setStatusNotice(null);
-            setActionError(null);
-            store.startCreateNewLayer();
-          }}
+          onClearBaseLayers={() => store.clearBaseLayers()}
+          onOpenBasePicker={() => setLayerPickerMode('add-base')}
         />
 
-        {/* Right Pane (minmax(0, 1fr)): Active Layer Properties & Tree Diff Editor / Merged Overview */}
+        {/* Area 3: Right Detail Pane (Self Layer Editor / Merged Overview / Read-Only Base Inspector) */}
         <section data-composer-detail-stage="true" className="flex min-w-0 flex-col gap-3.5">
-          {isSingleLayerMode &&
-          state.activeLayerEditor !== undefined &&
-          state.activeLayerPreview !== undefined ? (
-            <LayerEditorView
-              editor={state.activeLayerEditor}
-              catalog={state.catalog}
-              activeTab={state.activePrimitiveTab}
-              inheritedFolded={state.activeLayerPreview.inheritedFolded}
-              effectiveFolded={state.activeLayerPreview.folded}
-              stateTreeDiff={state.activeLayerPreview.stateTreeDiff}
-              capabilityDiffs={state.activeLayerPreview.capabilityDiffs}
-              sectionDiffs={state.activeLayerPreview.sectionDiffs}
-              triggerDiffs={state.activeLayerPreview.triggerDiffs}
-              layerTitles={layerTitles}
-              saving={savingLayer}
-              onTabChange={(tab) => store.setActivePrimitiveTab(tab)}
-              onUpdateMeta={(patch) => store.updateDraftMeta(patch)}
-              onUpsertSection={(sectionId, patch) => store.upsertDraftSection(sectionId, patch)}
-              onMaskSection={(sectionId) => store.maskDraftSection(sectionId)}
-              onRemoveSectionKey={(sectionId) => store.removeDraftSectionKey(sectionId)}
-              onUpsertTrigger={(triggerId, patch) => store.upsertDraftTrigger(triggerId, patch)}
-              onMaskTrigger={(triggerId) => store.maskDraftTrigger(triggerId)}
-              onRemoveTriggerKey={(triggerId) => store.removeDraftTriggerKey(triggerId)}
-              onUpsertStateField={(fieldKey, schema) =>
-                store.upsertDraftStateField(fieldKey, schema)
-              }
-              onRemoveStateFieldKey={(fieldKey) => store.removeDraftStateFieldKey(fieldKey)}
-              onSetInitialStateMerge={(initialStateMerge) =>
-                store.setDraftInitialStateMerge(initialStateMerge)
-              }
-              onAddInclude={(depId) => store.addDraftInclude(depId)}
-              onRemoveInclude={(depId) => store.removeDraftInclude(depId)}
-              onMoveInclude={(depId, direction) => store.moveDraftInclude(depId, direction)}
-              onSetCapabilityMode={(capId, mode) => store.setDraftCapabilityMode(capId, mode)}
-              onSetCapabilityConfig={(capId, value) => store.setDraftCapabilityConfig(capId, value)}
-              onSaveLayer={handleSaveActiveLayer}
-              onResetDraft={() => store.resetActiveLayerDraft()}
-            />
-          ) : (
-            <>
-              <CrossLayerOverridesBar
-                overrides={state.crossLayerOverrides}
-                linearizedLayerCount={state.linearizedLayers.length}
-                layerTitles={layerTitles}
-                onSelectOverride={(item) => {
-                  store.selectFoldedView(item.primitive);
-                }}
-              />
-              <FoldedPrimitivesView
-                activeTab={state.activePrimitiveTab}
-                onTabChange={(tab) => store.setActivePrimitiveTab(tab)}
-                folded={state.folded}
-                draftTweak={state.draftTweak}
-                removedSections={state.removedSections}
-                removedTriggers={state.removedTriggers}
-                stateTreeDiff={state.stateTreeDiff}
-                capabilityDiffs={state.capabilityDiffs}
-                sectionDiffs={state.sectionDiffs}
-                triggerDiffs={state.triggerDiffs}
-                layerTitles={layerTitles}
-                onUpsertSectionPatch={(sectionId, patch) =>
-                  store.upsertSectionPatch(sectionId, patch)
-                }
-                onSuppressSection={(sectionId) => store.suppressSection(sectionId)}
-                onRestoreSection={(sectionId) => store.restoreSection(sectionId)}
-                onUpsertTriggerPatch={(triggerId, patch) =>
-                  store.upsertTriggerPatch(triggerId, patch)
-                }
-                onSuppressTrigger={(triggerId) => store.suppressTrigger(triggerId)}
-                onRestoreTrigger={(triggerId) => store.restoreTrigger(triggerId)}
-                onToggleCapability={(capabilityId, enabled) =>
-                  store.toggleCapability(capabilityId, enabled)
-                }
-              />
-            </>
-          )}
+          {renderRightDetailPane()}
         </section>
       </div>
     </div>

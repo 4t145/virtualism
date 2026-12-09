@@ -7,7 +7,6 @@ import {
   type LayerId,
   type LayerSectionPatch,
   type LayerTriggerPatch,
-  type PromptLayerDef,
   parseLayerId,
   type StateFieldSchema,
 } from '@virtualism/shared';
@@ -47,7 +46,6 @@ import { TriggersEditor } from './editors/triggers-editor.tsx';
 
 export interface LayerEditorViewProps {
   readonly editor: ActiveLayerEditorState;
-  readonly catalog: readonly PromptLayerDef[];
   readonly activeTab: StudioPrimitiveKey;
   readonly inheritedFolded: FoldedLayerComposition;
   readonly effectiveFolded: FoldedLayerComposition;
@@ -68,12 +66,9 @@ export interface LayerEditorViewProps {
   readonly onUpsertStateField: (fieldKey: string, schema: StateFieldSchema | null) => void;
   readonly onRemoveStateFieldKey: (fieldKey: string) => void;
   readonly onSetInitialStateMerge: (initialStateMerge: JsonObject | undefined) => void;
-  readonly onAddInclude: (depId: LayerId) => boolean;
-  readonly onRemoveInclude: (depId: LayerId) => void;
-  readonly onMoveInclude: (depId: LayerId, direction: 'up' | 'down') => void;
   readonly onSetCapabilityMode: (capId: string, mode: CapabilityTriState) => void;
   readonly onSetCapabilityConfig: (capId: string, value: CapabilityConfigValue | null) => void;
-  readonly onSaveLayer: () => Promise<void>;
+  readonly onSaveLayer: () => void;
   readonly onResetDraft: () => void;
 }
 
@@ -83,7 +78,6 @@ function isLayerArchetype(value: string): value is LayerArchetype {
 
 export function LayerEditorView({
   editor,
-  catalog,
   activeTab,
   inheritedFolded,
   effectiveFolded,
@@ -104,9 +98,6 @@ export function LayerEditorView({
   onUpsertStateField,
   onRemoveStateFieldKey,
   onSetInitialStateMerge,
-  onAddInclude,
-  onRemoveInclude,
-  onMoveInclude,
   onSetCapabilityMode,
   onSetCapabilityConfig,
   onSaveLayer,
@@ -128,8 +119,7 @@ export function LayerEditorView({
   const stateCount =
     Object.keys(draft.state?.fieldsPatch ?? {}).length +
     Object.keys(draft.state?.initialStateMerge ?? {}).length;
-  const capAndIncCount =
-    Object.keys(draft.capabilities ?? {}).length + (draft.includes?.length ?? 0);
+  const capCount = Object.keys(draft.capabilities ?? {}).length;
 
   const handleIdChange = (raw: string): void => {
     setIdInputText(raw);
@@ -179,10 +169,8 @@ export function LayerEditorView({
             <Button
               variant="default"
               size="sm"
-              disabled={saving || draft.title.trim().length === 0 || idInputError !== null}
-              onClick={() => {
-                void onSaveLayer();
-              }}
+              disabled={saving || idInputError !== null}
+              onClick={onSaveLayer}
             >
               <Save className="h-3.5 w-3.5" aria-hidden="true" />
               <span>
@@ -344,7 +332,7 @@ export function LayerEditorView({
               <Cpu className="h-3.5 w-3.5 text-accent-primary" aria-hidden="true" />
               <span>{formatFluentMessage(l10n, 'lanes-prim-tab-capabilities')}</span>
               <Badge variant="muted" className="ml-0.5 font-mono text-[10px]">
-                {capAndIncCount}
+                {capCount}
               </Badge>
             </TabsTrigger>
           </TabsList>
@@ -391,13 +379,9 @@ export function LayerEditorView({
           <TabsContent value="capabilities" className="pt-2">
             <CapabilitiesEditor
               draft={draft}
-              catalog={catalog}
               inheritedCapabilities={inheritedFolded.capabilities}
               capabilityDiffs={capabilityDiffs}
               {...(layerTitles !== undefined ? { layerTitles } : {})}
-              onAddInclude={onAddInclude}
-              onRemoveInclude={onRemoveInclude}
-              onMoveInclude={onMoveInclude}
               onSetCapabilityMode={onSetCapabilityMode}
               onSetCapabilityConfig={onSetCapabilityConfig}
             />

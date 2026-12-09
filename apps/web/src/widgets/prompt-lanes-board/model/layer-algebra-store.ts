@@ -8,7 +8,6 @@ import {
   type LayerArchetype,
   type LayerId,
   type LayerProvenanceEntry,
-  type LayerSectionMode,
   type LayerSectionPatch,
   type LayerTriggerPatch,
   linearizeLayerIncludes,
@@ -24,7 +23,9 @@ import { type CapabilityTriState, defaultEnabledCapabilityValue } from './capabi
 import {
   buildCollapsibleStackTree,
   type CrossLayerOverrideItem,
+  computeLayerOccupancy,
   extractCrossLayerOverrides,
+  type FourDotOccupancy,
   type StackTreeNode,
   type StudioPrimitiveKey,
   wouldCreateIncludeCycle,
@@ -39,18 +40,16 @@ import {
   computeSingleLayerTriggerDiffs,
   computeStateTreeDiff,
   computeTriggerDiffs,
-  EMPTY_TREE_DIFF,
   type SectionDiffEntry,
   type TreeDiffResult,
   type TriggerDiffEntry,
 } from './tree-diff.ts';
 
-export const DRAFT_TWEAK_LAYER_ID: LayerId = parseLayerId('canvas-draft-tweak');
-
 export const TIER0_DYNAMIC_MACRO_REGEX = /\{\{\s*(time|date|random|dice|roll|state\b)[^}]*\}\}/i;
 
 const MAX_SLUG_LENGTH = 64;
 const MAX_PREFIX_LENGTH = 16;
+const DEFAULT_UNTITLED_RPC_TITLE = 'Untitled Draft';
 
 export type Tier0GateViolation =
   | {
@@ -185,36 +184,10 @@ export interface LayerFoldError {
   readonly message: string;
 }
 
-export interface DraftTweakState {
-  readonly sections: Readonly<Record<string, LayerSectionPatch | null>>;
-  readonly triggers: Readonly<Record<string, LayerTriggerPatch | null>>;
-  readonly capabilities: Readonly<Record<string, CapabilityConfigValue | null>>;
-}
-
-export interface EditingRecipeMeta {
-  readonly id: LayerId;
-  readonly title: string;
-  readonly summary?: string;
-  readonly version: string;
-}
-
-export interface SaveTweakLayerInput {
-  readonly id: LayerId;
-  readonly title: string;
-  readonly summary?: string;
-  readonly version?: string;
-}
-
-export interface SaveRecipeInput {
-  readonly id: LayerId;
-  readonly title: string;
-  readonly summary?: string;
-  readonly version?: string;
-}
-
-export type StudioFocusMode =
-  | { readonly kind: 'folded' }
-  | { readonly kind: 'layer'; readonly layerId: LayerId; readonly isNew: boolean };
+export type StudioStackFocus =
+  | { readonly kind: 'self' }
+  | { readonly kind: 'merged' }
+  | { readonly kind: 'base'; readonly layerId: LayerId };
 
 export interface ActiveLayerEditorState {
   readonly isNew: boolean;
@@ -222,19 +195,6 @@ export interface ActiveLayerEditorState {
   readonly draft: PromptLayerDef;
   readonly isDirty: boolean;
   readonly hasCustomId: boolean;
-}
-
-export interface ActiveLayerPreviewState {
-  readonly linearizedLayers: readonly PromptLayerDef[];
-  readonly stackBaseLayers: readonly PromptLayerDef[];
-  readonly folded: FoldedLayerComposition;
-  readonly inheritedFolded: FoldedLayerComposition;
-  readonly stateTreeDiff: TreeDiffResult;
-  readonly capabilityDiffs: readonly CapabilityDiffEntry[];
-  readonly sectionDiffs: Readonly<Record<string, SectionDiffEntry>>;
-  readonly triggerDiffs: Readonly<Record<string, TriggerDiffEntry>>;
-  readonly estimatedPrefixTokens: number;
-  readonly foldError?: LayerFoldError;
 }
 
 export interface DraftLayerMetaPatch {
@@ -247,39 +207,42 @@ export interface DraftLayerMetaPatch {
   readonly markCustomId?: boolean;
 }
 
-export interface SelectLayerOptions {
-  readonly ensureInStack?: 'replace' | 'push' | false;
-  readonly tab?: StudioPrimitiveKey;
-}
-
 export interface LayerAlgebraWorkbenchState {
   readonly catalog: readonly PromptLayerDef[];
-  /**
-   * Homogeneous explicit Layer Stack in bottom-to-top Override Order (`[]` = Monoid Identity `Id`).
-   */
-  readonly entryLayerIds: readonly LayerId[];
-  /** Maps each `includes`-expanded layer ID to the parent layer IDs in the active DAG that reference it. */
-  readonly includedBy: Readonly<Record<LayerId, readonly LayerId[]>>;
-  readonly linearizedLayers: readonly PromptLayerDef[];
-  readonly effectiveLayers: readonly PromptLayerDef[];
-  readonly stackTree: readonly StackTreeNode[];
-  readonly crossLayerOverrides: readonly CrossLayerOverrideItem[];
-  readonly stateTreeDiff: TreeDiffResult;
-  readonly capabilityDiffs: readonly CapabilityDiffEntry[];
-  readonly sectionDiffs: Readonly<Record<string, SectionDiffEntry>>;
-  readonly triggerDiffs: Readonly<Record<string, TriggerDiffEntry>>;
-  readonly draftTweak: DraftTweakState;
-  readonly hasDraftChanges: boolean;
-  readonly canSaveRecipe: boolean;
-  readonly editingRecipe?: EditingRecipeMeta;
-  readonly isEditingRecipeDirty: boolean;
-  readonly focus: StudioFocusMode;
+  /** Always owns ONE active work: `draft` IS `★ 本层`, `draft.includes ?? []` IS the base stack. */
+  readonly activeWork: ActiveLayerEditorState;
+  readonly focus: StudioStackFocus;
   readonly activePrimitiveTab: StudioPrimitiveKey;
-  readonly activeLayerEditor?: ActiveLayerEditorState;
-  readonly activeLayerPreview?: ActiveLayerPreviewState;
+
+  /** Explicit base layer IDs (`activeWork.draft.includes ?? []`) in bottom-to-top override order. */
+  readonly baseEntryIds: readonly LayerId[];
+  readonly linearizedBaseLayers: readonly PromptLayerDef[];
+  readonly inheritedFolded: FoldedLayerComposition;
+  readonly stackTree: readonly StackTreeNode[];
+  readonly selfOccupancy: FourDotOccupancy;
+
+  /** Full ordered layers `[...linearizedBaseLayers, effectiveDraftForFold]`. */
+  readonly effectiveLayers: readonly PromptLayerDef[];
+  /** Complete merged composition of all base layers + `★ 本层`. */
   readonly folded: FoldedLayerComposition;
+  /** Total layers in the active work: `1 + linearizedBaseLayers.length` (always >= 1). */
+  readonly totalLayerCount: number;
+
+  // Diffs for `★ 本层` (`focus.kind === 'self'`) comparing `linearizedBaseLayers` vs `activeWork.draft`
+  readonly selfStateTreeDiff: TreeDiffResult;
+  readonly selfCapabilityDiffs: readonly CapabilityDiffEntry[];
+  readonly selfSectionDiffs: Readonly<Record<string, SectionDiffEntry>>;
+  readonly selfTriggerDiffs: Readonly<Record<string, TriggerDiffEntry>>;
+
+  // Diffs & Overrides for `合并总览` (`focus.kind === 'merged'`) across `[...linearizedBaseLayers, effectiveDraftForFold]`
+  readonly crossLayerOverrides: readonly CrossLayerOverrideItem[];
+  readonly mergedStateTreeDiff: TreeDiffResult;
+  readonly mergedCapabilityDiffs: readonly CapabilityDiffEntry[];
+  readonly mergedSectionDiffs: Readonly<Record<string, SectionDiffEntry>>;
+  readonly mergedTriggerDiffs: Readonly<Record<string, TriggerDiffEntry>>;
   readonly removedSections: readonly LayerProvenanceEntry[];
   readonly removedTriggers: readonly LayerProvenanceEntry[];
+
   readonly estimatedPrefixTokens: number;
   readonly hostCompiledTier0?: string;
   readonly foldError?: LayerFoldError;
@@ -288,73 +251,55 @@ export interface LayerAlgebraWorkbenchState {
 }
 
 export interface LayerAlgebraWorkbenchStore extends ObservableSnapshot<LayerAlgebraWorkbenchState> {
-  loadCatalog(layers: readonly PromptLayerDef[], initialEntryStack?: readonly LayerId[]): void;
-  setEntryStack(layerIds: readonly LayerId[]): void;
-  pushLayer(layerId: LayerId): void;
-  removeLayer(layerId: LayerId): void;
-  moveLayer(layerId: LayerId, direction: 'up' | 'down'): void;
-  reorderLayer(sourceLayerId: LayerId, targetIndex: number): void;
-  clearStack(): void;
+  loadCatalog(layers: readonly PromptLayerDef[], initialBaseStack?: readonly LayerId[]): void;
 
-  // Geometric Studio Focus & Single-Layer Authoring
-  selectFoldedView(tab?: StudioPrimitiveKey): void;
-  setActivePrimitiveTab(tab: StudioPrimitiveKey): void;
+  // Document Lifecycle & Navigation Intents
   startCreateNewLayer(): void;
-  selectLayerForEditing(layerId: LayerId, options?: Readonly<SelectLayerOptions>): boolean;
+  openLayerForEditing(layerId: LayerId, tab?: StudioPrimitiveKey): boolean;
+  openWorkWithBaseStack(layerIds: readonly LayerId[]): void;
+  pushToWorkBaseStack(layerId: LayerId): boolean;
+  resetActiveWorkDraft(): void;
+  applySavedWork(savedLayer: PromptLayerDef): void;
+  removeCatalogLayer(layerId: LayerId): void;
+
+  // Studio Stack Focus & Primitive Tabs
+  selectSelfLayer(tab?: StudioPrimitiveKey): void;
+  selectMergedOverview(tab?: StudioPrimitiveKey): void;
+  selectBaseLayer(layerId: LayerId, tab?: StudioPrimitiveKey): void;
+  setActivePrimitiveTab(tab: StudioPrimitiveKey): void;
+
+  // Underneath Base Stack Manipulation (`activeWork.draft.includes`)
+  addBaseLayer(depId: LayerId): boolean;
+  removeBaseLayer(depId: LayerId): void;
+  moveBaseLayer(depId: LayerId, direction: 'up' | 'down'): void;
+  reorderBaseLayer(sourceId: LayerId, targetEntryIndex: number): void;
+  clearBaseLayers(): void;
+
+  // Direct Editing on `★ 本层` (`activeWork.draft`) & Write-Through from `合并总览`
   updateDraftMeta(patch: Readonly<DraftLayerMetaPatch>): void;
   upsertDraftSection(sectionId: string, patch: Readonly<LayerSectionPatch>): boolean;
   maskDraftSection(sectionId: string): void;
   removeDraftSectionKey(sectionId: string): void;
+  suppressSection(sectionId: string): void;
+  restoreSection(sectionId: string): void;
   upsertDraftTrigger(triggerId: string, patch: Readonly<LayerTriggerPatch>): void;
   maskDraftTrigger(triggerId: string): void;
   removeDraftTriggerKey(triggerId: string): void;
+  suppressTrigger(triggerId: string): void;
+  restoreTrigger(triggerId: string): void;
   upsertDraftStateField(fieldKey: string, schema: StateFieldSchema | null): void;
   removeDraftStateFieldKey(fieldKey: string): void;
   setDraftInitialStateMerge(initialStateMerge: JsonObject | undefined): void;
-  addDraftInclude(depId: LayerId): boolean;
-  removeDraftInclude(depId: LayerId): void;
-  moveDraftInclude(depId: LayerId, direction: 'up' | 'down'): void;
   setDraftCapabilityMode(capId: string, mode: CapabilityTriState): void;
   setDraftCapabilityConfig(capId: string, value: CapabilityConfigValue | null): void;
-  resetActiveLayerDraft(): void;
-  applySavedLayer(savedLayer: PromptLayerDef): void;
-
-  // Legacy-compatible Recipe & Stack Top-Overlay helpers
-  loadRecipeForEditing(recipeId: LayerId): boolean;
-  detachEditingRecipe(): void;
-  applySavedRecipe(savedLayer: PromptLayerDef): void;
-  applySavedTweak(savedLayer: PromptLayerDef): void;
-  removeCatalogLayer(layerId: LayerId): void;
-  upsertSectionPatch(
-    sectionId: string,
-    patch: Readonly<{
-      order?: number;
-      title?: string;
-      mode?: LayerSectionMode;
-      content: string;
-    }>,
-  ): boolean;
-  suppressSection(sectionId: string): void;
-  restoreSection(sectionId: string): void;
   toggleCapability(capabilityId: string, enabled: boolean): void;
-  upsertTriggerPatch(sectionTriggerId: string, patch: Readonly<LayerTriggerPatch>): void;
-  suppressTrigger(triggerId: string): void;
-  restoreTrigger(triggerId: string): void;
-  resetDraftTweaks(): void;
+
+  // Host Preview, Gates & RPC Payloads
   clearGateRejection(): void;
   applyHostPreview(estimatedPrefixTokens: number, compiledTier0: string): void;
-  buildDraftTopLayer(): PromptLayerDef | undefined;
-  buildTweakLayerDef(input: Readonly<SaveTweakLayerInput>): PromptLayerDef | undefined;
-  buildRecipeLayerDef(input: Readonly<SaveRecipeInput>): PromptLayerDef | undefined;
   getPreviewRpcPayload(): VirtualismRpcRequest<'layers/previewStack'>;
   getLaunchRpcPayload(openingId?: string): VirtualismRpcRequest<'sessions/createFromLayers'>;
 }
-
-const EMPTY_DRAFT_TWEAK: DraftTweakState = {
-  sections: {},
-  triggers: {},
-  capabilities: {},
-};
 
 const EMPTY_FOLDED: FoldedLayerComposition = foldLayerStack([]);
 
@@ -379,29 +324,30 @@ export function estimateFoldedPrefixTokens(folded: Readonly<FoldedLayerCompositi
   return chars > 0 ? Math.ceil(chars / 3.5) : 0;
 }
 
-function hasAnyDraftChanges(draft: Readonly<DraftTweakState>): boolean {
-  return (
-    Object.keys(draft.sections).length > 0 ||
-    Object.keys(draft.triggers).length > 0 ||
-    Object.keys(draft.capabilities).length > 0
-  );
-}
-
-function extractDraftFromLayer(layer: Readonly<PromptLayerDef>): DraftTweakState {
-  return {
-    sections: layer.sections !== undefined ? { ...layer.sections } : {},
-    triggers: layer.triggers !== undefined ? { ...layer.triggers } : {},
-    capabilities: layer.capabilities !== undefined ? { ...layer.capabilities } : {},
-  };
-}
-
-function extractEditingMeta(layer: Readonly<PromptLayerDef>): EditingRecipeMeta {
-  return {
-    id: layer.id,
-    title: layer.title,
-    ...(layer.summary !== undefined ? { summary: layer.summary } : {}),
-    version: layer.version,
-  };
+/**
+ * Returns true iff `draft` defines any own primitive patches (sections, triggers,
+ * state fields, initial state merge, or capabilities) beyond `includes` and metadata.
+ */
+export function hasOwnLayerPatches(draft: Readonly<PromptLayerDef>): boolean {
+  if (draft.sections !== undefined && Object.keys(draft.sections).length > 0) {
+    return true;
+  }
+  if (draft.triggers !== undefined && Object.keys(draft.triggers).length > 0) {
+    return true;
+  }
+  if (draft.state?.fieldsPatch !== undefined && Object.keys(draft.state.fieldsPatch).length > 0) {
+    return true;
+  }
+  if (
+    draft.state?.initialStateMerge !== undefined &&
+    Object.keys(draft.state.initialStateMerge).length > 0
+  ) {
+    return true;
+  }
+  if (draft.capabilities !== undefined && Object.keys(draft.capabilities).length > 0) {
+    return true;
+  }
+  return false;
 }
 
 function canonicalizeValue(value: unknown): unknown {
@@ -425,13 +371,17 @@ function isCanonicalEqual(a: unknown, b: unknown): boolean {
   return JSON.stringify(canonicalizeValue(a)) === JSON.stringify(canonicalizeValue(b));
 }
 
-function areLayerIdArraysEqual(a: readonly LayerId[], b: readonly LayerId[]): boolean {
-  return a.length === b.length && a.every((id, idx) => id === b[idx]);
-}
-
 function normalizePromptLayer(layer: Readonly<PromptLayerDef>): PromptLayerDef {
   const cleanSummary = layer.summary?.trim();
-  const hasIncludes = layer.includes !== undefined && layer.includes.length > 0;
+  const dedupedIncludes: LayerId[] = [];
+  if (layer.includes !== undefined) {
+    for (const depId of layer.includes) {
+      if (depId !== layer.id && !dedupedIncludes.includes(depId)) {
+        dedupedIncludes.push(depId);
+      }
+    }
+  }
+  const hasIncludes = dedupedIncludes.length > 0;
   const hasSections = layer.sections !== undefined && Object.keys(layer.sections).length > 0;
   const hasTriggers = layer.triggers !== undefined && Object.keys(layer.triggers).length > 0;
   const hasCapabilities =
@@ -463,7 +413,7 @@ function normalizePromptLayer(layer: Readonly<PromptLayerDef>): PromptLayerDef {
     ...(cleanSummary !== undefined && cleanSummary.length > 0 ? { summary: cleanSummary } : {}),
     ...(layer.archetype !== undefined ? { archetype: layer.archetype } : {}),
     ...(layer.playable !== undefined ? { playable: layer.playable } : {}),
-    ...(hasIncludes && layer.includes !== undefined ? { includes: [...layer.includes] } : {}),
+    ...(hasIncludes ? { includes: dedupedIncludes } : {}),
     ...(hasSections && layer.sections !== undefined ? { sections: layer.sections } : {}),
     ...(hasTriggers && layer.triggers !== undefined ? { triggers: layer.triggers } : {}),
     ...(normalizedState !== undefined ? { state: normalizedState } : {}),
@@ -473,45 +423,63 @@ function normalizePromptLayer(layer: Readonly<PromptLayerDef>): PromptLayerDef {
   };
 }
 
-function materializeDraftLayer(
-  draft: Readonly<DraftTweakState>,
-  id: LayerId,
-  title: string,
-  version = '1.0.0',
-  summary?: string,
-): PromptLayerDef {
-  return {
+function createBlankWork(
+  existingIds: Iterable<string>,
+  options?: Readonly<{
+    readonly includes?: readonly LayerId[];
+    readonly archetype?: LayerArchetype;
+    readonly playable?: boolean;
+  }>,
+): ActiveLayerEditorState {
+  const includes = options?.includes !== undefined ? [...options.includes] : [];
+  const hasBases = includes.length > 0;
+  const archetype: LayerArchetype = options?.archetype ?? (hasBases ? 'recipe' : 'persona');
+  const playable = options?.playable ?? hasBases;
+  const id = deriveLayerSlugId('', hasBases ? 'recipe' : 'layer', existingIds);
+
+  const draft: PromptLayerDef = normalizePromptLayer({
     id,
-    version,
-    title,
-    ...(summary !== undefined && summary.trim().length > 0 ? { summary: summary.trim() } : {}),
-    archetype: 'tweak',
-    ...(Object.keys(draft.sections).length > 0 ? { sections: draft.sections } : {}),
-    ...(Object.keys(draft.triggers).length > 0 ? { triggers: draft.triggers } : {}),
-    ...(Object.keys(draft.capabilities).length > 0 ? { capabilities: draft.capabilities } : {}),
+    version: '1.0.0',
+    title: '',
+    archetype,
+    playable,
+    ...(hasBases ? { includes } : {}),
+  });
+
+  return {
+    isNew: true,
+    draft,
+    isDirty: hasBases,
+    hasCustomId: false,
   };
 }
 
-function pickInitialEntryStack(catalog: readonly PromptLayerDef[]): readonly LayerId[] {
-  const preferred = catalog.find(
-    (layer) =>
-      layer.playable === true ||
-      layer.archetype === 'recipe' ||
-      layer.archetype === 'story' ||
-      layer.archetype === 'persona',
+function isNewWorkDirty(work: Readonly<ActiveLayerEditorState>): boolean {
+  const { draft } = work;
+  return (
+    work.hasCustomId ||
+    draft.title.trim().length > 0 ||
+    (draft.summary?.trim().length ?? 0) > 0 ||
+    (draft.includes?.length ?? 0) > 0 ||
+    hasOwnLayerPatches(draft) ||
+    draft.playable === true ||
+    (draft.archetype !== undefined && draft.archetype !== 'persona') ||
+    draft.version !== '1.0.0'
   );
-  const chosen = preferred ?? catalog[0];
-  return chosen !== undefined ? [chosen.id] : [];
 }
 
-function normalizeEntryStack(
+function dedupeValidLayerIds(
   candidateIds: readonly LayerId[],
-  byId: ReadonlyMap<LayerId, PromptLayerDef>,
+  catalogMap: ReadonlyMap<LayerId, PromptLayerDef>,
+  excludeId?: LayerId,
 ): readonly LayerId[] {
   const seen = new Set<LayerId>();
   const result: LayerId[] = [];
   for (const id of candidateIds) {
-    if (byId.has(id) && !seen.has(id)) {
+    if (id === excludeId) {
+      continue;
+    }
+    if (catalogMap.has(id) && !seen.has(id)) {
       seen.add(id);
       result.push(id);
     }
@@ -519,40 +487,60 @@ function normalizeEntryStack(
   return result;
 }
 
-function computeIncludedByMap(
-  linearizedLayers: readonly PromptLayerDef[],
-): Readonly<Record<LayerId, readonly LayerId[]>> {
-  const activeIds = new Set<LayerId>(linearizedLayers.map((l) => l.id));
-  const map: Record<LayerId, LayerId[]> = {};
-  for (const parent of linearizedLayers) {
-    for (const depId of parent.includes ?? []) {
-      if (!activeIds.has(depId)) {
-        continue;
-      }
-      const list = map[depId] ?? [];
-      if (!list.includes(parent.id)) {
-        list.push(parent.id);
-      }
-      map[depId] = list;
-    }
+function computeWorkbenchSnapshot(
+  catalog: readonly PromptLayerDef[],
+  rawActiveWork: ActiveLayerEditorState,
+  focus: StudioStackFocus,
+  activePrimitiveTab: StudioPrimitiveKey,
+  revision: number,
+  gateRejection?: Tier0GateViolation,
+): LayerAlgebraWorkbenchState {
+  const catalogMap = new Map<LayerId, PromptLayerDef>();
+  for (const layer of catalog) {
+    catalogMap.set(layer.id, layer);
   }
-  return map;
-}
 
-function computeActiveLayerPreview(
-  editor: Readonly<ActiveLayerEditorState>,
-  byId: ReadonlyMap<LayerId, PromptLayerDef>,
-  activeStackLinearized: readonly PromptLayerDef[],
-): ActiveLayerPreviewState {
-  const includeIds = editor.draft.includes ?? [];
-  let inheritedLayers: readonly PromptLayerDef[] = [];
+  let resolvedWork: ActiveLayerEditorState = rawActiveWork;
+  if (!resolvedWork.isNew) {
+    const saved =
+      resolvedWork.originalId !== undefined ? catalogMap.get(resolvedWork.originalId) : undefined;
+    if (saved !== undefined) {
+      const dirty = !isCanonicalEqual(
+        normalizePromptLayer(resolvedWork.draft),
+        normalizePromptLayer(saved),
+      );
+      resolvedWork = {
+        ...resolvedWork,
+        isDirty: dirty,
+      };
+    } else {
+      // Saved backing layer disappeared from catalog -> detach cleanly as unsaved draft
+      resolvedWork = {
+        isNew: true,
+        draft: resolvedWork.draft,
+        isDirty: true,
+        hasCustomId: resolvedWork.hasCustomId,
+      };
+    }
+  } else {
+    resolvedWork = {
+      ...resolvedWork,
+      isDirty: isNewWorkDirty(resolvedWork),
+    };
+  }
+
+  const rawIncludes = resolvedWork.draft.includes ?? [];
+  const baseEntryIds: readonly LayerId[] =
+    catalogMap.size > 0
+      ? dedupeValidLayerIds(rawIncludes, catalogMap, resolvedWork.draft.id)
+      : rawIncludes.filter((id) => id !== resolvedWork.draft.id);
+
+  let linearizedBaseLayers: readonly PromptLayerDef[] = [];
   let foldError: LayerFoldError | undefined;
 
-  if (includeIds.length > 0) {
+  if (baseEntryIds.length > 0) {
     try {
-      inheritedLayers = linearizeLayerIncludes(includeIds, (id) =>
-        id === editor.draft.id ? editor.draft : byId.get(id),
-      );
+      linearizedBaseLayers = linearizeLayerIncludes(baseEntryIds, (id) => catalogMap.get(id));
     } catch (cause) {
       if (cause instanceof DomainError) {
         foldError = { code: cause.code, message: cause.message };
@@ -562,172 +550,63 @@ function computeActiveLayerPreview(
           message: cause instanceof Error ? cause.message : String(cause),
         };
       }
-      inheritedLayers = includeIds
-        .map((id) => byId.get(id))
+      linearizedBaseLayers = baseEntryIds
+        .map((id) => catalogMap.get(id))
         .filter((item): item is PromptLayerDef => item !== undefined);
     }
   }
 
   const inheritedFolded =
-    inheritedLayers.length > 0 ? foldLayerStack(inheritedLayers) : EMPTY_FOLDED;
-  const linearizedLayers = [...inheritedLayers, editor.draft];
-  const folded = foldLayerStack(linearizedLayers);
+    linearizedBaseLayers.length > 0 ? foldLayerStack(linearizedBaseLayers) : EMPTY_FOLDED;
 
-  // When editing a layer currently sitting inside the active stack, use all layers strictly
-  // below it in the linearized stack as the lower base so tree diffs show exact changes
-  // against the stack's inherited state (even when the layer does not declare `includes`).
-  let stackBaseLayers: readonly PromptLayerDef[] = inheritedLayers;
-  if (!editor.isNew) {
-    const stackIdx = activeStackLinearized.findIndex((layer) => layer.id === editor.draft.id);
-    if (stackIdx > 0) {
-      stackBaseLayers = activeStackLinearized.slice(0, stackIdx);
-    }
-  }
-
-  const basePlusDraftFolded =
-    stackBaseLayers === inheritedLayers
-      ? folded
-      : foldLayerStack([...stackBaseLayers, editor.draft]);
-  const stateTreeDiff = computeSingleLayerStateTreeDiff(
-    stackBaseLayers,
-    editor.draft,
-    basePlusDraftFolded.stateContract,
-  );
-  const capabilityDiffs = computeSingleLayerCapabilityDiffs(stackBaseLayers, editor.draft);
-  const sectionDiffs = computeSingleLayerSectionDiffs(stackBaseLayers, editor.draft);
-  const triggerDiffs = computeSingleLayerTriggerDiffs(stackBaseLayers, editor.draft);
-
-  return {
-    linearizedLayers,
-    stackBaseLayers,
-    folded,
-    inheritedFolded,
-    stateTreeDiff,
-    capabilityDiffs,
-    sectionDiffs,
-    triggerDiffs,
-    estimatedPrefixTokens: estimateFoldedPrefixTokens(folded),
-    ...(foldError !== undefined ? { foldError } : {}),
+  const effectiveDraftForFold: PromptLayerDef = {
+    ...resolvedWork.draft,
+    title:
+      resolvedWork.draft.title.trim().length > 0
+        ? resolvedWork.draft.title.trim()
+        : resolvedWork.draft.id,
   };
-}
 
-function computeWorkbenchSnapshot(
-  catalog: readonly PromptLayerDef[],
-  rawEntryIds: readonly LayerId[],
-  draftTweak: DraftTweakState,
-  revision: number,
-  focus: StudioFocusMode,
-  activePrimitiveTab: StudioPrimitiveKey,
-  activeLayerEditor?: ActiveLayerEditorState,
-  editingRecipe?: EditingRecipeMeta,
-  gateRejection?: Tier0GateViolation,
-): LayerAlgebraWorkbenchState {
-  const byId = new Map<LayerId, PromptLayerDef>();
-  for (const layer of catalog) {
-    byId.set(layer.id, layer);
-  }
+  const effectiveLayers: readonly PromptLayerDef[] = [
+    ...linearizedBaseLayers,
+    effectiveDraftForFold,
+  ];
+  const folded = foldLayerStack(effectiveLayers);
+  const totalLayerCount = 1 + linearizedBaseLayers.length;
 
-  // Substitute in-memory unsaved single-layer edits into the effective lookup map so
-  // switching between Single-Layer Editor and ∑ Folded View previews live edits seamlessly.
-  const effectiveById = new Map<LayerId, PromptLayerDef>(byId);
-  let resolvedActiveEditor: ActiveLayerEditorState | undefined = activeLayerEditor;
-  if (resolvedActiveEditor !== undefined && !resolvedActiveEditor.isNew) {
-    const saved =
-      resolvedActiveEditor.originalId !== undefined
-        ? byId.get(resolvedActiveEditor.originalId)
-        : undefined;
-    if (saved === undefined) {
-      resolvedActiveEditor = undefined;
-    } else {
-      const dirty = !isCanonicalEqual(
-        normalizePromptLayer(resolvedActiveEditor.draft),
-        normalizePromptLayer(saved),
-      );
-      resolvedActiveEditor = {
-        ...resolvedActiveEditor,
-        isDirty: dirty,
-      };
-      if (dirty) {
-        effectiveById.set(saved.id, resolvedActiveEditor.draft);
-      }
-    }
-  }
+  const stackTree = buildCollapsibleStackTree(baseEntryIds, catalogMap, linearizedBaseLayers);
+  const selfOccupancy = computeLayerOccupancy(resolvedWork.draft);
 
-  const resolvedFocus: StudioFocusMode =
-    focus.kind === 'layer' && resolvedActiveEditor === undefined ? { kind: 'folded' } : focus;
+  // Self vs. Inherited diffs (`focus.kind === 'self'`)
+  const selfStateTreeDiff = computeSingleLayerStateTreeDiff(
+    linearizedBaseLayers,
+    effectiveDraftForFold,
+    folded.stateContract,
+  );
+  const selfCapabilityDiffs = computeSingleLayerCapabilityDiffs(
+    linearizedBaseLayers,
+    effectiveDraftForFold,
+  );
+  const selfSectionDiffs = computeSingleLayerSectionDiffs(
+    linearizedBaseLayers,
+    effectiveDraftForFold,
+  );
+  const selfTriggerDiffs = computeSingleLayerTriggerDiffs(
+    linearizedBaseLayers,
+    effectiveDraftForFold,
+  );
 
-  const entryLayerIds = normalizeEntryStack(rawEntryIds, effectiveById);
-  let linearizedLayers: readonly PromptLayerDef[] = [];
-  let foldError: LayerFoldError | undefined;
+  // Full-stack diffs & cross-layer overrides (`focus.kind === 'merged'`)
+  const mergedStateTreeDiff = computeStateTreeDiff(effectiveLayers, folded.stateContract);
+  const mergedCapabilityDiffs = computeCapabilityDiffs(effectiveLayers);
+  const mergedSectionDiffs = computeSectionDiffs(effectiveLayers);
+  const mergedTriggerDiffs = computeTriggerDiffs(effectiveLayers);
 
-  if (entryLayerIds.length > 0) {
-    try {
-      linearizedLayers = linearizeLayerIncludes(entryLayerIds, (id) => effectiveById.get(id));
-    } catch (cause) {
-      if (cause instanceof DomainError) {
-        foldError = { code: cause.code, message: cause.message };
-      } else {
-        foldError = {
-          code: 'LAYER_FOLD_ERROR',
-          message: cause instanceof Error ? cause.message : String(cause),
-        };
-      }
-      linearizedLayers = entryLayerIds
-        .map((id) => effectiveById.get(id))
-        .filter((item): item is PromptLayerDef => item !== undefined);
-    }
-  }
-
-  const includedBy = computeIncludedByMap(linearizedLayers);
-  const stackTree = buildCollapsibleStackTree(entryLayerIds, effectiveById, linearizedLayers);
-  const draftDirty = hasAnyDraftChanges(draftTweak);
-  const canSaveRecipe = entryLayerIds.length > 0 || draftDirty;
-
-  let resolvedEditingRecipe: EditingRecipeMeta | undefined;
-  let isEditingRecipeDirty = false;
-  if (editingRecipe !== undefined) {
-    const savedRecipe = byId.get(editingRecipe.id);
-    if (savedRecipe !== undefined) {
-      resolvedEditingRecipe = extractEditingMeta(savedRecipe);
-      const savedIncludes = normalizeEntryStack(
-        (savedRecipe.includes ?? []).filter((id) => id !== savedRecipe.id),
-        byId,
-      );
-      const savedDraft = extractDraftFromLayer(savedRecipe);
-      isEditingRecipeDirty =
-        !areLayerIdArraysEqual(entryLayerIds, savedIncludes) ||
-        !isCanonicalEqual(draftTweak, savedDraft);
-    }
-  }
-
-  const topDraftId =
-    resolvedEditingRecipe !== undefined && !isEditingRecipeDirty
-      ? resolvedEditingRecipe.id
-      : DRAFT_TWEAK_LAYER_ID;
-  const topDraftTitle =
-    resolvedEditingRecipe !== undefined && !isEditingRecipeDirty
-      ? resolvedEditingRecipe.title
-      : 'Canvas Draft';
-
-  const topOverlayLayer = draftDirty
-    ? materializeDraftLayer(draftTweak, topDraftId, topDraftTitle)
-    : undefined;
-  const layersToFold =
-    topOverlayLayer !== undefined ? [...linearizedLayers, topOverlayLayer] : linearizedLayers;
-
-  const folded = layersToFold.length > 0 ? foldLayerStack(layersToFold) : EMPTY_FOLDED;
-  const stateTreeDiff = computeStateTreeDiff(layersToFold, folded.stateContract);
-  const capabilityDiffs = computeCapabilityDiffs(layersToFold);
-  const sectionDiffs = computeSectionDiffs(layersToFold);
-  const triggerDiffs = computeTriggerDiffs(layersToFold);
-
-  const crossLayerOverrides = extractCrossLayerOverrides(folded, [...effectiveById.values()], {
-    stateTreeDiff,
-    capabilityDiffs,
-    triggerDiffs,
-    ...(topOverlayLayer !== undefined && topOverlayLayer.id === DRAFT_TWEAK_LAYER_ID
-      ? { draftOverlayLayerId: DRAFT_TWEAK_LAYER_ID }
-      : {}),
+  const crossLayerOverrides = extractCrossLayerOverrides(folded, effectiveLayers, {
+    selfLayerId: resolvedWork.draft.id,
+    stateTreeDiff: mergedStateTreeDiff,
+    capabilityDiffs: mergedCapabilityDiffs,
+    triggerDiffs: mergedTriggerDiffs,
   });
 
   const removedSections = Object.values(folded.provenance.sections).filter(
@@ -737,151 +616,153 @@ function computeWorkbenchSnapshot(
     (entry) => !entry.active,
   );
 
-  const activeLayerPreview =
-    resolvedActiveEditor !== undefined
-      ? computeActiveLayerPreview(resolvedActiveEditor, effectiveById, linearizedLayers)
-      : undefined;
-
-  const activeEstimatedTokens =
-    resolvedFocus.kind === 'layer' && activeLayerPreview !== undefined
-      ? activeLayerPreview.estimatedPrefixTokens
-      : estimateFoldedPrefixTokens(folded);
+  // Auto-fallback `{ kind: 'base' }` to `{ kind: 'self' }` if layer is no longer in base stack or catalog
+  let resolvedFocus: StudioStackFocus = focus;
+  if (resolvedFocus.kind === 'base') {
+    const baseId = resolvedFocus.layerId;
+    const stillValid =
+      catalogMap.has(baseId) && linearizedBaseLayers.some((layer) => layer.id === baseId);
+    if (!stillValid) {
+      resolvedFocus = { kind: 'self' };
+    }
+  }
 
   return {
     catalog,
-    entryLayerIds,
-    includedBy,
-    linearizedLayers,
-    effectiveLayers: layersToFold,
-    stackTree,
-    crossLayerOverrides,
-    stateTreeDiff,
-    capabilityDiffs,
-    sectionDiffs,
-    triggerDiffs,
-    draftTweak,
-    hasDraftChanges: draftDirty,
-    canSaveRecipe,
-    ...(resolvedEditingRecipe !== undefined ? { editingRecipe: resolvedEditingRecipe } : {}),
-    isEditingRecipeDirty,
+    activeWork: resolvedWork,
     focus: resolvedFocus,
     activePrimitiveTab,
-    ...(resolvedActiveEditor !== undefined ? { activeLayerEditor: resolvedActiveEditor } : {}),
-    ...(activeLayerPreview !== undefined ? { activeLayerPreview } : {}),
+    baseEntryIds,
+    linearizedBaseLayers,
+    inheritedFolded,
+    stackTree,
+    selfOccupancy,
+    effectiveLayers,
     folded,
+    totalLayerCount,
+    selfStateTreeDiff,
+    selfCapabilityDiffs,
+    selfSectionDiffs,
+    selfTriggerDiffs,
+    crossLayerOverrides,
+    mergedStateTreeDiff,
+    mergedCapabilityDiffs,
+    mergedSectionDiffs,
+    mergedTriggerDiffs,
     removedSections,
     removedTriggers,
-    estimatedPrefixTokens: activeEstimatedTokens,
+    estimatedPrefixTokens: estimateFoldedPrefixTokens(folded),
     ...(foldError !== undefined ? { foldError } : {}),
     ...(gateRejection !== undefined ? { gateRejection } : {}),
     revision,
   };
 }
 
+function computePreviewRpcPayload(
+  activeWork: Readonly<ActiveLayerEditorState>,
+  baseEntryIds: readonly LayerId[],
+): VirtualismRpcRequest<'layers/previewStack'> {
+  const baseIds = [...baseEntryIds];
+
+  // Case 1: Clean saved catalog layer -> launch directly by saved ID
+  if (!activeWork.isNew && !activeWork.isDirty) {
+    return { entryLayerIds: [activeWork.draft.id] };
+  }
+
+  // Case 2: Unsaved work with no own patches -> pure 0-layer chat (`[]`) or pure base stack (`['a', 'b']`)
+  if (activeWork.isNew && !hasOwnLayerPatches(activeWork.draft)) {
+    return { entryLayerIds: baseIds };
+  }
+
+  // Case 3: Unsaved or dirty own patches in `★ 本层` -> linearize base stack + append stripped `draftTopLayer`
+  const { includes: _strippedIncludes, ...draftWithoutIncludes } = activeWork.draft;
+  const safeTitle = activeWork.draft.title.trim() || DEFAULT_UNTITLED_RPC_TITLE;
+  const draftTopLayer: PromptLayerDef = {
+    ...draftWithoutIncludes,
+    title: safeTitle,
+  };
+  return {
+    entryLayerIds: baseIds,
+    draftTopLayer,
+  };
+}
+
 /**
- * React-free Layer Studio Workbench store powering `PromptLanesBoardWidget`.
- * Unifies multi-layer stack composition (Merged Overview with Cross-Layer Overrides) and
- * full in-place single-layer authoring across all 4 orthogonal primitives (`sections`,
- * `triggers`, `state`, `includes` & RFC-7396 `capabilities`).
+ * React-free Unified Single-Work Canvas store powering `PromptLanesBoardWidget`.
+ * At all times the Studio owns ONE Active Work (`activeWork.draft` = pinned top `★ Self Layer`,
+ * `activeWork.draft.includes` = optional underneath Base Stack). Every edit in either `★ 本层`
+ * or `合并总览` writes directly to `activeWork.draft`, eliminating split-brain draft overlays.
  */
 export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
-  const initial: LayerAlgebraWorkbenchState = {
-    catalog: [],
-    entryLayerIds: [],
-    includedBy: {},
-    linearizedLayers: [],
-    effectiveLayers: [],
-    stackTree: [],
-    crossLayerOverrides: [],
-    stateTreeDiff: EMPTY_TREE_DIFF,
-    capabilityDiffs: [],
-    sectionDiffs: {},
-    triggerDiffs: {},
-    draftTweak: EMPTY_DRAFT_TWEAK,
-    hasDraftChanges: false,
-    canSaveRecipe: false,
-    isEditingRecipeDirty: false,
-    focus: { kind: 'folded' },
-    activePrimitiveTab: 'sections',
-    folded: EMPTY_FOLDED,
-    removedSections: [],
-    removedTriggers: [],
-    estimatedPrefixTokens: 0,
-    revision: 0,
-  };
+  const initialWork = createBlankWork([]);
+  const initialSnapshot = computeWorkbenchSnapshot(
+    [],
+    initialWork,
+    { kind: 'self' },
+    'sections',
+    0,
+  );
 
-  const store = createObservableStore<LayerAlgebraWorkbenchState>(initial);
-  let hasInitializedStack = false;
+  const store = createObservableStore<LayerAlgebraWorkbenchState>(initialSnapshot);
 
   const recompute = (
     next: Readonly<{
       catalog?: readonly PromptLayerDef[];
-      entryLayerIds?: readonly LayerId[];
-      draftTweak?: DraftTweakState;
-      focus?: StudioFocusMode;
+      activeWork?: ActiveLayerEditorState;
+      focus?: StudioStackFocus;
       activePrimitiveTab?: StudioPrimitiveKey;
-      activeLayerEditor?: ActiveLayerEditorState | undefined;
-      editingRecipe?: EditingRecipeMeta | undefined;
       gateRejection?: Tier0GateViolation | undefined;
     }>,
   ): void => {
     const prev = store.getSnapshot();
+    const prevPreviewSig = JSON.stringify(
+      computePreviewRpcPayload(prev.activeWork, prev.baseEntryIds),
+    );
     const catalog = next.catalog ?? prev.catalog;
-    const entryLayerIds = next.entryLayerIds ?? prev.entryLayerIds;
-    const draftTweak = next.draftTweak ?? prev.draftTweak;
+    const activeWork = next.activeWork ?? prev.activeWork;
     const focus = next.focus ?? prev.focus;
     const activePrimitiveTab = next.activePrimitiveTab ?? prev.activePrimitiveTab;
-    const activeLayerEditor = Object.hasOwn(next, 'activeLayerEditor')
-      ? next.activeLayerEditor
-      : prev.activeLayerEditor;
-    const editingRecipe = Object.hasOwn(next, 'editingRecipe')
-      ? next.editingRecipe
-      : prev.editingRecipe;
     const gateRejection = Object.hasOwn(next, 'gateRejection') ? next.gateRejection : undefined;
 
-    store.set(
-      computeWorkbenchSnapshot(
-        catalog,
-        entryLayerIds,
-        draftTweak,
-        prev.revision + 1,
-        focus,
-        activePrimitiveTab,
-        activeLayerEditor,
-        editingRecipe,
-        gateRejection,
-      ),
+    const computed = computeWorkbenchSnapshot(
+      catalog,
+      activeWork,
+      focus,
+      activePrimitiveTab,
+      prev.revision + 1,
+      gateRejection,
     );
+    const nextPreviewSig = JSON.stringify(
+      computePreviewRpcPayload(computed.activeWork, computed.baseEntryIds),
+    );
+
+    if (prevPreviewSig === nextPreviewSig && prev.hostCompiledTier0 !== undefined) {
+      store.set({
+        ...computed,
+        estimatedPrefixTokens: prev.estimatedPrefixTokens,
+        hostCompiledTier0: prev.hostCompiledTier0,
+      });
+      return;
+    }
+
+    store.set(computed);
   };
 
   const mutateActiveDraft = (
     updater: (draft: PromptLayerDef) => PromptLayerDef,
-    extra?: Readonly<{ hasCustomId?: boolean; focusLayerId?: LayerId }>,
+    extra?: Readonly<{ hasCustomId?: boolean; focus?: StudioStackFocus }>,
   ): void => {
     const prev = store.getSnapshot();
-    const editor = prev.activeLayerEditor;
-    if (editor === undefined) {
-      return;
-    }
-    const nextDraft = normalizePromptLayer(updater(editor.draft));
-    const nextEditor: ActiveLayerEditorState = {
-      ...editor,
+    const nextDraft = normalizePromptLayer(updater(prev.activeWork.draft));
+    const nextWork: ActiveLayerEditorState = {
+      ...prev.activeWork,
       draft: nextDraft,
       isDirty: true,
       ...(extra?.hasCustomId !== undefined ? { hasCustomId: extra.hasCustomId } : {}),
     };
-    const nextFocus: StudioFocusMode =
-      prev.focus.kind === 'layer'
-        ? {
-            kind: 'layer',
-            layerId: extra?.focusLayerId ?? nextDraft.id,
-            isNew: editor.isNew,
-          }
-        : prev.focus;
-
     recompute({
-      activeLayerEditor: nextEditor,
-      focus: nextFocus,
+      activeWork: nextWork,
+      ...(extra?.focus !== undefined ? { focus: extra.focus } : {}),
       gateRejection: undefined,
     });
   };
@@ -895,143 +776,276 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
       return store.subscribe(listener);
     },
 
-    loadCatalog(layers: readonly PromptLayerDef[], initialEntryStack?: readonly LayerId[]): void {
+    loadCatalog(layers: readonly PromptLayerDef[], initialBaseStack?: readonly LayerId[]): void {
       const prev = store.getSnapshot();
-      const byId = new Map<LayerId, PromptLayerDef>();
-      for (const layer of layers) {
-        byId.set(layer.id, layer);
+      const nextCatalog = [...layers];
+      const existingIds = nextCatalog.map((layer) => layer.id);
+      const catalogMap = new Map<LayerId, PromptLayerDef>();
+      for (const layer of nextCatalog) {
+        catalogMap.set(layer.id, layer);
       }
 
-      let nextStack: readonly LayerId[];
-      let nextEditingRecipe: EditingRecipeMeta | undefined = prev.editingRecipe;
-      if (initialEntryStack !== undefined) {
-        nextStack = normalizeEntryStack(initialEntryStack, byId);
-        nextEditingRecipe = undefined;
-        hasInitializedStack = true;
-      } else if (hasInitializedStack) {
-        nextStack = normalizeEntryStack(prev.entryLayerIds, byId);
-      } else if (layers.length > 0) {
-        nextStack = pickInitialEntryStack(layers);
-        hasInitializedStack = true;
-      } else {
-        nextStack = [];
+      if (initialBaseStack !== undefined) {
+        const validIds = dedupeValidLayerIds(initialBaseStack, catalogMap);
+        const compositeWork = createBlankWork(existingIds, {
+          includes: validIds,
+          archetype: validIds.length > 0 ? 'recipe' : 'persona',
+          playable: validIds.length > 0,
+        });
+        recompute({
+          catalog: nextCatalog,
+          activeWork: compositeWork,
+          focus: validIds.length > 0 ? { kind: 'merged' } : { kind: 'self' },
+          gateRejection: undefined,
+        });
+        return;
       }
 
-      if (nextEditingRecipe !== undefined && !byId.has(nextEditingRecipe.id)) {
-        nextEditingRecipe = undefined;
+      let nextWork = prev.activeWork;
+      if (nextWork.isNew && !nextWork.hasCustomId && catalogMap.has(nextWork.draft.id)) {
+        const prefix = (nextWork.draft.includes?.length ?? 0) > 0 ? 'recipe' : 'layer';
+        const nonCollidingId = deriveLayerSlugId(nextWork.draft.title, prefix, existingIds);
+        nextWork = {
+          ...nextWork,
+          draft: { ...nextWork.draft, id: nonCollidingId },
+        };
       }
 
       recompute({
-        catalog: [...layers],
-        entryLayerIds: nextStack,
-        draftTweak: prev.draftTweak,
-        editingRecipe: nextEditingRecipe,
+        catalog: nextCatalog,
+        activeWork: nextWork,
         gateRejection: undefined,
       });
     },
 
-    setEntryStack(layerIds: readonly LayerId[]): void {
-      hasInitializedStack = true;
+    startCreateNewLayer(): void {
+      const prev = store.getSnapshot();
+      const blankWork = createBlankWork(prev.catalog.map((l) => l.id));
       recompute({
-        entryLayerIds: layerIds,
-        draftTweak: EMPTY_DRAFT_TWEAK,
-        editingRecipe: undefined,
-        focus: { kind: 'folded' },
+        activeWork: blankWork,
+        focus: { kind: 'self' },
+        activePrimitiveTab: 'sections',
         gateRejection: undefined,
       });
     },
 
-    pushLayer(layerId: LayerId): void {
+    openLayerForEditing(layerId: LayerId, tab?: StudioPrimitiveKey): boolean {
       const prev = store.getSnapshot();
-      if (!prev.catalog.some((layer) => layer.id === layerId)) {
-        return;
+      const target = prev.catalog.find((layer) => layer.id === layerId);
+      if (target === undefined) {
+        return false;
       }
-      if (prev.editingRecipe?.id === layerId) {
-        return;
-      }
-      hasInitializedStack = true;
-      const withoutTarget = prev.entryLayerIds.filter((id) => id !== layerId);
+      const cleanedDraft = normalizePromptLayer(structuredClone(target));
+      const nextWork: ActiveLayerEditorState = {
+        isNew: false,
+        originalId: target.id,
+        draft: cleanedDraft,
+        isDirty: false,
+        hasCustomId: true,
+      };
       recompute({
-        entryLayerIds: [...withoutTarget, layerId],
+        activeWork: nextWork,
+        focus: { kind: 'self' },
+        ...(tab !== undefined ? { activePrimitiveTab: tab } : {}),
         gateRejection: undefined,
       });
+      return true;
     },
 
-    removeLayer(layerId: LayerId): void {
+    openWorkWithBaseStack(layerIds: readonly LayerId[]): void {
       const prev = store.getSnapshot();
-      if (!prev.entryLayerIds.includes(layerId)) {
-        return;
+      const catalogMap = new Map<LayerId, PromptLayerDef>();
+      for (const layer of prev.catalog) {
+        catalogMap.set(layer.id, layer);
       }
-      hasInitializedStack = true;
-      recompute({
-        entryLayerIds: prev.entryLayerIds.filter((id) => id !== layerId),
-        gateRejection: undefined,
-      });
-    },
-
-    moveLayer(layerId: LayerId, direction: 'up' | 'down'): void {
-      const prev = store.getSnapshot();
-      const idx = prev.entryLayerIds.indexOf(layerId);
-      if (idx === -1) {
-        return;
-      }
-      const targetIdx = direction === 'up' ? idx + 1 : idx - 1;
-      if (targetIdx < 0 || targetIdx >= prev.entryLayerIds.length) {
-        return;
-      }
-      const nextIds = [...prev.entryLayerIds];
-      const current = nextIds[idx];
-      const swap = nextIds[targetIdx];
-      if (current === undefined || swap === undefined) {
-        return;
-      }
-      nextIds[idx] = swap;
-      nextIds[targetIdx] = current;
-      recompute({
-        entryLayerIds: nextIds,
-        gateRejection: undefined,
-      });
-    },
-
-    reorderLayer(sourceLayerId: LayerId, targetIndex: number): void {
-      const prev = store.getSnapshot();
-      const sourceIndex = prev.entryLayerIds.indexOf(sourceLayerId);
-      if (sourceIndex === -1 || prev.entryLayerIds.length <= 1) {
-        return;
-      }
-      const clampedTarget = Math.max(
-        0,
-        Math.min(prev.entryLayerIds.length - 1, Math.trunc(targetIndex)),
+      const validIds = dedupeValidLayerIds(layerIds, catalogMap);
+      const nextWork = createBlankWork(
+        prev.catalog.map((l) => l.id),
+        {
+          includes: validIds,
+          archetype: validIds.length > 0 ? 'recipe' : 'persona',
+          playable: validIds.length > 0,
+        },
       );
-      if (clampedTarget === sourceIndex) {
-        return;
-      }
-      const nextIds = [...prev.entryLayerIds];
-      const [moved] = nextIds.splice(sourceIndex, 1);
-      if (moved === undefined) {
-        return;
-      }
-      nextIds.splice(clampedTarget, 0, moved);
       recompute({
-        entryLayerIds: nextIds,
+        activeWork: nextWork,
+        focus: validIds.length > 0 ? { kind: 'merged' } : { kind: 'self' },
         gateRejection: undefined,
       });
     },
 
-    clearStack(): void {
-      hasInitializedStack = true;
+    pushToWorkBaseStack(layerId: LayerId): boolean {
+      const prev = store.getSnapshot();
+      const catalogMap = new Map<LayerId, PromptLayerDef>();
+      for (const layer of prev.catalog) {
+        catalogMap.set(layer.id, layer);
+      }
+      if (!catalogMap.has(layerId)) {
+        return false;
+      }
+
+      if (prev.activeWork.isNew) {
+        const currentIncludes = prev.activeWork.draft.includes ?? [];
+        const alreadyIn = currentIncludes.includes(layerId);
+        if (!alreadyIn) {
+          if (
+            layerId === prev.activeWork.draft.id ||
+            wouldCreateIncludeCycle(
+              prev.activeWork.draft.id,
+              layerId,
+              catalogMap,
+              prev.activeWork.draft.includes,
+            )
+          ) {
+            return false;
+          }
+        }
+        const nextIncludes = alreadyIn ? currentIncludes : [...currentIncludes, layerId];
+        const shouldPromoteToRecipe =
+          nextIncludes.length > 0 && prev.activeWork.draft.title.trim().length === 0;
+
+        mutateActiveDraft(
+          (draft) => ({
+            ...draft,
+            ...(shouldPromoteToRecipe ? { archetype: 'recipe', playable: true } : {}),
+            includes: nextIncludes,
+          }),
+          { focus: { kind: 'merged' } },
+        );
+        return true;
+      }
+
+      // When editing a saved catalog layer, never mutate it behind the user's back:
+      // fork into a fresh unsaved composite draft with `[activeWork.draft.id, layerId]` as base stack.
+      const deduped = dedupeValidLayerIds([prev.activeWork.draft.id, layerId], catalogMap);
+      const nextWork = createBlankWork(
+        prev.catalog.map((l) => l.id),
+        {
+          includes: deduped,
+          archetype: 'recipe',
+          playable: true,
+        },
+      );
       recompute({
-        entryLayerIds: [],
-        draftTweak: EMPTY_DRAFT_TWEAK,
-        editingRecipe: undefined,
-        focus: { kind: 'folded' },
+        activeWork: nextWork,
+        focus: { kind: 'merged' },
+        gateRejection: undefined,
+      });
+      return true;
+    },
+
+    resetActiveWorkDraft(): void {
+      const prev = store.getSnapshot();
+      if (prev.activeWork.isNew) {
+        const blank = createBlankWork(prev.catalog.map((l) => l.id));
+        recompute({
+          activeWork: blank,
+          focus: { kind: 'self' },
+          gateRejection: undefined,
+        });
+        return;
+      }
+      const saved =
+        prev.activeWork.originalId !== undefined
+          ? prev.catalog.find((layer) => layer.id === prev.activeWork.originalId)
+          : undefined;
+      if (saved === undefined) {
+        return;
+      }
+      recompute({
+        activeWork: {
+          isNew: false,
+          originalId: saved.id,
+          draft: normalizePromptLayer(structuredClone(saved)),
+          isDirty: false,
+          hasCustomId: true,
+        },
         gateRejection: undefined,
       });
     },
 
-    selectFoldedView(tab?: StudioPrimitiveKey): void {
+    applySavedWork(savedLayer: PromptLayerDef): void {
+      const prev = store.getSnapshot();
+      const cleanedSaved = normalizePromptLayer(structuredClone(savedLayer));
+      const nextCatalog = [
+        ...prev.catalog.filter((item) => item.id !== cleanedSaved.id),
+        cleanedSaved,
+      ];
+      const nextWork: ActiveLayerEditorState = {
+        isNew: false,
+        originalId: cleanedSaved.id,
+        draft: structuredClone(cleanedSaved),
+        isDirty: false,
+        hasCustomId: true,
+      };
       recompute({
-        focus: { kind: 'folded' },
+        catalog: nextCatalog,
+        activeWork: nextWork,
+        gateRejection: undefined,
+      });
+    },
+
+    removeCatalogLayer(layerId: LayerId): void {
+      const prev = store.getSnapshot();
+      const nextCatalog = prev.catalog.filter((item) => item.id !== layerId);
+
+      if (!prev.activeWork.isNew && prev.activeWork.originalId === layerId) {
+        const blank = createBlankWork(nextCatalog.map((l) => l.id));
+        recompute({
+          catalog: nextCatalog,
+          activeWork: blank,
+          focus: { kind: 'self' },
+          gateRejection: undefined,
+        });
+        return;
+      }
+
+      const currentIncludes = prev.activeWork.draft.includes ?? [];
+      let nextWork = prev.activeWork;
+      if (currentIncludes.includes(layerId)) {
+        const filtered = currentIncludes.filter((id) => id !== layerId);
+        const { includes: _removed, ...restDraft } = prev.activeWork.draft;
+        nextWork = {
+          ...prev.activeWork,
+          draft: normalizePromptLayer(
+            filtered.length > 0 ? { ...restDraft, includes: filtered } : restDraft,
+          ),
+        };
+      }
+
+      recompute({
+        catalog: nextCatalog,
+        activeWork: nextWork,
+        gateRejection: undefined,
+      });
+    },
+
+    selectSelfLayer(tab?: StudioPrimitiveKey): void {
+      recompute({
+        focus: { kind: 'self' },
+        ...(tab !== undefined ? { activePrimitiveTab: tab } : {}),
+        gateRejection: undefined,
+      });
+    },
+
+    selectMergedOverview(tab?: StudioPrimitiveKey): void {
+      recompute({
+        focus: { kind: 'merged' },
+        ...(tab !== undefined ? { activePrimitiveTab: tab } : {}),
+        gateRejection: undefined,
+      });
+    },
+
+    selectBaseLayer(layerId: LayerId, tab?: StudioPrimitiveKey): void {
+      const prev = store.getSnapshot();
+      const existsInBase =
+        prev.catalog.some((layer) => layer.id === layerId) &&
+        prev.linearizedBaseLayers.some((layer) => layer.id === layerId);
+      if (!existsInBase) {
+        return;
+      }
+      recompute({
+        focus: { kind: 'base', layerId },
         ...(tab !== undefined ? { activePrimitiveTab: tab } : {}),
         gateRejection: undefined,
       });
@@ -1045,120 +1059,135 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
       recompute({ activePrimitiveTab: tab, gateRejection: undefined });
     },
 
-    startCreateNewLayer(): void {
+    addBaseLayer(depId: LayerId): boolean {
       const prev = store.getSnapshot();
-      const existingIds = prev.catalog.map((l) => l.id);
-      const id = deriveLayerSlugId('new-layer', 'layer', existingIds);
-      const freshDraft: PromptLayerDef = {
-        id,
-        version: '1.0.0',
-        title: '',
-        archetype: 'persona',
-        playable: false,
-      };
-      recompute({
-        focus: { kind: 'layer', layerId: id, isNew: true },
-        activePrimitiveTab: 'sections',
-        activeLayerEditor: {
-          isNew: true,
-          draft: freshDraft,
-          isDirty: true,
-          hasCustomId: false,
-        },
-        gateRejection: undefined,
+      const draft = prev.activeWork.draft;
+      if (depId === draft.id) {
+        return false;
+      }
+      const catalogMap = new Map<LayerId, PromptLayerDef>();
+      for (const layer of prev.catalog) {
+        catalogMap.set(layer.id, layer);
+      }
+      if (!catalogMap.has(depId)) {
+        return false;
+      }
+      if ((draft.includes ?? []).includes(depId)) {
+        return false;
+      }
+      if (wouldCreateIncludeCycle(draft.id, depId, catalogMap, draft.includes)) {
+        return false;
+      }
+      mutateActiveDraft((current) => ({
+        ...current,
+        includes: [...(current.includes ?? []), depId],
+      }));
+      return true;
+    },
+
+    removeBaseLayer(depId: LayerId): void {
+      const prev = store.getSnapshot();
+      if (!(prev.activeWork.draft.includes ?? []).includes(depId)) {
+        return;
+      }
+      mutateActiveDraft((draft) => {
+        const nextIncludes = (draft.includes ?? []).filter((id) => id !== depId);
+        const { includes: _removed, ...rest } = draft;
+        return nextIncludes.length > 0 ? { ...rest, includes: nextIncludes } : rest;
       });
     },
 
-    selectLayerForEditing(layerId: LayerId, options?: Readonly<SelectLayerOptions>): boolean {
+    moveBaseLayer(depId: LayerId, direction: 'up' | 'down'): void {
       const prev = store.getSnapshot();
-      const target = prev.catalog.find((l) => l.id === layerId);
-      if (target === undefined) {
-        return false;
+      const current = [...(prev.activeWork.draft.includes ?? [])];
+      const idx = current.indexOf(depId);
+      if (idx === -1) {
+        return;
       }
-
-      const reuseExistingEditor =
-        prev.activeLayerEditor !== undefined &&
-        !prev.activeLayerEditor.isNew &&
-        prev.activeLayerEditor.originalId === layerId;
-
-      const nextEditor: ActiveLayerEditorState = reuseExistingEditor
-        ? prev.activeLayerEditor
-        : {
-            isNew: false,
-            originalId: target.id,
-            draft: structuredClone(target),
-            isDirty: false,
-            hasCustomId: true,
-          };
-
-      let nextEntryLayerIds = prev.entryLayerIds;
-      if (options?.ensureInStack === 'replace') {
-        hasInitializedStack = true;
-        nextEntryLayerIds = [layerId];
-      } else if (options?.ensureInStack === 'push') {
-        hasInitializedStack = true;
-        if (!prev.entryLayerIds.includes(layerId)) {
-          nextEntryLayerIds = [...prev.entryLayerIds, layerId];
-        }
+      // Higher index in `includes` = higher override priority (closer to `★ 本层`)
+      const targetIdx = direction === 'up' ? idx + 1 : idx - 1;
+      if (targetIdx < 0 || targetIdx >= current.length) {
+        return;
       }
+      const a = current[idx];
+      const b = current[targetIdx];
+      if (a === undefined || b === undefined) {
+        return;
+      }
+      current[idx] = b;
+      current[targetIdx] = a;
+      mutateActiveDraft((draft) => ({ ...draft, includes: current }));
+    },
 
-      recompute({
-        entryLayerIds: nextEntryLayerIds,
-        focus: { kind: 'layer', layerId: target.id, isNew: false },
-        ...(options?.tab !== undefined ? { activePrimitiveTab: options.tab } : {}),
-        activeLayerEditor: nextEditor,
-        gateRejection: undefined,
+    reorderBaseLayer(sourceId: LayerId, targetEntryIndex: number): void {
+      const prev = store.getSnapshot();
+      const current = [...(prev.activeWork.draft.includes ?? [])];
+      const sourceIndex = current.indexOf(sourceId);
+      if (sourceIndex === -1 || current.length <= 1) {
+        return;
+      }
+      const clampedTarget = Math.max(0, Math.min(current.length - 1, Math.trunc(targetEntryIndex)));
+      if (clampedTarget === sourceIndex) {
+        return;
+      }
+      const [moved] = current.splice(sourceIndex, 1);
+      if (moved === undefined) {
+        return;
+      }
+      current.splice(clampedTarget, 0, moved);
+      mutateActiveDraft((draft) => ({ ...draft, includes: current }));
+    },
+
+    clearBaseLayers(): void {
+      const prev = store.getSnapshot();
+      if ((prev.activeWork.draft.includes?.length ?? 0) === 0) {
+        return;
+      }
+      mutateActiveDraft((draft) => {
+        const { includes: _removed, ...rest } = draft;
+        return rest;
       });
-      return true;
     },
 
     updateDraftMeta(patch: Readonly<DraftLayerMetaPatch>): void {
       const prev = store.getSnapshot();
-      const editor = prev.activeLayerEditor;
-      if (editor === undefined) {
-        return;
-      }
+      const work = prev.activeWork;
 
-      const nextArchetype = patch.archetype ?? editor.draft.archetype;
-      const nextTitle = patch.title ?? editor.draft.title;
-      let nextId = patch.id ?? editor.draft.id;
-      let nextHasCustomId = patch.markCustomId ? true : editor.hasCustomId;
+      const nextArchetype = patch.archetype ?? work.draft.archetype;
+      const nextTitle = patch.title ?? work.draft.title;
+      let nextId = patch.id ?? work.draft.id;
+      let nextHasCustomId = patch.markCustomId ? true : work.hasCustomId;
 
-      if (editor.isNew && patch.id !== undefined) {
+      if (work.isNew && patch.id !== undefined) {
         nextHasCustomId = true;
       } else if (
-        editor.isNew &&
+        work.isNew &&
         !nextHasCustomId &&
-        patch.title !== undefined &&
-        patch.title.trim().length > 0
+        (patch.title !== undefined || patch.archetype !== undefined) &&
+        nextTitle.trim().length > 0
       ) {
         const prefix = nextArchetype ?? 'layer';
         nextId = deriveLayerSlugId(
-          patch.title,
+          nextTitle,
           prefix,
           prev.catalog.map((l) => l.id),
         );
       }
 
-      const nextSummary = Object.hasOwn(patch, 'summary') ? patch.summary : editor.draft.summary;
-      const nextPlayable = Object.hasOwn(patch, 'playable')
-        ? patch.playable
-        : editor.draft.playable;
+      const nextSummary = Object.hasOwn(patch, 'summary') ? patch.summary : work.draft.summary;
+      const nextPlayable = Object.hasOwn(patch, 'playable') ? patch.playable : work.draft.playable;
 
       mutateActiveDraft(
         (draft) => ({
           ...draft,
-          id: editor.isNew ? nextId : draft.id,
+          id: work.isNew ? nextId : draft.id,
           title: nextTitle,
           version: patch.version ?? draft.version,
           ...(nextSummary !== undefined ? { summary: nextSummary } : {}),
           ...(nextArchetype !== undefined ? { archetype: nextArchetype } : {}),
           ...(nextPlayable !== undefined ? { playable: nextPlayable } : {}),
         }),
-        {
-          hasCustomId: nextHasCustomId,
-          focusLayerId: editor.isNew ? nextId : editor.draft.id,
-        },
+        { hasCustomId: nextHasCustomId },
       );
     },
 
@@ -1217,6 +1246,20 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
       });
     },
 
+    suppressSection(sectionId: string): void {
+      const prev = store.getSnapshot();
+      const existsInInherited = prev.inheritedFolded.sections.some((sec) => sec.id === sectionId);
+      if (existsInInherited) {
+        this.maskDraftSection(sectionId);
+      } else {
+        this.removeDraftSectionKey(sectionId);
+      }
+    },
+
+    restoreSection(sectionId: string): void {
+      this.removeDraftSectionKey(sectionId);
+    },
+
     upsertDraftTrigger(triggerId: string, patch: Readonly<LayerTriggerPatch>): void {
       const cleanId = triggerId.trim();
       if (cleanId.length === 0) {
@@ -1255,6 +1298,20 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
         const { triggers: _removed, ...rest } = draft;
         return Object.keys(nextTriggers).length > 0 ? { ...rest, triggers: nextTriggers } : rest;
       });
+    },
+
+    suppressTrigger(triggerId: string): void {
+      const prev = store.getSnapshot();
+      const existsInInherited = prev.inheritedFolded.triggers.some((trig) => trig.id === triggerId);
+      if (existsInInherited) {
+        this.maskDraftTrigger(triggerId);
+      } else {
+        this.removeDraftTriggerKey(triggerId);
+      }
+    },
+
+    restoreTrigger(triggerId: string): void {
+      this.removeDraftTriggerKey(triggerId);
     },
 
     upsertDraftStateField(fieldKey: string, schema: StateFieldSchema | null): void {
@@ -1314,62 +1371,6 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
       });
     },
 
-    addDraftInclude(depId: LayerId): boolean {
-      const prev = store.getSnapshot();
-      const editor = prev.activeLayerEditor;
-      if (editor === undefined) {
-        return false;
-      }
-      const byId = new Map<LayerId, PromptLayerDef>();
-      for (const layer of prev.catalog) {
-        byId.set(layer.id, layer);
-      }
-      byId.set(editor.draft.id, editor.draft);
-
-      if (!byId.has(depId) || (editor.draft.includes ?? []).includes(depId)) {
-        return false;
-      }
-      if (wouldCreateIncludeCycle(editor.draft.id, depId, byId)) {
-        return false;
-      }
-      mutateActiveDraft((draft) => ({
-        ...draft,
-        includes: [...(draft.includes ?? []), depId],
-      }));
-      return true;
-    },
-
-    removeDraftInclude(depId: LayerId): void {
-      mutateActiveDraft((draft) => {
-        const nextIncludes = (draft.includes ?? []).filter((id) => id !== depId);
-        const { includes: _removed, ...rest } = draft;
-        return nextIncludes.length > 0 ? { ...rest, includes: nextIncludes } : rest;
-      });
-    },
-
-    moveDraftInclude(depId: LayerId, direction: 'up' | 'down'): void {
-      mutateActiveDraft((draft) => {
-        const current = [...(draft.includes ?? [])];
-        const idx = current.indexOf(depId);
-        if (idx === -1) {
-          return draft;
-        }
-        // Higher index in `includes` = higher priority
-        const targetIdx = direction === 'up' ? idx + 1 : idx - 1;
-        if (targetIdx < 0 || targetIdx >= current.length) {
-          return draft;
-        }
-        const a = current[idx];
-        const b = current[targetIdx];
-        if (a === undefined || b === undefined) {
-          return draft;
-        }
-        current[idx] = b;
-        current[targetIdx] = a;
-        return { ...draft, includes: current };
-      });
-    },
-
     setDraftCapabilityMode(capId: string, mode: CapabilityTriState): void {
       mutateActiveDraft((draft) => {
         const nextCaps: Record<string, CapabilityConfigValue | null> = {
@@ -1400,288 +1401,23 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
       }));
     },
 
-    resetActiveLayerDraft(): void {
-      const prev = store.getSnapshot();
-      const editor = prev.activeLayerEditor;
-      if (editor === undefined) {
-        return;
-      }
-      if (editor.isNew) {
-        const freshDraft: PromptLayerDef = {
-          id: editor.draft.id,
-          version: '1.0.0',
-          title: '',
-          archetype: 'persona',
-          playable: false,
-        };
-        recompute({
-          activeLayerEditor: {
-            isNew: true,
-            draft: freshDraft,
-            isDirty: true,
-            hasCustomId: false,
-          },
-          gateRejection: undefined,
-        });
-        return;
-      }
-      const saved =
-        editor.originalId !== undefined
-          ? prev.catalog.find((l) => l.id === editor.originalId)
-          : undefined;
-      if (saved === undefined) {
-        return;
-      }
-      recompute({
-        activeLayerEditor: {
-          isNew: false,
-          originalId: saved.id,
-          draft: structuredClone(saved),
-          isDirty: false,
-          hasCustomId: true,
-        },
-        gateRejection: undefined,
-      });
-    },
-
-    applySavedLayer(savedLayer: PromptLayerDef): void {
-      const prev = store.getSnapshot();
-      const nextCatalog = [...prev.catalog.filter((item) => item.id !== savedLayer.id), savedLayer];
-      const nextEditor: ActiveLayerEditorState = {
-        isNew: false,
-        originalId: savedLayer.id,
-        draft: structuredClone(savedLayer),
-        isDirty: false,
-        hasCustomId: true,
-      };
-      recompute({
-        catalog: nextCatalog,
-        focus: { kind: 'layer', layerId: savedLayer.id, isNew: false },
-        activeLayerEditor: nextEditor,
-        gateRejection: undefined,
-      });
-    },
-
-    loadRecipeForEditing(recipeId: LayerId): boolean {
-      const prev = store.getSnapshot();
-      const recipe = prev.catalog.find((layer) => layer.id === recipeId);
-      if (recipe === undefined) {
-        return false;
-      }
-      hasInitializedStack = true;
-      const unpackedIncludes = (recipe.includes ?? []).filter((id) => id !== recipe.id);
-      const unpackedDraft = extractDraftFromLayer(recipe);
-      recompute({
-        entryLayerIds: unpackedIncludes,
-        draftTweak: unpackedDraft,
-        editingRecipe: extractEditingMeta(recipe),
-        focus: { kind: 'folded' },
-        gateRejection: undefined,
-      });
-      return true;
-    },
-
-    detachEditingRecipe(): void {
-      const prev = store.getSnapshot();
-      if (prev.editingRecipe === undefined) {
-        return;
-      }
-      recompute({
-        editingRecipe: undefined,
-        gateRejection: undefined,
-      });
-    },
-
-    applySavedRecipe(savedLayer: PromptLayerDef): void {
-      const prev = store.getSnapshot();
-      const nextCatalog = [...prev.catalog.filter((item) => item.id !== savedLayer.id), savedLayer];
-      const unpackedIncludes = (savedLayer.includes ?? []).filter((id) => id !== savedLayer.id);
-      const unpackedDraft = extractDraftFromLayer(savedLayer);
-      hasInitializedStack = true;
-      recompute({
-        catalog: nextCatalog,
-        entryLayerIds: unpackedIncludes,
-        draftTweak: unpackedDraft,
-        editingRecipe: extractEditingMeta(savedLayer),
-        focus: { kind: 'folded' },
-        gateRejection: undefined,
-      });
-    },
-
-    applySavedTweak(savedLayer: PromptLayerDef): void {
-      const prev = store.getSnapshot();
-      const nextCatalog = [...prev.catalog.filter((item) => item.id !== savedLayer.id), savedLayer];
-      const nextStack = [...prev.entryLayerIds.filter((id) => id !== savedLayer.id), savedLayer.id];
-      hasInitializedStack = true;
-      recompute({
-        catalog: nextCatalog,
-        entryLayerIds: nextStack,
-        draftTweak: EMPTY_DRAFT_TWEAK,
-        gateRejection: undefined,
-      });
-    },
-
-    removeCatalogLayer(layerId: LayerId): void {
-      const prev = store.getSnapshot();
-      const nextCatalog = prev.catalog.filter((item) => item.id !== layerId);
-      const nextStack = prev.entryLayerIds.filter((id) => id !== layerId);
-      const nextEditing = prev.editingRecipe?.id === layerId ? undefined : prev.editingRecipe;
-      const nextEditor =
-        prev.activeLayerEditor?.originalId === layerId ? undefined : prev.activeLayerEditor;
-      const nextFocus: StudioFocusMode =
-        prev.focus.kind === 'layer' && prev.focus.layerId === layerId
-          ? { kind: 'folded' }
-          : prev.focus;
-      recompute({
-        catalog: nextCatalog,
-        entryLayerIds: nextStack,
-        editingRecipe: nextEditing,
-        activeLayerEditor: nextEditor,
-        focus: nextFocus,
-        gateRejection: undefined,
-      });
-    },
-
-    upsertSectionPatch(sectionId, patch): boolean {
-      const cleanId = sectionId.trim();
-      if (cleanId.length === 0) {
-        return false;
-      }
-      const gate = validateTier0Eligibility(cleanId, patch.content);
-      if (!gate.ok) {
-        recompute({ gateRejection: gate.violation });
-        return false;
-      }
-      const prev = store.getSnapshot();
-      const normalizedPatch: LayerSectionPatch = {
-        ...(patch.order !== undefined ? { order: patch.order } : {}),
-        ...(patch.title !== undefined && patch.title.trim().length > 0
-          ? { title: patch.title.trim() }
-          : {}),
-        ...(patch.mode !== undefined ? { mode: patch.mode } : {}),
-        content: patch.content,
-      };
-      recompute({
-        draftTweak: {
-          ...prev.draftTweak,
-          sections: {
-            ...prev.draftTweak.sections,
-            [cleanId]: normalizedPatch,
-          },
-        },
-        gateRejection: undefined,
-      });
-      return true;
-    },
-
-    suppressSection(sectionId: string): void {
-      const prev = store.getSnapshot();
-      recompute({
-        draftTweak: {
-          ...prev.draftTweak,
-          sections: {
-            ...prev.draftTweak.sections,
-            [sectionId]: null,
-          },
-        },
-        gateRejection: undefined,
-      });
-    },
-
-    restoreSection(sectionId: string): void {
-      const prev = store.getSnapshot();
-      if (!Object.hasOwn(prev.draftTweak.sections, sectionId)) {
-        return;
-      }
-      const nextSections: Record<string, LayerSectionPatch | null> = {
-        ...prev.draftTweak.sections,
-      };
-      delete nextSections[sectionId];
-      recompute({
-        draftTweak: {
-          ...prev.draftTweak,
-          sections: nextSections,
-        },
-        gateRejection: undefined,
-      });
-    },
-
     toggleCapability(capabilityId: string, enabled: boolean): void {
       const prev = store.getSnapshot();
-      const baseFolded =
-        prev.linearizedLayers.length > 0 ? foldLayerStack(prev.linearizedLayers) : EMPTY_FOLDED;
-      const baseActive = Object.hasOwn(baseFolded.capabilities, capabilityId);
-      const nextCaps: Record<string, CapabilityConfigValue | null> = {
-        ...prev.draftTweak.capabilities,
-      };
-      if (enabled === baseActive) {
-        delete nextCaps[capabilityId];
-      } else {
-        nextCaps[capabilityId] = enabled;
-      }
-      recompute({
-        draftTweak: {
-          ...prev.draftTweak,
-          capabilities: nextCaps,
-        },
-        gateRejection: undefined,
-      });
-    },
-
-    upsertTriggerPatch(triggerId: string, patch: Readonly<LayerTriggerPatch>): void {
-      const cleanId = triggerId.trim();
-      if (cleanId.length === 0) {
-        return;
-      }
-      const prev = store.getSnapshot();
-      recompute({
-        draftTweak: {
-          ...prev.draftTweak,
-          triggers: {
-            ...prev.draftTweak.triggers,
-            [cleanId]: { ...patch },
-          },
-        },
-        gateRejection: undefined,
-      });
-    },
-
-    suppressTrigger(triggerId: string): void {
-      const prev = store.getSnapshot();
-      recompute({
-        draftTweak: {
-          ...prev.draftTweak,
-          triggers: {
-            ...prev.draftTweak.triggers,
-            [triggerId]: null,
-          },
-        },
-        gateRejection: undefined,
-      });
-    },
-
-    restoreTrigger(triggerId: string): void {
-      const prev = store.getSnapshot();
-      if (!Object.hasOwn(prev.draftTweak.triggers, triggerId)) {
-        return;
-      }
-      const nextTriggers: Record<string, LayerTriggerPatch | null> = {
-        ...prev.draftTweak.triggers,
-      };
-      delete nextTriggers[triggerId];
-      recompute({
-        draftTweak: {
-          ...prev.draftTweak,
-          triggers: nextTriggers,
-        },
-        gateRejection: undefined,
-      });
-    },
-
-    resetDraftTweaks(): void {
-      recompute({
-        draftTweak: EMPTY_DRAFT_TWEAK,
-        gateRejection: undefined,
+      const inheritedActive = Object.hasOwn(prev.inheritedFolded.capabilities, capabilityId);
+      mutateActiveDraft((draft) => {
+        const nextCaps: Record<string, CapabilityConfigValue | null> = {
+          ...(draft.capabilities ?? {}),
+        };
+        if (inheritedActive === enabled) {
+          delete nextCaps[capabilityId];
+        } else if (!inheritedActive && enabled) {
+          nextCaps[capabilityId] = defaultEnabledCapabilityValue(capabilityId);
+        } else {
+          // Inherited active && !enabled -> explicitly mask inherited capability with `null`
+          nextCaps[capabilityId] = null;
+        }
+        const { capabilities: _removed, ...rest } = draft;
+        return Object.keys(nextCaps).length > 0 ? { ...rest, capabilities: nextCaps } : rest;
       });
     },
 
@@ -1713,92 +1449,9 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
       });
     },
 
-    buildDraftTopLayer(): PromptLayerDef | undefined {
-      const prev = store.getSnapshot();
-      if (!prev.hasDraftChanges) {
-        return undefined;
-      }
-      return materializeDraftLayer(prev.draftTweak, DRAFT_TWEAK_LAYER_ID, 'Canvas Draft');
-    },
-
-    buildTweakLayerDef(input: Readonly<SaveTweakLayerInput>): PromptLayerDef | undefined {
-      const prev = store.getSnapshot();
-      if (!prev.hasDraftChanges) {
-        return undefined;
-      }
-      const cleanTitle = input.title.trim() || input.id;
-      return materializeDraftLayer(
-        prev.draftTweak,
-        input.id,
-        cleanTitle,
-        input.version ?? '1.0.0',
-        input.summary,
-      );
-    },
-
-    buildRecipeLayerDef(input: Readonly<SaveRecipeInput>): PromptLayerDef | undefined {
-      const prev = store.getSnapshot();
-      if (!prev.canSaveRecipe) {
-        return undefined;
-      }
-      const cleanTitle = input.title.trim() || input.id;
-      const cleanSummary = input.summary?.trim();
-      const includes = prev.entryLayerIds.filter((id) => id !== input.id);
-      const existing =
-        prev.editingRecipe?.id === input.id
-          ? prev.catalog.find((layer) => layer.id === input.id)
-          : undefined;
-
-      return {
-        id: input.id,
-        version: input.version ?? existing?.version ?? '1.0.0',
-        title: cleanTitle,
-        ...(cleanSummary !== undefined && cleanSummary.length > 0 ? { summary: cleanSummary } : {}),
-        archetype: 'recipe',
-        playable: existing?.playable ?? true,
-        ...(includes.length > 0 ? { includes } : {}),
-        ...(Object.keys(prev.draftTweak.sections).length > 0
-          ? { sections: prev.draftTweak.sections }
-          : {}),
-        ...(Object.keys(prev.draftTweak.triggers).length > 0
-          ? { triggers: prev.draftTweak.triggers }
-          : {}),
-        ...(Object.keys(prev.draftTweak.capabilities).length > 0
-          ? { capabilities: prev.draftTweak.capabilities }
-          : {}),
-        ...(existing?.state !== undefined ? { state: existing.state } : {}),
-      };
-    },
-
     getPreviewRpcPayload(): VirtualismRpcRequest<'layers/previewStack'> {
       const prev = store.getSnapshot();
-      if (prev.focus.kind === 'layer' && prev.activeLayerEditor !== undefined) {
-        const editor = prev.activeLayerEditor;
-        if (!editor.isNew && !editor.isDirty) {
-          return { entryLayerIds: [editor.draft.id] };
-        }
-        const safeDraft: PromptLayerDef = {
-          ...editor.draft,
-          title: editor.draft.title.trim().length > 0 ? editor.draft.title : editor.draft.id,
-        };
-        return {
-          entryLayerIds: [...(editor.draft.includes ?? [])],
-          draftTopLayer: safeDraft,
-        };
-      }
-
-      if (prev.editingRecipe !== undefined && !prev.isEditingRecipeDirty) {
-        return { entryLayerIds: [prev.editingRecipe.id] };
-      }
-
-      const draftTopLayer = prev.hasDraftChanges
-        ? materializeDraftLayer(prev.draftTweak, DRAFT_TWEAK_LAYER_ID, 'Canvas Draft')
-        : undefined;
-
-      return {
-        entryLayerIds: [...prev.entryLayerIds],
-        ...(draftTopLayer !== undefined ? { draftTopLayer } : {}),
-      };
+      return computePreviewRpcPayload(prev.activeWork, prev.baseEntryIds);
     },
 
     getLaunchRpcPayload(openingId?: string): VirtualismRpcRequest<'sessions/createFromLayers'> {

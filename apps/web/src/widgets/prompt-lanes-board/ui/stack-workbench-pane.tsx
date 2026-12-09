@@ -4,18 +4,16 @@ import {
   dropTargetForElements,
 } from '@atlaskit/pragmatic-drag-and-drop/element/adapter';
 import { useLocalization } from '@fluent/react';
-import { assertNever, type LayerId } from '@virtualism/shared';
+import { assertNever, type LayerId, type PromptLayerDef } from '@virtualism/shared';
 import {
   ArrowDown,
   ArrowUp,
   ChevronDown,
   ChevronRight,
   CircleSlash,
-  FilePlus2,
   GripVertical,
   Layers,
   Plus,
-  RotateCcw,
   X,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
@@ -27,31 +25,25 @@ import type {
   GeometricOperator,
   StackTreeNode,
 } from '../model/geometric-matrix.ts';
-import {
-  DRAFT_TWEAK_LAYER_ID,
-  type EditingRecipeMeta,
-  type StudioFocusMode,
-} from '../model/layer-algebra-store.ts';
+import type { StudioStackFocus } from '../model/layer-algebra-store.ts';
 
 export type StackDropEdge = 'top' | 'bottom';
 
 export interface StackWorkbenchPaneProps {
-  readonly entryLayerIds: readonly LayerId[];
+  readonly draft: PromptLayerDef;
+  readonly selfOccupancy: FourDotOccupancy;
+  readonly baseEntryIds: readonly LayerId[];
   readonly stackTree: readonly StackTreeNode[];
-  readonly linearizedCount: number;
-  readonly hasDraftChanges: boolean;
-  readonly focus: StudioFocusMode;
-  readonly editingRecipe?: EditingRecipeMeta;
-  readonly isEditingRecipeDirty: boolean;
-  readonly onSelectFolded: () => void;
-  readonly onSelectLayerForEdit: (layerId: LayerId) => void;
-  readonly onRemoveLayer: (layerId: LayerId) => void;
-  readonly onMoveLayer: (layerId: LayerId, direction: 'up' | 'down') => void;
-  readonly onReorderLayer: (sourceLayerId: LayerId, targetIndex: number) => void;
-  readonly onClearStack: () => void;
-  readonly onResetDraftTweaks: () => void;
-  readonly onOpenLayerPicker: () => void;
-  readonly onCreateNewLayer: () => void;
+  readonly totalLayerCount: number;
+  readonly focus: StudioStackFocus;
+  readonly onSelectMergedOverview: () => void;
+  readonly onSelectSelfLayer: () => void;
+  readonly onSelectBaseLayer: (layerId: LayerId) => void;
+  readonly onRemoveBaseLayer: (layerId: LayerId) => void;
+  readonly onMoveBaseLayer: (layerId: LayerId, direction: 'up' | 'down') => void;
+  readonly onReorderBaseLayer: (sourceLayerId: LayerId, targetIndex: number) => void;
+  readonly onClearBaseLayers: () => void;
+  readonly onOpenBasePicker: () => void;
 }
 
 const STACK_LAYER_DRAG_KIND = 'virtualism-stack-layer' as const;
@@ -74,7 +66,7 @@ function readDropEdge(data: Readonly<Record<string | symbol, unknown>>): StackDr
 
 /**
  * Translates a visual top-to-bottom drop (where index 0 on screen is the highest-precedence
- * top layer) into the target index in bottom-to-top `entryLayerIds`.
+ * base layer right beneath `★ Self Layer`) into the target index in bottom-to-top `baseEntryIds`.
  */
 export function computeStackDropTargetIndex(
   entryLayerIds: readonly LayerId[],
@@ -172,48 +164,44 @@ function FourDotStrip({ occupancy }: Readonly<{ occupancy: FourDotOccupancy }>) 
 
 interface StackTreeBranchProps {
   readonly node: StackTreeNode;
-  readonly entryLayerIds: readonly LayerId[];
-  readonly focus: StudioFocusMode;
-  readonly hasDraftChanges: boolean;
-  readonly isTopExplicit: boolean;
+  readonly baseEntryIds: readonly LayerId[];
+  readonly focus: StudioStackFocus;
   readonly collapsedKeys: ReadonlySet<string>;
   readonly onToggleCollapse: (treeKey: string) => void;
-  readonly onSelectLayerForEdit: (layerId: LayerId) => void;
-  readonly onMoveLayer: (layerId: LayerId, direction: 'up' | 'down') => void;
-  readonly onReorderLayer: (sourceLayerId: LayerId, targetIndex: number) => void;
-  readonly onRemoveLayer: (layerId: LayerId) => void;
+  readonly onSelectBaseLayer: (layerId: LayerId) => void;
+  readonly onMoveBaseLayer: (layerId: LayerId, direction: 'up' | 'down') => void;
+  readonly onReorderBaseLayer: (sourceLayerId: LayerId, targetIndex: number) => void;
+  readonly onRemoveBaseLayer: (layerId: LayerId) => void;
 }
 
 function StackTreeBranch({
   node,
-  entryLayerIds,
+  baseEntryIds,
   focus,
-  hasDraftChanges,
-  isTopExplicit,
   collapsedKeys,
   onToggleCollapse,
-  onSelectLayerForEdit,
-  onMoveLayer,
-  onReorderLayer,
-  onRemoveLayer,
+  onSelectBaseLayer,
+  onMoveBaseLayer,
+  onReorderBaseLayer,
+  onRemoveBaseLayer,
 }: StackTreeBranchProps) {
   const { l10n } = useLocalization();
   const rowRef = useRef<HTMLDivElement | null>(null);
   const dragHandleRef = useRef<HTMLButtonElement | null>(null);
-  const entryLayerIdsRef = useRef<readonly LayerId[]>(entryLayerIds);
-  const onReorderLayerRef = useRef(onReorderLayer);
-  entryLayerIdsRef.current = entryLayerIds;
-  onReorderLayerRef.current = onReorderLayer;
+  const baseEntryIdsRef = useRef<readonly LayerId[]>(baseEntryIds);
+  const onReorderBaseLayerRef = useRef(onReorderBaseLayer);
+  baseEntryIdsRef.current = baseEntryIds;
+  onReorderBaseLayerRef.current = onReorderBaseLayer;
 
   const [isDragging, setIsDragging] = useState(false);
   const [dropEdge, setDropEdge] = useState<StackDropEdge | null>(null);
 
-  const canDragReorder = node.isExplicit && node.depth === 0 && entryLayerIds.length > 1;
+  const canDragReorder = node.isExplicit && node.depth === 0 && baseEntryIds.length > 1;
   const hasChildren = node.children.length > 0;
   const isCollapsed = collapsedKeys.has(node.treeKey);
-  const isSelected = focus.kind === 'layer' && !focus.isNew && focus.layerId === node.layerId;
-  const explicitIdx = node.isExplicit ? entryLayerIds.indexOf(node.layerId) : -1;
-  const canMoveUp = node.isExplicit && explicitIdx < entryLayerIds.length - 1;
+  const isSelected = focus.kind === 'base' && focus.layerId === node.layerId;
+  const explicitIdx = node.isExplicit ? baseEntryIds.indexOf(node.layerId) : -1;
+  const canMoveUp = node.isExplicit && explicitIdx < baseEntryIds.length - 1;
   const canMoveDown = node.isExplicit && explicitIdx > 0;
   const indentPadding = Math.min(node.depth, 4) * 14;
 
@@ -273,13 +261,13 @@ function StackTreeBranch({
           }
           const edge = readDropEdge(self.data) ?? 'bottom';
           const targetIdx = computeStackDropTargetIndex(
-            entryLayerIdsRef.current,
+            baseEntryIdsRef.current,
             source.data.layerId,
             node.layerId,
             edge,
           );
           if (targetIdx !== null) {
-            onReorderLayerRef.current(source.data.layerId, targetIdx);
+            onReorderBaseLayerRef.current(source.data.layerId, targetIdx);
           }
         },
       }),
@@ -300,7 +288,7 @@ function StackTreeBranch({
         className={cn(
           'flex items-center gap-1 rounded-lg border px-2 py-1.5 text-xs transition-colors',
           isSelected
-            ? 'border-accent-primary bg-accent-primary/15 text-fg-primary'
+            ? 'border-status-warning bg-status-warning/15 text-fg-primary'
             : node.isExplicit
               ? 'border-border-subtle bg-surface-canvas text-fg-primary hover:border-border-strong'
               : 'border-border-subtle/70 border-l-2 border-l-border-strong bg-surface-canvas/55 text-fg-secondary hover:border-border-strong',
@@ -357,7 +345,7 @@ function StackTreeBranch({
           type="button"
           data-select-layer={node.layerId}
           aria-current={isSelected ? 'true' : undefined}
-          onClick={() => onSelectLayerForEdit(node.layerId)}
+          onClick={() => onSelectBaseLayer(node.layerId)}
           className="flex min-w-0 flex-1 flex-col gap-0.5 text-left cursor-pointer"
         >
           <div className="flex items-center gap-1.5">
@@ -374,11 +362,6 @@ function StackTreeBranch({
               <span className="text-[10px] text-fg-muted">
                 {formatFluentMessage(l10n, archetypeLabelId(node.layer.archetype))}
               </span>
-            )}
-            {isTopExplicit && !hasDraftChanges && (
-              <Badge variant="success" className="px-1 py-0 text-[10px]">
-                {formatFluentMessage(l10n, 'lanes-stack-top-wins')}
-              </Badge>
             )}
             {node.isCyclicRef && (
               <Badge variant="danger" className="px-1 py-0 text-[10px]">
@@ -397,7 +380,7 @@ function StackTreeBranch({
               disabled={!canMoveUp}
               aria-label={formatFluentAttribute(l10n, 'lanes-stack-move-higher', 'aria-label')}
               title={formatFluentAttribute(l10n, 'lanes-stack-move-higher', 'title')}
-              onClick={() => onMoveLayer(node.layerId, 'up')}
+              onClick={() => onMoveBaseLayer(node.layerId, 'up')}
             >
               <ArrowUp className="h-3 w-3" aria-hidden="true" />
             </Button>
@@ -408,7 +391,7 @@ function StackTreeBranch({
               disabled={!canMoveDown}
               aria-label={formatFluentAttribute(l10n, 'lanes-stack-move-lower', 'aria-label')}
               title={formatFluentAttribute(l10n, 'lanes-stack-move-lower', 'title')}
-              onClick={() => onMoveLayer(node.layerId, 'down')}
+              onClick={() => onMoveBaseLayer(node.layerId, 'down')}
             >
               <ArrowDown className="h-3 w-3" aria-hidden="true" />
             </Button>
@@ -417,7 +400,7 @@ function StackTreeBranch({
               size="icon"
               className="h-6 w-6"
               aria-label={formatFluentAttribute(l10n, 'lanes-stack-remove-layer', 'aria-label')}
-              onClick={() => onRemoveLayer(node.layerId)}
+              onClick={() => onRemoveBaseLayer(node.layerId)}
             >
               <X className="h-3 w-3 text-status-danger" aria-hidden="true" />
             </Button>
@@ -431,16 +414,14 @@ function StackTreeBranch({
             <StackTreeBranch
               key={child.treeKey}
               node={child}
-              entryLayerIds={entryLayerIds}
+              baseEntryIds={baseEntryIds}
               focus={focus}
-              hasDraftChanges={hasDraftChanges}
-              isTopExplicit={false}
               collapsedKeys={collapsedKeys}
               onToggleCollapse={onToggleCollapse}
-              onSelectLayerForEdit={onSelectLayerForEdit}
-              onMoveLayer={onMoveLayer}
-              onReorderLayer={onReorderLayer}
-              onRemoveLayer={onRemoveLayer}
+              onSelectBaseLayer={onSelectBaseLayer}
+              onMoveBaseLayer={onMoveBaseLayer}
+              onReorderBaseLayer={onReorderBaseLayer}
+              onRemoveBaseLayer={onRemoveBaseLayer}
             />
           ))}
         </ul>
@@ -450,22 +431,20 @@ function StackTreeBranch({
 }
 
 export function StackWorkbenchPane({
-  entryLayerIds,
+  draft,
+  selfOccupancy,
+  baseEntryIds,
   stackTree,
-  linearizedCount,
-  hasDraftChanges,
+  totalLayerCount,
   focus,
-  editingRecipe,
-  isEditingRecipeDirty,
-  onSelectFolded,
-  onSelectLayerForEdit,
-  onRemoveLayer,
-  onMoveLayer,
-  onReorderLayer,
-  onClearStack,
-  onResetDraftTweaks,
-  onOpenLayerPicker,
-  onCreateNewLayer,
+  onSelectMergedOverview,
+  onSelectSelfLayer,
+  onSelectBaseLayer,
+  onRemoveBaseLayer,
+  onMoveBaseLayer,
+  onReorderBaseLayer,
+  onClearBaseLayers,
+  onOpenBasePicker,
 }: StackWorkbenchPaneProps) {
   const { l10n } = useLocalization();
   const [collapsedKeys, setCollapsedKeys] = useState<ReadonlySet<string>>(() => new Set());
@@ -482,52 +461,46 @@ export function StackWorkbenchPane({
     });
   };
 
-  const totalEffectiveCount = linearizedCount + (hasDraftChanges ? 1 : 0);
+  const selfDisplayTitle =
+    draft.title.trim().length > 0
+      ? draft.title.trim()
+      : formatFluentMessage(l10n, 'lanes-studio-untitled-layer');
+  const hasBaseLayers = baseEntryIds.length > 0;
 
   return (
     <aside data-stack-workbench-pane="true" className="flex min-h-0 flex-col gap-3">
-      {/* Focused Active Layer Stack Pane (Z Axis Only) */}
       <section
         data-active-stack-section="true"
         className="flex flex-col gap-2.5 rounded-xl border border-border-subtle bg-surface-panel p-3"
       >
+        {/* Header: Work Layer Stack + Total Count (always >= 1) */}
         <div className="flex items-center justify-between gap-2 text-xs">
-          <div className="min-w-0">
-            <div className="flex items-center gap-1.5 font-semibold text-fg-primary">
-              <Layers className="h-3.5 w-3.5 text-accent-primary" aria-hidden="true" />
-              <span>
-                {formatFluentMessage(l10n, 'lanes-stack-heading', {
-                  count: totalEffectiveCount,
-                })}
-              </span>
-            </div>
-            <p className="mt-0.5 text-[11px] text-fg-muted">
-              {formatFluentMessage(l10n, 'lanes-stack-lww-hint')}
-            </p>
+          <div className="flex min-w-0 items-center gap-1.5 font-semibold text-fg-primary">
+            <Layers className="h-3.5 w-3.5 shrink-0 text-accent-primary" aria-hidden="true" />
+            <span className="truncate">
+              {formatFluentMessage(l10n, 'lanes-stack-work-heading')}
+            </span>
           </div>
-
-          {(entryLayerIds.length > 0 || hasDraftChanges) && (
-            <Button
-              variant="ghost"
-              size="sm"
-              className="h-7 shrink-0 px-2 text-xs"
-              onClick={onClearStack}
-            >
-              <CircleSlash className="h-3 w-3" aria-hidden="true" />
-              <span>{formatFluentMessage(l10n, 'lanes-stack-clear-identity')}</span>
-            </Button>
-          )}
+          <Badge
+            variant="muted"
+            className="shrink-0 font-mono text-[10px]"
+            data-stack-total-layers={totalLayerCount}
+          >
+            {formatFluentMessage(l10n, 'lanes-studio-telemetry-layers', {
+              count: totalLayerCount,
+            })}
+          </Badge>
         </div>
 
-        {/* Top Pinned Selector: Merged Overview */}
+        {/* Row 1: Merged Overview (Final Effective Result) */}
         <button
           type="button"
-          data-focus-folded="true"
-          aria-pressed={focus.kind === 'folded'}
-          onClick={onSelectFolded}
+          data-select-merged-overview="true"
+          aria-pressed={focus.kind === 'merged'}
+          onClick={onSelectMergedOverview}
           className={cn(
             'flex w-full items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-left text-xs transition-colors cursor-pointer',
-            focus.kind === 'folded'
+            focus.kind === 'merged'
               ? 'border-accent-primary bg-accent-primary/15 text-fg-primary'
               : 'border-border-subtle bg-surface-canvas text-fg-secondary hover:border-border-strong hover:text-fg-primary',
           )}
@@ -538,118 +511,112 @@ export function StackWorkbenchPane({
             </span>
             <div className="min-w-0">
               <div className="truncate font-semibold">
-                {formatFluentMessage(l10n, 'lanes-stack-folded-selector')}
+                {formatFluentMessage(l10n, 'lanes-stack-merged-selector')}
               </div>
               <div className="truncate text-[10px] text-fg-muted">
-                {formatFluentMessage(l10n, 'lanes-stack-folded-desc')}
+                {formatFluentMessage(l10n, 'lanes-stack-merged-desc')}
               </div>
             </div>
           </div>
           <Badge variant="muted" className="shrink-0 font-mono text-[10px]">
-            {totalEffectiveCount}
+            {totalLayerCount}
           </Badge>
         </button>
 
-        {/* Ordered Film Stack (Top Wins -> Bottom Base) */}
-        {totalEffectiveCount === 0 ? (
-          <div
-            data-stack-identity="true"
-            className="space-y-1.5 rounded-lg border border-dashed border-border-strong bg-surface-canvas/70 p-3 text-xs"
-          >
-            <div className="flex items-center gap-1.5">
-              <Badge variant="success" className="font-mono">
-                {formatFluentMessage(l10n, 'lanes-stack-identity-badge')}
-              </Badge>
-              <span className="font-medium text-fg-primary">
-                {formatFluentMessage(l10n, 'lanes-stack-identity-title')}
-              </span>
-            </div>
-            <p className="text-[11px] leading-relaxed text-fg-muted">
-              {formatFluentMessage(l10n, 'lanes-stack-identity-desc')}
-            </p>
-          </div>
-        ) : (
-          <ul className="space-y-1.5" data-layer-stack-list="true">
-            {hasDraftChanges && (
-              <li
-                data-stack-layer-id={DRAFT_TWEAK_LAYER_ID}
-                data-stack-layer-role="draft"
-                className="flex items-center justify-between gap-2 rounded-lg border border-accent-primary/50 bg-accent-primary/10 px-2.5 py-2 text-xs"
-              >
-                <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                  <Badge variant="accent" className="font-mono text-[10px]">
-                    #{linearizedCount + 1}
-                  </Badge>
-                  <span className="truncate font-semibold text-fg-primary">
-                    {formatFluentMessage(l10n, 'lanes-stack-draft-label')}
-                  </span>
-                  <Badge
-                    variant={
-                      editingRecipe !== undefined && !isEditingRecipeDirty ? 'accent' : 'warning'
-                    }
-                    className="text-[10px]"
-                  >
-                    {formatFluentMessage(
-                      l10n,
-                      editingRecipe !== undefined && !isEditingRecipeDirty
-                        ? 'lanes-stack-draft-recipe-tag'
-                        : 'lanes-stack-draft-unsaved-tag',
-                    )}
-                  </Badge>
-                </div>
-
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="h-6 shrink-0 px-1.5 text-[11px]"
-                  onClick={onResetDraftTweaks}
-                >
-                  <RotateCcw className="h-3 w-3" aria-hidden="true" />
-                  <span>{formatFluentMessage(l10n, 'lanes-stack-reset-draft')}</span>
-                </Button>
-              </li>
+        {/* Divider + Pinned Top Row: ★ Self Layer */}
+        <div className="border-t border-border-subtle pt-2.5">
+          <button
+            type="button"
+            data-select-self-layer="true"
+            aria-current={focus.kind === 'self' ? 'true' : undefined}
+            onClick={onSelectSelfLayer}
+            className={cn(
+              'flex w-full flex-col gap-1 rounded-lg border px-2.5 py-2 text-left text-xs transition-colors cursor-pointer',
+              focus.kind === 'self'
+                ? 'border-accent-primary bg-accent-primary/15 text-fg-primary shadow-xs'
+                : 'border-accent-primary/35 bg-accent-primary/5 text-fg-primary hover:border-accent-primary/70',
             )}
+          >
+            <div className="flex w-full items-center justify-between gap-1.5">
+              <span className="truncate font-semibold">
+                {formatFluentMessage(l10n, 'lanes-studio-doc-title', { title: selfDisplayTitle })}
+              </span>
+              <Badge variant="accent" className="shrink-0 px-1.5 py-0 text-[10px]">
+                {formatFluentMessage(l10n, 'lanes-stack-self-badge')}
+              </Badge>
+            </div>
+            <div className="flex w-full items-center justify-between gap-2">
+              <span className="truncate text-[10px] text-fg-muted">
+                {formatFluentMessage(
+                  l10n,
+                  hasBaseLayers
+                    ? 'lanes-stack-self-subtitle-with-base'
+                    : 'lanes-stack-self-subtitle-standalone',
+                )}
+              </span>
+              <FourDotStrip occupancy={selfOccupancy} />
+            </div>
+          </button>
+        </div>
 
-            {stackTree.map((node, idx) => (
-              <StackTreeBranch
-                key={node.treeKey}
-                node={node}
-                entryLayerIds={entryLayerIds}
-                focus={focus}
-                hasDraftChanges={hasDraftChanges}
-                isTopExplicit={idx === 0}
-                collapsedKeys={collapsedKeys}
-                onToggleCollapse={handleToggleCollapse}
-                onSelectLayerForEdit={onSelectLayerForEdit}
-                onMoveLayer={onMoveLayer}
-                onReorderLayer={onReorderLayer}
-                onRemoveLayer={onRemoveLayer}
-              />
-            ))}
-          </ul>
-        )}
+        {/* Underneath Base Stack (`includes`, top-to-bottom override order) */}
+        <div className="space-y-2 border-t border-border-subtle pt-2.5">
+          <div className="flex items-center justify-between gap-2 text-[11px]">
+            <span className="font-medium text-fg-secondary">
+              {formatFluentMessage(l10n, 'lanes-stack-base-heading')}
+            </span>
+            {hasBaseLayers && (
+              <Button
+                variant="ghost"
+                size="sm"
+                className="h-6 shrink-0 px-1.5 text-[11px]"
+                data-clear-base-layers="true"
+                onClick={onClearBaseLayers}
+              >
+                <CircleSlash className="h-3 w-3" aria-hidden="true" />
+                <span>{formatFluentMessage(l10n, 'lanes-stack-clear-base-btn')}</span>
+              </Button>
+            )}
+          </div>
 
-        {/* On-Demand Layer Addition & Creation Controls */}
-        <div className="flex flex-col gap-1.5 border-t border-border-subtle pt-2.5">
+          {!hasBaseLayers ? (
+            <div
+              data-base-stack-empty="true"
+              className="rounded-lg border border-dashed border-border-strong bg-surface-canvas/65 p-3 text-[11px] leading-relaxed text-fg-muted"
+            >
+              {formatFluentMessage(l10n, 'lanes-stack-base-empty-hint')}
+            </div>
+          ) : (
+            <ul className="space-y-1.5" data-layer-stack-list="true">
+              {stackTree.map((node) => (
+                <StackTreeBranch
+                  key={node.treeKey}
+                  node={node}
+                  baseEntryIds={baseEntryIds}
+                  focus={focus}
+                  collapsedKeys={collapsedKeys}
+                  onToggleCollapse={handleToggleCollapse}
+                  onSelectBaseLayer={onSelectBaseLayer}
+                  onMoveBaseLayer={onMoveBaseLayer}
+                  onReorderBaseLayer={onReorderBaseLayer}
+                  onRemoveBaseLayer={onRemoveBaseLayer}
+                />
+              ))}
+            </ul>
+          )}
+        </div>
+
+        {/* Bottom Single Action: + Add Base Layer */}
+        <div className="border-t border-border-subtle pt-2.5">
           <Button
             variant="secondary"
             size="sm"
             className="w-full justify-center"
-            data-open-layer-picker="true"
-            onClick={onOpenLayerPicker}
+            data-open-base-picker="true"
+            onClick={onOpenBasePicker}
           >
             <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>{formatFluentMessage(l10n, 'lanes-stack-add-layer-btn')}</span>
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            className="w-full justify-center"
-            data-create-blank-layer="true"
-            onClick={onCreateNewLayer}
-          >
-            <FilePlus2 className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>{formatFluentMessage(l10n, 'lanes-stack-new-blank-btn')}</span>
+            <span>{formatFluentMessage(l10n, 'lanes-stack-add-base-btn')}</span>
           </Button>
         </div>
       </section>

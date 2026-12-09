@@ -96,6 +96,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
     expect(formatFluentMessage(zh, 'canvas-title')).toBe('图层工坊');
     expect(formatFluentMessage(zh, 'a2ui-modal-title')).toContain('交互');
     expect(formatFluentMessage(zh, 'lanes-tier0-heading')).toBe('常驻提示词');
+    expect(formatFluentMessage(zh, 'lanes-prim-tab-capabilities')).toBe('功能开关');
     expect(formatFluentMessage(zh, 'lanes-tools-heading')).toBe('自动挂载工具');
     expect(formatFluentMessage(zh, 'lanes-studio-identity-title')).toBe('纯净原生对话');
     expect(formatFluentMessage(zh, 'cache-diag-title')).toContain('水位线');
@@ -106,6 +107,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       'Describe your action',
     );
     expect(formatFluentMessage(en, 'lanes-tier0-heading')).toBe('System Prompts');
+    expect(formatFluentMessage(en, 'lanes-prim-tab-capabilities')).toBe('Capabilities');
     expect(formatFluentMessage(en, 'lanes-tools-heading')).toBe('Auto-Mounted Tools');
     expect(formatFluentMessage(en, 'lanes-studio-identity-title')).toBe('Pure Native Chat');
     expect(formatFluentMessage(en, 'cache-diag-title')).toContain('KV Cache');
@@ -1611,22 +1613,62 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
 
       await waitFor(() => {
         expect(screen.getByText('Layer Studio')).toBeTruthy();
-        expect(screen.getByText('Active Layer Stack (2)')).toBeTruthy();
+        expect(container.querySelector('[data-studio-doc-title="true"]')?.textContent).toContain(
+          'Untitled Layer',
+        );
+        expect(container.querySelector('[data-stack-total-layers="1"]')).not.toBeNull();
+      });
+
+      // Open `mistport-dm-chronicle` via Top Document Bar [Open Layer…] (`mode="open-doc"`)
+      const openDocBtn = container.querySelector('[data-studio-open-doc="true"]');
+      expect(openDocBtn).not.toBeNull();
+      if (openDocBtn instanceof HTMLElement) {
+        fireEvent.click(openDocBtn);
+      }
+      const openDialog = await waitFor(() => {
+        const el = document.querySelector('[data-layer-picker-mode="open-doc"]');
+        expect(el).not.toBeNull();
+        return el;
+      });
+      if (openDialog instanceof HTMLElement) {
+        const openStoryBtn = openDialog.querySelector(
+          '[data-picker-open-doc="mistport-dm-chronicle"]',
+        );
+        expect(openStoryBtn).not.toBeNull();
+        if (openStoryBtn instanceof HTMLElement) {
+          fireEvent.click(openStoryBtn);
+        }
+      }
+
+      await waitFor(() => {
+        expect(container.querySelector('[data-studio-doc-title="true"]')?.textContent).toContain(
+          'Mistport Chronicle',
+        );
+        expect(container.querySelector('[data-stack-total-layers="2"]')).not.toBeNull();
       });
 
       // Zero KV Cache Diagnostics tab inside CanvasPage (strict Prompt vs Conversation Observability split)
       expect(screen.queryByText(/Cache Waterline Diagnostics/i)).toBeNull();
       expect(container.querySelector('[data-cache-diagnostics="true"]')).toBeNull();
 
-      // Collapsible includes DAG tree & human-titled provenance badge (`Mistport Lore → Mistport Chronicle`)
+      // Base stack displays `mistport-lore` underneath pinned `★ Mistport Chronicle`
       const stackItems = container.querySelectorAll('[data-stack-layer-id]');
       expect(Array.from(stackItems).map((el) => el.getAttribute('data-stack-layer-id'))).toEqual([
-        'mistport-dm-chronicle',
         'mistport-lore',
       ]);
-      expect(
-        screen.getAllByText('Mistport Lore → Mistport Chronicle').length,
-      ).toBeGreaterThanOrEqual(1);
+
+      // Switch to Merged Overview (Final) to inspect cross-layer provenance, overrides & inline diff
+      const mergedBtn = container.querySelector('[data-select-merged-overview="true"]');
+      expect(mergedBtn).not.toBeNull();
+      if (mergedBtn instanceof HTMLElement) {
+        fireEvent.click(mergedBtn);
+      }
+
+      await waitFor(() => {
+        expect(
+          screen.getAllByText('Mistport Lore → Mistport Chronicle').length,
+        ).toBeGreaterThanOrEqual(1);
+      });
 
       // Low-information FilmMatrixTable is replaced by actionable CrossLayerOverridesBar
       expect(container.querySelector('[data-film-matrix="true"]')).toBeNull();
@@ -1646,7 +1688,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
 
       // On-demand CompilePreviewDialog renders live host-compiled Tier 0 output, 0 tools, and Trigger Probe
       expect(container.querySelector('[data-runtime-projection-pane="true"]')).toBeNull();
-      fireEvent.click(screen.getByRole('button', { name: 'Compile Preview & Probe' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Compile Preview' }));
 
       await waitFor(() => {
         const dialogEl = document.querySelector('[data-compile-preview-dialog="true"]');
@@ -1673,7 +1715,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         expect(screen.getByText('Tail Budget 140 / 1,600 tok')).toBeTruthy();
       });
 
-      // Close CompilePreviewDialog and launch session via 1-Click Test Run Config
+      // Close CompilePreviewDialog and launch session via 1-Click Test Play
       const dialogToClose = document.querySelector('[data-compile-preview-dialog="true"]');
       if (dialogToClose instanceof HTMLElement) {
         const closeBtn = within(dialogToClose).getAllByRole('button', { name: 'Close' })[0];
@@ -1681,7 +1723,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
           fireEvent.click(closeBtn);
         }
       }
-      fireEvent.click(screen.getByRole('button', { name: 'Test Run Config' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Test Play' }));
       await waitFor(() => {
         expect(launchedStacks).toHaveLength(1);
         expect(activatedSession).toBe(SessionId('sess-from-canvas'));
@@ -2574,32 +2616,51 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         </LocalizationProvider>,
       );
 
-      // 1. Clean 2-pane layout: NO permanent catalog section and NO permanent 3rd runtime preview column
+      // 1. Unified Cold-Start Blank Work: 1 layer (never 0!), pinned ★ Untitled Layer, zero left-pane New Blank button, zero duplicate Tab 4 includes editor
       await waitFor(() => {
         expect(view.container.querySelector('[data-active-stack-section="true"]')).not.toBeNull();
+        expect(view.container.querySelector('[data-stack-total-layers="1"]')).not.toBeNull();
+        expect(
+          view.container.querySelector('[data-select-self-layer="true"]')?.textContent,
+        ).toContain('Untitled Layer');
       });
+      expect(view.container.querySelector('[data-stack-identity="true"]')).toBeNull();
+      expect(view.container.querySelector('[data-create-blank-layer="true"]')).toBeNull();
       expect(view.container.querySelector('[data-layer-catalog-section="true"]')).toBeNull();
       expect(view.container.querySelector('[data-runtime-projection-pane="true"]')).toBeNull();
-      expect(view.container.querySelector('[data-film-matrix="true"]')).toBeNull();
-      expect(view.container.querySelector('[data-cross-layer-overrides]')).toBeNull();
+      expect(view.container.querySelector('[data-base-stack-empty="true"]')).not.toBeNull();
 
-      // Open on-demand LayerPickerDialog via [+ Add Layer] (100% algebraic closure includes recipes!)
-      fireEvent.click(screen.getByRole('button', { name: 'Add Layer' }));
+      // Verify Tab 4 (Capabilities) has ZERO duplicate `includes` editor
+      const initialCapsTab = view.container.querySelector('[data-primitive-tab="capabilities"]');
+      if (initialCapsTab instanceof HTMLElement) {
+        fireEvent.mouseDown(initialCapsTab);
+        fireEvent.click(initialCapsTab);
+      }
+      expect(view.container.querySelector('[data-includes-editor="true"]')).toBeNull();
+
+      // 2. Open single-purpose `add-base` LayerPickerDialog via [+ Add Base Layer]
+      const openBasePickerBtn = view.container.querySelector('[data-open-base-picker="true"]');
+      expect(openBasePickerBtn).not.toBeNull();
+      if (openBasePickerBtn instanceof HTMLElement) {
+        fireEvent.click(openBasePickerBtn);
+      }
       const pickerDialog = await waitFor(() => {
-        const el = document.querySelector('[data-layer-picker-dialog="true"]');
+        const el = document.querySelector('[data-layer-picker-mode="add-base"]');
         expect(el).not.toBeNull();
         return el;
       });
       if (pickerDialog instanceof HTMLElement) {
-        const recipeRow = pickerDialog.querySelector('[data-catalog-layer-id="saved-noir-mix"]');
-        expect(recipeRow).not.toBeNull();
-        if (recipeRow instanceof HTMLElement) {
-          fireEvent.click(within(recipeRow).getByRole('button', { name: 'Add to Stack' }));
+        // Single-purpose `add-base` mode has zero secondary Edit buttons
+        expect(pickerDialog.querySelector('[data-picker-open-doc]')).toBeNull();
+        const recipeAddBtn = pickerDialog.querySelector('[data-picker-add-base="saved-noir-mix"]');
+        expect(recipeAddBtn).not.toBeNull();
+        if (recipeAddBtn instanceof HTMLElement) {
+          fireEvent.click(recipeAddBtn);
         }
-        const cozyRow = pickerDialog.querySelector('[data-catalog-layer-id="cozy-rain"]');
-        expect(cozyRow).not.toBeNull();
-        if (cozyRow instanceof HTMLElement) {
-          fireEvent.click(within(cozyRow).getByRole('button', { name: 'Add to Stack' }));
+        const cozyAddBtn = pickerDialog.querySelector('[data-picker-add-base="cozy-rain"]');
+        expect(cozyAddBtn).not.toBeNull();
+        if (cozyAddBtn instanceof HTMLElement) {
+          fireEvent.click(cozyAddBtn);
         }
         const closeBtn = within(pickerDialog).getAllByRole('button', { name: 'Close' })[0];
         if (closeBtn !== undefined) {
@@ -2607,8 +2668,21 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         }
       }
 
-      // 2. CrossLayerOverridesBar surfaces concrete summaries with human titles & changed paths
+      // 4 total layers: ★ Self Layer + saved-noir-mix (includes lin-wan-companion) + cozy-rain
       await waitFor(() => {
+        expect(view.container.querySelector('[data-stack-total-layers="4"]')).not.toBeNull();
+      });
+
+      // 3. Switch to Merged Overview -> CrossLayerOverridesBar + StateTreeDiffExplorer + direct write-through into ★ Self Layer
+      const mergedOverviewBtn = view.container.querySelector(
+        '[data-select-merged-overview="true"]',
+      );
+      if (mergedOverviewBtn instanceof HTMLElement) {
+        fireEvent.click(mergedOverviewBtn);
+      }
+
+      await waitFor(() => {
+        expect(view.container.querySelector('[data-merged-context-banner="true"]')).not.toBeNull();
         const secPill = view.container.querySelector(
           '[data-override-pill="sections:persona:lin-wan"]',
         );
@@ -2626,7 +2700,6 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         return el;
       });
 
-      // Clicking the state override pill jumps straight to the World State tab showing StateTreeDiffExplorer!
       if (stateOverridePill instanceof HTMLElement) {
         fireEvent.click(stateOverridePill);
       }
@@ -2649,8 +2722,83 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         expect(deletedFlag?.textContent).toContain('Deleted by Cozy Rain');
       });
 
-      // 2b. On-demand CompilePreviewDialog opens from header bar and renders RuntimeProjectionPane
-      fireEvent.click(screen.getByRole('button', { name: 'Compile Preview & Probe' }));
+      // 3b. Transient Test Play without saving first passes `[saved-noir-mix, cozy-rain]` directly!
+      fireEvent.click(screen.getByRole('button', { name: 'Test Play' }));
+      await waitFor(() => {
+        expect(createSessionPayloads).toHaveLength(1);
+        const launch = VIRTUALISM_RPC_SCHEMAS['sessions/createFromLayers'].request.parse(
+          createSessionPayloads[0],
+        );
+        expect(launch.entryLayerIds).toEqual(['saved-noir-mix', 'cozy-rain']);
+        expect(launch.draftTopLayer).toBeUndefined();
+      });
+
+      // 3b-ii. Untitled Save -> opens WorkSaveDialog with Playable defaulted ON -> submit persists work!
+      const headerSaveBtn = view.container.querySelector('[data-studio-save-btn="true"]');
+      expect(headerSaveBtn).not.toBeNull();
+      if (headerSaveBtn instanceof HTMLElement) {
+        fireEvent.click(headerSaveBtn);
+      }
+      const untitledSaveDialog = await waitFor(() => {
+        const el = document.querySelector('[data-work-save-dialog="true"]');
+        expect(el).not.toBeNull();
+        return el;
+      });
+      if (untitledSaveDialog instanceof HTMLElement) {
+        const playableSwitch = within(untitledSaveDialog).getByRole('switch', {
+          name: 'Mark as Playable Experience',
+        });
+        expect(playableSwitch.getAttribute('aria-checked')).toBe('true');
+        fireEvent.change(within(untitledSaveDialog).getByRole('textbox', { name: 'Work title' }), {
+          target: { value: 'Rainy Cafe Mix' },
+        });
+        const submitBtn = untitledSaveDialog.querySelector('[data-work-save-submit="true"]');
+        expect(submitBtn).not.toBeNull();
+        if (submitBtn instanceof HTMLElement) {
+          fireEvent.click(submitBtn);
+        }
+      }
+      await waitFor(() => {
+        expect(savedLayers).toHaveLength(1);
+        expect(savedLayers[0]?.title).toBe('Rainy Cafe Mix');
+        expect(savedLayers[0]?.playable).toBe(true);
+        expect(savedLayers[0]?.includes).toEqual(['saved-noir-mix', 'cozy-rain']);
+        expect(
+          view.container.querySelector('[data-studio-doc-title="true"]')?.textContent,
+        ).toContain('Rainy Cafe Mix');
+      });
+
+      // 3c. Click base layer row `cozy-rain` -> BaseLayerReadonlyView (zero edit buttons) -> [Open Layer to Edit ↗] switches activeWork!
+      const selectCozyBase = view.container.querySelector('[data-select-layer="cozy-rain"]');
+      expect(selectCozyBase).not.toBeNull();
+      if (selectCozyBase instanceof HTMLElement) {
+        fireEvent.click(selectCozyBase);
+      }
+      const readonlyView = await waitFor(() => {
+        const el = view.container.querySelector('[data-base-layer-readonly-view="cozy-rain"]');
+        expect(el).not.toBeNull();
+        expect(el?.querySelector('[data-base-readonly-banner="cozy-rain"]')).not.toBeNull();
+        return el;
+      });
+      if (readonlyView instanceof HTMLElement) {
+        expect(within(readonlyView).queryByRole('button', { name: 'Edit' })).toBeNull();
+        const openStandaloneBtn = readonlyView.querySelector(
+          '[data-open-base-standalone="cozy-rain"]',
+        );
+        expect(openStandaloneBtn).not.toBeNull();
+        if (openStandaloneBtn instanceof HTMLElement) {
+          fireEvent.click(openStandaloneBtn);
+        }
+      }
+      await waitFor(() => {
+        expect(
+          view.container.querySelector('[data-studio-doc-title="true"]')?.textContent,
+        ).toContain('Cozy Rain');
+        expect(view.container.querySelector('[data-studio-doc-status="saved"]')).not.toBeNull();
+      });
+
+      // 3d. On-demand CompilePreviewDialog opens from header bar and renders RuntimeProjectionPane
+      fireEvent.click(screen.getByRole('button', { name: 'Compile Preview' }));
       const compileDialog = await waitFor(() => {
         const el = document.querySelector('[data-compile-preview-dialog="true"]');
         expect(el).not.toBeNull();
@@ -2664,13 +2812,17 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         }
       }
 
-      // 3. Create a brand-new layer from scratch via [New Blank Layer] across all 4 primitives + dynamic `cast` & `openings` panels!
-      fireEvent.click(screen.getByRole('button', { name: 'New Blank Layer' }));
+      // 4. Create a brand-new work from scratch via Top Document Bar [New Blank] across all 4 primitives + dynamic `cast` & `openings` panels!
+      const newBlankBtn = view.container.querySelector('[data-studio-new-doc="true"]');
+      expect(newBlankBtn).not.toBeNull();
+      if (newBlankBtn instanceof HTMLElement) {
+        fireEvent.click(newBlankBtn);
+      }
       const titleInput = await screen.findByRole('textbox', { name: 'Layer title' });
       fireEvent.change(titleInput, { target: { value: 'Moonlit Teahouse' } });
 
       // Mark as playable experience
-      fireEvent.click(screen.getByRole('switch', { name: 'Standalone Playable Experience' }));
+      fireEvent.click(screen.getByRole('switch', { name: 'Mark as Playable Experience' }));
 
       // Primitive 1: System Prompts (opens dedicated modal dialog, zero inline card shift)
       fireEvent.click(screen.getByRole('button', { name: 'Add System Prompt' }));
@@ -2750,19 +2902,18 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         ).not.toBeNull();
       });
 
-      // Primitive 4: Includes & Dynamic Capability Extension Panels
+      // Primitive 4: Capabilities (zero duplicate `includes` list, dynamic extension panels intact)
       const capsTab = view.container.querySelector('[data-primitive-tab="capabilities"]');
       if (capsTab instanceof HTMLElement) {
         fireEvent.mouseDown(capsTab);
         fireEvent.click(capsTab);
       }
+      expect(view.container.querySelector('[data-includes-editor="true"]')).toBeNull();
 
-      // Dynamic panels MUST be hidden while capabilities are off/inherited
       expect(view.container.querySelector('[data-capability-panel="cast"]')).toBeNull();
       expect(view.container.querySelector('[data-capability-panel="openings"]')).toBeNull();
       expect(view.container.querySelector('[data-capability-panel="multi-actor"]')).toBeNull();
 
-      // Enable `cast` -> Cast panel appears -> add actor + player persona
       const enableCastBtn = view.container.querySelector('[data-cap-tri="cast:enable"]');
       if (enableCastBtn instanceof HTMLElement) {
         fireEvent.click(enableCastBtn);
@@ -2785,7 +2936,6 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         target: { value: 'Traveler' },
       });
 
-      // Enable `openings` -> Openings panel appears -> add opening branch
       const enableOpeningsBtn = view.container.querySelector('[data-cap-tri="openings:enable"]');
       if (enableOpeningsBtn instanceof HTMLElement) {
         fireEvent.click(enableOpeningsBtn);
@@ -2805,7 +2955,6 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         fireEvent.click(within(openFormEl).getByRole('button', { name: 'Save' }));
       }
 
-      // Enable `multi-actor` -> maxActorsPerTurn panel appears -> set to 3
       const enableMultiBtn = view.container.querySelector('[data-cap-tri="multi-actor:enable"]');
       if (enableMultiBtn instanceof HTMLElement) {
         fireEvent.click(enableMultiBtn);
@@ -2819,16 +2968,16 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         fireEvent.click(within(multiPanel).getByRole('button', { name: '3' }));
       }
 
-      // Persist the authored layer via `layers/save`
-      const metaBar = view.container.querySelector('[data-layer-metadata-bar="true"]');
-      expect(metaBar).not.toBeNull();
-      if (metaBar instanceof HTMLElement) {
-        fireEvent.click(within(metaBar).getByRole('button', { name: 'Save Layer' }));
+      // 1-click Save via Top Document Bar (titled work saves directly without modal!)
+      const saveDirectBtn = view.container.querySelector('[data-studio-save-btn="true"]');
+      expect(saveDirectBtn).not.toBeNull();
+      if (saveDirectBtn instanceof HTMLElement) {
+        fireEvent.click(saveDirectBtn);
       }
 
       await waitFor(() => {
-        expect(savedLayers).toHaveLength(1);
-        const saved = savedLayers[0];
+        expect(savedLayers).toHaveLength(2);
+        const saved = savedLayers[1];
         expect(saved?.title).toBe('Moonlit Teahouse');
         expect(saved?.playable).toBe(true);
         expect(saved?.sections?.['teahouse:premise']?.content).toContain('orbital teahouse');
@@ -2841,20 +2990,96 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         expect(saved?.capabilities?.[BUILTIN_CAPABILITY_IDS.openings]).toBeDefined();
       });
 
-      // Test Run Config launches cleanly from the saved single layer
-      fireEvent.click(screen.getByRole('button', { name: 'Test Run Config' }));
+      // Save As Copy… button appears for saved work and forks under a fresh ID
+      const saveCopyBtn = await waitFor(() => {
+        const el = view.container.querySelector('[data-studio-save-copy-btn="true"]');
+        expect(el).not.toBeNull();
+        return el;
+      });
+      if (saveCopyBtn instanceof HTMLElement) {
+        fireEvent.click(saveCopyBtn);
+      }
+      const copyDialog = await waitFor(() => {
+        const el = document.querySelector('[data-work-save-mode="save-copy"]');
+        expect(el).not.toBeNull();
+        return el;
+      });
+      if (copyDialog instanceof HTMLElement) {
+        const copySubmit = copyDialog.querySelector('[data-work-save-submit="true"]');
+        expect(copySubmit).not.toBeNull();
+        if (copySubmit instanceof HTMLElement) {
+          fireEvent.click(copySubmit);
+        }
+      }
       await waitFor(() => {
-        expect(createSessionPayloads).toHaveLength(1);
-        const launch = VIRTUALISM_RPC_SCHEMAS['sessions/createFromLayers'].request.parse(
-          createSessionPayloads[0],
-        );
-        expect(launch.entryLayerIds).toEqual([savedLayers[0]?.id]);
+        expect(savedLayers).toHaveLength(3);
+        expect(savedLayers[2]?.title).toContain('Moonlit Teahouse');
+        expect(savedLayers[2]?.id).not.toBe(savedLayers[1]?.id);
       });
 
-      // Delete the saved recipe from the on-demand LayerPickerDialog
-      fireEvent.click(screen.getByRole('button', { name: 'Add Layer' }));
+      // Test Play launches cleanly from the saved single layer
+      fireEvent.click(screen.getByRole('button', { name: 'Test Play' }));
+      await waitFor(() => {
+        expect(createSessionPayloads).toHaveLength(2);
+        const launch = VIRTUALISM_RPC_SCHEMAS['sessions/createFromLayers'].request.parse(
+          createSessionPayloads[1],
+        );
+        expect(launch.entryLayerIds).toEqual([savedLayers[2]?.id]);
+      });
+
+      // Delete the saved recipe from Top Document Bar [Open Layer…] (`mode="open-doc"`)
+      const openDocPicker = view.container.querySelector('[data-studio-open-doc="true"]');
+      if (openDocPicker instanceof HTMLElement) {
+        fireEvent.click(openDocPicker);
+      }
+      const pickerForCycleCheck = await waitFor(() => {
+        const el = document.querySelector('[data-layer-picker-mode="open-doc"]');
+        expect(el).not.toBeNull();
+        return el;
+      });
+      // First open `lin-wan-companion`, then verify cycle guard blocks adding `saved-noir-mix` (which includes `lin-wan-companion`)
+      if (pickerForCycleCheck instanceof HTMLElement) {
+        const openLinWan = pickerForCycleCheck.querySelector(
+          '[data-picker-open-doc="lin-wan-companion"]',
+        );
+        expect(openLinWan).not.toBeNull();
+        if (openLinWan instanceof HTMLElement) {
+          fireEvent.click(openLinWan);
+        }
+      }
+      await waitFor(() => {
+        expect(
+          view.container.querySelector('[data-studio-doc-title="true"]')?.textContent,
+        ).toContain('Lin Wan');
+      });
+      const basePickerForCycle = view.container.querySelector('[data-open-base-picker="true"]');
+      if (basePickerForCycle instanceof HTMLElement) {
+        fireEvent.click(basePickerForCycle);
+      }
+      const cycleDialog = await waitFor(() => {
+        const el = document.querySelector('[data-layer-picker-mode="add-base"]');
+        expect(el).not.toBeNull();
+        return el;
+      });
+      if (cycleDialog instanceof HTMLElement) {
+        const selfRow = cycleDialog.querySelector('[data-catalog-layer-id="lin-wan-companion"]');
+        expect(selfRow?.textContent).toContain('Current Self');
+        const cycleRow = cycleDialog.querySelector('[data-catalog-layer-id="saved-noir-mix"]');
+        expect(cycleRow?.textContent).toContain('Cycle Blocked');
+        expect(cycleRow?.querySelector('[data-picker-add-base]')).toBeNull();
+        const closeBtn = within(cycleDialog).getAllByRole('button', { name: 'Close' })[0];
+        if (closeBtn !== undefined) {
+          fireEvent.click(closeBtn);
+        }
+      }
+
+      // Now open [Open Layer…] (`mode="open-doc"`) and delete `Saved Noir Mix`
+      const openDocPickerForDelete = view.container.querySelector('[data-studio-open-doc="true"]');
+      if (openDocPickerForDelete instanceof HTMLElement) {
+        fireEvent.click(openDocPickerForDelete);
+      }
       const pickerForDelete = await waitFor(() => {
-        const el = document.querySelector('[data-layer-picker-dialog="true"]');
+        const el = document.querySelector('[data-layer-picker-mode="open-doc"]');
         expect(el).not.toBeNull();
         return el;
       });
@@ -3318,32 +3543,69 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         expect(updatedTrigCard?.textContent).toContain('补充线索：灯塔顶层藏着旧航日志。');
       });
 
-      // 3. Switch to Single-Layer Editor for harbor-base and verify ExpandablePromptBody + Edit Dialog there too
+      // 2c. Verify direct write-through: switching to ★ Self Layer immediately reflects BOTH Merged Overview edits!
+      const selectSelfBtn = container.querySelector('[data-select-self-layer="true"]');
+      expect(selectSelfBtn).not.toBeNull();
+      if (selectSelfBtn instanceof HTMLElement) {
+        fireEvent.click(selectSelfBtn);
+      }
+      await waitFor(() => {
+        const selfTrig = container.querySelector('[data-draft-trigger="mem:lighthouse"]');
+        expect(selfTrig).not.toBeNull();
+        expect(selfTrig?.textContent).toContain('补充线索：灯塔顶层藏着旧航日志。');
+      });
+      const selfSectionsTab = container.querySelector('[data-primitive-tab="sections"]');
+      if (selfSectionsTab instanceof HTMLElement) {
+        fireEvent.mouseDown(selfSectionsTab);
+        fireEvent.click(selfSectionsTab);
+      }
+      await waitFor(() => {
+        const selfSec = container.querySelector('[data-draft-section="world:long-lore"]');
+        expect(selfSec).not.toBeNull();
+        expect(selfSec?.textContent).toContain('第八行：已通过弹窗微调更新。');
+      });
+
+      // 3. Clicking base layer row `harbor-base` opens BaseLayerReadonlyView (expand works read-only, ZERO edit buttons)
       const selectBaseBtn = container.querySelector('[data-select-layer="harbor-base"]');
       if (selectBaseBtn instanceof HTMLElement) {
         fireEvent.click(selectBaseBtn);
       }
 
-      // Single-layer editor preserves active tab (`triggers`), then switch back to `sections`
-      const draftTrigLi = await waitFor(() => {
-        const el = container.querySelector('[data-draft-trigger="mem:lighthouse"]');
+      const readonlyBase = await waitFor(() => {
+        const el = container.querySelector('[data-base-layer-readonly-view="harbor-base"]');
         expect(el).not.toBeNull();
+        expect(el?.querySelector('[data-base-readonly-banner="harbor-base"]')).not.toBeNull();
         return el;
       });
-      if (draftTrigLi instanceof HTMLElement) {
-        fireEvent.click(within(draftTrigLi).getByRole('button', { name: '展开全文（共 7 行）' }));
-        expect(
-          draftTrigLi
-            .querySelector('[data-expandable-prompt-body]')
-            ?.getAttribute('data-expandable-prompt-body'),
-        ).toBe('expanded');
+      if (readonlyBase instanceof HTMLElement) {
+        expect(within(readonlyBase).queryByRole('button', { name: '编辑' })).toBeNull();
+        const readonlySec = readonlyBase.querySelector('[data-readonly-section="world:long-lore"]');
+        expect(readonlySec).not.toBeNull();
+        if (readonlySec instanceof HTMLElement) {
+          fireEvent.click(within(readonlySec).getByRole('button', { name: '展开全文（共 7 行）' }));
+          expect(
+            readonlySec
+              .querySelector('[data-expandable-prompt-body]')
+              ?.getAttribute('data-expandable-prompt-body'),
+          ).toBe('expanded');
+          expect(screen.queryByRole('dialog')).toBeNull();
+        }
+
+        // Clicking [单独打开编辑此图层 ↗] switches Top Document Bar to `harbor-base` for full editing
+        const openStandaloneBtn = readonlyBase.querySelector(
+          '[data-open-base-standalone="harbor-base"]',
+        );
+        expect(openStandaloneBtn).not.toBeNull();
+        if (openStandaloneBtn instanceof HTMLElement) {
+          fireEvent.click(openStandaloneBtn);
+        }
       }
 
-      const layerSectionsTab = container.querySelector('[data-primitive-tab="sections"]');
-      if (layerSectionsTab instanceof HTMLElement) {
-        fireEvent.mouseDown(layerSectionsTab);
-        fireEvent.click(layerSectionsTab);
-      }
+      await waitFor(() => {
+        expect(container.querySelector('[data-studio-doc-title="true"]')?.textContent).toContain(
+          '港口底层',
+        );
+      });
 
       const draftSectionLi = await waitFor(() => {
         const el = container.querySelector('[data-draft-section="world:long-lore"]');

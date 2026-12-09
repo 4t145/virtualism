@@ -50,7 +50,7 @@ export interface CrossLayerOverrideItem {
   readonly action: LayerProvenanceAction;
   readonly active: boolean;
   readonly stepCount: number;
-  readonly isDraftWinner: boolean;
+  readonly isSelfWinner: boolean;
   readonly diffSummary?: OverrideDiffSummary;
 }
 
@@ -317,7 +317,7 @@ export function extractCrossLayerOverrides(
   folded: Readonly<FoldedLayerComposition>,
   catalog: readonly PromptLayerDef[],
   options?: Readonly<{
-    readonly draftOverlayLayerId?: LayerId;
+    readonly selfLayerId?: LayerId;
     readonly stateTreeDiff?: TreeDiffResult;
     readonly capabilityDiffs?: readonly CapabilityDiffEntry[];
     readonly triggerDiffs?: Readonly<Record<string, TriggerDiffEntry>>;
@@ -355,10 +355,8 @@ export function extractCrossLayerOverrides(
         primitive === 'sections'
           ? resolveSectionItemTitle(key, entry, activeSectionTitles, layerById)
           : undefined;
-      const isDraftWinner =
-        options?.draftOverlayLayerId !== undefined &&
-        entry.winningLayerId === options.draftOverlayLayerId &&
-        !layerById.has(entry.winningLayerId);
+      const isSelfWinner =
+        options?.selfLayerId !== undefined && entry.winningLayerId === options.selfLayerId;
       const diffSummary = resolveOverrideDiffSummary(primitive, key, options);
 
       results.push({
@@ -372,7 +370,7 @@ export function extractCrossLayerOverrides(
         action,
         active: entry.active,
         stepCount: entry.steps.length,
-        isDraftWinner,
+        isSelfWinner,
         ...(diffSummary !== undefined ? { diffSummary } : {}),
       });
     }
@@ -394,6 +392,7 @@ export function wouldCreateIncludeCycle(
   targetLayerId: LayerId,
   candidateDepId: LayerId,
   byId: ReadonlyMap<LayerId, PromptLayerDef>,
+  pendingTargetIncludes?: readonly LayerId[],
 ): boolean {
   if (targetLayerId === candidateDepId) {
     return true;
@@ -418,6 +417,9 @@ export function wouldCreateIncludeCycle(
       }
     }
   }
+  if (pendingTargetIncludes?.includes(targetLayerId)) {
+    return true;
+  }
   return false;
 }
 
@@ -435,11 +437,16 @@ const TRANSPARENT_OCCUPANCY: FourDotOccupancy = {
 export function buildCollapsibleStackTree(
   entryLayerIds: readonly LayerId[],
   byId: ReadonlyMap<LayerId, PromptLayerDef>,
-  linearizedLayers: readonly PromptLayerDef[],
+  linearizedLayers?: readonly PromptLayerDef[],
 ): readonly StackTreeNode[] {
+  const effectiveLinearized =
+    linearizedLayers ??
+    entryLayerIds
+      .map((id) => byId.get(id))
+      .filter((item): item is PromptLayerDef => item !== undefined);
   const loadOrderMap = new Map<LayerId, number>();
-  for (let i = 0; i < linearizedLayers.length; i += 1) {
-    const item = linearizedLayers[i];
+  for (let i = 0; i < effectiveLinearized.length; i += 1) {
+    const item = effectiveLinearized[i];
     if (item !== undefined) {
       loadOrderMap.set(item.id, i + 1);
     }

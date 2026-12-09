@@ -26,8 +26,8 @@ import {
 } from './model/geometric-matrix.ts';
 import {
   createLayerAlgebraStore,
-  DRAFT_TWEAK_LAYER_ID,
   deriveLayerSlugId,
+  hasOwnLayerPatches,
   validateTier0Eligibility,
 } from './model/layer-algebra-store.ts';
 import {
@@ -41,7 +41,7 @@ import {
 } from './model/tree-diff.ts';
 import { computeStackDropTargetIndex } from './ui/stack-workbench-pane.tsx';
 
-describe('widgets/prompt-lanes-board layer-algebra-store', () => {
+describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', () => {
   const loreLayer: PromptLayerDef = {
     id: parseLayerId('mistport-lore'),
     version: '1.0.0',
@@ -106,7 +106,34 @@ describe('widgets/prompt-lanes-board layer-algebra-store', () => {
     },
   };
 
-  it('treats all explicit layers homogeneously (zero base vs extra split), tracks includedBy, and reorders any layer under Last-Write-Wins', () => {
+  it('cold-starts with ONE blank draft work (totalLayerCount === 1, never 0) and launches pure 0-layer chat with zero dummy draftTopLayer', () => {
+    const store = createLayerAlgebraStore();
+    const initial = store.getSnapshot();
+
+    expect(initial.activeWork.isNew).toBe(true);
+    expect(initial.activeWork.draft.title).toBe('');
+    expect(initial.activeWork.draft.archetype).toBe('persona');
+    expect(initial.activeWork.draft.playable).toBe(false);
+    expect(initial.focus).toEqual({ kind: 'self' });
+    expect(initial.totalLayerCount).toBe(1);
+    expect(initial.baseEntryIds).toEqual([]);
+    expect(initial.linearizedBaseLayers).toEqual([]);
+    expect(initial.folded.sections).toEqual([]);
+    expect(initial.folded.activeToolNames).toEqual([]);
+    expect(hasOwnLayerPatches(initial.activeWork.draft)).toBe(false);
+
+    // Loading catalog without initial stack keeps the blank draft work intact
+    store.loadCatalog([loreLayer, storyLayer, companionLayer]);
+    expect(store.getSnapshot().activeWork.isNew).toBe(true);
+    expect(store.getSnapshot().focus).toEqual({ kind: 'self' });
+    expect(store.getSnapshot().totalLayerCount).toBe(1);
+
+    // Case 2 RPC payload: blank draft with no own patches -> `{ entryLayerIds: [] }` (no dummy draftTopLayer)
+    expect(store.getPreviewRpcPayload()).toEqual({ entryLayerIds: [] });
+    expect(store.getLaunchRpcPayload()).toEqual({ entryLayerIds: [] });
+  });
+
+  it('manages underneath base stack directly on activeWork.draft.includes with cycle guards, Last-Write-Wins reordering, and focus fallback', () => {
     expect(validateTier0Eligibility('x', 'Static prose').ok).toBe(true);
     expect(validateTier0Eligibility('x', 'Roll {{dice 1d20}}').ok).toBe(false);
     expect(validateTier0Eligibility('x', 'Static', 'state.hp < 5').ok).toBe(false);
@@ -114,22 +141,35 @@ describe('widgets/prompt-lanes-board layer-algebra-store', () => {
     const store = createLayerAlgebraStore();
     store.loadCatalog([loreLayer, storyLayer, tweakA, tweakB, companionLayer], [storyLayer.id]);
 
-    // `storyLayer` auto-expands `mistport-lore` below it and records `includedBy`
-    expect(store.getSnapshot().entryLayerIds).toEqual([storyLayer.id]);
-    expect(store.getSnapshot().includedBy[loreLayer.id]).toEqual([storyLayer.id]);
-    expect(store.getSnapshot().linearizedLayers.map((l) => l.id)).toEqual([
+    // `openWorkWithBaseStack` / `initialBaseStack` creates a composite draft focused on `merged`
+    expect(store.getSnapshot().activeWork.isNew).toBe(true);
+    expect(store.getSnapshot().activeWork.draft.archetype).toBe('recipe');
+    expect(store.getSnapshot().activeWork.draft.playable).toBe(true);
+    expect(store.getSnapshot().focus).toEqual({ kind: 'merged' });
+    expect(store.getSnapshot().baseEntryIds).toEqual([storyLayer.id]);
+    expect(store.getSnapshot().linearizedBaseLayers.map((l) => l.id)).toEqual([
       loreLayer.id,
       storyLayer.id,
     ]);
+    // 1 (`★ Self Layer`) + 2 linearized base layers = 3
+    expect(store.getSnapshot().totalLayerCount).toBe(3);
     expect(store.getSnapshot().folded.sections.map((s) => s.id)).toEqual([
       'world:tone',
       'story:premise',
     ]);
 
-    // Push tweakA then tweakB -> tweakB sits on top and wins
-    store.pushLayer(tweakA.id);
-    store.pushLayer(tweakB.id);
-    expect(store.getSnapshot().entryLayerIds).toEqual([storyLayer.id, tweakA.id, tweakB.id]);
+    // Case 2 RPC payload: pure composite draft without own patches passes base entryLayerIds only
+    expect(store.getPreviewRpcPayload()).toEqual({ entryLayerIds: [storyLayer.id] });
+
+    // Add tweakA then tweakB -> tweakB sits highest among base layers and wins
+    expect(store.addBaseLayer(tweakA.id)).toBe(true);
+    expect(store.addBaseLayer(tweakB.id)).toBe(true);
+    // Rejects duplicate base layer
+    expect(store.addBaseLayer(tweakB.id)).toBe(false);
+    // Rejects self-reference
+    expect(store.addBaseLayer(store.getSnapshot().activeWork.draft.id)).toBe(false);
+
+    expect(store.getSnapshot().baseEntryIds).toEqual([storyLayer.id, tweakA.id, tweakB.id]);
     expect(store.getSnapshot().folded.sections[0]?.content).toBe('Hardboiled midnight noir.');
     expect(store.getSnapshot().folded.provenance.sections['world:tone']).toMatchObject({
       originLayerId: loreLayer.id,
@@ -137,61 +177,171 @@ describe('widgets/prompt-lanes-board layer-algebra-store', () => {
       active: true,
     });
 
-    // Move tweakA up -> tweakA now sits above tweakB and wins; even storyLayer can move freely!
-    store.moveLayer(tweakA.id, 'up');
-    expect(store.getSnapshot().entryLayerIds).toEqual([storyLayer.id, tweakB.id, tweakA.id]);
+    // Move tweakA up -> tweakA now overrides tweakB
+    store.moveBaseLayer(tweakA.id, 'up');
+    expect(store.getSnapshot().baseEntryIds).toEqual([storyLayer.id, tweakB.id, tweakA.id]);
     expect(store.getSnapshot().folded.sections[0]?.content).toBe('Warm nostalgic harbor dusk.');
 
-    // Move storyLayer itself up above tweakB (impossible under legacy "base vs overlay" split!)
-    store.moveLayer(storyLayer.id, 'up');
-    expect(store.getSnapshot().entryLayerIds).toEqual([tweakB.id, storyLayer.id, tweakA.id]);
+    // Move storyLayer freely above tweakB
+    store.moveBaseLayer(storyLayer.id, 'up');
+    expect(store.getSnapshot().baseEntryIds).toEqual([tweakB.id, storyLayer.id, tweakA.id]);
 
-    // Clear stack down to Monoid Identity `Id` (`entryLayerIds: []`) -> 0 sections, 0 tools
-    store.clearStack();
-    expect(store.getSnapshot().entryLayerIds).toEqual([]);
-    expect(store.getSnapshot().linearizedLayers).toEqual([]);
+    // Selecting a base layer focuses `{ kind: 'base', layerId }`, and removing it auto-falls back to `{ kind: 'self' }`
+    store.selectBaseLayer(tweakA.id);
+    expect(store.getSnapshot().focus).toEqual({ kind: 'base', layerId: tweakA.id });
+    store.removeBaseLayer(tweakA.id);
+    expect(store.getSnapshot().focus).toEqual({ kind: 'self' });
+    expect(store.getSnapshot().baseEntryIds).toEqual([tweakB.id, storyLayer.id]);
+
+    // Clearing base layers leaves strictly `★ Self Layer` (totalLayerCount === 1)
+    store.clearBaseLayers();
+    expect(store.getSnapshot().baseEntryIds).toEqual([]);
+    expect(store.getSnapshot().linearizedBaseLayers).toEqual([]);
+    expect(store.getSnapshot().totalLayerCount).toBe(1);
     expect(store.getSnapshot().folded.sections).toEqual([]);
-    expect(store.getSnapshot().folded.activeToolNames).toEqual([]);
   });
 
-  it('supports authoring a brand-new layer from scratch on Identity [], enforces Tier 0 macro gate, and computes emergent 0-tool contract', () => {
+  it('writes Merged Overview edits, suppressions, restores, and capability toggles directly into ★ Self Layer (no ghost overlay)', () => {
     const store = createLayerAlgebraStore();
-    store.loadCatalog([companionLayer], [companionLayer.id]);
+    store.loadCatalog([loreLayer, storyLayer, companionLayer], [storyLayer.id]);
 
-    // Pure companion starts with 0 tools and natural Markdown (no drama-xml)
-    expect(store.getSnapshot().folded.activeToolNames).toEqual([]);
-    expect(Object.hasOwn(store.getSnapshot().folded.capabilities, 'drama-xml')).toBe(false);
-
-    // Toggle mechanics & a2ui capabilities live -> orthogonal tools emerge (`render_a2ui` without `commit_turn_effects` since companion has 0 state!)
-    store.toggleCapability(BUILTIN_CAPABILITY_IDS.mechanics, true);
-    expect(store.getSnapshot().folded.activeToolNames).toEqual(['resolve_mechanic']);
-    store.toggleCapability(BUILTIN_CAPABILITY_IDS.a2ui, true);
-    expect(store.getSnapshot().folded.activeToolNames).toEqual(['render_a2ui', 'resolve_mechanic']);
-
-    // Dynamic macro in Tier 0 section is rejected by the KV cache gate
+    // 1. Direct write-through section edit from Merged Overview writes to `activeWork.draft.sections`
     expect(
-      store.upsertSectionPatch('persona:clock', {
+      store.upsertDraftSection('world:tone', {
+        mode: 'replace',
+        content: 'Golden lantern warmth.',
+      }),
+    ).toBe(true);
+    expect(store.getSnapshot().activeWork.draft.sections?.['world:tone']).toMatchObject({
+      mode: 'replace',
+      content: 'Golden lantern warmth.',
+    });
+    expect(store.getSnapshot().folded.sections[0]?.content).toBe('Golden lantern warmth.');
+
+    // Case 3 RPC payload: unsaved draft with own patches strips `includes` from `draftTopLayer` and supplies safe title
+    const rpcPayload = store.getPreviewRpcPayload();
+    expect(rpcPayload.entryLayerIds).toEqual([storyLayer.id]);
+    expect(rpcPayload.draftTopLayer).toBeDefined();
+    expect(rpcPayload.draftTopLayer?.includes).toBeUndefined();
+    expect(rpcPayload.draftTopLayer?.title).toBe('Untitled Draft');
+    expect(promptLayerDefSchema.safeParse(rpcPayload.draftTopLayer).success).toBe(true);
+
+    // Tier 0 dynamic macro gate rejects dynamic macros
+    expect(
+      store.upsertDraftSection('persona:clock', {
         content: 'Current time is {{time}}',
       }),
     ).toBe(false);
     expect(store.getSnapshot().gateRejection?.kind).toBe('has-dynamic-macro');
 
-    // Clear down to 0-layer Identity `Id` and author a brand-new standalone layer from scratch
-    store.clearStack();
+    // 2. Restore section deletes the override key from `★ Self Layer` so inherited base returns
+    store.restoreSection('world:tone');
+    expect(store.getSnapshot().activeWork.draft.sections?.['world:tone']).toBeUndefined();
+    expect(store.getSnapshot().folded.sections[0]?.content).toBe('Rain-soaked coastal intrigue.');
+
+    // 3. Suppress inherited section -> writes `null` mask into `★ Self Layer`
+    store.suppressSection('world:tone');
+    expect(store.getSnapshot().activeWork.draft.sections?.['world:tone']).toBeNull();
+    expect(store.getSnapshot().removedSections.map((e) => e.key)).toEqual(['world:tone']);
+
+    // Suppress self-only section -> cleanly deletes key instead of leaving a `null` tombstone
     expect(
-      store.upsertSectionPatch('custom:voice', {
-        title: 'Voice',
+      store.upsertDraftSection('self:note', {
         mode: 'replace',
-        content: 'Soft spoken radio host.',
+        content: 'Local note.',
       }),
     ).toBe(true);
+    store.suppressSection('self:note');
+    expect(store.getSnapshot().activeWork.draft.sections?.['self:note']).toBeUndefined();
 
-    const built = store.buildTweakLayerDef({
-      id: parseLayerId('midnight-radio'),
-      title: 'Midnight Radio',
-    });
-    expect(built).toBeDefined();
-    expect(promptLayerDefSchema.safeParse(built).success).toBe(true);
+    // 4. Trigger write-through: suppress inherited (`null`), restore, suppress self-only (delete)
+    store.suppressTrigger('mem-dock');
+    expect(store.getSnapshot().activeWork.draft.triggers?.['mem-dock']).toBeNull();
+    expect(store.getSnapshot().removedTriggers.map((e) => e.key)).toEqual(['mem-dock']);
+    store.restoreTrigger('mem-dock');
+    expect(store.getSnapshot().removedTriggers).toEqual([]);
+
+    store.upsertDraftTrigger('self:trig', { anchors: ['tea'], content: 'Warm tea.' });
+    store.suppressTrigger('self:trig');
+    expect(store.getSnapshot().activeWork.draft.triggers?.['self:trig']).toBeUndefined();
+
+    // 5. Capability toggle write-through:
+    // `drama-xml` is inherited ON from `storyLayer` -> turning OFF writes `null` mask
+    store.toggleCapability(BUILTIN_CAPABILITY_IDS.dramaXml, false);
+    expect(
+      store.getSnapshot().activeWork.draft.capabilities?.[BUILTIN_CAPABILITY_IDS.dramaXml],
+    ).toBeNull();
+    expect(
+      Object.hasOwn(store.getSnapshot().folded.capabilities, BUILTIN_CAPABILITY_IDS.dramaXml),
+    ).toBe(false);
+
+    // Turning `drama-xml` back ON matches inherited -> deletes key cleanly from `★ Self Layer`
+    store.toggleCapability(BUILTIN_CAPABILITY_IDS.dramaXml, true);
+    expect(
+      Object.hasOwn(
+        store.getSnapshot().activeWork.draft.capabilities ?? {},
+        BUILTIN_CAPABILITY_IDS.dramaXml,
+      ),
+    ).toBe(false);
+    expect(
+      Object.hasOwn(store.getSnapshot().folded.capabilities, BUILTIN_CAPABILITY_IDS.dramaXml),
+    ).toBe(true);
+
+    // Turning ON non-inherited `mechanics` & `a2ui` writes default enabled values and mounts orthogonal tools
+    store.toggleCapability(BUILTIN_CAPABILITY_IDS.mechanics, true);
+    store.toggleCapability(BUILTIN_CAPABILITY_IDS.a2ui, true);
+    expect(store.getSnapshot().folded.activeToolNames).toEqual(['render_a2ui', 'resolve_mechanic']);
+    store.toggleCapability(BUILTIN_CAPABILITY_IDS.a2ui, false);
+    expect(
+      Object.hasOwn(
+        store.getSnapshot().activeWork.draft.capabilities ?? {},
+        BUILTIN_CAPABILITY_IDS.a2ui,
+      ),
+    ).toBe(false);
+  });
+
+  it('handles pushToWorkBaseStack safely without mutating saved layers, and strips self-cycles on openLayerForEditing', () => {
+    const selfCyclicRecipe: PromptLayerDef = {
+      id: parseLayerId('cyclic-rec'),
+      version: '1.0.0',
+      title: 'Cyclic Recipe',
+      archetype: 'recipe',
+      includes: [parseLayerId('cyclic-rec'), companionLayer.id],
+      capabilities: { [BUILTIN_CAPABILITY_IDS.mechanics]: true },
+    };
+
+    const store = createLayerAlgebraStore();
+    store.loadCatalog([loreLayer, storyLayer, tweakA, companionLayer, selfCyclicRecipe]);
+
+    // Pushing onto a blank draft promotes it to a composite recipe and focuses `merged`
+    expect(store.pushToWorkBaseStack(companionLayer.id)).toBe(true);
+    expect(store.getSnapshot().activeWork.isNew).toBe(true);
+    expect(store.getSnapshot().activeWork.draft.archetype).toBe('recipe');
+    expect(store.getSnapshot().activeWork.draft.playable).toBe(true);
+    expect(store.getSnapshot().baseEntryIds).toEqual([companionLayer.id]);
+    expect(store.getSnapshot().focus).toEqual({ kind: 'merged' });
+
+    // Open a saved layer -> `isNew: false`, clean RPC payload `{ entryLayerIds: [id] }`
+    expect(store.openLayerForEditing(selfCyclicRecipe.id)).toBe(true);
+    expect(store.getSnapshot().activeWork.isNew).toBe(false);
+    expect(store.getSnapshot().activeWork.isDirty).toBe(false);
+    expect(store.getSnapshot().baseEntryIds).toEqual([companionLayer.id]);
+    expect(store.getSnapshot().focus).toEqual({ kind: 'self' });
+    expect(store.getPreviewRpcPayload()).toEqual({ entryLayerIds: [selfCyclicRecipe.id] });
+
+    // Clicking "Stack in Studio" while editing a saved layer forks a fresh composite draft
+    // with `[saved.id, targetId]` instead of mutating the saved layer!
+    expect(store.pushToWorkBaseStack(tweakA.id)).toBe(true);
+    expect(store.getSnapshot().activeWork.isNew).toBe(true);
+    expect(store.getSnapshot().activeWork.draft.id).not.toBe(selfCyclicRecipe.id);
+    expect(store.getSnapshot().baseEntryIds).toEqual([selfCyclicRecipe.id, tweakA.id]);
+    expect(store.getSnapshot().focus).toEqual({ kind: 'merged' });
+
+    // Removing currently open saved layer from catalog resets to fresh blank work
+    expect(store.openLayerForEditing(selfCyclicRecipe.id)).toBe(true);
+    store.removeCatalogLayer(selfCyclicRecipe.id);
+    expect(store.getSnapshot().activeWork.isNew).toBe(true);
+    expect(store.getSnapshot().focus).toEqual({ kind: 'self' });
   });
 
   it('derives deterministic valid LayerIds for ASCII, pure CJK, emoji, mixed titles, and deduplicates collisions', () => {
@@ -199,7 +349,6 @@ describe('widgets/prompt-lanes-board layer-algebra-store', () => {
     expect(asciiId).toBe(parseLayerId('recipe-midnight-noir-mix'));
     expect(SLUG_ID_PATTERN.test(asciiId)).toBe(true);
 
-    // Pure Chinese / CJK titles produce deterministic hashed slugs matching SLUG_ID_PATTERN
     const cjkA1 = deriveLayerSlugId('深夜雨夜林晚配方', 'recipe');
     const cjkA2 = deriveLayerSlugId('深夜雨夜林晚配方', 'recipe');
     const cjkB = deriveLayerSlugId('晨间咖啡林晚配方', 'recipe');
@@ -208,17 +357,14 @@ describe('widgets/prompt-lanes-board layer-algebra-store', () => {
     expect(SLUG_ID_PATTERN.test(cjkA1)).toBe(true);
     expect(cjkA1.startsWith('recipe-')).toBe(true);
 
-    // Pure emoji title
     const emojiId = deriveLayerSlugId('🌧️☕✨', 'tweak');
     expect(SLUG_ID_PATTERN.test(emojiId)).toBe(true);
     expect(emojiId.startsWith('tweak-')).toBe(true);
 
-    // Mixed CJK + ASCII preserves ASCII hint + deterministic hash
     const mixedId = deriveLayerSlugId('林晚 Noir v2', 'recipe');
     expect(SLUG_ID_PATTERN.test(mixedId)).toBe(true);
     expect(mixedId).toContain('noir-v2');
 
-    // Collision deduplication against existingIds while staying <= 64 chars
     const dedup = deriveLayerSlugId('Midnight Noir Mix', 'recipe', [
       'recipe-midnight-noir-mix',
       'recipe-midnight-noir-mix-2',
@@ -229,98 +375,6 @@ describe('widgets/prompt-lanes-board layer-algebra-store', () => {
     expect(longId.length).toBeLessThanOrEqual(64);
     expect(SLUG_ID_PATTERN.test(longId)).toBe(true);
     expect(longId.endsWith('-2')).toBe(true);
-  });
-
-  it('supports saving multi-layer Recipes without inline tweaks, unpacking for in-place editing, self-cycle guards, and dirty detection', () => {
-    const store = createLayerAlgebraStore();
-    store.loadCatalog([loreLayer, storyLayer, tweakA, companionLayer], []);
-
-    // Identity 0-layer cannot save a recipe until at least one layer or tweak exists
-    expect(store.getSnapshot().canSaveRecipe).toBe(false);
-    expect(
-      store.buildRecipeLayerDef({ id: parseLayerId('empty-rec'), title: 'Empty' }),
-    ).toBeUndefined();
-
-    // Combining 2 layers with ZERO inline edits is immediately a valid Recipe!
-    store.pushLayer(companionLayer.id);
-    store.pushLayer(tweakA.id);
-    expect(store.getSnapshot().hasDraftChanges).toBe(false);
-    expect(store.getSnapshot().canSaveRecipe).toBe(true);
-
-    const recipeId = deriveLayerSlugId('雨夜双人配方', 'recipe');
-    const builtRecipe = store.buildRecipeLayerDef({
-      id: recipeId,
-      title: '雨夜双人配方',
-      summary: '林晚 + 温暖黄昏微调',
-    });
-    expect(builtRecipe).toBeDefined();
-    expect(builtRecipe?.archetype).toBe('recipe');
-    expect(builtRecipe?.includes).toEqual([companionLayer.id, tweakA.id]);
-    expect(builtRecipe?.sections).toBeUndefined();
-    expect(promptLayerDefSchema.safeParse(builtRecipe).success).toBe(true);
-
-    // Sync saved recipe -> becomes active clean `editingRecipe`
-    if (builtRecipe !== undefined) {
-      store.applySavedRecipe(builtRecipe);
-    }
-    expect(store.getSnapshot().editingRecipe?.id).toBe(recipeId);
-    expect(store.getSnapshot().isEditingRecipeDirty).toBe(false);
-    expect(store.getSnapshot().entryLayerIds).toEqual([companionLayer.id, tweakA.id]);
-
-    // Pushing self onto stack is guarded against cycles while editing
-    store.pushLayer(recipeId);
-    expect(store.getSnapshot().entryLayerIds).toEqual([companionLayer.id, tweakA.id]);
-
-    // Inline tweak marks the unpacked recipe dirty
-    expect(
-      store.upsertSectionPatch('custom:greeting', {
-        mode: 'replace',
-        content: 'Speak softly by the window.',
-      }),
-    ).toBe(true);
-    expect(store.getSnapshot().isEditingRecipeDirty).toBe(true);
-
-    // Updating recipe in place preserves ID and embeds inline overrides
-    const updatedRecipe = store.buildRecipeLayerDef({
-      id: recipeId,
-      title: '雨夜双人配方 v2',
-    });
-    expect(updatedRecipe?.includes).toEqual([companionLayer.id, tweakA.id]);
-    expect(updatedRecipe?.sections?.['custom:greeting']?.content).toBe(
-      'Speak softly by the window.',
-    );
-
-    if (updatedRecipe !== undefined) {
-      store.applySavedRecipe(updatedRecipe);
-    }
-    expect(store.getSnapshot().isEditingRecipeDirty).toBe(false);
-
-    // Detaching preserves live stack + tweaks so user can save as a new mix
-    store.detachEditingRecipe();
-    expect(store.getSnapshot().editingRecipe).toBeUndefined();
-    expect(store.getSnapshot().entryLayerIds).toEqual([companionLayer.id, tweakA.id]);
-    expect(store.getSnapshot().hasDraftChanges).toBe(true);
-
-    // Loading a recipe with a self-referential include safely filters out self-cycles
-    const selfCyclicRecipe: PromptLayerDef = {
-      id: parseLayerId('cyclic-rec'),
-      version: '1.0.0',
-      title: 'Cyclic Recipe',
-      archetype: 'recipe',
-      includes: [parseLayerId('cyclic-rec'), companionLayer.id],
-      capabilities: { [BUILTIN_CAPABILITY_IDS.mechanics]: true },
-    };
-    store.loadCatalog([loreLayer, storyLayer, tweakA, companionLayer, selfCyclicRecipe]);
-    expect(store.loadRecipeForEditing(selfCyclicRecipe.id)).toBe(true);
-    expect(store.getSnapshot().entryLayerIds).toEqual([companionLayer.id]);
-    expect(store.getSnapshot().draftTweak.capabilities).toEqual({
-      [BUILTIN_CAPABILITY_IDS.mechanics]: true,
-    });
-    expect(store.getSnapshot().isEditingRecipeDirty).toBe(false);
-
-    // Removing the edited recipe from catalog clears editingRecipe cleanly
-    store.removeCatalogLayer(selfCyclicRecipe.id);
-    expect(store.getSnapshot().editingRecipe).toBeUndefined();
   });
 
   it('extracts concrete cross-layer overrides across all 4 primitives, returns empty for disjoint stacks, and builds collapsible DAG trees with cycle guards', () => {
@@ -401,15 +455,12 @@ describe('widgets/prompt-lanes-board layer-algebra-store', () => {
       includes: [patchRecipe.id],
     };
 
-    // 100% Algebraic Closure: recipes are NEVER excluded from the 'all' catalog filter
     expect(matchesCatalogFilter(patchRecipe, 'all')).toBe(true);
     expect(matchesCatalogFilter(patchRecipe, 'recipe')).toBe(true);
 
-    // Disjoint stack -> 0 cross-layer overrides
     const disjointFolded = foldLayerStack([baseLayer, disjointLayer]);
     expect(extractCrossLayerOverrides(disjointFolded, [baseLayer, disjointLayer])).toEqual([]);
 
-    // Multi-layer stack with overrides, patches, and suppressions across all 4 primitives
     const catalog = [baseLayer, patchRecipe, wrapperRecipe];
     const folded = foldLayerStack(catalog);
     const overrides = extractCrossLayerOverrides(folded, catalog);
@@ -425,7 +476,7 @@ describe('widgets/prompt-lanes-board layer-algebra-store', () => {
         action: 'append',
         active: true,
         stepCount: 2,
-        isDraftWinner: false,
+        isSelfWinner: false,
       },
       {
         primitive: 'sections',
@@ -438,7 +489,7 @@ describe('widgets/prompt-lanes-board layer-algebra-store', () => {
         action: 'remove',
         active: false,
         stepCount: 2,
-        isDraftWinner: false,
+        isSelfWinner: false,
       },
       {
         primitive: 'triggers',
@@ -450,7 +501,7 @@ describe('widgets/prompt-lanes-board layer-algebra-store', () => {
         action: 'patch',
         active: true,
         stepCount: 2,
-        isDraftWinner: false,
+        isSelfWinner: false,
       },
       {
         primitive: 'state',
@@ -462,7 +513,7 @@ describe('widgets/prompt-lanes-board layer-algebra-store', () => {
         action: 'patch',
         active: true,
         stepCount: 2,
-        isDraftWinner: false,
+        isSelfWinner: false,
       },
       {
         primitive: 'capabilities',
@@ -474,7 +525,7 @@ describe('widgets/prompt-lanes-board layer-algebra-store', () => {
         action: 'remove',
         active: false,
         stepCount: 2,
-        isDraftWinner: false,
+        isSelfWinner: false,
       },
       {
         primitive: 'capabilities',
@@ -486,11 +537,10 @@ describe('widgets/prompt-lanes-board layer-algebra-store', () => {
         action: 'patch',
         active: true,
         stepCount: 2,
-        isDraftWinner: false,
+        isSelfWinner: false,
       },
     ]);
 
-    // Collapsible DAG tree preserves nested recipes
     const byId = new Map<PromptLayerDef['id'], PromptLayerDef>([
       [baseLayer.id, baseLayer],
       [patchRecipe.id, patchRecipe],
@@ -506,29 +556,28 @@ describe('widgets/prompt-lanes-board layer-algebra-store', () => {
     expect(tree[0]?.children[0]?.layerId).toBe(patchRecipe.id);
     expect(tree[0]?.children[0]?.children[0]?.layerId).toBe(baseLayer.id);
 
-    // Transitive cycle detection prevents baseLayer from including wrapperRecipe
     expect(wouldCreateIncludeCycle(baseLayer.id, wrapperRecipe.id, byId)).toBe(true);
     expect(wouldCreateIncludeCycle(baseLayer.id, baseLayer.id, byId)).toBe(true);
     expect(wouldCreateIncludeCycle(wrapperRecipe.id, baseLayer.id, byId)).toBe(false);
 
-    // Store snapshot tracks crossLayerOverrides and flags inline draft winners
+    // Store tracks crossLayerOverrides and attributes suppressions directly to `activeWork.draft.id` (`isSelfWinner: true`)
     const store = createLayerAlgebraStore();
     store.loadCatalog(catalog, [wrapperRecipe.id]);
     expect(store.getSnapshot().crossLayerOverrides).toHaveLength(6);
 
+    const selfId = store.getSnapshot().activeWork.draft.id;
     store.suppressSection('world:tone');
-    const draftOverride = store
+    const selfOverride = store
       .getSnapshot()
       .crossLayerOverrides.find((item) => item.key === 'world:tone');
-    expect(draftOverride).toMatchObject({
+    expect(selfOverride).toMatchObject({
       primitive: 'sections',
-      winningLayerId: DRAFT_TWEAK_LAYER_ID,
+      winningLayerId: selfId,
       action: 'remove',
       active: false,
-      isDraftWinner: true,
+      isSelfWinner: true,
     });
 
-    // Secret state masking strips visibility: 'secret' fields for Lane 2 preview
     const publicState = filterPublicWorldState(
       store.getSnapshot().folded.initialWorldState,
       store.getSnapshot().folded.stateContract,
@@ -536,25 +585,22 @@ describe('widgets/prompt-lanes-board layer-algebra-store', () => {
     expect(publicState).toEqual({ trust: 25 });
   });
 
-  it('authors a brand-new layer from scratch across all 4 primitives + dynamic cast/openings/multi-actor capability configs', () => {
+  it('authors a brand-new work from scratch across all 4 primitives + base stack + dynamic cast/openings/multi-actor capability configs', () => {
     const store = createLayerAlgebraStore();
-    store.loadCatalog([loreLayer, storyLayer], [storyLayer.id]);
+    store.loadCatalog([loreLayer, storyLayer]);
 
-    // Create new layer from scratch
     store.startCreateNewLayer();
-    expect(store.getSnapshot().focus.kind).toBe('layer');
-    expect(store.getSnapshot().activeLayerEditor?.isNew).toBe(true);
+    expect(store.getSnapshot().focus).toEqual({ kind: 'self' });
+    expect(store.getSnapshot().activeWork.isNew).toBe(true);
 
-    // Updating title auto-derives valid slug ID
     store.updateDraftMeta({
       title: '星海茶馆',
       archetype: 'story',
       playable: true,
       summary: 'A quiet orbital teahouse.',
     });
-    const derivedId = store.getSnapshot().activeLayerEditor?.draft.id;
-    expect(derivedId).toBeDefined();
-    expect(derivedId?.startsWith('story-')).toBe(true);
+    const derivedId = store.getSnapshot().activeWork.draft.id;
+    expect(derivedId.startsWith('story-')).toBe(true);
 
     // 1. Sections (+ Tier 0 dynamic macro gate + null cutout mask)
     expect(store.upsertDraftSection('bad:clock', { content: 'Now {{time}}' })).toBe(false);
@@ -568,7 +614,7 @@ describe('widgets/prompt-lanes-board layer-algebra-store', () => {
       }),
     ).toBe(true);
     store.maskDraftSection('world:tone');
-    expect(store.getSnapshot().activeLayerEditor?.draft.sections?.['world:tone']).toBeNull();
+    expect(store.getSnapshot().activeWork.draft.sections?.['world:tone']).toBeNull();
 
     // 2. Triggers
     store.upsertDraftTrigger('mem-starlight', {
@@ -580,7 +626,7 @@ describe('widgets/prompt-lanes-board layer-algebra-store', () => {
     });
 
     // 3. State -> emergently activates `commit_turn_effects`
-    expect(store.getSnapshot().activeLayerPreview?.folded.activeToolNames).toEqual([]);
+    expect(store.getSnapshot().folded.activeToolNames).toEqual([]);
     store.upsertDraftStateField('warmth', {
       kind: 'integer',
       visibility: 'public',
@@ -589,16 +635,14 @@ describe('widgets/prompt-lanes-board layer-algebra-store', () => {
       description: 'Teahouse warmth',
     });
     store.setDraftInitialStateMerge({ warmth: 75 });
-    expect(store.getSnapshot().activeLayerPreview?.folded.activeToolNames).toEqual([
-      'commit_turn_effects',
-    ]);
+    expect(store.getSnapshot().folded.activeToolNames).toEqual(['commit_turn_effects']);
 
-    // 4. Includes (cycle-safe) & Dynamic Capabilities (cast, openings, multi-actor)
-    expect(store.addDraftInclude(loreLayer.id)).toBe(true);
+    // 4. Base stack (cycle-safe) & Dynamic Capabilities (cast, openings, multi-actor)
+    expect(store.addBaseLayer(loreLayer.id)).toBe(true);
     store.setDraftCapabilityMode(BUILTIN_CAPABILITY_IDS.cast, 'enable');
     const ariaId = parseCharacterId('aria');
     let castCfg = upsertCastActorInConfig(
-      store.getSnapshot().activeLayerEditor?.draft.capabilities?.[BUILTIN_CAPABILITY_IDS.cast],
+      store.getSnapshot().activeWork.draft.capabilities?.[BUILTIN_CAPABILITY_IDS.cast],
       {
         id: ariaId,
         name: 'Aria',
@@ -614,7 +658,7 @@ describe('widgets/prompt-lanes-board layer-algebra-store', () => {
 
     store.setDraftCapabilityMode(BUILTIN_CAPABILITY_IDS.openings, 'enable');
     const openingsCfg = upsertOpeningInConfig(
-      store.getSnapshot().activeLayerEditor?.draft.capabilities?.[BUILTIN_CAPABILITY_IDS.openings],
+      store.getSnapshot().activeWork.draft.capabilities?.[BUILTIN_CAPABILITY_IDS.openings],
       {
         id: 'open-arrival',
         order: 10,
@@ -632,26 +676,24 @@ describe('widgets/prompt-lanes-board layer-algebra-store', () => {
       buildMultiActorCapabilityConfig(undefined, 3),
     );
 
-    const draft = store.getSnapshot().activeLayerEditor?.draft;
-    expect(draft).toBeDefined();
+    const draft = store.getSnapshot().activeWork.draft;
     expect(promptLayerDefSchema.safeParse(draft).success).toBe(true);
-    expect(readCastCapability(draft?.capabilities).actors[ariaId]?.name).toBe('Aria');
-    expect(readCastCapability(draft?.capabilities).playerPersona?.name).toBe('Traveler');
-    expect(readOpeningsCapability(draft?.capabilities)).toHaveLength(1);
-    expect(readMultiActorMaxTurns(draft?.capabilities)).toBe(3);
+    expect(readCastCapability(draft.capabilities).actors[ariaId]?.name).toBe('Aria');
+    expect(readCastCapability(draft.capabilities).playerPersona?.name).toBe('Traveler');
+    expect(readOpeningsCapability(draft.capabilities)).toHaveLength(1);
+    expect(readMultiActorMaxTurns(draft.capabilities)).toBe(3);
 
-    // Preview & Launch RPC payloads pass includes + draftTopLayer for unsaved layers
+    // Preview & Launch RPC payloads pass base entryLayerIds + stripped draftTopLayer
     const rpcPayload = store.getPreviewRpcPayload();
     expect(rpcPayload.entryLayerIds).toEqual([loreLayer.id]);
-    expect(rpcPayload.draftTopLayer?.id).toBe(draft?.id);
+    expect(rpcPayload.draftTopLayer?.id).toBe(draft.id);
+    expect(rpcPayload.draftTopLayer?.includes).toBeUndefined();
 
-    // Applying saved layer marks editor clean and adds to catalog
-    if (draft !== undefined) {
-      store.applySavedLayer(draft);
-    }
-    expect(store.getSnapshot().activeLayerEditor?.isNew).toBe(false);
-    expect(store.getSnapshot().activeLayerEditor?.isDirty).toBe(false);
-    expect(store.getPreviewRpcPayload()).toEqual({ entryLayerIds: [draft?.id] });
+    // Applying saved work marks it clean and switches RPC payload to `[saved.id]`
+    store.applySavedWork(draft);
+    expect(store.getSnapshot().activeWork.isNew).toBe(false);
+    expect(store.getSnapshot().activeWork.isDirty).toBe(false);
+    expect(store.getPreviewRpcPayload()).toEqual({ entryLayerIds: [draft.id] });
   });
 
   it('computes recursive Git-style tree diffs: leaf replacement, nested recursion, added sibling subtrees, null-deleted ghosts, capability diffs, and section/trigger text diffs', () => {
@@ -778,12 +820,11 @@ describe('widgets/prompt-lanes-board layer-algebra-store', () => {
     const folded = foldLayerStack([rulesLayer, paladinLayer]);
     const stateDiff = computeStateTreeDiff([rulesLayer, paladinLayer], folded.stateContract);
 
-    // 1. Nested object recursion (`pc` -> `modified-branch`, `abilities` -> `modified-branch`)
     const pcNode = stateDiff.roots.find((n) => n.key === 'pc');
     expect(pcNode?.status).toBe('modified-branch');
-    expect(pcNode?.counts.replaced).toBe(5); // name, hp, maxHp, abilities.str, inventory
-    expect(pcNode?.counts.added).toBe(1); // oath subtree
-    expect(pcNode?.counts.unchanged).toBe(1); // abilities.dex (identical 10 -> 10 stays unchanged!)
+    expect(pcNode?.counts.replaced).toBe(5);
+    expect(pcNode?.counts.added).toBe(1);
+    expect(pcNode?.counts.unchanged).toBe(1);
 
     const nameNode = pcNode?.children.find((n) => n.key === 'name');
     expect(nameNode).toMatchObject({
@@ -813,7 +854,6 @@ describe('widgets/prompt-lanes-board layer-algebra-store', () => {
       originLayerTitle: 'D&D 5e 核心规则',
     });
 
-    // 2. Added sibling subtree inside existing parent object (`pc.oath`)
     const oathNode = pcNode?.children.find((n) => n.key === 'oath');
     expect(oathNode).toMatchObject({
       path: 'pc.oath',
@@ -822,7 +862,6 @@ describe('widgets/prompt-lanes-board layer-algebra-store', () => {
     });
     expect(oathNode?.children.map((c) => c.key)).toEqual(['title', 'tenet']);
 
-    // 3. Null-deleted ghost subtree retention (`legacyFlag: null` & nested object null removal)
     const legacyNode = stateDiff.roots.find((n) => n.key === 'legacyFlag');
     expect(legacyNode).toMatchObject({
       path: 'legacyFlag',
@@ -857,12 +896,10 @@ describe('widgets/prompt-lanes-board layer-algebra-store', () => {
     });
     expect(removedTrap?.children.map((c) => c.key)).toEqual(['dc', 'damage']);
 
-    // Secret visibility propagates down to children
     const secretsNode = stateDiff.roots.find((n) => n.key === 'secrets');
     expect(secretsNode?.isSecret).toBe(true);
     expect(secretsNode?.children[0]?.isSecret).toBe(true);
 
-    // 4. Single-layer diff mode compares base layers against active edited layer
     const singleLayerDiff = computeSingleLayerStateTreeDiff(
       [rulesLayer],
       paladinLayer,
@@ -871,7 +908,6 @@ describe('widgets/prompt-lanes-board layer-algebra-store', () => {
     expect(singleLayerDiff.roots.find((n) => n.key === 'pc')?.status).toBe('modified-branch');
     expect(singleLayerDiff.roots.find((n) => n.key === 'secrets')?.status).toBe('unchanged');
 
-    // 5. Capability tree diff (`cast` shows `+ playerPersona`, `mechanics` shows disabled ghost)
     const capDiffs = computeCapabilityDiffs([rulesLayer, paladinLayer]);
     const castCap = capDiffs.find((c) => c.capabilityId === BUILTIN_CAPABILITY_IDS.cast);
     expect(castCap?.status).toBe('modified-branch');
@@ -890,7 +926,6 @@ describe('widgets/prompt-lanes-board layer-algebra-store', () => {
       removedByLayerTitle: '瓦伦 · 晨曦圣武士 (Lv.3)',
     });
 
-    // 6. Section & trigger cross-layer text & field diffs + LCS line diff
     const secDiffs = computeSectionDiffs([rulesLayer, paladinLayer]);
     expect(secDiffs['rules:core']?.status).toBe('modified');
     expect(secDiffs['rules:core']?.lineDiff).toEqual([
@@ -922,7 +957,6 @@ describe('widgets/prompt-lanes-board layer-algebra-store', () => {
       { kind: 'added', text: 'gamma' },
     ]);
 
-    // 7. Store integrates diffSummary into crossLayerOverrides
     const store = createLayerAlgebraStore();
     store.loadCatalog([rulesLayer, paladinLayer], [rulesLayer.id, paladinLayer.id]);
     const pcOverride = store
@@ -949,47 +983,42 @@ describe('widgets/prompt-lanes-board layer-algebra-store', () => {
     });
   });
 
-  it('reorders explicit stack layers to any target index via reorderLayer and translates visual top/bottom drag drops accurately', () => {
+  it('reorders base stack layers to any target index via reorderBaseLayer and translates visual top/bottom drag drops accurately', () => {
     const store = createLayerAlgebraStore();
     store.loadCatalog(
       [loreLayer, storyLayer, tweakA, tweakB, companionLayer],
       [storyLayer.id, tweakA.id, tweakB.id],
     );
 
-    expect(store.getSnapshot().entryLayerIds).toEqual([storyLayer.id, tweakA.id, tweakB.id]);
+    expect(store.getSnapshot().baseEntryIds).toEqual([storyLayer.id, tweakA.id, tweakB.id]);
     expect(store.getSnapshot().folded.sections[0]?.content).toBe('Hardboiled midnight noir.');
 
-    // Move tweakB (top, index 2) to bottom (index 0) -> tweakA becomes top winner
-    store.reorderLayer(tweakB.id, 0);
-    expect(store.getSnapshot().entryLayerIds).toEqual([tweakB.id, storyLayer.id, tweakA.id]);
+    // Move tweakB (top, index 2) to bottom (index 0) -> tweakA becomes highest base winner
+    store.reorderBaseLayer(tweakB.id, 0);
+    expect(store.getSnapshot().baseEntryIds).toEqual([tweakB.id, storyLayer.id, tweakA.id]);
     expect(store.getSnapshot().folded.sections[0]?.content).toBe('Warm nostalgic harbor dusk.');
 
-    // Move tweakB (index 0) back to top via out-of-bounds high target index (clamped to 2)
-    store.reorderLayer(tweakB.id, 99);
-    expect(store.getSnapshot().entryLayerIds).toEqual([storyLayer.id, tweakA.id, tweakB.id]);
+    // Move tweakB back to top via out-of-bounds high target index (clamped to 2)
+    store.reorderBaseLayer(tweakB.id, 99);
+    expect(store.getSnapshot().baseEntryIds).toEqual([storyLayer.id, tweakA.id, tweakB.id]);
     expect(store.getSnapshot().folded.sections[0]?.content).toBe('Hardboiled midnight noir.');
 
     // Move storyLayer (index 0) to middle (index 1)
-    store.reorderLayer(storyLayer.id, 1);
-    expect(store.getSnapshot().entryLayerIds).toEqual([tweakA.id, storyLayer.id, tweakB.id]);
+    store.reorderBaseLayer(storyLayer.id, 1);
+    expect(store.getSnapshot().baseEntryIds).toEqual([tweakA.id, storyLayer.id, tweakB.id]);
 
     // No-op on same index or unknown layer ID
     const revBefore = store.getSnapshot().revision;
-    store.reorderLayer(storyLayer.id, 1);
-    store.reorderLayer(parseLayerId('non-existent'), 0);
+    store.reorderBaseLayer(storyLayer.id, 1);
+    store.reorderBaseLayer(parseLayerId('non-existent'), 0);
     expect(store.getSnapshot().revision).toBe(revBefore);
 
-    // Visual top-to-bottom drop index math for entryLayerIds = [A(0), B(1), C(2)] (visual: C, B, A)
+    // Visual top-to-bottom drop index math for baseEntryIds = [A(0), B(1), C(2)] (visual: C, B, A)
     const stack = [storyLayer.id, tweakA.id, tweakB.id] as const;
-    // Drag bottom (storyLayer) onto top edge of top (tweakB) -> moves to top index 2
     expect(computeStackDropTargetIndex(stack, storyLayer.id, tweakB.id, 'top')).toBe(2);
-    // Drag bottom (storyLayer) onto bottom edge of top (tweakB) -> moves to middle index 1
     expect(computeStackDropTargetIndex(stack, storyLayer.id, tweakB.id, 'bottom')).toBe(1);
-    // Drag top (tweakB) onto bottom edge of bottom (storyLayer) -> moves to bottom index 0
     expect(computeStackDropTargetIndex(stack, tweakB.id, storyLayer.id, 'bottom')).toBe(0);
-    // Drag top (tweakB) onto top edge of bottom (storyLayer) -> moves to middle index 1
     expect(computeStackDropTargetIndex(stack, tweakB.id, storyLayer.id, 'top')).toBe(1);
-    // Dropping adjacent item into its existing slot is a no-op (null)
     expect(computeStackDropTargetIndex(stack, tweakB.id, tweakA.id, 'top')).toBeNull();
     expect(computeStackDropTargetIndex(stack, tweakA.id, tweakB.id, 'bottom')).toBeNull();
   });

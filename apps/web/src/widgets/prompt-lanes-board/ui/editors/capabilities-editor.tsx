@@ -14,19 +14,7 @@ import {
   readCastCapability,
   readOpeningsCapability,
 } from '@virtualism/shared';
-import {
-  ArrowDown,
-  ArrowUp,
-  Ban,
-  BookOpen,
-  GitCompare,
-  Link2,
-  Pencil,
-  Plus,
-  Trash2,
-  Users,
-  X,
-} from 'lucide-react';
+import { Ban, BookOpen, GitCompare, Pencil, Plus, Trash2, Users, X } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { formatFluentAttribute, formatFluentMessage } from '../../../../shared/i18n.ts';
 import {
@@ -54,19 +42,14 @@ import {
   upsertCastActorInConfig,
   upsertOpeningInConfig,
 } from '../../model/capability-editors.ts';
-import { wouldCreateIncludeCycle } from '../../model/geometric-matrix.ts';
 import { type CapabilityDiffEntry, resolveLayerDisplayTitle } from '../../model/tree-diff.ts';
 import { StateTreeDiffExplorer } from '../state-tree-diff-explorer.tsx';
 
 export interface CapabilitiesEditorProps {
   readonly draft: PromptLayerDef;
-  readonly catalog: readonly PromptLayerDef[];
   readonly inheritedCapabilities: Readonly<Record<string, true | JsonObject>>;
   readonly capabilityDiffs?: readonly CapabilityDiffEntry[];
   readonly layerTitles?: ReadonlyMap<LayerId, string>;
-  readonly onAddInclude: (depId: LayerId) => boolean;
-  readonly onRemoveInclude: (depId: LayerId) => void;
-  readonly onMoveInclude: (depId: LayerId, direction: 'up' | 'down') => void;
   readonly onSetCapabilityMode: (capId: string, mode: CapabilityTriState) => void;
   readonly onSetCapabilityConfig: (capId: string, value: CapabilityConfigValue | null) => void;
 }
@@ -162,18 +145,13 @@ function makeDefaultOpeningForm(nextIndex: number): OpeningFormState {
 
 export function CapabilitiesEditor({
   draft,
-  catalog,
   inheritedCapabilities,
   capabilityDiffs,
   layerTitles,
-  onAddInclude,
-  onRemoveInclude,
-  onMoveInclude,
   onSetCapabilityMode,
   onSetCapabilityConfig,
 }: CapabilitiesEditorProps) {
   const { l10n } = useLocalization();
-  const [selectedIncludeId, setSelectedIncludeId] = useState<string>('');
 
   // Cast editor local state
   const [addingActor, setAddingActor] = useState(false);
@@ -186,32 +164,6 @@ export function CapabilitiesEditor({
   const [editingOpeningId, setEditingOpeningId] = useState<string | null>(null);
   const [openingForm, setOpeningForm] = useState<OpeningFormState>(() => makeDefaultOpeningForm(1));
   const [openingError, setOpeningError] = useState<string | null>(null);
-
-  const byId = useMemo(() => {
-    const map = new Map<LayerId, PromptLayerDef>();
-    for (const layer of catalog) {
-      map.set(layer.id, layer);
-    }
-    map.set(draft.id, draft);
-    return map;
-  }, [catalog, draft]);
-
-  const currentIncludes = draft.includes ?? [];
-  const availableIncludeCandidates = useMemo(
-    () =>
-      catalog.filter(
-        (candidate) =>
-          !currentIncludes.includes(candidate.id) &&
-          !wouldCreateIncludeCycle(draft.id, candidate.id, byId),
-      ),
-    [catalog, currentIncludes, draft.id, byId],
-  );
-
-  const effectiveIncludeSelect =
-    selectedIncludeId.length > 0 &&
-    availableIncludeCandidates.some((c) => c.id === selectedIncludeId)
-      ? selectedIncludeId
-      : (availableIncludeCandidates[0]?.id ?? '');
 
   const capDiffById = useMemo(() => {
     const map = new Map<string, CapabilityDiffEntry>();
@@ -426,129 +378,7 @@ export function CapabilitiesEditor({
 
   return (
     <div data-editor-panel="capabilities" className="space-y-4 text-xs">
-      {/* 1. Includes DAG Dependency Editor */}
-      <section
-        data-includes-editor="true"
-        className="space-y-2.5 rounded-lg border border-border-subtle bg-surface-canvas p-3"
-      >
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5 font-semibold text-fg-primary">
-            <Link2 className="h-3.5 w-3.5 text-accent-primary" aria-hidden="true" />
-            <span>{formatFluentMessage(l10n, 'lanes-editor-includes-heading')}</span>
-          </div>
-          <Badge variant="muted" className="font-mono">
-            {currentIncludes.length}
-          </Badge>
-        </div>
-
-        <p className="text-[11px] text-fg-muted">
-          {formatFluentMessage(l10n, 'lanes-editor-includes-hint')}
-        </p>
-
-        {currentIncludes.length > 0 && (
-          <ul className="space-y-1.5">
-            {currentIncludes.map((depId, idx) => {
-              const depLayer = byId.get(depId);
-              return (
-                <li
-                  key={depId}
-                  data-draft-include-id={depId}
-                  className="flex items-center justify-between gap-2 rounded-md border border-border-subtle bg-surface-panel px-2.5 py-1.5"
-                >
-                  <div className="flex min-w-0 items-center gap-1.5">
-                    <Badge variant="muted" className="font-mono text-[10px]">
-                      #{idx + 1}
-                    </Badge>
-                    <span className="truncate font-medium text-fg-primary">
-                      {depLayer?.title ?? depId}
-                    </span>
-                    <span className="truncate font-mono text-[10px] text-fg-muted">{depId}</span>
-                  </div>
-                  <div className="flex shrink-0 items-center gap-0.5">
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className="h-6 w-6"
-                      disabled={idx === currentIncludes.length - 1}
-                      aria-label={formatFluentAttribute(
-                        l10n,
-                        'lanes-stack-move-higher',
-                        'aria-label',
-                      )}
-                      onClick={() => onMoveInclude(depId, 'up')}
-                    >
-                      <ArrowUp className="h-3 w-3" aria-hidden="true" />
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className="h-6 w-6"
-                      disabled={idx === 0}
-                      aria-label={formatFluentAttribute(
-                        l10n,
-                        'lanes-stack-move-lower',
-                        'aria-label',
-                      )}
-                      onClick={() => onMoveInclude(depId, 'down')}
-                    >
-                      <ArrowDown className="h-3 w-3" aria-hidden="true" />
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className="h-6 w-6"
-                      aria-label={formatFluentMessage(l10n, 'common-action-remove')}
-                      onClick={() => onRemoveInclude(depId)}
-                    >
-                      <X className="h-3 w-3 text-status-danger" aria-hidden="true" />
-                    </Button>
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
-        )}
-
-        {availableIncludeCandidates.length > 0 && (
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="min-w-[200px] flex-1">
-              <Select value={effectiveIncludeSelect} onValueChange={setSelectedIncludeId}>
-                <SelectTrigger
-                  aria-label={formatFluentMessage(l10n, 'lanes-editor-includes-select-aria')}
-                  className="h-8 text-xs"
-                >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {availableIncludeCandidates.map((candidate) => (
-                    <SelectItem key={candidate.id} value={candidate.id}>
-                      {`${candidate.title} (${candidate.id})`}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <Button
-              variant="secondary"
-              size="sm"
-              disabled={effectiveIncludeSelect.length === 0}
-              onClick={() => {
-                const match = availableIncludeCandidates.find(
-                  (c) => c.id === effectiveIncludeSelect,
-                );
-                if (match !== undefined) {
-                  onAddInclude(match.id);
-                }
-              }}
-            >
-              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{formatFluentMessage(l10n, 'lanes-editor-includes-add-btn')}</span>
-            </Button>
-          </div>
-        )}
-      </section>
-
-      {/* 1.5 Live Capability Config Tree Diff Preview vs Lower Base */}
+      {/* 1. Live Capability Config Tree Diff Preview vs Base Stack */}
       {activeChangedCapDiffs.length > 0 && (
         <section
           data-capabilities-editor-tree-diff="true"

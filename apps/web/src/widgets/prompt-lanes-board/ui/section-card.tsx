@@ -1,6 +1,6 @@
 import { useLocalization } from '@fluent/react';
 import type { LayerId, LayerProvenanceEntry, ResolvedLayerSection } from '@virtualism/shared';
-import { Pencil, Trash2 } from 'lucide-react';
+import { Pencil, RotateCcw, Trash2 } from 'lucide-react';
 import { formatFluentAttribute, formatFluentMessage } from '../../../shared/i18n.ts';
 import { Badge, Button } from '../../../shared/ui.ts';
 import type { SectionDiffEntry } from '../model/tree-diff.ts';
@@ -13,8 +13,10 @@ export interface SectionCardProps {
   readonly provenance?: LayerProvenanceEntry;
   readonly sectionDiff?: SectionDiffEntry;
   readonly layerTitles?: ReadonlyMap<LayerId, string>;
+  readonly canRevertSelf?: boolean;
   readonly onEdit: (section: ResolvedLayerSection) => void;
   readonly onSuppress: (sectionId: string) => void;
+  readonly onRevertSelf?: (sectionId: string) => void;
 }
 
 export function SectionCard({
@@ -22,8 +24,10 @@ export function SectionCard({
   provenance,
   sectionDiff,
   layerTitles,
+  canRevertSelf = false,
   onEdit,
   onSuppress,
+  onRevertSelf,
 }: SectionCardProps) {
   const { l10n } = useLocalization();
 
@@ -53,6 +57,19 @@ export function SectionCard({
         </div>
 
         <div className="flex shrink-0 items-center gap-0.5">
+          {canRevertSelf && onRevertSelf !== undefined && (
+            <Button
+              variant="ghost"
+              size="icon"
+              className="h-6 w-6"
+              data-revert-section={section.id}
+              aria-label={formatFluentAttribute(l10n, 'lanes-section-revert-self', 'aria-label')}
+              title={formatFluentAttribute(l10n, 'lanes-section-revert-self', 'title')}
+              onClick={() => onRevertSelf(section.id)}
+            >
+              <RotateCcw className="h-3 w-3 text-accent-primary" aria-hidden="true" />
+            </Button>
+          )}
           <Button
             variant="ghost"
             size="icon"

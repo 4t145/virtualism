@@ -208,10 +208,12 @@ export function CrossLayerOverridesBar({
             layerTitles,
             item.originLayerTitle,
           );
-          const winnerLabel = item.isDraftWinner
-            ? formatFluentMessage(l10n, 'lanes-stack-draft-label')
-            : resolveLayerDisplayTitle(item.winningLayerId, layerTitles, item.winningLayerTitle);
-          const sameLayer = item.originLayerId === item.winningLayerId && !item.isDraftWinner;
+          const winnerLabel = resolveLayerDisplayTitle(
+            item.winningLayerId,
+            layerTitles,
+            item.winningLayerTitle,
+          );
+          const sameLayer = item.originLayerId === item.winningLayerId;
           const pillText = sameLayer
             ? formatFluentMessage(l10n, 'lanes-overrides-pill-single', {
                 category,

@@ -1,7 +1,7 @@
 import { useLocalization } from '@fluent/react';
 import type { LayerOpeningDef } from '@virtualism/shared';
-import { BookMarked, FileCode2, Layers, Pencil, Play, Save, Unlink } from 'lucide-react';
-import { formatFluentAttribute, formatFluentMessage } from '../../../shared/i18n.ts';
+import { CopyPlus, FileCode2, FilePlus2, FolderOpen, Play, Save } from 'lucide-react';
+import { formatFluentMessage } from '../../../shared/i18n.ts';
 import {
   Badge,
   Button,
@@ -11,163 +11,127 @@ import {
   SelectTrigger,
   SelectValue,
 } from '../../../shared/ui.ts';
-import type {
-  ActiveLayerEditorState,
-  EditingRecipeMeta,
-  StudioFocusMode,
-} from '../model/layer-algebra-store.ts';
+import type { ActiveLayerEditorState } from '../model/layer-algebra-store.ts';
 
 export interface StudioHeaderBarProps {
-  readonly focus: StudioFocusMode;
-  readonly activeLayerEditor?: ActiveLayerEditorState;
-  readonly editingRecipe?: EditingRecipeMeta;
-  readonly isEditingRecipeDirty: boolean;
-  readonly effectiveLayerCount: number;
+  readonly activeWork: ActiveLayerEditorState;
+  readonly totalLayerCount: number;
   readonly estimatedPrefixTokens: number;
   readonly activeToolCount: number;
-  readonly hasDraftChanges: boolean;
-  readonly canSaveRecipe: boolean;
-  readonly savingLayer: boolean;
+  readonly saving: boolean;
   readonly launchingSession: boolean;
   readonly availableOpenings: readonly LayerOpeningDef[];
   readonly selectedOpeningId: string;
   readonly onSelectOpeningId: (openingId: string) => void;
+  readonly onCreateNewWork: () => void;
+  readonly onOpenExistingWork: () => void;
   readonly onOpenCompilePreview: () => void;
-  readonly onSaveActiveLayer: () => Promise<void>;
-  readonly onDetachRecipe: () => void;
-  readonly onOpenSaveDialog: () => void;
+  readonly onSaveWork: () => void;
+  readonly onSaveWorkAsCopy: () => void;
   readonly onStartSession: () => Promise<void>;
 }
 
 export function StudioHeaderBar({
-  focus,
-  activeLayerEditor,
-  editingRecipe,
-  isEditingRecipeDirty,
-  effectiveLayerCount,
+  activeWork,
+  totalLayerCount,
   estimatedPrefixTokens,
   activeToolCount,
-  hasDraftChanges,
-  canSaveRecipe,
-  savingLayer,
+  saving,
   launchingSession,
   availableOpenings,
   selectedOpeningId,
   onSelectOpeningId,
+  onCreateNewWork,
+  onOpenExistingWork,
   onOpenCompilePreview,
-  onSaveActiveLayer,
-  onDetachRecipe,
-  onOpenSaveDialog,
+  onSaveWork,
+  onSaveWorkAsCopy,
   onStartSession,
 }: StudioHeaderBarProps) {
   const { l10n } = useLocalization();
-  const isLayerMode = focus.kind === 'layer' && activeLayerEditor !== undefined;
-  const isIdentity = !isLayerMode && effectiveLayerCount === 0;
+  const { draft, isNew, isDirty } = activeWork;
+
+  const displayTitle =
+    draft.title.trim().length > 0
+      ? draft.title.trim()
+      : formatFluentMessage(l10n, 'lanes-studio-untitled-layer');
+
+  const statusKey = isNew
+    ? 'lanes-studio-status-draft'
+    : isDirty
+      ? 'lanes-studio-unsaved-badge'
+      : 'lanes-studio-saved-badge';
+  const statusVariant = isNew || isDirty ? 'warning' : 'success';
+
   const effectiveOpeningId =
     selectedOpeningId.length > 0 && availableOpenings.some((o) => o.id === selectedOpeningId)
       ? selectedOpeningId
       : (availableOpenings[0]?.id ?? '');
-
-  const activeLayerDisplayTitle =
-    activeLayerEditor !== undefined && activeLayerEditor.draft.title.trim().length > 0
-      ? activeLayerEditor.draft.title.trim()
-      : activeLayerEditor !== undefined
-        ? activeLayerEditor.draft.id
-        : '';
 
   return (
     <section
       data-studio-header-bar="true"
       className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border-subtle bg-surface-panel px-4 py-3 shadow-xs"
     >
-      {/* Left: Active workspace focus identity & dirty state */}
+      {/* Left: Active Work Identity, Playable/Status Badges & Document Switchers */}
       <div className="flex min-w-0 flex-wrap items-center gap-2">
-        {isLayerMode && activeLayerEditor !== undefined ? (
-          <>
-            <div className="flex min-w-0 items-center gap-1.5 rounded-lg border border-accent-primary/40 bg-accent-primary/10 px-2.5 py-1 text-xs">
-              <Pencil className="h-3.5 w-3.5 shrink-0 text-accent-primary" aria-hidden="true" />
-              <span className="truncate font-semibold text-fg-primary">
-                {activeLayerEditor.isNew
-                  ? formatFluentMessage(l10n, 'lanes-studio-focus-new-layer')
-                  : formatFluentMessage(l10n, 'lanes-studio-focus-single-layer', {
-                      title: activeLayerDisplayTitle,
-                    })}
-              </span>
-            </div>
-            <Badge variant={activeLayerEditor.isDirty ? 'warning' : 'success'}>
-              {formatFluentMessage(
-                l10n,
-                activeLayerEditor.isDirty
-                  ? 'lanes-studio-unsaved-badge'
-                  : 'lanes-studio-saved-badge',
-              )}
-            </Badge>
-          </>
-        ) : editingRecipe !== undefined ? (
-          <>
-            <div className="flex min-w-0 items-center gap-1.5 rounded-lg border border-accent-primary/40 bg-accent-primary/10 px-2.5 py-1 text-xs">
-              <BookMarked className="h-3.5 w-3.5 shrink-0 text-accent-primary" aria-hidden="true" />
-              <span className="truncate font-semibold text-fg-primary">
-                {formatFluentMessage(l10n, 'lanes-studio-editing-recipe', {
-                  title: editingRecipe.title,
-                })}
-              </span>
-            </div>
-            <Badge variant={isEditingRecipeDirty ? 'warning' : 'success'}>
-              {formatFluentMessage(
-                l10n,
-                isEditingRecipeDirty ? 'lanes-studio-unsaved-badge' : 'lanes-studio-saved-badge',
-              )}
-            </Badge>
-            <Button
-              variant="ghost"
-              size="sm"
-              className="h-7 px-2 text-xs"
-              aria-label={formatFluentAttribute(
-                l10n,
-                'lanes-studio-detach-recipe-aria',
-                'aria-label',
-              )}
-              title={formatFluentAttribute(l10n, 'lanes-studio-detach-recipe-aria', 'title')}
-              onClick={onDetachRecipe}
-            >
-              <Unlink className="h-3 w-3" aria-hidden="true" />
-              <span>{formatFluentMessage(l10n, 'lanes-studio-detach-recipe')}</span>
-            </Button>
-          </>
-        ) : isIdentity ? (
-          <div className="flex items-center gap-2 text-xs">
-            <Badge variant="success" className="font-mono">
-              {formatFluentMessage(l10n, 'lanes-stack-identity-badge')}
-            </Badge>
-            <span className="font-medium text-fg-primary">
-              {formatFluentMessage(l10n, 'lanes-studio-identity-title')}
-            </span>
-          </div>
-        ) : (
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            <Layers className="h-4 w-4 shrink-0 text-accent-primary" aria-hidden="true" />
-            <span className="font-semibold text-fg-primary">
-              {formatFluentMessage(l10n, 'lanes-studio-focus-folded')}
-            </span>
-            {hasDraftChanges && (
-              <Badge variant="warning">
-                {formatFluentMessage(l10n, 'lanes-studio-draft-modified')}
-              </Badge>
-            )}
-          </div>
-        )}
+        <div
+          data-studio-doc-title="true"
+          className="flex min-w-0 max-w-[280px] items-center gap-1.5 rounded-lg border border-accent-primary/40 bg-accent-primary/10 px-2.5 py-1 text-xs"
+        >
+          <span className="truncate font-semibold text-fg-primary">
+            {formatFluentMessage(l10n, 'lanes-studio-doc-title', { title: displayTitle })}
+          </span>
+        </div>
+
+        <Badge variant={draft.playable === true ? 'success' : 'muted'}>
+          {formatFluentMessage(
+            l10n,
+            draft.playable === true ? 'lanes-studio-badge-playable' : 'lanes-studio-badge-brick',
+          )}
+        </Badge>
+
+        <Badge
+          variant={statusVariant}
+          data-studio-doc-status={isNew ? 'draft' : isDirty ? 'dirty' : 'saved'}
+        >
+          {formatFluentMessage(l10n, statusKey)}
+        </Badge>
+
+        <div className="flex items-center gap-1 border-border-subtle pl-1 sm:border-l sm:pl-2">
+          <Button
+            variant="ghost"
+            size="sm"
+            className="h-7 px-2 text-xs"
+            data-studio-new-doc="true"
+            onClick={onCreateNewWork}
+          >
+            <FilePlus2 className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{formatFluentMessage(l10n, 'lanes-studio-new-doc-btn')}</span>
+          </Button>
+
+          <Button
+            variant="ghost"
+            size="sm"
+            className="h-7 px-2 text-xs"
+            data-studio-open-doc="true"
+            onClick={onOpenExistingWork}
+          >
+            <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{formatFluentMessage(l10n, 'lanes-studio-open-doc-btn')}</span>
+          </Button>
+        </div>
       </div>
 
-      {/* Right: Live telemetry + Compile Preview & Probe + Save + Test Run */}
+      {/* Right: Telemetry + Compile Preview + Unified Save / Save Copy + Direct Test Play */}
       <div className="flex flex-wrap items-center gap-2">
         <div
           data-studio-telemetry="true"
           className="flex flex-wrap items-center gap-1.5 border-border-subtle pr-1 sm:border-r sm:pr-2.5"
         >
-          <Badge variant="muted" className="font-mono">
+          <Badge variant="muted" className="font-mono" data-telemetry-layers={totalLayerCount}>
             {formatFluentMessage(l10n, 'lanes-studio-telemetry-layers', {
-              count: effectiveLayerCount,
+              count: totalLayerCount,
             })}
           </Badge>
           <Badge variant="accent" className="font-mono">
@@ -192,38 +156,31 @@ export function StudioHeaderBar({
           <span>{formatFluentMessage(l10n, 'lanes-studio-compile-preview-btn')}</span>
         </Button>
 
-        {isLayerMode && activeLayerEditor !== undefined ? (
+        <Button
+          variant={isNew || isDirty ? 'secondary' : 'outline'}
+          size="sm"
+          disabled={saving}
+          data-studio-save-btn="true"
+          onClick={onSaveWork}
+        >
+          <Save className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>
+            {saving
+              ? formatFluentMessage(l10n, 'lanes-save-submitting')
+              : formatFluentMessage(l10n, 'lanes-studio-save-btn')}
+          </span>
+        </Button>
+
+        {!isNew && (
           <Button
-            variant={activeLayerEditor.isDirty ? 'secondary' : 'outline'}
+            variant="outline"
             size="sm"
-            disabled={savingLayer || activeLayerEditor.draft.title.trim().length === 0}
-            onClick={() => {
-              void onSaveActiveLayer();
-            }}
+            disabled={saving}
+            data-studio-save-copy-btn="true"
+            onClick={onSaveWorkAsCopy}
           >
-            <Save className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>
-              {savingLayer
-                ? formatFluentMessage(l10n, 'lanes-save-submitting')
-                : formatFluentMessage(l10n, 'lanes-studio-save-layer-btn')}
-            </span>
-          </Button>
-        ) : (
-          <Button
-            variant={isEditingRecipeDirty || hasDraftChanges ? 'secondary' : 'outline'}
-            size="sm"
-            disabled={!canSaveRecipe}
-            onClick={onOpenSaveDialog}
-          >
-            <Save className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>
-              {formatFluentMessage(
-                l10n,
-                editingRecipe !== undefined
-                  ? 'lanes-studio-update-recipe-btn'
-                  : 'lanes-studio-save-recipe-btn',
-              )}
-            </span>
+            <CopyPlus className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{formatFluentMessage(l10n, 'lanes-studio-save-copy-btn')}</span>
           </Button>
         )}
 
@@ -251,6 +208,7 @@ export function StudioHeaderBar({
           variant="default"
           size="sm"
           disabled={launchingSession}
+          data-studio-test-play="true"
           onClick={() => {
             void onStartSession();
           }}
@@ -259,9 +217,7 @@ export function StudioHeaderBar({
           <span>
             {launchingSession
               ? formatFluentMessage(l10n, 'lanes-stack-launching')
-              : isIdentity
-                ? formatFluentMessage(l10n, 'lanes-stack-start-identity')
-                : formatFluentMessage(l10n, 'lanes-studio-try-run-btn')}
+              : formatFluentMessage(l10n, 'lanes-studio-try-run-btn')}
           </span>
         </Button>
       </div>

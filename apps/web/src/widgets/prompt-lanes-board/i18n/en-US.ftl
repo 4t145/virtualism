@@ -1,111 +1,84 @@
 # Layer Studio localization (en-US)
-lanes-board-no-layers = No prompt layers available yet. Click "New Layer" to create one or import a bundle from the Layer Shelf.
+lanes-board-no-layers = No saved layers yet. Author directly here or import a bundle from the Layer Shelf.
 lanes-board-save-error = Action failed: { $message }
 
-# Top Studio Header Bar
-lanes-studio-focus-folded = Merged Overview
-lanes-studio-focus-single-layer = Editing Layer: { $title }
-lanes-studio-focus-new-layer = Editing Layer: New Layer
-lanes-studio-editing-recipe = Editing Recipe: { $title }
-lanes-studio-unsaved-badge = Unsaved edits
+# Top Document Bar
+lanes-studio-untitled-layer = Untitled Layer
+lanes-studio-doc-title = ★ { $title }
+lanes-studio-badge-playable = Playable
+lanes-studio-badge-brick = Layer Brick
+lanes-studio-status-draft = Unsaved Draft
+lanes-studio-unsaved-badge = Unsaved Edits
 lanes-studio-saved-badge = Saved
-lanes-studio-detach-recipe = New Mix
-lanes-studio-detach-recipe-aria =
-    .aria-label = Detach from current recipe while keeping the active stack
-    .title = Detach from current recipe and keep stack as a new mix
-lanes-studio-draft-title = Custom Layer Mix
-lanes-studio-draft-modified = Unsaved inline tweaks
+lanes-studio-new-doc-btn = New Blank
+lanes-studio-open-doc-btn = Open Layer…
 lanes-studio-identity-title = Pure Native Chat
 lanes-studio-telemetry-layers =
     { $count ->
-        [0] 0 active layers
-        [one] 1 active layer
-       *[other] { $count } active layers
+        [one] 1 layer
+       *[other] { $count } layers
     }
-lanes-studio-telemetry-tokens = Prefix ~{ $tokens } tok
+lanes-studio-telemetry-tokens = ~{ $tokens } tok
 lanes-studio-telemetry-tools =
     { $count ->
-        [0] 0 auto-mounted tools
-        [one] 1 auto-mounted tool
-       *[other] { $count } auto-mounted tools
+        [0] 0 tools
+        [one] 1 tool
+       *[other] { $count } tools
     }
-lanes-studio-new-layer-btn = New Layer
-lanes-studio-compile-preview-btn = Compile Preview & Probe
-lanes-studio-save-layer-btn = Save Layer
-lanes-studio-save-recipe-btn = Save as Recipe…
-lanes-studio-update-recipe-btn = Save as Recipe…
-lanes-studio-opening-select-aria = Select opening scene for test run
-lanes-studio-try-run-btn = Test Run Config
-lanes-layer-saved-notice = Saved layer "{ $title }"
+lanes-studio-compile-preview-btn = Compile Preview
+lanes-studio-save-btn = Save
+lanes-studio-save-copy-btn = Save As Copy…
+lanes-studio-opening-select-aria = Select opening scene for test play
+lanes-studio-try-run-btn = Test Play
+lanes-layer-saved-notice = Saved "{ $title }"
+lanes-layer-saved-copy-notice = Saved copy as "{ $title }"
+lanes-recipe-deleted-notice = Deleted layer "{ $title }"
 
-# Save Recipe Dialog
-lanes-save-dialog-title-create = Save as Recipe
-lanes-save-dialog-title-update = Save Recipe & Changes
-lanes-save-dialog-desc = Persist the active layer stack and inline overrides as a reusable Recipe layer that can be played directly or stacked inside larger mixes.
-lanes-save-mode-label = Save Mode
-lanes-save-mode-update = Update Current Recipe
-lanes-save-mode-update-desc = Overwrite "{ $title }" in place and sync to the Layer Shelf
-lanes-save-mode-create = Save as New Recipe
-lanes-save-mode-create-fresh = Save as New Recipe
-lanes-save-mode-create-desc = Bundle the active layer stack order and inline overrides as a Recipe
-lanes-save-mode-tweak = Save Changes as Tweak Only
-lanes-save-mode-tweak-desc = Save only top-layer inline tweaks without included layers
-lanes-save-field-title-label = Recipe Name
-lanes-save-field-title-tweak-label = Tweak Name
-lanes-save-field-title-input =
+# Unified Work Save Dialog
+lanes-work-save-title-new = Save Work
+lanes-work-save-title-copy = Save As Copy
+lanes-work-save-desc-new = Name this work and save it to your Layer Shelf so you can play it directly or reuse it as a base layer.
+lanes-work-save-desc-copy = Save an independent copy of the current base stack and ★ Self Layer without modifying the original layer.
+lanes-work-save-field-title-label = Work Title
+lanes-work-save-field-title-input =
     .placeholder = e.g. Rainy Cafe Mix
-    .aria-label = Recipe or tweak name
-lanes-save-field-summary-label = Summary (optional)
-lanes-save-field-summary-input =
-    .placeholder = Short note describing this recipe's tone or scenario…
-    .aria-label = Recipe summary
+    .aria-label = Work title
+lanes-work-save-field-summary-label = One-Line Summary (optional)
+lanes-work-save-field-summary-input =
+    .placeholder = Short note describing this work's tone or scenario…
+    .aria-label = Work summary
+lanes-work-save-field-playable-label = Mark as Playable Experience
+lanes-work-save-field-playable-desc = Shows in the Playable Experiences shelf with a direct Start button; turn off to store as a modular brick.
 lanes-save-advanced-id-toggle = Advanced: Custom Layer ID (auto: { $previewId })
-lanes-save-field-id-locked = Recipe ID: { $id }
 lanes-save-field-id-input =
     .placeholder = Leave blank to auto-generate ({ $previewId })
     .aria-label = Custom layer ID
 lanes-save-field-id-hint = Lowercase ASCII letters, digits, dots, hyphens, and underscores; non-ASCII titles auto-derive a deterministic slug.
-lanes-save-payload-recipe-summary =
-    Includes { $layers ->
-        [one] 1 stacked layer
-       *[other] { $layers } stacked layers
-    } · { $overrides ->
-        [one] 1 inline override
-       *[other] { $overrides } inline overrides
+lanes-work-save-payload-summary =
+    Includes { $bases ->
+        [one] 1 base layer
+       *[other] { $bases } base layers
+    } · { $patches ->
+        [one] 1 self-layer entry
+       *[other] { $patches } self-layer entries
     }
-lanes-save-payload-tweak-summary =
-    Saves { $overrides ->
-        [one] 1 inline override
-       *[other] { $overrides } inline overrides
-    } only (no includes)
-lanes-save-submit-update = Update Current Recipe
-lanes-save-submit-create = Save Recipe
-lanes-save-submit-tweak = Save Tweak Layer
+lanes-work-save-submit-new = Save Work
+lanes-work-save-submit-copy = Save Copy
+lanes-work-save-copy-default-title = { $title } (Copy)
 lanes-save-submitting = Saving…
-lanes-recipe-saved-notice = Saved recipe "{ $title }"
-lanes-recipe-updated-notice = Updated recipe "{ $title }"
-lanes-recipe-deleted-notice = Deleted layer "{ $title }"
-lanes-tweak-saved = Saved tweak "{ $title }" and pushed it onto the stack top
 
-# Left Column: Active Layer Stack & Available Layers Catalog
-lanes-stack-clear-identity = Clear Stack
-lanes-stack-start-session = Test Run Config
-lanes-stack-start-identity = Test Pure Native Chat
+# Left Column: Unified Work Structure Stack
 lanes-stack-launching = Starting session…
-lanes-stack-heading = Active Layer Stack ({ $count })
-lanes-stack-lww-hint = Top layers override lower ones · Click any layer to edit
-lanes-stack-folded-selector = Merged Overview
-lanes-stack-folded-desc = View final merged content and cross-layer overrides
-lanes-stack-identity-badge = 0 Layers
-lanes-stack-identity-title = Pure Native Chat
-lanes-stack-identity-desc = No extra layers — chat directly with the base model. Click "Add Layer" below to stack layers or "New Blank Layer" to create from scratch.
-lanes-stack-add-layer-btn = Add Layer
-lanes-stack-new-blank-btn = New Blank Layer
-lanes-stack-draft-label = Top Inline Tweaks
-lanes-stack-draft-unsaved-tag = Unsaved
-lanes-stack-draft-recipe-tag = Recipe inline
-lanes-stack-top-wins = Top · Wins
-lanes-stack-reset-draft = Discard
+lanes-stack-work-heading = Work Layer Stack
+lanes-stack-merged-selector = Merged Overview (Final)
+lanes-stack-merged-desc = View final merged content and diffs across base + self
+lanes-stack-self-badge = Self · Top
+lanes-stack-self-subtitle-with-base = Additions & overrides atop base layers
+lanes-stack-self-subtitle-standalone = The standalone layer you are editing
+lanes-stack-base-heading = ↓ Base Layers (Top Overrides Lower)
+lanes-stack-clear-base-btn = Clear Bases
+lanes-stack-base-empty-hint = No base layers (standalone layer). Click below to stack reusable bricks or recipes underneath.
+lanes-stack-add-base-btn = Add Base Layer
 lanes-stack-move-higher =
     .aria-label = Raise stack precedence (move higher)
     .title = Move higher (overrides lower layers)
@@ -113,7 +86,7 @@ lanes-stack-move-lower =
     .aria-label = Lower stack precedence (move lower)
     .title = Move lower
 lanes-stack-remove-layer =
-    .aria-label = Remove layer from stack
+    .aria-label = Remove base layer from stack
 lanes-tree-toggle-aria =
     .aria-label = Expand or collapse included layers for "{ $title }"
 lanes-tree-cycle-badge = Cycle
@@ -121,8 +94,9 @@ lanes-tree-cycle-badge = Cycle
 lanes-dot-sections-title = System Prompts
 lanes-dot-triggers-title = Triggered Lore & Rules
 lanes-dot-state-title = World State
-lanes-dot-capabilities-title = Features & Includes
+lanes-dot-capabilities-title = Capabilities
 
+# Single-Purpose Layer Picker Dialog (add-base / open-doc)
 lanes-catalog-heading = Available Layers
 lanes-catalog-search-input =
     .placeholder = Search layers by title or ID…
@@ -132,12 +106,7 @@ lanes-catalog-filter-recipe = Recipes & Stories
 lanes-catalog-filter-persona = Personas
 lanes-catalog-filter-world-rules = Worlds & Rules
 lanes-catalog-filter-tweak = Tweaks
-lanes-catalog-add-btn = Stack
-lanes-catalog-in-stack = Stacked
 lanes-catalog-empty = No layers match this filter.
-lanes-catalog-edit-aria =
-    .aria-label = Edit layer "{ $title }"
-    .title = Edit layer
 lanes-recipes-deps-badge =
     { $count ->
         [one] 1 dep
@@ -145,6 +114,19 @@ lanes-recipes-deps-badge =
     }
 lanes-recipes-delete-aria =
     .aria-label = Delete layer "{ $title }"
+
+lanes-picker-base-title = Select Base Layer
+lanes-picker-base-desc = Pick an existing brick or recipe to stack underneath ★ Self Layer; later bases sit higher.
+lanes-picker-add-base-btn = Add as Base
+lanes-picker-current-self-badge = Current Self
+lanes-picker-in-base-badge = In Base Stack
+lanes-picker-cycle-blocked = Cycle Blocked
+lanes-picker-playable-badge = Playable
+
+lanes-picker-open-title = Open Existing Layer
+lanes-picker-open-desc = Choose a saved layer or recipe to load into the Layer Studio canvas.
+lanes-picker-open-doc-btn = Open to Edit
+lanes-picker-currently-open-badge = Currently Open
 
 lanes-archetype-persona = Persona
 lanes-archetype-lore = Lore
@@ -154,13 +136,13 @@ lanes-archetype-story = Story
 lanes-archetype-tweak = Tweak
 lanes-archetype-recipe = Recipe
 
-# Center Column: Cross-Layer Overrides Bar & 4 Content Tabs
+# Right Column: Cross-Layer Overrides Bar & 4 Content Tabs
 lanes-overrides-heading = Cross-Layer Overrides ({ $count })
 lanes-overrides-clean = No conflicts across layers (no shared items overridden or suppressed)
 lanes-overrides-category-sections = System Prompt
 lanes-overrides-category-triggers = Trigger
 lanes-overrides-category-state = World State
-lanes-overrides-category-capabilities = Feature
+lanes-overrides-category-capabilities = Capability
 lanes-overrides-cap-drama-xml = Drama XML
 lanes-overrides-cap-mechanics = Mechanics
 lanes-overrides-cap-a2ui = Interactive UI
@@ -169,10 +151,6 @@ lanes-overrides-cap-cast = Cast
 lanes-overrides-cap-openings = Openings
 lanes-overrides-pill = { $category } · { $item }: { $origin } → { $winner } ({ $action })
 lanes-overrides-pill-single = { $category } · { $item }: { $winner } ({ $action })
-lanes-overrides-pill-aria =
-    .aria-label = Edit { $category } "{ $item }" in layer "{ $winner }"
-lanes-overrides-pill-draft-aria =
-    .aria-label = View inline tweak for { $category } "{ $item }"
 lanes-overrides-pill-jump-aria =
     .aria-label = Jump to { $category } tab to inspect changes for "{ $item }"
 lanes-overrides-summary-added = added { $count }: { $paths }
@@ -184,12 +162,38 @@ lanes-overrides-summary-mixed = { $parts }: { $paths }
 lanes-prim-tab-sections = System Prompts
 lanes-prim-tab-triggers = Triggered Lore & Rules
 lanes-prim-tab-state = World State
-lanes-prim-tab-capabilities = Features & Includes
+lanes-prim-tab-capabilities = Capabilities
 
-# Single-Layer Editor Metadata & Controls
-lanes-editor-meta-heading-new = New Layer Metadata
-lanes-editor-meta-heading-edit = Layer Metadata
-lanes-editor-save-btn = Save Layer
+# Merged Overview Context & Write-Through Copy
+lanes-merged-context-banner = Merged Overview: shows the final effective result of Base Layers + ★ Self Layer. Edits, masks, and capability toggles here write directly into ★ Self Layer without changing any base bricks.
+lanes-section-revert-self =
+    .aria-label = Revert Self Override (Restore Base)
+    .title = Revert Self Override (Restore Base)
+lanes-trigger-revert-self =
+    .aria-label = Revert Self Override (Restore Base)
+    .title = Revert Self Override (Restore Base)
+lanes-action-restore = Restore Base
+lanes-action-restore-base = Undo Mask (Restore Base)
+
+# Read-Only Base Layer Inspector
+lanes-base-readonly-title = 🔒 Read-Only Base Layer: { $title }
+lanes-base-readonly-desc = Base layers are read-only here to prevent accidental edits to shared bricks. To override items for this work, switch to ★ Self Layer or Merged Overview; to modify the original layer itself, open it directly on the right.
+lanes-base-readonly-open-btn = Open Layer to Edit ↗
+lanes-base-readonly-includes-label = Further includes:
+lanes-base-readonly-sections-empty = This base layer defines no system prompts.
+lanes-base-readonly-triggers-empty = This base layer defines no triggered lore or rules.
+lanes-base-readonly-state-empty = This base layer defines no world state fields or initial values.
+lanes-base-readonly-caps-empty = This base layer declares no capabilities.
+lanes-base-readonly-cap-enabled = Enabled
+lanes-base-readonly-cap-disabled = Disabled / Masked
+lanes-base-readonly-schema-fields = State Field Definitions (Read-Only)
+lanes-base-readonly-initial-state = Initial World State Patch (Read-Only)
+lanes-base-readonly-player-persona = Player Persona: { $name }
+
+# Self-Layer Editor Metadata & Controls
+lanes-editor-meta-heading-new = ★ Self Layer Metadata (New Draft)
+lanes-editor-meta-heading-edit = ★ Self Layer Metadata
+lanes-editor-save-btn = Save Work
 lanes-editor-reset-btn = Reset Unsaved Changes
 lanes-editor-title-label = Layer Title
 lanes-editor-title-input =
@@ -202,8 +206,8 @@ lanes-editor-version-label = Version
 lanes-editor-version-input =
     .aria-label = Layer version
 lanes-editor-archetype-label = Archetype
-lanes-editor-playable-label = Standalone Playable Experience
-lanes-editor-playable-desc = Shows in the Playable Experiences shelf with a direct Start Experience button
+lanes-editor-playable-label = Mark as Playable Experience
+lanes-editor-playable-desc = Shows in the Playable Experiences shelf with a direct Start button
 lanes-editor-summary-input =
     .placeholder = Short summary describing this layer's role or tone (optional)…
     .aria-label = Layer summary
@@ -216,19 +220,19 @@ lanes-editor-actor-input =
     .placeholder = Optional actor scope ID
     .aria-label = Actor scope ID
 
-# Single-Layer Editor Tab 1: System Prompts
-lanes-editor-sections-hint = System prompt sections declared in this layer: replace, append, prepend, or suppress lower layers
-lanes-editor-sections-empty = No system prompts added to this layer yet. Click above to add one.
-lanes-editor-cutout-section-badge = Suppressed from lower layer
+# Self-Layer Editor Tab 1: System Prompts
+lanes-editor-sections-hint = System prompt sections declared in ★ Self Layer: replace, append, prepend, or suppress lower layers
+lanes-editor-sections-empty = No system prompts added to ★ Self Layer yet. Click above to add one.
+lanes-editor-cutout-section-badge = Masked in ★ Self Layer
 lanes-editor-mask-section-heading = Suppress Matching Lower-Layer Item
 lanes-editor-mask-section-input =
     .placeholder = Enter lower-layer prompt ID to suppress…
     .aria-label = Section ID to suppress
 lanes-editor-mask-btn = Suppress
 
-# Single-Layer Editor Tab 2: Triggered Lore & Rules
+# Self-Layer Editor Tab 2: Triggered Lore & Rules
 lanes-editor-triggers-hint = Lore memories and rules injected on demand via keywords, semantic cues, or state conditions
-lanes-editor-triggers-empty = No triggered lore or rules added to this layer yet. Click above to add one.
+lanes-editor-triggers-empty = No triggered lore or rules added to ★ Self Layer yet. Click above to add one.
 lanes-editor-trigger-channel-label = Trigger channel
 lanes-editor-sticky-input =
     .placeholder = Sticky turns
@@ -236,13 +240,13 @@ lanes-editor-sticky-input =
 lanes-editor-cooldown-input =
     .placeholder = Cooldown turns
     .aria-label = Cooldown turns
-lanes-editor-cutout-trigger-badge = Suppressed from lower layer
+lanes-editor-cutout-trigger-badge = Masked in ★ Self Layer
 lanes-editor-mask-trigger-heading = Suppress Matching Lower-Layer Item
 lanes-editor-mask-trigger-input =
     .placeholder = Enter lower-layer trigger ID to suppress…
     .aria-label = Trigger ID to suppress
 
-# Single-Layer Editor Tab 3: World State
+# Self-Layer Editor Tab 3: World State
 lanes-state-section-title = World State
 lanes-state-fields-count =
     { $count ->
@@ -263,7 +267,7 @@ lanes-state-kind-object = Nested Object (object)
 lanes-state-kind-collection = Keyed Collection (collection)
 lanes-editor-state-fields-heading = State Field Definitions
 lanes-editor-state-add-field = Add State Field
-lanes-editor-state-fields-empty = No state fields added to this layer yet.
+lanes-editor-state-fields-empty = No state fields added to ★ Self Layer yet.
 lanes-editor-state-key-input =
     .placeholder = Field key (e.g. hp, trust, inventory)
     .aria-label = State field key
@@ -292,13 +296,8 @@ lanes-editor-state-json-invalid = Please enter a valid JSON object (e.g. { "{ \"
 lanes-editor-state-json-applied = Initial state JSON applied to draft
 lanes-folded-initial-state-toggle = Inspect Merged Initial World State JSON
 
-# Single-Layer Editor Tab 4: Features & Includes
-lanes-editor-includes-heading = Included Base Layers
-lanes-editor-includes-hint = Include any non-cyclic layer (including recipes) as a lower base; this layer overrides matching items.
-lanes-editor-includes-select-aria = Select base layer to include
-lanes-editor-includes-add-btn = Add Include
-
-lanes-cap-section-title = Built-in Features & Extensions
+# Self-Layer Editor Tab 4: Capabilities
+lanes-cap-section-title = Capabilities & Extensions
 lanes-cap-tri-inherit = Inherit
 lanes-cap-tri-enable = Enable
 lanes-cap-tri-disable = Disable
@@ -374,7 +373,9 @@ lanes-openings-overrides-input =
     .aria-label = Opening stateOverrides JSON
 lanes-openings-speech-char-required = Speech segments require a character ID.
 
-# Right Column: Live Compiled Preview & Trigger Probe
+# Live Compiled Preview & Trigger Probe Dialog
+lanes-compile-dialog-title = Compile Preview & Trigger Probe
+lanes-compile-dialog-desc = Inspect the compiled Tier 0 system prefix, auto-mounted tools, and public world state, or run live trigger probe tests.
 lanes-runtime-pane-heading = Live Compiled Preview
 lanes-runtime-target-folded = Merged Overview
 lanes-runtime-tab-lanes = Compiled Preview
@@ -422,7 +423,7 @@ lanes-tier0-section-count =
        *[other] { $count } active sections
     }
 lanes-prefix-tokens-badge = ~{ $tokens } tok
-lanes-tier0-empty = No extra layers — chat directly with the base model (Pure Native Chat).
+lanes-tier0-empty = No system prompts in this work yet — launches as pure native chat.
 lanes-tier0-add-block = Add System Prompt
 lanes-tier0-block-id =
     .placeholder = Section ID (e.g. persona:tone)
@@ -435,14 +436,13 @@ lanes-tier0-block-content =
     .aria-label = System prompt content
 lanes-section-mode-label = Patch Mode
 lanes-section-suppress =
-    .aria-label = Suppress lower-layer item
-    .title = Suppress matching lower-layer item
+    .aria-label = Mask in ★ Self Layer (Hide)
+    .title = Mask in ★ Self Layer (Hide)
 lanes-removed-sections-heading =
     { $count ->
-        [one] 1 suppressed section
-       *[other] { $count } suppressed sections
+        [one] 1 section masked in ★ Self Layer
+       *[other] { $count } sections masked in ★ Self Layer
     }
-lanes-action-restore = Restore
 
 lanes-tools-heading = Auto-Mounted Tools
 lanes-tools-zero-badge = 0 Tools (Pure Conversation)
@@ -462,18 +462,18 @@ lanes-triggers-section =
         [one] 1 trigger
        *[other] { $count } triggers
     }
-lanes-triggers-empty = No triggered lore or rules in this layer stack.
+lanes-triggers-empty = No triggered lore or rules in this work yet.
 lanes-triggers-add = Add Trigger
 lanes-trigger-channel-lore = Lore / Memory
 lanes-trigger-channel-rule = Rule / Trait
 lanes-trigger-cue-preview = Cue: { $cue }
 lanes-trigger-suppress =
-    .aria-label = Suppress lower-layer item
-    .title = Suppress matching lower-layer item
+    .aria-label = Mask in ★ Self Layer (Hide)
+    .title = Mask in ★ Self Layer (Hide)
 lanes-removed-triggers-heading =
     { $count ->
-        [one] 1 suppressed trigger
-       *[other] { $count } suppressed triggers
+        [one] 1 trigger masked in ★ Self Layer
+       *[other] { $count } triggers masked in ★ Self Layer
     }
 lanes-trigger-id-input =
     .placeholder = Trigger ID (e.g. mem-rain-bus)
@@ -518,17 +518,6 @@ lanes-probe-status-skipped = Below Threshold
 lanes-probe-score-tokens = RRF { $score } · ~{ $tokens } tok
 lanes-probe-pinned = Keyword Pinned
 
-# On-Demand Layer Picker & Compile Preview Dialogs
-lanes-picker-dialog-title = Add Available Layer
-lanes-picker-dialog-desc = Pick any available layer (including saved recipes) to add onto the active stack, or open it for in-place editing.
-lanes-picker-add-to-stack-btn = Add to Stack
-lanes-picker-edit-in-place-btn = Edit Layer
-lanes-picker-cycle-blocked = Cycle Blocked
-lanes-picker-playable-badge = Playable
-
-lanes-compile-dialog-title = Compile Preview & Trigger Probe
-lanes-compile-dialog-desc = Inspect the compiled Tier 0 system prefix, auto-mounted tools, and public world state, or run live trigger probe tests.
-
 # Structural Tree & Text Git-Style Diff Views
 lanes-diff-filter-all = Show All Nodes
 lanes-diff-filter-changes = Changes Only
@@ -553,8 +542,8 @@ lanes-diff-object-summary =
     }
 lanes-diff-toggle-node-aria =
     .aria-label = Expand or collapse node "{ $path }"
-lanes-diff-single-layer-state-heading = Layer State Tree Diff Preview (vs Lower Base)
-lanes-diff-single-layer-cap-heading = Layer Feature Config Diff Preview (vs Lower Base)
+lanes-diff-single-layer-state-heading = Self Layer State Tree Diff Preview (vs Base Layers)
+lanes-diff-single-layer-cap-heading = Self Layer Capability Config Diff Preview (vs Base Layers)
 lanes-diff-cap-disabled-notice = Disabled by { $remover } (previously from { $origin })
 lanes-diff-cap-removed-heading = Disabled by Higher Layers ({ $count })
 lanes-diff-toggle-text-diff = Cross-Layer Diff ({ $origin } → { $winner })
@@ -562,8 +551,8 @@ lanes-diff-old-from = Previous (from { $layer })
 lanes-diff-new-from = Updated (from { $layer })
 lanes-diff-appended-from = Appended (from { $layer })
 lanes-diff-prepended-from = Prepended (from { $layer })
-lanes-diff-deleted-card-badge = Deleted
-lanes-diff-deleted-by = Deleted by { $remover } · originally from { $origin }
+lanes-diff-deleted-card-badge = Masked
+lanes-diff-deleted-by = Masked by { $remover } · originally from { $origin }
 lanes-diff-field-title = Title
 lanes-diff-field-order = Order
 lanes-diff-field-actor = Actor
@@ -587,14 +576,14 @@ lanes-prompt-view-plain = Plain Text
 # Dedicated Pop-Up Section & Trigger Edit Modal Dialogs
 lanes-section-dialog-title-new = New System Prompt
 lanes-section-dialog-title-edit = Edit System Prompt
-lanes-section-dialog-title-override = Override System Prompt (Stack Top)
-lanes-section-dialog-desc-layer = Configure metadata and static prompt text for this layer's Tier 0 system prefix.
-lanes-section-dialog-desc-override = Apply a stack-top override patch for this prompt section without modifying lower base layers.
+lanes-section-dialog-title-override = Write Override to ★ Self Layer (System Prompt)
+lanes-section-dialog-desc-layer = Configure metadata and static prompt text for ★ Self Layer's Tier 0 system prefix.
+lanes-section-dialog-desc-override = Write this override directly into ★ Self Layer without modifying any lower base layers.
 lanes-trigger-dialog-title-new = New Triggered Lore / Rule
 lanes-trigger-dialog-title-edit = Edit Triggered Lore / Rule
-lanes-trigger-dialog-title-override = Override Triggered Lore / Rule (Stack Top)
+lanes-trigger-dialog-title-override = Write Override to ★ Self Layer (Trigger)
 lanes-trigger-dialog-desc-layer = Configure activation conditions, keywords, semantic cue, and dynamic injection content.
-lanes-trigger-dialog-desc-override = Apply a stack-top override patch for this trigger without modifying lower base layers.
+lanes-trigger-dialog-desc-override = Write this trigger override directly into ★ Self Layer without modifying any lower base layers.
 lanes-edit-dialog-tab-write = Write
 lanes-edit-dialog-tab-preview = Markdown Preview
 lanes-edit-dialog-tab-diff = Diff vs Lower Layer
@@ -619,5 +608,5 @@ lanes-edit-dialog-shortcut-hint = Ctrl/⌘ + Enter to save
 
 # Drag-and-Drop Stack Reordering
 lanes-stack-drag-handle =
-    .aria-label = Drag to reorder layer "{ $title }"
-    .title = Drag to reorder layer precedence
+    .aria-label = Drag to reorder base layer "{ $title }"
+    .title = Drag to reorder base layer precedence

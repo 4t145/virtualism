@@ -1,90 +1,68 @@
 # Layer Studio localization (zh-CN)
-lanes-board-no-layers = 尚未发现可用提示词图层，点击「新建图层」开始创作，或前往图层书架导入资源包。
+lanes-board-no-layers = 尚未发现可用提示词图层，可直接在此新建创作，或前往图层书架导入资源包。
 lanes-board-save-error = 操作失败：{ $message }
 
-# Top Studio Header Bar
-lanes-studio-focus-folded = 合并总览
-lanes-studio-focus-single-layer = 单层编辑：{ $title }
-lanes-studio-focus-new-layer = 单层编辑：新建图层
-lanes-studio-editing-recipe = 正在编辑配方：{ $title }
+# Top Document Bar
+lanes-studio-untitled-layer = 未命名新图层
+lanes-studio-doc-title = ★ { $title }
+lanes-studio-badge-playable = 可直接开玩
+lanes-studio-badge-brick = 模块积木
+lanes-studio-status-draft = 未保存草稿
 lanes-studio-unsaved-badge = 未保存改动
 lanes-studio-saved-badge = 已保存
-lanes-studio-detach-recipe = 新建组合
-lanes-studio-detach-recipe-aria =
-    .aria-label = 脱离当前配方并保留层栈以新建组合
-    .title = 脱离当前配方，保留当前层栈用于新建配方
-lanes-studio-draft-title = 自由组合工作台
-lanes-studio-draft-modified = 含未保存微调
+lanes-studio-new-doc-btn = 新建空白
+lanes-studio-open-doc-btn = 切换已有…
 lanes-studio-identity-title = 纯净原生对话
-lanes-studio-telemetry-layers = 已叠加 { $count } 层
-lanes-studio-telemetry-tokens = 前缀 ~{ $tokens } tok
-lanes-studio-telemetry-tools = 自动挂载 { $count } 个工具
-lanes-studio-new-layer-btn = 新建图层
-lanes-studio-compile-preview-btn = 编译预览与触发测试
-lanes-studio-save-layer-btn = 保存图层
-lanes-studio-save-recipe-btn = 另存为配方…
-lanes-studio-update-recipe-btn = 另存为配方…
-lanes-studio-opening-select-aria = 选择试跑开局序幕
-lanes-studio-try-run-btn = 试跑当前配置
-lanes-layer-saved-notice = 已保存图层「{ $title }」
+lanes-studio-telemetry-layers = 共 { $count } 层
+lanes-studio-telemetry-tokens = ~{ $tokens } tok
+lanes-studio-telemetry-tools = { $count } 个工具
+lanes-studio-compile-preview-btn = 编译预览
+lanes-studio-save-btn = 保存
+lanes-studio-save-copy-btn = 另存为…
+lanes-studio-opening-select-aria = 选择试玩开局序幕
+lanes-studio-try-run-btn = 直接试玩
+lanes-layer-saved-notice = 已保存作品「{ $title }」
+lanes-layer-saved-copy-notice = 已另存为新作品「{ $title }」
+lanes-recipe-deleted-notice = 已删除图层「{ $title }」
 
-# Save Recipe Dialog
-lanes-save-dialog-title-create = 保存为我的配方
-lanes-save-dialog-title-update = 保存配方与改动
-lanes-save-dialog-desc = 将当前层栈顺序与内联微调保存为可复用的配方图层，既可直接体验也可作为积木二次叠层。
-lanes-save-mode-label = 保存方式
-lanes-save-mode-update = 更新当前配方
-lanes-save-mode-update-desc = 直接覆写「{ $title }」并同步到图层书架
-lanes-save-mode-create = 另存为新配方
-lanes-save-mode-create-fresh = 保存为我的配方
-lanes-save-mode-create-desc = 打包当前层栈引用与内联微调为独立配方图层
-lanes-save-mode-tweak = 仅将改动存为补丁层
-lanes-save-mode-tweak-desc = 仅保存栈顶内联微调，不包含下层引用
-lanes-save-field-title-label = 配方名称
-lanes-save-field-title-tweak-label = 补丁层名称
-lanes-save-field-title-input =
+# Unified Work Save Dialog
+lanes-work-save-title-new = 保存当前作品
+lanes-work-save-title-copy = 另存为新作品
+lanes-work-save-desc-new = 为当前作品起个名字并保存到图层书架，之后可随时直接开玩或作为下层基底复用。
+lanes-work-save-desc-copy = 基于当前结构栈与「★ 本层」内容保存为一份独立副本，原图层保持不变。
+lanes-work-save-field-title-label = 作品标题
+lanes-work-save-field-title-input =
     .placeholder = 例如：雨夜咖啡馆 · 轻松陪伴版
-    .aria-label = 配方或补丁名称
-lanes-save-field-summary-label = 简介（可选）
-lanes-save-field-summary-input =
-    .placeholder = 简短备注这套配方的风格、节奏或使用场景…
-    .aria-label = 配方简介
+    .aria-label = 作品标题
+lanes-work-save-field-summary-label = 一句话简介（可选）
+lanes-work-save-field-summary-input =
+    .placeholder = 简短备注这套作品的风格、节奏或使用场景…
+    .aria-label = 作品简介
+lanes-work-save-field-playable-label = 设为可直接开玩
+lanes-work-save-field-playable-desc = 开启后将出现在书架「可独立开局作品」区并提供直接开玩按钮；关闭则作为模块积木存放。
 lanes-save-advanced-id-toggle = 高级：自定义图层 ID（自动生成：{ $previewId }）
-lanes-save-field-id-locked = 配方标识：{ $id }
 lanes-save-field-id-input =
     .placeholder = 留空自动生成（{ $previewId }）
     .aria-label = 自定义图层 ID
 lanes-save-field-id-hint = 仅允许小写字母、数字、点、短横线与下划线；中文名称会自动生成稳定的唯一标识。
-lanes-save-payload-recipe-summary = 包含 { $layers } 个引用层 · { $overrides } 项内联微调
-lanes-save-payload-tweak-summary = 仅包含 { $overrides } 项内联微调（无引用层）
-lanes-save-submit-update = 更新当前配方
-lanes-save-submit-create = 保存配方
-lanes-save-submit-tweak = 保存补丁层
+lanes-work-save-payload-summary = 包含 { $bases } 个下层基底 · 本层 { $patches } 项内容声明
+lanes-work-save-submit-new = 保存作品
+lanes-work-save-submit-copy = 另存为副本
+lanes-work-save-copy-default-title = { $title }（副本）
 lanes-save-submitting = 正在保存…
-lanes-recipe-saved-notice = 已保存配方「{ $title }」
-lanes-recipe-updated-notice = 已更新配方「{ $title }」
-lanes-recipe-deleted-notice = 已删除图层「{ $title }」
-lanes-tweak-saved = 已保存补丁层「{ $title }」并压入当前栈顶
 
-# Left Column: Active Layer Stack & Available Layers Catalog
-lanes-stack-clear-identity = 清空层栈
-lanes-stack-start-session = 试跑当前配置
-lanes-stack-start-identity = 试跑纯净原生对话
+# Left Column: Unified Work Structure Stack
 lanes-stack-launching = 正在创建会话…
-lanes-stack-heading = 当前叠加层栈（{ $count } 层）
-lanes-stack-lww-hint = 上层优先覆盖下层 · 点击任意图层直接编辑
-lanes-stack-folded-selector = 合并总览
-lanes-stack-folded-desc = 查看叠加后的最终生效内容与跨层覆盖关系
-lanes-stack-identity-badge = 0 层
-lanes-stack-identity-title = 纯净原生对话
-lanes-stack-identity-desc = 无附加设定（直接与模型对话）。点击下方「添加图层」组合层栈，或点击「新建空白图层」从零创作。
-lanes-stack-add-layer-btn = 添加图层
-lanes-stack-new-blank-btn = 新建空白图层
-lanes-stack-draft-label = 栈顶内联微调
-lanes-stack-draft-unsaved-tag = 未保存
-lanes-stack-draft-recipe-tag = 配方内联
-lanes-stack-top-wins = 栈顶生效
-lanes-stack-reset-draft = 撤销微调
+lanes-stack-work-heading = 本作品结构栈
+lanes-stack-merged-selector = 合并总览（最终生效）
+lanes-stack-merged-desc = 查看本层与下层基底合并后的最终内容与差异
+lanes-stack-self-badge = 栈顶本层
+lanes-stack-self-subtitle-with-base = 本层新增与对下层的覆盖补丁
+lanes-stack-self-subtitle-standalone = 当前正在编辑的图层本身
+lanes-stack-base-heading = ↓ 下层基底（上覆盖下）
+lanes-stack-clear-base-btn = 清空基底
+lanes-stack-base-empty-hint = 无下层基底（纯独立图层）。需要组合或打补丁时点下方添加。
+lanes-stack-add-base-btn = 添加下层基底
 lanes-stack-move-higher =
     .aria-label = 提升叠放优先级（移向栈顶）
     .title = 移向栈顶（优先覆盖下层）
@@ -92,7 +70,7 @@ lanes-stack-move-lower =
     .aria-label = 降低叠放优先级（移向栈底）
     .title = 移向栈底
 lanes-stack-remove-layer =
-    .aria-label = 从层栈移出该层
+    .aria-label = 从下层基底移出该层
 lanes-tree-toggle-aria =
     .aria-label = 展开或折叠「{ $title }」的引用图层
 lanes-tree-cycle-badge = 循环引用
@@ -100,8 +78,9 @@ lanes-tree-cycle-badge = 循环引用
 lanes-dot-sections-title = 常驻提示词
 lanes-dot-triggers-title = 按需触发词条
 lanes-dot-state-title = 世界状态表
-lanes-dot-capabilities-title = 功能与引用
+lanes-dot-capabilities-title = 功能开关
 
+# Single-Purpose Layer Picker Dialog (add-base / open-doc)
 lanes-catalog-heading = 全部可用图层
 lanes-catalog-search-input =
     .placeholder = 搜索图层名称或 ID…
@@ -111,15 +90,23 @@ lanes-catalog-filter-recipe = 配方/成品
 lanes-catalog-filter-persona = 角色
 lanes-catalog-filter-world-rules = 世界/规则
 lanes-catalog-filter-tweak = 补丁
-lanes-catalog-add-btn = 叠入
-lanes-catalog-in-stack = 已叠入
 lanes-catalog-empty = 当前筛选条件下暂无匹配图层。
-lanes-catalog-edit-aria =
-    .aria-label = 在工坊编辑「{ $title }」
-    .title = 编辑图层
 lanes-recipes-deps-badge = 引 { $count } 层
 lanes-recipes-delete-aria =
     .aria-label = 删除图层「{ $title }」
+
+lanes-picker-base-title = 选择下层基底图层
+lanes-picker-base-desc = 挑选现有积木或配方垫在「★ 本层」下方；后加入的基底位于更上层。
+lanes-picker-add-base-btn = 垫入基底
+lanes-picker-current-self-badge = 当前本层
+lanes-picker-in-base-badge = 已在基底中
+lanes-picker-cycle-blocked = 不可循环引用
+lanes-picker-playable-badge = 可直接开玩
+
+lanes-picker-open-title = 打开已有图层
+lanes-picker-open-desc = 选择要加载到工坊主画布进行编辑的图层或配方。
+lanes-picker-open-doc-btn = 打开编辑
+lanes-picker-currently-open-badge = 当前已打开
 
 lanes-archetype-persona = 角色
 lanes-archetype-lore = 世界
@@ -129,7 +116,7 @@ lanes-archetype-story = 剧场
 lanes-archetype-tweak = 补丁
 lanes-archetype-recipe = 配方
 
-# Center Column: Cross-Layer Overrides Bar & 4 Content Tabs
+# Right Column: Cross-Layer Overrides Bar & 4 Content Tabs
 lanes-overrides-heading = 跨层覆盖与合并（{ $count }）
 lanes-overrides-clean = 各层内容互不冲突（无同名项覆盖或屏蔽）
 lanes-overrides-category-sections = 常驻提示词
@@ -144,10 +131,6 @@ lanes-overrides-cap-cast = 演员表
 lanes-overrides-cap-openings = 开局序幕
 lanes-overrides-pill = { $category } · { $item }：{ $origin } → { $winner }（{ $action }）
 lanes-overrides-pill-single = { $category } · { $item }：{ $winner }（{ $action }）
-lanes-overrides-pill-aria =
-    .aria-label = 查看并编辑「{ $winner }」中的{ $category }「{ $item }」
-lanes-overrides-pill-draft-aria =
-    .aria-label = 切换至「{ $category }」查看内联微调「{ $item }」
 lanes-overrides-pill-jump-aria =
     .aria-label = 切换至「{ $category }」查看「{ $item }」的变更详情
 lanes-overrides-summary-added = 新增 { $count } 项: { $paths }
@@ -159,14 +142,40 @@ lanes-overrides-summary-mixed = { $parts }: { $paths }
 lanes-prim-tab-sections = 常驻提示词
 lanes-prim-tab-triggers = 按需触发词条
 lanes-prim-tab-state = 世界状态表
-lanes-prim-tab-capabilities = 功能与引用
+lanes-prim-tab-capabilities = 功能开关
 
-# Single-Layer Editor Metadata & Controls
-lanes-editor-meta-heading-new = 新建图层元数据
-lanes-editor-meta-heading-edit = 图层元数据与开关
-lanes-editor-save-btn = 保存此图层
+# Merged Overview Context & Write-Through Copy
+lanes-merged-context-banner = 合并总览：展示「下层基底」与「★ 本层」叠加后的最终生效结果。此处的新增、改写、屏蔽与开关会直接写入「★ 本层」，不会改动任何下层基底。
+lanes-section-revert-self =
+    .aria-label = 撤销本层改写（恢复基底）
+    .title = 撤销本层改写（恢复基底）
+lanes-trigger-revert-self =
+    .aria-label = 撤销本层改写（恢复基底）
+    .title = 撤销本层改写（恢复基底）
+lanes-action-restore = 恢复下层原版
+lanes-action-restore-base = 撤销本层屏蔽（恢复基底）
+
+# Read-Only Base Layer Inspector
+lanes-base-readonly-title = 🔒 只读透视基底：{ $title }
+lanes-base-readonly-desc = 为防止误改公共积木影响其他作品，下层基底在此仅支持只读查看。若需覆盖其内容，请切换到「★ 本层」或「合并总览」；若需直接修改原图层，请点击右侧单独打开。
+lanes-base-readonly-open-btn = 单独打开编辑此图层 ↗
+lanes-base-readonly-includes-label = 本基底进一步引用：
+lanes-base-readonly-sections-empty = 该基底图层未声明常驻提示词。
+lanes-base-readonly-triggers-empty = 该基底图层未声明按需触发词条。
+lanes-base-readonly-state-empty = 该基底图层未声明世界状态字段或初始值。
+lanes-base-readonly-caps-empty = 该基底图层未声明功能开关。
+lanes-base-readonly-cap-enabled = 已开启
+lanes-base-readonly-cap-disabled = 已关闭 / 屏蔽
+lanes-base-readonly-schema-fields = 状态字段声明（只读）
+lanes-base-readonly-initial-state = 初始世界状态补丁（只读）
+lanes-base-readonly-player-persona = 玩家扮演人设：{ $name }
+
+# Self-Layer Editor Metadata & Controls
+lanes-editor-meta-heading-new = ★ 本层元数据（新作品草稿）
+lanes-editor-meta-heading-edit = ★ 本层元数据与开关
+lanes-editor-save-btn = 保存此作品
 lanes-editor-reset-btn = 重置未保存修改
-lanes-editor-title-label = 图层名称
+lanes-editor-title-label = 作品 / 图层名称
 lanes-editor-title-input =
     .placeholder = 输入图层标题（新图层将自动推导 ID）…
     .aria-label = 图层标题
@@ -177,8 +186,8 @@ lanes-editor-version-label = 版本
 lanes-editor-version-input =
     .aria-label = 图层版本号
 lanes-editor-archetype-label = 图层原型分类
-lanes-editor-playable-label = 作为可独立开局作品
-lanes-editor-playable-desc = 开启后将出现在书架「可独立开局作品」区并提供直接体验按钮
+lanes-editor-playable-label = 设为可直接开玩
+lanes-editor-playable-desc = 开启后将出现在书架「可独立开局作品」区并提供直接开玩按钮
 lanes-editor-summary-input =
     .placeholder = 简介说明该图层的定位、基调或用途（可选）…
     .aria-label = 图层简介
@@ -191,17 +200,17 @@ lanes-editor-actor-input =
     .placeholder = 可选角色隔离 ID（多角色群聊用）
     .aria-label = 角色隔离 ID
 
-# Single-Layer Editor Tab 1: System Prompts
+# Self-Layer Editor Tab 1: System Prompts
 lanes-editor-sections-hint = 本层声明的常驻提示词，可替换、追加、前置拼接或屏蔽下层同名项
 lanes-editor-sections-empty = 当前图层暂未添加此项内容。点击右上角按钮添加常驻提示词。
-lanes-editor-cutout-section-badge = 已屏蔽下层同名项
+lanes-editor-cutout-section-badge = 已在 ★ 本层屏蔽
 lanes-editor-mask-section-heading = 屏蔽下层同名项
 lanes-editor-mask-section-input =
     .placeholder = 输入要屏蔽的下层段落 ID…
     .aria-label = 要屏蔽的段落 ID
 lanes-editor-mask-btn = 添加屏蔽
 
-# Single-Layer Editor Tab 2: Triggered Lore & Rules
+# Self-Layer Editor Tab 2: Triggered Lore & Rules
 lanes-editor-triggers-hint = 对话中按关键词、语义线索或状态条件按需注入的词条与规则，支持驻留与冷却轮数
 lanes-editor-triggers-empty = 当前图层暂未添加此项内容。点击右上角按钮添加触发词条。
 lanes-editor-trigger-channel-label = 词条类型
@@ -211,13 +220,13 @@ lanes-editor-sticky-input =
 lanes-editor-cooldown-input =
     .placeholder = 冷却轮数 cooldownTurns
     .aria-label = 冷却轮数
-lanes-editor-cutout-trigger-badge = 已屏蔽下层同名项
+lanes-editor-cutout-trigger-badge = 已在 ★ 本层屏蔽
 lanes-editor-mask-trigger-heading = 屏蔽下层同名项
 lanes-editor-mask-trigger-input =
     .placeholder = 输入要屏蔽的下层触发词条 ID…
     .aria-label = 要屏蔽的触发词条 ID
 
-# Single-Layer Editor Tab 3: World State
+# Self-Layer Editor Tab 3: World State
 lanes-state-section-title = 世界状态表
 lanes-state-fields-count = { $count } 个字段
 lanes-state-zero-badge = 无状态模式 · 0 个状态工具
@@ -263,12 +272,7 @@ lanes-editor-state-json-invalid = 请输入合法的 JSON 对象（例如 { "{ \
 lanes-editor-state-json-applied = 初始状态 JSON 已更新到草稿
 lanes-folded-initial-state-toggle = 查看合并后的初始世界状态 JSON
 
-# Single-Layer Editor Tab 4: Features & Includes
-lanes-editor-includes-heading = 引用的底层图层
-lanes-editor-includes-hint = 可引入任意其他非循环图层（含配方）作为基础，当前图层内容会自动覆盖下层同名项。
-lanes-editor-includes-select-aria = 选择要引用的底层图层
-lanes-editor-includes-add-btn = 添加引用
-
+# Self-Layer Editor Tab 4: Capabilities
 lanes-cap-section-title = 功能开关与扩展配置
 lanes-cap-tri-inherit = 沿用下层
 lanes-cap-tri-enable = 开启
@@ -345,7 +349,9 @@ lanes-openings-overrides-input =
     .aria-label = 开局状态覆写 JSON
 lanes-openings-speech-char-required = 角色台词片段必须填写角色 ID。
 
-# Right Column: Live Compiled Preview & Trigger Probe
+# Live Compiled Preview & Trigger Probe Dialog
+lanes-compile-dialog-title = 编译预览与触发测试
+lanes-compile-dialog-desc = 查看当前作品最终编译生成的固定系统前缀、自动挂载工具与公开世界状态，并在触发测试沙盒中验证词条命中。
 lanes-runtime-pane-heading = 实时编译预览
 lanes-runtime-target-folded = 合并总览
 lanes-runtime-tab-lanes = 实时预览
@@ -385,7 +391,7 @@ lanes-tier0-heading = 常驻提示词
 lanes-tier0-hint = 按顺序合并生效的常驻系统提示词，跨轮固定以保持 KV 缓存命中
 lanes-tier0-section-count = { $count } 个生效段落
 lanes-prefix-tokens-badge = ~{ $tokens } tok
-lanes-tier0-empty = 当前为纯净原生对话（无附加设定，直接与模型对话）。
+lanes-tier0-empty = 当前作品尚未添加常驻提示词，将直接以纯净原生对话运行。
 lanes-tier0-add-block = 新增提示词
 lanes-tier0-block-id =
     .placeholder = 段 ID（如 persona:tone）
@@ -398,10 +404,9 @@ lanes-tier0-block-content =
     .aria-label = 提示词段正文
 lanes-section-mode-label = 叠层方式
 lanes-section-suppress =
-    .aria-label = 屏蔽下层同名项
-    .title = 屏蔽下层同名项
-lanes-removed-sections-heading = 已屏蔽的提示词 ({ $count })
-lanes-action-restore = 恢复
+    .aria-label = 写入 ★ 本层屏蔽（隐藏此项）
+    .title = 写入 ★ 本层屏蔽（隐藏此项）
+lanes-removed-sections-heading = 已在 ★ 本层屏蔽的提示词 ({ $count })
 
 lanes-tools-heading = 自动挂载工具
 lanes-tools-zero-badge = 0 工具（纯净自然对话）
@@ -417,15 +422,15 @@ lanes-tier2-sticky-badge = 驻留 { $sticky } 轮
 lanes-tier2-cooldown-badge = 冷却 { $cooldown } 轮
 
 lanes-triggers-section = { $count } 条触发词条
-lanes-triggers-empty = 当前层栈暂无按需触发词条。
+lanes-triggers-empty = 当前作品暂无按需触发词条。
 lanes-triggers-add = 新增触发词条
 lanes-trigger-channel-lore = 记忆/词条
 lanes-trigger-channel-rule = 规则/状态
 lanes-trigger-cue-preview = 语义线索：{ $cue }
 lanes-trigger-suppress =
-    .aria-label = 屏蔽下层同名项
-    .title = 屏蔽下层同名项
-lanes-removed-triggers-heading = 已屏蔽的触发词条 ({ $count })
+    .aria-label = 写入 ★ 本层屏蔽（隐藏此项）
+    .title = 写入 ★ 本层屏蔽（隐藏此项）
+lanes-removed-triggers-heading = 已在 ★ 本层屏蔽的触发词条 ({ $count })
 lanes-trigger-id-input =
     .placeholder = 词条 ID（如 mem-rain-bus）
     .aria-label = 触发词条 ID
@@ -465,17 +470,6 @@ lanes-probe-status-skipped = 未达阈值
 lanes-probe-score-tokens = RRF { $score } · ~{ $tokens } tok
 lanes-probe-pinned = 关键词锁定
 
-# On-Demand Layer Picker & Compile Preview Dialogs
-lanes-picker-dialog-title = 添加可用图层
-lanes-picker-dialog-desc = 从全部可用图层（含已保存配方）中选择要叠入当前层栈的图层，或直接进入原位编辑。
-lanes-picker-add-to-stack-btn = 加入当前层栈
-lanes-picker-edit-in-place-btn = 原位编辑此层
-lanes-picker-cycle-blocked = 循环引用拦截
-lanes-picker-playable-badge = 可独立开局
-
-lanes-compile-dialog-title = 编译预览与触发测试
-lanes-compile-dialog-desc = 查看编译生成的固定系统前缀、自动挂载工具与公开世界状态，并在触发测试沙盒中验证词条命中。
-
 # Structural Tree & Text Git-Style Diff Views
 lanes-diff-filter-all = 显示全部节点
 lanes-diff-filter-changes = 仅看跨层变更
@@ -496,8 +490,8 @@ lanes-diff-schema-only = 仅声明字段类型（暂无初始值）
 lanes-diff-object-summary = { $count } 个子键
 lanes-diff-toggle-node-aria =
     .aria-label = 展开或折叠节点「{ $path }」
-lanes-diff-single-layer-state-heading = 本层状态树变更预览（对比下层底座）
-lanes-diff-single-layer-cap-heading = 本层功能配置变更预览（对比下层底座）
+lanes-diff-single-layer-state-heading = 本层状态树变更预览（对比下层基底）
+lanes-diff-single-layer-cap-heading = 本层功能配置变更预览（对比下层基底）
 lanes-diff-cap-disabled-notice = 已由 { $remover } 关停（原配置来自 { $origin }）
 lanes-diff-cap-removed-heading = 已被上层关停的功能（{ $count }）
 lanes-diff-toggle-text-diff = 跨层差异对比（{ $origin } → { $winner }）
@@ -505,8 +499,8 @@ lanes-diff-old-from = 原内容（来自 { $layer }）
 lanes-diff-new-from = 修改后（来自 { $layer }）
 lanes-diff-appended-from = 追加片段（来自 { $layer }）
 lanes-diff-prepended-from = 前置片段（来自 { $layer }）
-lanes-diff-deleted-card-badge = 已删除
-lanes-diff-deleted-by = 已由 { $remover } 删除 · 原来自 { $origin }
+lanes-diff-deleted-card-badge = 已屏蔽
+lanes-diff-deleted-by = 已由 { $remover } 屏蔽 · 原来自 { $origin }
 lanes-diff-field-title = 标题
 lanes-diff-field-order = 排序
 lanes-diff-field-actor = 角色隔离
@@ -526,14 +520,14 @@ lanes-prompt-view-plain = 纯文本
 # Dedicated Pop-Up Section & Trigger Edit Modal Dialogs
 lanes-section-dialog-title-new = 新增常驻提示词
 lanes-section-dialog-title-edit = 编辑常驻提示词
-lanes-section-dialog-title-override = 覆写常驻提示词（栈顶微调）
-lanes-section-dialog-desc-layer = 编辑本层常驻系统提示词的元数据与静态正文，修改在保存后同步生效。
-lanes-section-dialog-desc-override = 在栈顶创建或更新该提示词段的微调补丁，不直接改动底层基础图层。
+lanes-section-dialog-title-override = 写入 ★ 本层覆盖（常驻提示词）
+lanes-section-dialog-desc-layer = 编辑本层常驻系统提示词的元数据与静态正文，修改后即刻同步到当前作品。
+lanes-section-dialog-desc-override = 将此提示词的改写直接写入「★ 本层」覆盖补丁，不会改动任何下层基底。
 lanes-trigger-dialog-title-new = 新增触发词条
 lanes-trigger-dialog-title-edit = 编辑触发词条
-lanes-trigger-dialog-title-override = 覆写触发词条（栈顶微调）
+lanes-trigger-dialog-title-override = 写入 ★ 本层覆盖（触发词条）
 lanes-trigger-dialog-desc-layer = 配置关键词锚点、状态条件、语义线索与命中后注入的正文内容。
-lanes-trigger-dialog-desc-override = 在栈顶覆写该触发词条的条件或正文，不直接改动底层基础图层。
+lanes-trigger-dialog-desc-override = 将此触发词条的改写直接写入「★ 本层」覆盖补丁，不会改动任何下层基底。
 lanes-edit-dialog-tab-write = 编写内容
 lanes-edit-dialog-tab-preview = Markdown 预览
 lanes-edit-dialog-tab-diff = 与下层对比 Diff
@@ -558,5 +552,5 @@ lanes-edit-dialog-shortcut-hint = Ctrl/⌘ + Enter 快速保存
 
 # Drag-and-Drop Stack Reordering
 lanes-stack-drag-handle =
-    .aria-label = 拖拽调整图层「{ $title }」叠放顺序
-    .title = 按住拖拽调整层栈优先级
+    .aria-label = 拖拽调整基底图层「{ $title }」叠放顺序
+    .title = 按住拖拽调整下层基底优先级
