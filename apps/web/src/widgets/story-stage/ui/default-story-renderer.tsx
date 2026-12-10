@@ -2,6 +2,7 @@ import { useLocalization } from '@fluent/react';
 import type { CharacterDef, JsonObject, JsonValue, StateFieldSchema } from '@virtualism/shared';
 import { Activity, ChevronDown, ChevronUp, Layers, Sparkles } from 'lucide-react';
 import { type CSSProperties, type ReactNode, useEffect, useMemo, useState } from 'react';
+import { SandboxUiFrame } from '../../../entities/sandbox-hud.ts';
 import { formatFluentAttribute, formatFluentMessage } from '../../../shared/i18n.ts';
 import { resolveCasAssetUrl } from '../../../shared/rpc-client.ts';
 import type { StateChangeEntry, StoryRendererProps } from '../../../shared/story-ui.ts';
@@ -448,6 +449,14 @@ export function DefaultStoryRenderer({ data, actions, parts }: StoryRendererProp
 
   const showInStageHudDeck =
     data.sessionId !== undefined && (characterList.length > 0 || hasExpandableSheet);
+  const currentTurn = useMemo(
+    () =>
+      Math.max(
+        data.worldState.latestTurn,
+        data.conversation.turns.reduce((max, item) => Math.max(max, item.turn), 0),
+      ),
+    [data.worldState.latestTurn, data.conversation.turns],
+  );
 
   return (
     <div
@@ -678,6 +687,24 @@ export function DefaultStoryRenderer({ data, actions, parts }: StoryRendererProp
                 </Card>
               )}
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Tier-1 Cross-Origin-Isolated Story UI Sandbox (`sandboxUiSnapshot`) */}
+      {data.sandboxUi !== undefined && (
+        <div className="shrink-0 border-b border-border-subtle bg-surface-canvas px-4 py-2.5">
+          <div className="mx-auto w-full max-w-4xl">
+            <SandboxUiFrame
+              surface={data.sandboxUi}
+              publicWorldState={data.worldState.publicState}
+              turn={currentTurn}
+              actors={data.characters}
+              onLocalAction={actions.submitLocalAction}
+              onSendPrompt={(prompt) => {
+                void actions.sendTurn(prompt);
+              }}
+            />
           </div>
         </div>
       )}

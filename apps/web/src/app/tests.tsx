@@ -20,10 +20,12 @@ import {
   BUILTIN_CAPABILITY_IDS,
   foldLayerStack,
   formatCasAssetUri,
+  PLUGIN_RECORD_TYPES,
   type PromptLayerDef,
   parseCasSha256,
   parseCharacterId,
   parseLayerId,
+  parseScenarioId,
   parseThemeId,
   SessionId,
   VIRTUALISM_RPC_SCHEMAS,
@@ -1477,7 +1479,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       id: parseLayerId('mistport-lore'),
       version: '1.0.0',
       title: 'Mistport Lore',
-      archetype: 'lore',
+      kind: 'vlayer',
       sections: {
         'world:tone': { order: 100, title: 'World Tone', content: 'Fog over harbor brass.' },
       },
@@ -1495,7 +1497,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       id: parseLayerId('mistport-dm-chronicle'),
       version: '1.0.0',
       title: 'Mistport Chronicle',
-      archetype: 'story',
+      kind: 'vrecipe',
       includes: [loreDep.id],
       capabilities: { [BUILTIN_CAPABILITY_IDS.dramaXml]: true },
       sections: {
@@ -2229,7 +2231,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
     }
   });
 
-  it('separates Playable Experiences from Modular Layer Bricks on LibraryPage with 4-primitive badges and no mini stack tray', async () => {
+  it('provides IDE-style folder explorer, #tag filtering, layers/moveFolder, .vrecipe/.vlayer export, and UrlImportDialog on LibraryPage', async () => {
     const i18nCtrl = createTavernI18nService({ initialLocale: 'en-US' });
     const disposeSlices = registerBuiltInSliceI18nResources(i18nCtrl.service);
     const themeCtrl = createTavernThemeService({ initialPreference: 'dark' });
@@ -2241,8 +2243,9 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       version: '1.0.0',
       title: 'Lin Wan · Late-Night Cocoa',
       summary: '1v1 gentle companion with 0 tools and natural Markdown.',
-      archetype: 'persona',
-      playable: true,
+      kind: 'vrecipe',
+      folder: 'companions',
+      tags: ['cozy', '1v1'],
       sections: {
         'persona:lin-wan': { order: 100, content: 'You are Lin Wan.' },
       },
@@ -2254,8 +2257,9 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       id: parseLayerId('elena'),
       version: '1.0.0',
       title: 'Elena · Innkeeper Brick',
-      archetype: 'persona',
-      playable: false,
+      kind: 'vlayer',
+      folder: 'mistport/characters',
+      tags: ['harbor', 'npc'],
       sections: {
         'persona:elena': { order: 200, content: 'Elena wipes a glass behind the bar.' },
       },
@@ -2275,8 +2279,9 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       id: parseLayerId('dnd-5e-srd-rules'),
       version: '1.0.0',
       title: 'SRD Rules Engine',
-      archetype: 'rules',
-      playable: false,
+      kind: 'vlayer',
+      folder: 'dnd5e/rules',
+      tags: ['trpg', 'rules'],
       state: {
         fieldsPatch: { hp: { kind: 'integer', min: 0 } },
         initialStateMerge: { hp: 20 },
@@ -2286,21 +2291,83 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       },
     };
 
+    let catalogLayers: PromptLayerDef[] = [companionLayer, brickElena, brickSrdRules];
     const createCalls: unknown[] = [];
+    const moveFolderCalls: unknown[] = [];
+    const exportCalls: unknown[] = [];
+    const urlImportCalls: unknown[] = [];
     const navStore = createShellNavigationStore({ initialPanel: 'library' });
 
     const rpc = createTavernRpcClient({
       async call(_channel, endpoint, payload) {
         if (endpoint === 'layers/list') {
-          return { ok: true, value: { layers: [companionLayer, brickElena, brickSrdRules] } };
+          return { ok: true, value: { layers: [...catalogLayers] } };
         }
         if (endpoint === 'assets/list') {
           return {
             ok: true,
             value: {
               packages: [],
-              layers: [companionLayer, brickElena, brickSrdRules],
+              layers: [...catalogLayers],
               pendingCodeTrust: [],
+            },
+          };
+        }
+        if (endpoint === 'layers/moveFolder') {
+          const parsed = VIRTUALISM_RPC_SCHEMAS['layers/moveFolder'].request.parse(payload);
+          moveFolderCalls.push(parsed);
+          const nextFolder = parsed.folder.trim().length > 0 ? parsed.folder.trim() : undefined;
+          catalogLayers = catalogLayers.map((item) => {
+            if (!parsed.layerIds.includes(item.id)) {
+              return item;
+            }
+            const { folder: _prev, ...rest } = item;
+            return nextFolder !== undefined ? { ...rest, folder: nextFolder } : rest;
+          });
+          return {
+            ok: true,
+            value: {
+              updatedCount: parsed.layerIds.length,
+              ...(nextFolder !== undefined ? { folder: nextFolder } : {}),
+            },
+          };
+        }
+        if (endpoint === 'assets/exportBundle') {
+          const parsed = VIRTUALISM_RPC_SCHEMAS['assets/exportBundle'].request.parse(payload);
+          exportCalls.push(parsed);
+          return {
+            ok: true,
+            value: {
+              fileName: `${parsed.targetId}.${parsed.format}`,
+              mimeType: 'application/octet-stream',
+              bytesBase64: 'UEsDBAoAAAAA',
+              sha256: parseCasSha256('b'.repeat(64)),
+            },
+          };
+        }
+        if (endpoint === 'assets/importFromUrl') {
+          const parsed = VIRTUALISM_RPC_SCHEMAS['assets/importFromUrl'].request.parse(payload);
+          urlImportCalls.push(parsed);
+          const importedLayer: PromptLayerDef = {
+            id: parseLayerId('remote-harbor-pack'),
+            version: '1.0.0',
+            title: 'Remote Harbor Pack',
+            kind: 'vrecipe',
+            ...(parsed.targetFolder !== undefined ? { folder: parsed.targetFolder } : {}),
+            tags: ['remote'],
+          };
+          catalogLayers = [...catalogLayers, importedLayer];
+          return {
+            ok: true,
+            value: {
+              kind: 'imported-fast',
+              packageId: 'pkg-remote-harbor',
+              packageName: 'remote-harbor-pack',
+              version: '1.0.0',
+              archiveSha256: parseCasSha256('c'.repeat(64)),
+              layerIds: [importedLayer.id],
+              ingestedMediaCount: 0,
+              resolvedRemoteInputsCount: 2,
             },
           };
         }
@@ -2361,68 +2428,138 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         expect(screen.getByText('SRD Rules Engine')).toBeTruthy();
       });
 
-      // Duplicate mini stack tray is completely removed from LibraryPage
-      expect(container.querySelector('[data-library-layer-stack="true"]')).toBeNull();
+      // Left folder tree & tag bar rendered cleanly
+      const folderTree = container.querySelector('[data-library-folder-tree="true"]');
+      expect(folderTree).not.toBeNull();
+      expect(folderTree?.querySelector('[data-folder-node="all"]')).not.toBeNull();
+      expect(folderTree?.querySelector('[data-folder-node="root"]')).not.toBeNull();
+      expect(folderTree?.querySelector('[data-folder-node="mistport/characters"]')).not.toBeNull();
+      expect(container.querySelector('[data-library-tag-bar="true"]')).not.toBeNull();
 
-      // Two distinct titled sections under All filter: Playable Experiences vs Modular Layer Bricks
-      const playableSection = container.querySelector('[data-library-section="playable"]');
-      const bricksSection = container.querySelector('[data-library-section="bricks"]');
-      expect(playableSection).not.toBeNull();
-      expect(bricksSection).not.toBeNull();
-
-      // Playable card sits in Playable section with Start Experience + 4-primitive signature strip
-      const companionCard = playableSection?.querySelector('[data-layer-card="lin-wan-companion"]');
-      expect(companionCard).not.toBeNull();
+      // vrecipe card has Play Now + .vrecipe export; vlayer cards have NO Play Now + .vlayer export
+      const companionCard = container.querySelector('[data-layer-card="lin-wan-companion"]');
+      expect(companionCard?.getAttribute('data-layer-kind')).toBe('vrecipe');
       if (companionCard instanceof HTMLElement) {
         expect(
-          within(companionCard).getByRole('button', { name: 'Start Experience' }),
-        ).toBeTruthy();
-        expect(within(companionCard).getByRole('button', { name: 'Edit in Studio' })).toBeTruthy();
-        expect(within(companionCard).getByRole('button', { name: 'Stack in Studio' })).toBeTruthy();
-        expect(
-          companionCard
-            .querySelector('[data-primitive-pill="sections"]')
-            ?.getAttribute('data-primitive-tone'),
-        ).toBe('active');
-        expect(
-          companionCard
-            .querySelector('[data-primitive-pill="triggers"]')
-            ?.getAttribute('data-primitive-tone'),
-        ).toBe('active');
-        expect(
-          companionCard
-            .querySelector('[data-primitive-pill="state"]')
-            ?.getAttribute('data-primitive-tone'),
-        ).toBe('transparent');
+          companionCard.querySelector('[data-launch-layer="lin-wan-companion"]'),
+        ).not.toBeNull();
+        expect(companionCard.querySelector('[data-export-primary="vrecipe"]')).not.toBeNull();
+        fireEvent.click(
+          companionCard.querySelector('[data-export-primary="vrecipe"]') as HTMLElement,
+        );
       }
+      await waitFor(() => {
+        expect(exportCalls).toEqual([{ format: 'vrecipe', targetId: 'lin-wan-companion' }]);
+      });
 
-      // Modular bricks sit in Bricks section with NO Start Experience / Start Chat button!
-      const elenaCard = bricksSection?.querySelector('[data-layer-card="elena"]');
-      const srdCard = bricksSection?.querySelector('[data-layer-card="dnd-5e-srd-rules"]');
-      expect(elenaCard).not.toBeNull();
-      expect(srdCard).not.toBeNull();
+      const elenaCard = container.querySelector('[data-layer-card="elena"]');
+      expect(elenaCard?.getAttribute('data-layer-kind')).toBe('vlayer');
       if (elenaCard instanceof HTMLElement) {
-        expect(within(elenaCard).queryByRole('button', { name: /Start/i })).toBeNull();
-        expect(within(elenaCard).getByRole('button', { name: 'Edit Layer' })).toBeTruthy();
-        expect(within(elenaCard).getByRole('button', { name: 'Stack in Studio' })).toBeTruthy();
+        expect(elenaCard.querySelector('[data-launch-layer]')).toBeNull();
+        expect(elenaCard.querySelector('[data-export-primary="vlayer"]')).not.toBeNull();
+        fireEvent.click(elenaCard.querySelector('[data-export-primary="vlayer"]') as HTMLElement);
       }
-      if (srdCard instanceof HTMLElement) {
-        expect(within(srdCard).queryByRole('button', { name: /Start/i })).toBeNull();
-        expect(
-          srdCard
-            .querySelector('[data-primitive-pill="state"]')
-            ?.getAttribute('data-primitive-tone'),
-        ).toBe('active');
-        expect(
-          srdCard
-            .querySelector('[data-primitive-pill="capabilities"]')
-            ?.getAttribute('data-primitive-tone'),
-        ).toBe('active');
+      await waitFor(() => {
+        expect(exportCalls).toEqual([
+          { format: 'vrecipe', targetId: 'lin-wan-companion' },
+          { format: 'vlayer', targetId: 'elena' },
+        ]);
+      });
+
+      // Filter by nested folder `mistport/characters` -> shows only Elena
+      const mistportCharsNode = folderTree?.querySelector(
+        '[data-folder-node="mistport/characters"]',
+      );
+      if (mistportCharsNode instanceof HTMLElement) {
+        fireEvent.click(mistportCharsNode);
+      }
+      await waitFor(() => {
+        expect(container.querySelector('[data-layer-card="elena"]')).not.toBeNull();
+        expect(container.querySelector('[data-layer-card="lin-wan-companion"]')).toBeNull();
+      });
+
+      // Move Elena into `archive/npcs` via `layers/moveFolder` (preserving `elena` ID!)
+      const moveElenaBtn = container.querySelector('[data-move-folder-btn="elena"]');
+      expect(moveElenaBtn).not.toBeNull();
+      if (moveElenaBtn instanceof HTMLElement) {
+        fireEvent.click(moveElenaBtn);
+      }
+      const moveDialog = await waitFor(() => {
+        const el = document.querySelector('[data-move-folder-dialog="true"]');
+        expect(el).not.toBeNull();
+        return el;
+      });
+      if (moveDialog instanceof HTMLElement) {
+        const folderInput = moveDialog.querySelector('[data-move-folder-input="true"]');
+        if (folderInput instanceof HTMLInputElement) {
+          fireEvent.change(folderInput, { target: { value: 'archive/npcs' } });
+        }
+        const confirmBtn = moveDialog.querySelector('[data-move-folder-confirm="true"]');
+        if (confirmBtn instanceof HTMLElement) {
+          fireEvent.click(confirmBtn);
+        }
+      }
+      await waitFor(() => {
+        expect(moveFolderCalls).toEqual([{ layerIds: ['elena'], folder: 'archive/npcs' }]);
+      });
+
+      // Reset to All Items and filter by `#trpg` tag -> shows only SRD Rules Engine
+      const allFolderNode = folderTree?.querySelector('[data-folder-node="all"]');
+      if (allFolderNode instanceof HTMLElement) {
+        fireEvent.click(allFolderNode);
+      }
+      const trpgTagChip = container.querySelector('[data-library-tag="trpg"]');
+      expect(trpgTagChip).not.toBeNull();
+      if (trpgTagChip instanceof HTMLElement) {
+        fireEvent.click(trpgTagChip);
+      }
+      await waitFor(() => {
+        expect(container.querySelector('[data-layer-card="dnd-5e-srd-rules"]')).not.toBeNull();
+        expect(container.querySelector('[data-layer-card="lin-wan-companion"]')).toBeNull();
+      });
+      if (trpgTagChip instanceof HTMLElement) {
+        fireEvent.click(trpgTagChip);
       }
 
-      // Launching Playable Experience calls sessions/createFromLayers directly
-      if (companionCard instanceof HTMLElement) {
-        fireEvent.click(within(companionCard).getByRole('button', { name: 'Start Experience' }));
+      // Open UrlImportDialog and pull a remote `.vrecipe` flake URL
+      const openUrlImportBtn = container.querySelector('[data-open-url-import="true"]');
+      expect(openUrlImportBtn).not.toBeNull();
+      if (openUrlImportBtn instanceof HTMLElement) {
+        fireEvent.click(openUrlImportBtn);
+      }
+      const urlDialog = await waitFor(() => {
+        const el = document.querySelector('[data-url-import-dialog="true"]');
+        expect(el).not.toBeNull();
+        return el;
+      });
+      if (urlDialog instanceof HTMLElement) {
+        const urlInput = urlDialog.querySelector('[data-url-import-url="true"]');
+        const folderInput = urlDialog.querySelector('[data-url-import-folder="true"]');
+        if (urlInput instanceof HTMLInputElement) {
+          fireEvent.change(urlInput, { target: { value: 'https://example.org/harbor.vrecipe' } });
+        }
+        if (folderInput instanceof HTMLInputElement) {
+          fireEvent.change(folderInput, { target: { value: 'imported/harbor' } });
+        }
+        const submitBtn = urlDialog.querySelector('[data-url-import-submit="true"]');
+        if (submitBtn instanceof HTMLElement) {
+          fireEvent.click(submitBtn);
+        }
+      }
+      await waitFor(() => {
+        expect(urlImportCalls).toEqual([
+          { url: 'https://example.org/harbor.vrecipe', targetFolder: 'imported/harbor' },
+        ]);
+        expect(screen.getByText('Remote Harbor Pack')).toBeTruthy();
+        expect(
+          container.querySelector('[data-library-status-notice="true"]')?.textContent,
+        ).toContain('2 remote dependencies');
+      });
+
+      // Launching Playable Recipe calls sessions/createFromLayers directly
+      const launchCompanionBtn = container.querySelector('[data-launch-layer="lin-wan-companion"]');
+      if (launchCompanionBtn instanceof HTMLElement) {
+        fireEvent.click(launchCompanionBtn);
       }
       await waitFor(() => {
         expect(createCalls).toEqual([{ entryLayerIds: ['lin-wan-companion'] }]);
@@ -2430,9 +2567,10 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         expect(navStore.getSnapshot().activePanel).toBe('chat');
       });
 
-      // Clicking Edit Layer on a brick navigates to Canvas with edit-layer intent
-      if (elenaCard instanceof HTMLElement) {
-        fireEvent.click(within(elenaCard).getByRole('button', { name: 'Edit Layer' }));
+      // Clicking Edit on a modular layer navigates to Canvas with edit-layer intent
+      const elenaCardAgain = container.querySelector('[data-layer-card="elena"]');
+      if (elenaCardAgain instanceof HTMLElement) {
+        fireEvent.click(within(elenaCardAgain).getByRole('button', { name: 'Edit' }));
       }
       expect(navStore.getSnapshot().activePanel).toBe('canvas');
       expect(navStore.getSnapshot().canvasIntent).toMatchObject({
@@ -2440,7 +2578,6 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         layerId: parseLayerId('elena'),
       });
 
-      // Clicking New Layer in header navigates to Canvas with create-layer intent
       fireEvent.click(screen.getByRole('button', { name: 'New Layer' }));
       expect(navStore.getSnapshot().canvasIntent?.kind).toBe('create-layer');
     } finally {
@@ -2462,8 +2599,9 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       id: parseLayerId('lin-wan-companion'),
       version: '1.0.0',
       title: 'Lin Wan',
-      archetype: 'persona',
-      playable: true,
+      kind: 'vrecipe',
+      folder: 'companions',
+      tags: ['cozy'],
       sections: {
         'persona:lin-wan': { order: 100, content: 'You are Lin Wan.' },
       },
@@ -2489,8 +2627,9 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       id: parseLayerId('cozy-rain'),
       version: '1.0.0',
       title: 'Cozy Rain',
-      archetype: 'tweak',
-      playable: false,
+      kind: 'vlayer',
+      folder: 'tweaks',
+      tags: ['rain'],
       sections: {
         'persona:lin-wan': { mode: 'append', content: 'Rain taps softly on the glass.' },
       },
@@ -2505,8 +2644,9 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       id: parseLayerId('saved-noir-mix'),
       version: '1.0.0',
       title: 'Saved Noir Mix',
-      archetype: 'recipe',
-      playable: true,
+      kind: 'vrecipe',
+      folder: 'recipes',
+      tags: ['noir'],
       includes: [companionLayer.id],
       capabilities: { [BUILTIN_CAPABILITY_IDS.dramaXml]: true },
     };
@@ -2515,6 +2655,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
     const savedLayers: PromptLayerDef[] = [];
     const deletedLayerIds: string[] = [];
     const createSessionPayloads: unknown[] = [];
+    const sandboxTestCalls: unknown[] = [];
 
     const rpc = createTavernRpcClient({
       async call(_channel, endpoint, payload) {
@@ -2554,6 +2695,27 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
               folded: foldLayerStack([companionLayer]),
               compiledTier0: 'Compiled preview',
               estimatedPrefixTokens: 25,
+            },
+          };
+        }
+        if (endpoint === 'sandbox/getPermissions') {
+          const parsed = VIRTUALISM_RPC_SCHEMAS['sandbox/getPermissions'].request.parse(payload);
+          return { ok: true, value: { targetId: parsed.targetId, granted: {} } };
+        }
+        if (endpoint === 'sandbox/setPermissions') {
+          const parsed = VIRTUALISM_RPC_SCHEMAS['sandbox/setPermissions'].request.parse(payload);
+          return { ok: true, value: { targetId: parsed.targetId, granted: parsed.granted } };
+        }
+        if (endpoint === 'sandbox/testScript') {
+          const parsed = VIRTUALISM_RPC_SCHEMAS['sandbox/testScript'].request.parse(payload);
+          sandboxTestCalls.push(parsed);
+          return {
+            ok: true,
+            value: {
+              ok: true,
+              data: { roll: 18, passed: true },
+              nextWorldState: { warmth: 85 },
+              durationMs: 4,
             },
           };
         }
@@ -2669,8 +2831,28 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       }
 
       // 4 total layers: ★ Self Layer + saved-noir-mix (includes lin-wan-companion) + cozy-rain
+      // AND `saved-noir-mix` (`vrecipe`) defaults to COLLAPSED as a black-box package until expanded!
       await waitFor(() => {
         expect(view.container.querySelector('[data-stack-total-layers="4"]')).not.toBeNull();
+        expect(
+          view.container.querySelector('[data-vrecipe-blackbox-badge="saved-noir-mix"]'),
+        ).not.toBeNull();
+        // Child `lin-wan-companion` is hidden while `saved-noir-mix` is default-collapsed!
+        expect(
+          view.container.querySelector('[data-stack-layer-id="lin-wan-companion"]'),
+        ).toBeNull();
+      });
+
+      // Clicking the chevron toggle expands `saved-noir-mix` to reveal `lin-wan-companion`
+      const expandNoirBtn = view.container.querySelector('[data-tree-toggle="saved-noir-mix"]');
+      expect(expandNoirBtn).not.toBeNull();
+      if (expandNoirBtn instanceof HTMLElement) {
+        fireEvent.click(expandNoirBtn);
+      }
+      await waitFor(() => {
+        expect(
+          view.container.querySelector('[data-stack-layer-id="lin-wan-companion"]'),
+        ).not.toBeNull();
       });
 
       // 3. Switch to Merged Overview -> CrossLayerOverridesBar + StateTreeDiffExplorer + direct write-through into ★ Self Layer
@@ -2733,7 +2915,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         expect(launch.draftTopLayer).toBeUndefined();
       });
 
-      // 3b-ii. Untitled Save -> opens WorkSaveDialog with Playable defaulted ON -> submit persists work!
+      // 3b-ii. Untitled Save -> opens WorkSaveDialog with `vrecipe` defaulted ON (since bases exist) -> submit persists work!
       const headerSaveBtn = view.container.querySelector('[data-studio-save-btn="true"]');
       expect(headerSaveBtn).not.toBeNull();
       if (headerSaveBtn instanceof HTMLElement) {
@@ -2745,10 +2927,8 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         return el;
       });
       if (untitledSaveDialog instanceof HTMLElement) {
-        const playableSwitch = within(untitledSaveDialog).getByRole('switch', {
-          name: 'Mark as Playable Experience',
-        });
-        expect(playableSwitch.getAttribute('aria-checked')).toBe('true');
+        const recipeKindBtn = untitledSaveDialog.querySelector('[data-save-kind-option="vrecipe"]');
+        expect(recipeKindBtn?.getAttribute('aria-pressed')).toBe('true');
         fireEvent.change(within(untitledSaveDialog).getByRole('textbox', { name: 'Work title' }), {
           target: { value: 'Rainy Cafe Mix' },
         });
@@ -2761,7 +2941,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       await waitFor(() => {
         expect(savedLayers).toHaveLength(1);
         expect(savedLayers[0]?.title).toBe('Rainy Cafe Mix');
-        expect(savedLayers[0]?.playable).toBe(true);
+        expect(savedLayers[0]?.kind).toBe('vrecipe');
         expect(savedLayers[0]?.includes).toEqual(['saved-noir-mix', 'cozy-rain']);
         expect(
           view.container.querySelector('[data-studio-doc-title="true"]')?.textContent,
@@ -2821,8 +3001,22 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       const titleInput = await screen.findByRole('textbox', { name: 'Layer title' });
       fireEvent.change(titleInput, { target: { value: 'Moonlit Teahouse' } });
 
-      // Mark as playable experience
-      fireEvent.click(screen.getByRole('switch', { name: 'Mark as Playable Experience' }));
+      // Author folder & #tags metadata while still a modular `vlayer`
+      const folderInput = view.container.querySelector('[data-layer-folder-input="true"]');
+      expect(folderInput).not.toBeNull();
+      if (folderInput instanceof HTMLInputElement) {
+        fireEvent.change(folderInput, { target: { value: 'scifi/teahouse' } });
+      }
+      const tagDraftInput = view.container.querySelector('[data-tag-draft-input="true"]');
+      expect(tagDraftInput).not.toBeNull();
+      if (tagDraftInput instanceof HTMLInputElement) {
+        fireEvent.change(tagDraftInput, { target: { value: 'cozy, orbital' } });
+        fireEvent.keyDown(tagDraftInput, { key: 'Enter' });
+      }
+      await waitFor(() => {
+        expect(view.container.querySelector('[data-draft-tag-chip="cozy"]')).not.toBeNull();
+        expect(view.container.querySelector('[data-draft-tag-chip="orbital"]')).not.toBeNull();
+      });
 
       // Primitive 1: System Prompts (opens dedicated modal dialog, zero inline card shift)
       fireEvent.click(screen.getByRole('button', { name: 'Add System Prompt' }));
@@ -2936,11 +3130,17 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         target: { value: 'Traveler' },
       });
 
-      const enableOpeningsBtn = view.container.querySelector('[data-cap-tri="openings:enable"]');
-      if (enableOpeningsBtn instanceof HTMLElement) {
-        fireEvent.click(enableOpeningsBtn);
+      // While kind === 'vlayer', `openings` is gated behind `data-openings-vrecipe-gate="true"`
+      expect(view.container.querySelector('[data-openings-vrecipe-gate="true"]')).not.toBeNull();
+      const promoteOpeningsBtn = view.container.querySelector(
+        '[data-promote-to-vrecipe-openings="true"]',
+      );
+      expect(promoteOpeningsBtn).not.toBeNull();
+      if (promoteOpeningsBtn instanceof HTMLElement) {
+        fireEvent.click(promoteOpeningsBtn);
       }
       await waitFor(() => {
+        expect(view.container.querySelector('[data-openings-vrecipe-gate="true"]')).toBeNull();
         expect(view.container.querySelector('[data-capability-panel="openings"]')).not.toBeNull();
       });
       fireEvent.click(screen.getByRole('button', { name: 'Add Opening Branch' }));
@@ -2954,6 +3154,45 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       if (openFormEl instanceof HTMLElement) {
         fireEvent.click(within(openFormEl).getByRole('button', { name: 'Save' }));
       }
+
+      // Author a Tier-1 Sandbox Script and run live preview via `sandbox/testScript`
+      const addScriptBtn = view.container.querySelector('[data-add-sandbox-script="true"]');
+      expect(addScriptBtn).not.toBeNull();
+      if (addScriptBtn instanceof HTMLElement) {
+        fireEvent.click(addScriptBtn);
+      }
+      const scriptEditor = await waitFor(() => {
+        const el = view.container.querySelector('[data-sandbox-script-editor="true"]');
+        expect(el).not.toBeNull();
+        return el;
+      });
+      if (scriptEditor instanceof HTMLElement) {
+        const idEl = scriptEditor.querySelector('[data-sandbox-script-id="true"]');
+        const codeEl = scriptEditor.querySelector('[data-sandbox-script-code="true"]');
+        if (idEl instanceof HTMLInputElement) {
+          fireEvent.change(idEl, { target: { value: 'brew_tea' } });
+        }
+        if (codeEl instanceof HTMLTextAreaElement) {
+          fireEvent.change(codeEl, {
+            target: { value: 'return { roll: 18, statePatch: { warmth: 85 } };' },
+          });
+        }
+        const testBtn = scriptEditor.querySelector('[data-test-sandbox-script="true"]');
+        if (testBtn instanceof HTMLElement) {
+          fireEvent.click(testBtn);
+        }
+        await waitFor(() => {
+          expect(sandboxTestCalls).toHaveLength(1);
+          expect(scriptEditor.querySelector('[data-sandbox-test-result="ok"]')).not.toBeNull();
+        });
+        const saveScriptBtn = scriptEditor.querySelector('[data-save-sandbox-script="true"]');
+        if (saveScriptBtn instanceof HTMLElement) {
+          fireEvent.click(saveScriptBtn);
+        }
+      }
+      await waitFor(() => {
+        expect(view.container.querySelector('[data-sandbox-script-row="brew_tea"]')).not.toBeNull();
+      });
 
       const enableMultiBtn = view.container.querySelector('[data-cap-tri="multi-actor:enable"]');
       if (enableMultiBtn instanceof HTMLElement) {
@@ -2979,7 +3218,10 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         expect(savedLayers).toHaveLength(2);
         const saved = savedLayers[1];
         expect(saved?.title).toBe('Moonlit Teahouse');
-        expect(saved?.playable).toBe(true);
+        expect(saved?.kind).toBe('vrecipe');
+        expect(saved?.folder).toBe('scifi/teahouse');
+        expect(saved?.tags).toEqual(['cozy', 'orbital']);
+        expect(saved?.scripts?.['brew_tea']?.id).toBe('brew_tea');
         expect(saved?.sections?.['teahouse:premise']?.content).toContain('orbital teahouse');
         expect(saved?.triggers?.['mem-oolong']?.anchors).toEqual(['oolong', 'kettle']);
         expect(saved?.state?.initialStateMerge).toEqual({ warmth: 80 });
@@ -3114,7 +3356,9 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         id: parseLayerId('custom-persona-aria'),
         version: '1.0.0',
         title: 'Aria Quiet Tea',
-        archetype: 'persona',
+        kind: 'vrecipe',
+        folder: 'companions',
+        tags: ['tea', '1v1'],
         capabilities: {
           [BUILTIN_CAPABILITY_IDS.openings]: {
             items: {
@@ -3131,21 +3375,25 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         id: parseLayerId('custom-tactical-rules'),
         version: '1.0.0',
         title: 'Generic Tactical Rules',
-        archetype: 'rules',
+        kind: 'vlayer',
+        folder: 'rules',
         capabilities: { [BUILTIN_CAPABILITY_IDS.mechanics]: true },
       },
       {
         id: parseLayerId('custom-campaign-recipe'),
         version: '1.0.0',
         title: 'Clockwork Spire',
-        archetype: 'recipe',
+        kind: 'vrecipe',
+        folder: 'campaigns/clockwork',
+        tags: ['tactical'],
         includes: [parseLayerId('custom-tactical-rules')],
       },
       {
         id: parseLayerId('custom-story-voyage'),
         version: '1.0.0',
         title: 'Starlight Crossing',
-        archetype: 'story',
+        kind: 'vrecipe',
+        folder: 'voyages',
       },
     ];
 
@@ -3236,10 +3484,12 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       );
 
       await waitFor(() => {
-        expect(screen.getByText('Chat with "Aria Quiet Tea"')).toBeTruthy();
+        expect(screen.getByText('Launch "Aria Quiet Tea"')).toBeTruthy();
         expect(screen.getByText('Launch "Clockwork Spire"')).toBeTruthy();
-        expect(screen.getByText('Quick Start "Starlight Crossing"')).toBeTruthy();
+        expect(screen.getByText('Launch "Starlight Crossing"')).toBeTruthy();
         expect(screen.getByText('Pure Native Chat')).toBeTruthy();
+        expect(screen.getByText('campaigns/clockwork')).toBeTruthy();
+        expect(screen.getByText('#tactical')).toBeTruthy();
       });
 
       // Pure rules-only layer without openings is not offered as a standalone quick-start entry
@@ -3328,7 +3578,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       id: parseLayerId('harbor-base'),
       version: '1.0.0',
       title: '港口底层',
-      archetype: 'lore',
+      kind: 'vlayer',
       sections: {
         'world:long-lore': {
           order: 100,
@@ -3350,7 +3600,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       id: parseLayerId('harbor-overlay'),
       version: '1.0.0',
       title: '雨夜滤镜',
-      archetype: 'tweak',
+      kind: 'vlayer',
       sections: {
         'world:tone': {
           order: 200,
@@ -3635,6 +3885,200 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       if (layerEditDialog instanceof HTMLElement) {
         fireEvent.click(within(layerEditDialog).getByRole('button', { name: '取消' }));
       }
+    } finally {
+      navStore.dispose();
+      disposeSlices();
+      i18nCtrl.dispose();
+      themeCtrl.dispose();
+    }
+  });
+
+  it('mounts cross-origin-isolated SandboxUiFrame inside StoryStageWidget when scenarioLock provides sandboxUiSnapshot', async () => {
+    const i18nCtrl = createTavernI18nService({ initialLocale: 'en-US' });
+    const disposeSlices = registerBuiltInSliceI18nResources(i18nCtrl.service);
+    const themeCtrl = createTavernThemeService({ initialPreference: 'dark' });
+    const a2ui = createTavernA2UIService();
+    const storyUI = createTavernStoryUIService(DefaultStoryRenderer);
+    const liveSession = createTavernLiveSessionBridge();
+
+    const localActions: unknown[] = [];
+    const sentPrompts: string[] = [];
+
+    const rpc = createTavernRpcClient({
+      async call(_channel, endpoint, payload) {
+        if (endpoint === 'layers/list') {
+          return { ok: true, value: { layers: [] } };
+        }
+        if (endpoint === 'assets/list') {
+          return { ok: true, value: { packages: [], layers: [], pendingCodeTrust: [] } };
+        }
+        if (endpoint === 'sessions/submitLocalAction') {
+          localActions.push(payload);
+          return {
+            ok: true,
+            value: {
+              ok: true,
+              publicWorldState: { hp: 25 },
+              reconciledNotes: [],
+              pendingSummaries: ['Rested at camp'],
+            },
+          };
+        }
+        return { ok: false, error: { code: 'UNKNOWN', message: endpoint, details: {} } };
+      },
+    });
+
+    const sessId = SessionId('sess-sandbox-ui-1');
+    const remote = {
+      session: {
+        list: async () => ({
+          ok: true,
+          value: {
+            items: [
+              {
+                sessionId: sessId,
+                running: false,
+                projections: { values: { title: 'Sandbox HUD Run' } },
+              },
+            ],
+            hasMore: false,
+          },
+        }),
+        prompt: async (req: { readonly content?: ReadonlyArray<{ readonly text?: string }> }) => {
+          const text = req.content?.[0]?.text;
+          if (typeof text === 'string') {
+            sentPrompts.push(text);
+          }
+          return { ok: true, value: {} };
+        },
+        cancel: async () => ({ ok: true, value: {} }),
+        follow: (_args: unknown, signal?: AbortSignal) => ({
+          async *[Symbol.asyncIterator]() {
+            yield {
+              type: 'snapshot',
+              records: [
+                {
+                  event: {
+                    type: PLUGIN_RECORD_TYPES.scenarioLock,
+                    data: {
+                      schemaVersion: 1,
+                      scenarioId: parseScenarioId('sandbox-hud-scenario'),
+                      compiledTier0: 'You are a narrator.',
+                      characterSnapshots: {},
+                      initialWorldState: { hp: 15 },
+                      sandboxUiSnapshot: {
+                        title: 'Campfire Status HUD',
+                        heightPx: 220,
+                        html: '<div id="camp">Campfire HUD</div>',
+                      },
+                      mode: 'dm',
+                      tailPlacement: 'after-user',
+                    },
+                  },
+                },
+              ],
+            };
+            await new Promise<void>((resolve) => {
+              if (signal?.aborted) {
+                resolve();
+                return;
+              }
+              signal?.addEventListener('abort', () => resolve(), { once: true });
+            });
+          },
+        }),
+      },
+      models: {
+        catalog: async () => ({
+          ok: true,
+          value: {
+            default: { provider: 'mock', model: 'mock-1' },
+            routableProviders: ['mock'],
+            groups: [{ id: 'mock', name: 'Mock', models: [{ id: 'mock-1', name: 'Mock 1' }] }],
+            failures: [],
+          },
+        }),
+      },
+    } as unknown as TavernShellContextValue['remote'];
+
+    const navStore = createShellNavigationStore({ initialPanel: 'chat' });
+    navStore.setActiveSessionId(sessId);
+
+    try {
+      const view = render(
+        <TavernRootProviders
+          theme={themeCtrl.service}
+          i18n={i18nCtrl.service}
+          a2ui={a2ui}
+          storyUI={storyUI}
+          liveSession={liveSession}
+          rpc={rpc}
+          remote={remote}
+          navigationStore={navStore}
+          renderSlot={(slotName, _props, opts) =>
+            slotName === 'tavern.main.panel' && opts?.entryKey === 'chat' ? <ChatPage /> : null
+          }
+          SessionProvider={({ children }) => <>{children}</>}
+        />,
+      );
+
+      const iframe = await waitFor(() => {
+        const frameHost = view.container.querySelector('[data-sandbox-ui-frame="true"]');
+        expect(frameHost).not.toBeNull();
+        expect(frameHost?.textContent).toContain('Campfire Status HUD');
+        const el = frameHost?.querySelector('iframe');
+        expect(el).not.toBeNull();
+        return el;
+      });
+
+      expect(iframe?.getAttribute('sandbox')).toBe('allow-scripts');
+      expect(iframe?.getAttribute('sandbox')).not.toContain('allow-same-origin');
+
+      const fakeIframeWindow = {
+        postMessage: () => undefined,
+      } as unknown as Window;
+      if (iframe !== null && iframe !== undefined) {
+        Object.defineProperty(iframe, 'contentWindow', {
+          configurable: true,
+          value: fakeIframeWindow,
+        });
+      }
+
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          source: fakeIframeWindow,
+          data: {
+            type: 'virtualism:local-action',
+            actionId: 'camp_rest',
+            stateMerge: { hp: 25 },
+            summaryForNextTurn: 'Rested at camp',
+          },
+        }),
+      );
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          source: fakeIframeWindow,
+          data: {
+            type: 'virtualism:prompt',
+            prompt: 'Look toward the misty ridge.',
+          },
+        }),
+      );
+
+      await waitFor(() => {
+        expect(localActions).toEqual([
+          {
+            sessionId: sessId,
+            surfaceId: 'sandbox-ui',
+            actionId: 'camp_rest',
+            stateMerge: { hp: 25 },
+            summaryForNextTurn: 'Rested at camp',
+          },
+        ]);
+        expect(sentPrompts).toEqual(['Look toward the misty ridge.']);
+      });
+
+      view.unmount();
     } finally {
       navStore.dispose();
       disposeSlices();

@@ -17,3 +17,4 @@ chat-page-toggle-sessions =
 chat-page-session-running = 进行中
 chat-page-session-untitled = 未命名会话
 chat-page-stream-error = 会话流同步异常：{ $message }
+chat-page-quick-start-tag = #{ $tag }

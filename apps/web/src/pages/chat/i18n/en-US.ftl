@@ -17,3 +17,4 @@ chat-page-toggle-sessions =
 chat-page-session-running = Active
 chat-page-session-untitled = Untitled Session
 chat-page-stream-error = Session stream error: { $message }
+chat-page-quick-start-tag = #{ $tag }

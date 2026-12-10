@@ -9,6 +9,7 @@ export {
   type MechanicRollCardProps,
   type MechanicToolViewModel,
 } from './entities/mechanic-roll.ts';
+export { SandboxUiFrame, type SandboxUiFrameProps } from './entities/sandbox-hud.ts';
 export type {
   A2UICatalogComponent,
   A2UICatalogEntry,

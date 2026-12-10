@@ -1,6 +1,8 @@
 import { useLocalization } from '@fluent/react';
+import { casSha256Schema } from '@virtualism/shared';
 import {
   CheckCircle2,
+  CloudDownload,
   ExternalLink,
   FileArchive,
   Loader2,
@@ -65,7 +67,7 @@ export function BundleDropzone({ store, className }: BundleDropzoneProps) {
       <input
         ref={inputRef}
         type="file"
-        accept=".vtavern,.zip,.png,.jpg,.jpeg,.webp"
+        accept=".vrecipe,.vlayer,.vtavern,.json,.zip,.png,.jpg,.jpeg,.webp"
         className="hidden"
         onChange={(event) => {
           const file = event.target.files?.[0];
@@ -117,10 +119,16 @@ export function BundleDropzone({ store, className }: BundleDropzoneProps) {
 
       {state.kind === 'imported' && (
         <Badge variant="success">
-          {formatFluentMessage(l10n, 'bundle-dropzone-imported', {
-            pkgName: state.packageName,
-            version: state.version,
-          })}
+          {state.resolvedRemoteInputsCount !== undefined && state.resolvedRemoteInputsCount > 0
+            ? formatFluentMessage(l10n, 'bundle-dropzone-imported-with-deps', {
+                pkgName: state.packageName,
+                version: state.version,
+                deps: state.resolvedRemoteInputsCount,
+              })
+            : formatFluentMessage(l10n, 'bundle-dropzone-imported', {
+                pkgName: state.packageName,
+                version: state.version,
+              })}
         </Badge>
       )}
 
@@ -146,12 +154,36 @@ export function BundleDropzone({ store, className }: BundleDropzoneProps) {
                   url: state.sourceUrl,
                 })}
               </Badge>
-              <Button variant="outline" size="sm" asChild>
-                <a href={state.sourceUrl} target="_blank" rel="noopener noreferrer">
-                  <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{formatFluentMessage(l10n, 'bundle-dropzone-open-source')}</span>
-                </a>
-              </Button>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <Button
+                  variant="default"
+                  size="sm"
+                  data-dropzone-pull-remote="true"
+                  onClick={() => {
+                    const url = state.sourceUrl;
+                    if (url === undefined) {
+                      return;
+                    }
+                    const parsedSha =
+                      state.expectedSha256 !== undefined
+                        ? casSha256Schema.safeParse(state.expectedSha256)
+                        : undefined;
+                    void store.importFromUrl({
+                      url,
+                      ...(parsedSha?.success ? { expectedSha256: parsedSha.data } : {}),
+                    });
+                  }}
+                >
+                  <CloudDownload className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{formatFluentMessage(l10n, 'bundle-dropzone-pull-remote')}</span>
+                </Button>
+                <Button variant="outline" size="sm" asChild>
+                  <a href={state.sourceUrl} target="_blank" rel="noopener noreferrer">
+                    <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{formatFluentMessage(l10n, 'bundle-dropzone-open-source')}</span>
+                  </a>
+                </Button>
+              </div>
             </>
           ) : (
             <Badge variant="danger">

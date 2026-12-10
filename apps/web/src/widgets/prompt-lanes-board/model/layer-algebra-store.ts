@@ -5,21 +5,28 @@ import {
   type FoldedLayerComposition,
   foldLayerStack,
   type JsonObject,
-  type LayerArchetype,
   type LayerId,
+  type LayerKind,
   type LayerProvenanceEntry,
   type LayerSectionPatch,
   type LayerTriggerPatch,
   linearizeLayerIncludes,
+  normalizeFolderPath,
+  normalizeLayerTags,
   type PromptLayerDef,
   parseLayerId,
+  type RemoteLayerInputLock,
   readOpeningsCapability,
+  type SandboxMechanicScriptDef,
+  type SandboxPermissionsDef,
+  type SandboxUiSurfaceDef,
   type StateContractPatchDef,
   type StateFieldSchema,
   type VirtualismRpcRequest,
 } from '@virtualism/shared';
 import { createObservableStore, type ObservableSnapshot } from '../../../shared/store.ts';
 import { type CapabilityTriState, defaultEnabledCapabilityValue } from './capability-editors.ts';
+import { resolveLayerKind, tryNormalizeFolderPath } from './folder-tags.ts';
 import {
   buildCollapsibleStackTree,
   type CrossLayerOverrideItem,
@@ -202,8 +209,9 @@ export interface DraftLayerMetaPatch {
   readonly title?: string;
   readonly version?: string;
   readonly summary?: string;
-  readonly archetype?: LayerArchetype;
-  readonly playable?: boolean;
+  readonly kind?: LayerKind;
+  readonly folder?: string;
+  readonly tags?: readonly string[];
   readonly markCustomId?: boolean;
 }
 
@@ -293,6 +301,18 @@ export interface LayerAlgebraWorkbenchStore extends ObservableSnapshot<LayerAlge
   setDraftCapabilityMode(capId: string, mode: CapabilityTriState): void;
   setDraftCapabilityConfig(capId: string, value: CapabilityConfigValue | null): void;
   toggleCapability(capabilityId: string, enabled: boolean): void;
+  promoteToRecipeAndEnableOpenings(): void;
+
+  // Tier-1 Sandbox Authoring (`scripts`, `tables`, `sandboxUi`, `permissions`, `remoteInputs`)
+  upsertDraftScript(scriptId: string, script: Readonly<SandboxMechanicScriptDef>): void;
+  maskDraftScript(scriptId: string): void;
+  removeDraftScriptKey(scriptId: string): void;
+  upsertDraftTable(tableKey: string, data: JsonObject): void;
+  maskDraftTable(tableKey: string): void;
+  removeDraftTableKey(tableKey: string): void;
+  setDraftSandboxUi(surface: SandboxUiSurfaceDef | null | undefined): void;
+  setDraftPermissions(permissions: SandboxPermissionsDef | null | undefined): void;
+  setDraftRemoteInput(layerId: LayerId, lock: RemoteLayerInputLock | undefined): void;
 
   // Host Preview, Gates & RPC Payloads
   clearGateRejection(): void;
@@ -347,6 +367,21 @@ export function hasOwnLayerPatches(draft: Readonly<PromptLayerDef>): boolean {
   if (draft.capabilities !== undefined && Object.keys(draft.capabilities).length > 0) {
     return true;
   }
+  if (draft.tables !== undefined && Object.keys(draft.tables).length > 0) {
+    return true;
+  }
+  if (draft.scripts !== undefined && Object.keys(draft.scripts).length > 0) {
+    return true;
+  }
+  if (draft.sandboxUi !== undefined) {
+    return true;
+  }
+  if (draft.permissions !== undefined) {
+    return true;
+  }
+  if (draft.remoteInputs !== undefined && Object.keys(draft.remoteInputs).length > 0) {
+    return true;
+  }
   return false;
 }
 
@@ -373,6 +408,9 @@ function isCanonicalEqual(a: unknown, b: unknown): boolean {
 
 function normalizePromptLayer(layer: Readonly<PromptLayerDef>): PromptLayerDef {
   const cleanSummary = layer.summary?.trim();
+  const resolvedKind = resolveLayerKind(layer);
+  const normalizedFolder = tryNormalizeFolderPath(layer.folder);
+  const normalizedTags = normalizeLayerTags(layer.tags);
   const dedupedIncludes: LayerId[] = [];
   if (layer.includes !== undefined) {
     for (const depId of layer.includes) {
@@ -382,10 +420,14 @@ function normalizePromptLayer(layer: Readonly<PromptLayerDef>): PromptLayerDef {
     }
   }
   const hasIncludes = dedupedIncludes.length > 0;
+  const hasRemoteInputs =
+    layer.remoteInputs !== undefined && Object.keys(layer.remoteInputs).length > 0;
   const hasSections = layer.sections !== undefined && Object.keys(layer.sections).length > 0;
   const hasTriggers = layer.triggers !== undefined && Object.keys(layer.triggers).length > 0;
   const hasCapabilities =
     layer.capabilities !== undefined && Object.keys(layer.capabilities).length > 0;
+  const hasTables = layer.tables !== undefined && Object.keys(layer.tables).length > 0;
+  const hasScripts = layer.scripts !== undefined && Object.keys(layer.scripts).length > 0;
 
   let normalizedState: StateContractPatchDef | undefined;
   if (layer.state !== undefined) {
@@ -411,15 +453,23 @@ function normalizePromptLayer(layer: Readonly<PromptLayerDef>): PromptLayerDef {
     version: layer.version,
     title: layer.title,
     ...(cleanSummary !== undefined && cleanSummary.length > 0 ? { summary: cleanSummary } : {}),
-    ...(layer.archetype !== undefined ? { archetype: layer.archetype } : {}),
-    ...(layer.playable !== undefined ? { playable: layer.playable } : {}),
+    kind: resolvedKind,
+    ...(normalizedFolder !== undefined ? { folder: normalizedFolder } : {}),
+    ...(normalizedTags !== undefined ? { tags: normalizedTags } : {}),
     ...(hasIncludes ? { includes: dedupedIncludes } : {}),
+    ...(hasRemoteInputs && layer.remoteInputs !== undefined
+      ? { remoteInputs: layer.remoteInputs }
+      : {}),
     ...(hasSections && layer.sections !== undefined ? { sections: layer.sections } : {}),
     ...(hasTriggers && layer.triggers !== undefined ? { triggers: layer.triggers } : {}),
     ...(normalizedState !== undefined ? { state: normalizedState } : {}),
     ...(hasCapabilities && layer.capabilities !== undefined
       ? { capabilities: layer.capabilities }
       : {}),
+    ...(hasTables && layer.tables !== undefined ? { tables: layer.tables } : {}),
+    ...(hasScripts && layer.scripts !== undefined ? { scripts: layer.scripts } : {}),
+    ...(layer.sandboxUi !== undefined ? { sandboxUi: layer.sandboxUi } : {}),
+    ...(layer.permissions !== undefined ? { permissions: layer.permissions } : {}),
   };
 }
 
@@ -427,22 +477,19 @@ function createBlankWork(
   existingIds: Iterable<string>,
   options?: Readonly<{
     readonly includes?: readonly LayerId[];
-    readonly archetype?: LayerArchetype;
-    readonly playable?: boolean;
+    readonly kind?: LayerKind;
   }>,
 ): ActiveLayerEditorState {
   const includes = options?.includes !== undefined ? [...options.includes] : [];
   const hasBases = includes.length > 0;
-  const archetype: LayerArchetype = options?.archetype ?? (hasBases ? 'recipe' : 'persona');
-  const playable = options?.playable ?? hasBases;
-  const id = deriveLayerSlugId('', hasBases ? 'recipe' : 'layer', existingIds);
+  const kind: LayerKind = options?.kind ?? (hasBases ? 'vrecipe' : 'vlayer');
+  const id = deriveLayerSlugId('', kind === 'vrecipe' ? 'recipe' : 'layer', existingIds);
 
   const draft: PromptLayerDef = normalizePromptLayer({
     id,
     version: '1.0.0',
     title: '',
-    archetype,
-    playable,
+    kind,
     ...(hasBases ? { includes } : {}),
   });
 
@@ -460,10 +507,11 @@ function isNewWorkDirty(work: Readonly<ActiveLayerEditorState>): boolean {
     work.hasCustomId ||
     draft.title.trim().length > 0 ||
     (draft.summary?.trim().length ?? 0) > 0 ||
+    draft.folder !== undefined ||
+    (draft.tags?.length ?? 0) > 0 ||
     (draft.includes?.length ?? 0) > 0 ||
     hasOwnLayerPatches(draft) ||
-    draft.playable === true ||
-    (draft.archetype !== undefined && draft.archetype !== 'persona') ||
+    resolveLayerKind(draft) === 'vrecipe' ||
     draft.version !== '1.0.0'
   );
 }
@@ -789,8 +837,7 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
         const validIds = dedupeValidLayerIds(initialBaseStack, catalogMap);
         const compositeWork = createBlankWork(existingIds, {
           includes: validIds,
-          archetype: validIds.length > 0 ? 'recipe' : 'persona',
-          playable: validIds.length > 0,
+          kind: validIds.length > 0 ? 'vrecipe' : 'vlayer',
         });
         recompute({
           catalog: nextCatalog,
@@ -863,8 +910,7 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
         prev.catalog.map((l) => l.id),
         {
           includes: validIds,
-          archetype: validIds.length > 0 ? 'recipe' : 'persona',
-          playable: validIds.length > 0,
+          kind: validIds.length > 0 ? 'vrecipe' : 'vlayer',
         },
       );
       recompute({
@@ -907,7 +953,7 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
         mutateActiveDraft(
           (draft) => ({
             ...draft,
-            ...(shouldPromoteToRecipe ? { archetype: 'recipe', playable: true } : {}),
+            ...(shouldPromoteToRecipe ? { kind: 'vrecipe' } : {}),
             includes: nextIncludes,
           }),
           { focus: { kind: 'merged' } },
@@ -922,8 +968,7 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
         prev.catalog.map((l) => l.id),
         {
           includes: deduped,
-          archetype: 'recipe',
-          playable: true,
+          kind: 'vrecipe',
         },
       );
       recompute({
@@ -1153,7 +1198,7 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
       const prev = store.getSnapshot();
       const work = prev.activeWork;
 
-      const nextArchetype = patch.archetype ?? work.draft.archetype;
+      const nextKind: LayerKind = patch.kind ?? resolveLayerKind(work.draft);
       const nextTitle = patch.title ?? work.draft.title;
       let nextId = patch.id ?? work.draft.id;
       let nextHasCustomId = patch.markCustomId ? true : work.hasCustomId;
@@ -1163,10 +1208,10 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
       } else if (
         work.isNew &&
         !nextHasCustomId &&
-        (patch.title !== undefined || patch.archetype !== undefined) &&
+        (patch.title !== undefined || patch.kind !== undefined) &&
         nextTitle.trim().length > 0
       ) {
-        const prefix = nextArchetype ?? 'layer';
+        const prefix = nextKind === 'vrecipe' ? 'recipe' : 'layer';
         nextId = deriveLayerSlugId(
           nextTitle,
           prefix,
@@ -1175,18 +1220,36 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
       }
 
       const nextSummary = Object.hasOwn(patch, 'summary') ? patch.summary : work.draft.summary;
-      const nextPlayable = Object.hasOwn(patch, 'playable') ? patch.playable : work.draft.playable;
+      let nextFolder = work.draft.folder;
+      if (Object.hasOwn(patch, 'folder')) {
+        if (patch.folder === undefined || patch.folder.trim().length === 0) {
+          nextFolder = undefined;
+        } else {
+          try {
+            nextFolder = normalizeFolderPath(patch.folder);
+          } catch {
+            // Keep previous valid folder if caller passes an incomplete/invalid path
+          }
+        }
+      }
+      const nextTags = Object.hasOwn(patch, 'tags')
+        ? normalizeLayerTags(patch.tags)
+        : work.draft.tags;
 
       mutateActiveDraft(
-        (draft) => ({
-          ...draft,
-          id: work.isNew ? nextId : draft.id,
-          title: nextTitle,
-          version: patch.version ?? draft.version,
-          ...(nextSummary !== undefined ? { summary: nextSummary } : {}),
-          ...(nextArchetype !== undefined ? { archetype: nextArchetype } : {}),
-          ...(nextPlayable !== undefined ? { playable: nextPlayable } : {}),
-        }),
+        (draft) => {
+          const { folder: _prevFolder, tags: _prevTags, summary: _prevSummary, ...rest } = draft;
+          return {
+            ...rest,
+            id: work.isNew ? nextId : draft.id,
+            title: nextTitle,
+            version: patch.version ?? draft.version,
+            kind: nextKind,
+            ...(nextSummary !== undefined ? { summary: nextSummary } : {}),
+            ...(nextFolder !== undefined ? { folder: nextFolder } : {}),
+            ...(nextTags !== undefined ? { tags: nextTags } : {}),
+          };
+        },
         { hasCustomId: nextHasCustomId },
       );
     },
@@ -1418,6 +1481,149 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
         }
         const { capabilities: _removed, ...rest } = draft;
         return Object.keys(nextCaps).length > 0 ? { ...rest, capabilities: nextCaps } : rest;
+      });
+    },
+
+    promoteToRecipeAndEnableOpenings(): void {
+      mutateActiveDraft((draft) => {
+        const nextCaps: Record<string, CapabilityConfigValue | null> = {
+          ...(draft.capabilities ?? {}),
+        };
+        const existingOpenings = nextCaps[BUILTIN_CAPABILITY_IDS.openings];
+        if (
+          existingOpenings === undefined ||
+          existingOpenings === false ||
+          existingOpenings === null
+        ) {
+          nextCaps[BUILTIN_CAPABILITY_IDS.openings] = defaultEnabledCapabilityValue(
+            BUILTIN_CAPABILITY_IDS.openings,
+          );
+        }
+        return {
+          ...draft,
+          kind: 'vrecipe',
+          capabilities: nextCaps,
+        };
+      });
+    },
+
+    upsertDraftScript(scriptId: string, script: Readonly<SandboxMechanicScriptDef>): void {
+      const cleanId = scriptId.trim();
+      if (cleanId.length === 0) {
+        return;
+      }
+      const cleanDesc = script.description?.trim();
+      mutateActiveDraft((draft) => ({
+        ...draft,
+        scripts: {
+          ...(draft.scripts ?? {}),
+          [cleanId]: {
+            id: cleanId,
+            ...(cleanDesc !== undefined && cleanDesc.length > 0 ? { description: cleanDesc } : {}),
+            code: script.code,
+          },
+        },
+      }));
+    },
+
+    maskDraftScript(scriptId: string): void {
+      const cleanId = scriptId.trim();
+      if (cleanId.length === 0) {
+        return;
+      }
+      mutateActiveDraft((draft) => ({
+        ...draft,
+        scripts: {
+          ...(draft.scripts ?? {}),
+          [cleanId]: null,
+        },
+      }));
+    },
+
+    removeDraftScriptKey(scriptId: string): void {
+      mutateActiveDraft((draft) => {
+        if (draft.scripts === undefined || !Object.hasOwn(draft.scripts, scriptId)) {
+          return draft;
+        }
+        const nextScripts: Record<string, SandboxMechanicScriptDef | null> = { ...draft.scripts };
+        delete nextScripts[scriptId];
+        const { scripts: _removed, ...rest } = draft;
+        return Object.keys(nextScripts).length > 0 ? { ...rest, scripts: nextScripts } : rest;
+      });
+    },
+
+    upsertDraftTable(tableKey: string, data: JsonObject): void {
+      const cleanKey = tableKey.trim();
+      if (cleanKey.length === 0) {
+        return;
+      }
+      mutateActiveDraft((draft) => ({
+        ...draft,
+        tables: {
+          ...(draft.tables ?? {}),
+          [cleanKey]: data,
+        },
+      }));
+    },
+
+    maskDraftTable(tableKey: string): void {
+      const cleanKey = tableKey.trim();
+      if (cleanKey.length === 0) {
+        return;
+      }
+      mutateActiveDraft((draft) => ({
+        ...draft,
+        tables: {
+          ...(draft.tables ?? {}),
+          [cleanKey]: null,
+        },
+      }));
+    },
+
+    removeDraftTableKey(tableKey: string): void {
+      mutateActiveDraft((draft) => {
+        if (draft.tables === undefined || !Object.hasOwn(draft.tables, tableKey)) {
+          return draft;
+        }
+        const nextTables: Record<string, JsonObject | null> = { ...draft.tables };
+        delete nextTables[tableKey];
+        const { tables: _removed, ...rest } = draft;
+        return Object.keys(nextTables).length > 0 ? { ...rest, tables: nextTables } : rest;
+      });
+    },
+
+    setDraftSandboxUi(surface: SandboxUiSurfaceDef | null | undefined): void {
+      mutateActiveDraft((draft) => {
+        const { sandboxUi: _removed, ...rest } = draft;
+        if (surface === undefined) {
+          return rest;
+        }
+        return { ...rest, sandboxUi: surface };
+      });
+    },
+
+    setDraftPermissions(permissions: SandboxPermissionsDef | null | undefined): void {
+      mutateActiveDraft((draft) => {
+        const { permissions: _removed, ...rest } = draft;
+        if (permissions === undefined) {
+          return rest;
+        }
+        return { ...rest, permissions };
+      });
+    },
+
+    setDraftRemoteInput(layerId: LayerId, lock: RemoteLayerInputLock | undefined): void {
+      mutateActiveDraft((draft) => {
+        const nextInputs: Record<LayerId, RemoteLayerInputLock> = {
+          ...(draft.remoteInputs ?? {}),
+        };
+        if (lock === undefined) {
+          delete nextInputs[layerId];
+        } else {
+          nextInputs[layerId] = lock;
+        }
+        const { remoteInputs: _removed, ...rest } = draft;
+        return Object.keys(nextInputs).length > 0 ? { ...rest, remoteInputs: nextInputs } : rest;
       });
     },
 

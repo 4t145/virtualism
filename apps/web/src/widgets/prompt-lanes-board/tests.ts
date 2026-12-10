@@ -10,7 +10,6 @@ import {
   SLUG_ID_PATTERN,
 } from '@virtualism/shared';
 import { describe, expect, it } from 'vitest';
-import { matchesCatalogFilter } from './model/archetypes.ts';
 import {
   buildMultiActorCapabilityConfig,
   filterPublicWorldState,
@@ -20,7 +19,15 @@ import {
   upsertOpeningInConfig,
 } from './model/capability-editors.ts';
 import {
+  buildFolderTree,
+  collectCatalogTags,
+  matchesKindAndFolderAndTags,
+  planFolderSubtreeRename,
+  resolveLayerKind,
+} from './model/folder-tags.ts';
+import {
   buildCollapsibleStackTree,
+  countDistinctDescendantLayers,
   extractCrossLayerOverrides,
   wouldCreateIncludeCycle,
 } from './model/geometric-matrix.ts';
@@ -46,7 +53,9 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
     id: parseLayerId('mistport-lore'),
     version: '1.0.0',
     title: 'Mistport Lore',
-    archetype: 'lore',
+    kind: 'vlayer',
+    folder: 'mistport/world',
+    tags: ['harbor', 'mystery'],
     sections: {
       'world:tone': { order: 100, title: 'World Tone', content: 'Rain-soaked coastal intrigue.' },
     },
@@ -64,7 +73,9 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
     id: parseLayerId('mistport-story'),
     version: '1.0.0',
     title: 'Mistport Story',
-    archetype: 'story',
+    kind: 'vrecipe',
+    folder: 'mistport',
+    tags: ['harbor', 'campaign'],
     includes: [parseLayerId('mistport-lore')],
     capabilities: { [BUILTIN_CAPABILITY_IDS.dramaXml]: true },
     sections: {
@@ -80,7 +91,9 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
     id: parseLayerId('tweak-warm'),
     version: '1.0.0',
     title: 'Warm Tone Tweak',
-    archetype: 'tweak',
+    kind: 'vlayer',
+    folder: 'tweaks',
+    tags: ['warm'],
     sections: {
       'world:tone': { mode: 'replace', content: 'Warm nostalgic harbor dusk.' },
     },
@@ -90,7 +103,9 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
     id: parseLayerId('tweak-noir'),
     version: '1.0.0',
     title: 'Noir Tone Tweak',
-    archetype: 'tweak',
+    kind: 'vlayer',
+    folder: 'tweaks',
+    tags: ['noir'],
     sections: {
       'world:tone': { mode: 'replace', content: 'Hardboiled midnight noir.' },
     },
@@ -100,7 +115,9 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
     id: parseLayerId('lin-wan-companion'),
     version: '1.0.0',
     title: 'Lin Wan Companion',
-    archetype: 'persona',
+    kind: 'vrecipe',
+    folder: 'companions',
+    tags: ['cozy', '1v1'],
     sections: {
       'persona:core': { order: 100, title: 'Persona', content: 'Gentle late-night companion.' },
     },
@@ -112,8 +129,7 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
 
     expect(initial.activeWork.isNew).toBe(true);
     expect(initial.activeWork.draft.title).toBe('');
-    expect(initial.activeWork.draft.archetype).toBe('persona');
-    expect(initial.activeWork.draft.playable).toBe(false);
+    expect(initial.activeWork.draft.kind).toBe('vlayer');
     expect(initial.focus).toEqual({ kind: 'self' });
     expect(initial.totalLayerCount).toBe(1);
     expect(initial.baseEntryIds).toEqual([]);
@@ -143,8 +159,7 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
 
     // `openWorkWithBaseStack` / `initialBaseStack` creates a composite draft focused on `merged`
     expect(store.getSnapshot().activeWork.isNew).toBe(true);
-    expect(store.getSnapshot().activeWork.draft.archetype).toBe('recipe');
-    expect(store.getSnapshot().activeWork.draft.playable).toBe(true);
+    expect(store.getSnapshot().activeWork.draft.kind).toBe('vrecipe');
     expect(store.getSnapshot().focus).toEqual({ kind: 'merged' });
     expect(store.getSnapshot().baseEntryIds).toEqual([storyLayer.id]);
     expect(store.getSnapshot().linearizedBaseLayers.map((l) => l.id)).toEqual([
@@ -305,7 +320,7 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
       id: parseLayerId('cyclic-rec'),
       version: '1.0.0',
       title: 'Cyclic Recipe',
-      archetype: 'recipe',
+      kind: 'vrecipe',
       includes: [parseLayerId('cyclic-rec'), companionLayer.id],
       capabilities: { [BUILTIN_CAPABILITY_IDS.mechanics]: true },
     };
@@ -316,8 +331,7 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
     // Pushing onto a blank draft promotes it to a composite recipe and focuses `merged`
     expect(store.pushToWorkBaseStack(companionLayer.id)).toBe(true);
     expect(store.getSnapshot().activeWork.isNew).toBe(true);
-    expect(store.getSnapshot().activeWork.draft.archetype).toBe('recipe');
-    expect(store.getSnapshot().activeWork.draft.playable).toBe(true);
+    expect(store.getSnapshot().activeWork.draft.kind).toBe('vrecipe');
     expect(store.getSnapshot().baseEntryIds).toEqual([companionLayer.id]);
     expect(store.getSnapshot().focus).toEqual({ kind: 'merged' });
 
@@ -382,7 +396,7 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
       id: parseLayerId('world-base'),
       version: '1.0.0',
       title: 'World Base',
-      archetype: 'lore',
+      kind: 'vlayer',
       sections: {
         'world:tone': { order: 10, title: 'World Tone', content: 'Foggy coast.' },
         'world:rules': { order: 20, title: 'Curfew Rules', content: 'Stay indoors after dusk.' },
@@ -416,7 +430,7 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
       id: parseLayerId('disjoint-ally'),
       version: '1.0.0',
       title: 'Disjoint Ally',
-      archetype: 'persona',
+      kind: 'vlayer',
       sections: {
         'persona:ally': { order: 30, title: 'Ally', content: 'Quiet lookout on the ridge.' },
       },
@@ -426,8 +440,7 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
       id: parseLayerId('noir-recipe'),
       version: '1.0.0',
       title: 'Noir Recipe',
-      archetype: 'recipe',
-      playable: true,
+      kind: 'vrecipe',
       includes: [baseLayer.id],
       sections: {
         'world:tone': { mode: 'append', content: 'Neon rain reflects on brass.' },
@@ -451,12 +464,13 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
       id: parseLayerId('grand-campaign'),
       version: '1.0.0',
       title: 'Grand Campaign',
-      archetype: 'recipe',
+      kind: 'vrecipe',
       includes: [patchRecipe.id],
     };
 
-    expect(matchesCatalogFilter(patchRecipe, 'all')).toBe(true);
-    expect(matchesCatalogFilter(patchRecipe, 'recipe')).toBe(true);
+    expect(matchesKindAndFolderAndTags(patchRecipe, { kind: 'all' })).toBe(true);
+    expect(matchesKindAndFolderAndTags(patchRecipe, { kind: 'vrecipe' })).toBe(true);
+    expect(matchesKindAndFolderAndTags(patchRecipe, { kind: 'vlayer' })).toBe(false);
 
     const disjointFolded = foldLayerStack([baseLayer, disjointLayer]);
     expect(extractCrossLayerOverrides(disjointFolded, [baseLayer, disjointLayer])).toEqual([]);
@@ -555,6 +569,9 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
     expect(tree[0]?.layerId).toBe(wrapperRecipe.id);
     expect(tree[0]?.children[0]?.layerId).toBe(patchRecipe.id);
     expect(tree[0]?.children[0]?.children[0]?.layerId).toBe(baseLayer.id);
+    if (tree[0] !== undefined) {
+      expect(countDistinctDescendantLayers(tree[0])).toBe(2);
+    }
 
     expect(wouldCreateIncludeCycle(baseLayer.id, wrapperRecipe.id, byId)).toBe(true);
     expect(wouldCreateIncludeCycle(baseLayer.id, baseLayer.id, byId)).toBe(true);
@@ -595,12 +612,15 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
 
     store.updateDraftMeta({
       title: '星海茶馆',
-      archetype: 'story',
-      playable: true,
+      kind: 'vrecipe',
+      folder: 'scifi/teahouse',
+      tags: ['cozy', 'orbital'],
       summary: 'A quiet orbital teahouse.',
     });
     const derivedId = store.getSnapshot().activeWork.draft.id;
-    expect(derivedId.startsWith('story-')).toBe(true);
+    expect(derivedId.startsWith('recipe-')).toBe(true);
+    expect(store.getSnapshot().activeWork.draft.folder).toBe('scifi/teahouse');
+    expect(store.getSnapshot().activeWork.draft.tags).toEqual(['cozy', 'orbital']);
 
     // 1. Sections (+ Tier 0 dynamic macro gate + null cutout mask)
     expect(store.upsertDraftSection('bad:clock', { content: 'Now {{time}}' })).toBe(false);
@@ -701,7 +721,7 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
       id: parseLayerId('dnd-5e-srd-rules'),
       version: '1.0.0',
       title: 'D&D 5e 核心规则',
-      archetype: 'rules',
+      kind: 'vlayer',
       state: {
         fieldsPatch: {
           pc: {
@@ -781,7 +801,7 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
       id: parseLayerId('dnd-pc-valen-paladin'),
       version: '1.0.0',
       title: '瓦伦 · 晨曦圣武士 (Lv.3)',
-      archetype: 'preset',
+      kind: 'vlayer',
       state: {
         initialStateMerge: {
           pc: {
@@ -1021,5 +1041,100 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
     expect(computeStackDropTargetIndex(stack, tweakB.id, storyLayer.id, 'top')).toBe(1);
     expect(computeStackDropTargetIndex(stack, tweakB.id, tweakA.id, 'top')).toBeNull();
     expect(computeStackDropTargetIndex(stack, tweakA.id, tweakB.id, 'bottom')).toBeNull();
+  });
+
+  it('builds nested folder trees, aggregates #tags, plans subtree renames, and authors Tier-1 sandbox primitives on LayerAlgebraWorkbenchStore', () => {
+    const rootLayer: PromptLayerDef = {
+      id: parseLayerId('root-note'),
+      version: '1.0.0',
+      title: 'Root Note',
+      kind: 'vlayer',
+      tags: ['harbor'],
+    };
+    const catalog = [loreLayer, storyLayer, tweakA, tweakB, companionLayer, rootLayer];
+    const tree = buildFolderTree(catalog, ['empty-folder/sub']);
+
+    expect(tree.allCount).toBe(6);
+    expect(tree.rootCount).toBe(1);
+    expect(tree.allFolderPaths).toEqual([
+      'companions',
+      'empty-folder',
+      'empty-folder/sub',
+      'mistport',
+      'mistport/world',
+      'tweaks',
+    ]);
+    const mistportNode = tree.roots.find((n) => n.path === 'mistport');
+    expect(mistportNode?.directCount).toBe(1);
+    expect(mistportNode?.totalCount).toBe(2);
+    expect(mistportNode?.children[0]?.path).toBe('mistport/world');
+
+    const tags = collectCatalogTags(catalog);
+    expect(tags[0]).toEqual({ tag: 'harbor', count: 3 });
+
+    expect(
+      matchesKindAndFolderAndTags(loreLayer, {
+        kind: 'vlayer',
+        folder: { kind: 'folder', path: 'mistport' },
+        tags: ['harbor', 'mystery'],
+        searchQuery: 'mistport',
+      }),
+    ).toBe(true);
+    expect(
+      matchesKindAndFolderAndTags(loreLayer, {
+        folder: { kind: 'root' },
+      }),
+    ).toBe(false);
+    expect(resolveLayerKind(storyLayer)).toBe('vrecipe');
+    expect(resolveLayerKind(loreLayer)).toBe('vlayer');
+
+    const renamePlan = planFolderSubtreeRename(catalog, 'mistport', 'harbor-pack');
+    expect(renamePlan).toEqual([
+      { targetFolder: 'harbor-pack', layerIds: [storyLayer.id] },
+      { targetFolder: 'harbor-pack/world', layerIds: [loreLayer.id] },
+    ]);
+
+    // Store Tier-1 Sandbox authoring & promoteToRecipeAndEnableOpenings
+    const store = createLayerAlgebraStore();
+    expect(store.getSnapshot().activeWork.draft.kind).toBe('vlayer');
+    store.promoteToRecipeAndEnableOpenings();
+    expect(store.getSnapshot().activeWork.draft.kind).toBe('vrecipe');
+    expect(
+      Object.hasOwn(
+        store.getSnapshot().activeWork.draft.capabilities ?? {},
+        BUILTIN_CAPABILITY_IDS.openings,
+      ),
+    ).toBe(true);
+
+    store.upsertDraftScript('roll_check', {
+      id: 'roll_check',
+      description: 'Roll 1d20 check',
+      code: "return { total: ctx.dice.roll('1d20').total };",
+    });
+    store.upsertDraftTable('loot', { common: ['Lantern', 'Rope'] });
+    store.setDraftSandboxUi({ title: 'Compass', heightPx: 220, html: '<div>HUD</div>' });
+    store.setDraftPermissions({ storage: true, net: ['api.example.com'] });
+    store.setDraftRemoteInput(loreLayer.id, { url: 'https://example.com/lore.vlayer' });
+
+    const snap = store.getSnapshot();
+    expect(snap.folded.activeToolNames).toContain('resolve_mechanic');
+    expect(snap.folded.scripts['roll_check']?.id).toBe('roll_check');
+    expect(snap.folded.tables['loot']).toEqual({ common: ['Lantern', 'Rope'] });
+    expect(snap.folded.sandboxUi?.title).toBe('Compass');
+    expect(snap.folded.permissions).toEqual({ storage: true, net: ['api.example.com'] });
+    expect(snap.activeWork.draft.remoteInputs?.[loreLayer.id]?.url).toBe(
+      'https://example.com/lore.vlayer',
+    );
+    expect(hasOwnLayerPatches(snap.activeWork.draft)).toBe(true);
+
+    store.removeDraftScriptKey('roll_check');
+    store.removeDraftTableKey('loot');
+    store.setDraftSandboxUi(undefined);
+    store.setDraftPermissions(undefined);
+    store.setDraftRemoteInput(loreLayer.id, undefined);
+    expect(store.getSnapshot().folded.scripts).toEqual({});
+    expect(store.getSnapshot().folded.tables).toEqual({});
+    expect(store.getSnapshot().folded.sandboxUi).toBeUndefined();
+    expect(store.getSnapshot().folded.permissions).toBeUndefined();
   });
 });

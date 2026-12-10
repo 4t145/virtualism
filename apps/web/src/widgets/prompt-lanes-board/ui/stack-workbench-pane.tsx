@@ -19,11 +19,12 @@ import {
 import { useEffect, useRef, useState } from 'react';
 import { formatFluentAttribute, formatFluentMessage } from '../../../shared/i18n.ts';
 import { Badge, Button, cn } from '../../../shared/ui.ts';
-import { archetypeLabelId } from '../model/archetypes.ts';
-import type {
-  FourDotOccupancy,
-  GeometricOperator,
-  StackTreeNode,
+import { resolveLayerKind } from '../model/folder-tags.ts';
+import {
+  countDistinctDescendantLayers,
+  type FourDotOccupancy,
+  type GeometricOperator,
+  type StackTreeNode,
 } from '../model/geometric-matrix.ts';
 import type { StudioStackFocus } from '../model/layer-algebra-store.ts';
 
@@ -166,8 +167,9 @@ interface StackTreeBranchProps {
   readonly node: StackTreeNode;
   readonly baseEntryIds: readonly LayerId[];
   readonly focus: StudioStackFocus;
-  readonly collapsedKeys: ReadonlySet<string>;
-  readonly onToggleCollapse: (treeKey: string) => void;
+  readonly expandedRecipeKeys: ReadonlySet<string>;
+  readonly collapsedLayerKeys: ReadonlySet<string>;
+  readonly onToggleCollapse: (treeKey: string, isRecipeBlackbox: boolean) => void;
   readonly onSelectBaseLayer: (layerId: LayerId) => void;
   readonly onMoveBaseLayer: (layerId: LayerId, direction: 'up' | 'down') => void;
   readonly onReorderBaseLayer: (sourceLayerId: LayerId, targetIndex: number) => void;
@@ -178,7 +180,8 @@ function StackTreeBranch({
   node,
   baseEntryIds,
   focus,
-  collapsedKeys,
+  expandedRecipeKeys,
+  collapsedLayerKeys,
   onToggleCollapse,
   onSelectBaseLayer,
   onMoveBaseLayer,
@@ -198,7 +201,12 @@ function StackTreeBranch({
 
   const canDragReorder = node.isExplicit && node.depth === 0 && baseEntryIds.length > 1;
   const hasChildren = node.children.length > 0;
-  const isCollapsed = collapsedKeys.has(node.treeKey);
+  const nodeKind = node.layer !== undefined ? resolveLayerKind(node.layer) : undefined;
+  const isRecipeBlackbox = nodeKind === 'vrecipe' && hasChildren;
+  const enclosedCount = isRecipeBlackbox ? countDistinctDescendantLayers(node) : 0;
+  const isCollapsed = isRecipeBlackbox
+    ? !expandedRecipeKeys.has(node.treeKey)
+    : collapsedLayerKeys.has(node.treeKey);
   const isSelected = focus.kind === 'base' && focus.layerId === node.layerId;
   const explicitIdx = node.isExplicit ? baseEntryIds.indexOf(node.layerId) : -1;
   const canMoveUp = node.isExplicit && explicitIdx < baseEntryIds.length - 1;
@@ -328,7 +336,7 @@ function StackTreeBranch({
             aria-label={formatFluentAttribute(l10n, 'lanes-tree-toggle-aria', 'aria-label', {
               title: node.title,
             })}
-            onClick={() => onToggleCollapse(node.treeKey)}
+            onClick={() => onToggleCollapse(node.treeKey, isRecipeBlackbox)}
             className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-fg-muted hover:bg-surface-elevated hover:text-fg-primary cursor-pointer"
           >
             {isCollapsed ? (
@@ -358,10 +366,27 @@ function StackTreeBranch({
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
             <FourDotStrip occupancy={node.occupancy} />
-            {node.layer?.archetype !== undefined && (
-              <span className="text-[10px] text-fg-muted">
-                {formatFluentMessage(l10n, archetypeLabelId(node.layer.archetype))}
-              </span>
+            {isRecipeBlackbox ? (
+              <Badge
+                variant="accent"
+                data-vrecipe-blackbox-badge={node.layerId}
+                className="px-1.5 py-0 text-[10px]"
+              >
+                {formatFluentMessage(l10n, 'lanes-stack-vrecipe-blackbox-badge', {
+                  count: enclosedCount,
+                })}
+              </Badge>
+            ) : (
+              nodeKind !== undefined && (
+                <span className="text-[10px] text-fg-muted">
+                  {formatFluentMessage(
+                    l10n,
+                    nodeKind === 'vrecipe'
+                      ? 'lanes-studio-badge-vrecipe'
+                      : 'lanes-studio-badge-vlayer',
+                  )}
+                </span>
+              )
             )}
             {node.isCyclicRef && (
               <Badge variant="danger" className="px-1 py-0 text-[10px]">
@@ -416,7 +441,8 @@ function StackTreeBranch({
               node={child}
               baseEntryIds={baseEntryIds}
               focus={focus}
-              collapsedKeys={collapsedKeys}
+              expandedRecipeKeys={expandedRecipeKeys}
+              collapsedLayerKeys={collapsedLayerKeys}
               onToggleCollapse={onToggleCollapse}
               onSelectBaseLayer={onSelectBaseLayer}
               onMoveBaseLayer={onMoveBaseLayer}
@@ -447,10 +473,29 @@ export function StackWorkbenchPane({
   onOpenBasePicker,
 }: StackWorkbenchPaneProps) {
   const { l10n } = useLocalization();
-  const [collapsedKeys, setCollapsedKeys] = useState<ReadonlySet<string>>(() => new Set());
+  // `vrecipe` nodes with children default to COLLAPSED (black-box Nix Flake package UX) until expanded;
+  // regular `vlayer` nodes default to EXPANDED until collapsed.
+  const [expandedRecipeKeys, setExpandedRecipeKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const [collapsedLayerKeys, setCollapsedLayerKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
 
-  const handleToggleCollapse = (treeKey: string): void => {
-    setCollapsedKeys((prev) => {
+  const handleToggleCollapse = (treeKey: string, isRecipeBlackbox: boolean): void => {
+    if (isRecipeBlackbox) {
+      setExpandedRecipeKeys((prev) => {
+        const next = new Set(prev);
+        if (next.has(treeKey)) {
+          next.delete(treeKey);
+        } else {
+          next.add(treeKey);
+        }
+        return next;
+      });
+      return;
+    }
+    setCollapsedLayerKeys((prev) => {
       const next = new Set(prev);
       if (next.has(treeKey)) {
         next.delete(treeKey);
@@ -594,7 +639,8 @@ export function StackWorkbenchPane({
                   node={node}
                   baseEntryIds={baseEntryIds}
                   focus={focus}
-                  collapsedKeys={collapsedKeys}
+                  expandedRecipeKeys={expandedRecipeKeys}
+                  collapsedLayerKeys={collapsedLayerKeys}
                   onToggleCollapse={handleToggleCollapse}
                   onSelectBaseLayer={onSelectBaseLayer}
                   onMoveBaseLayer={onMoveBaseLayer}

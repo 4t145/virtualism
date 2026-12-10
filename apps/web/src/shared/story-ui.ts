@@ -8,6 +8,7 @@ import {
   type NarrativeSegment,
   type RoomTranscriptEntry,
   type RoomVisibility,
+  type SandboxUiSurfaceDef,
   type ScenarioId,
   type SessionId,
   type StateContractDef,
@@ -90,6 +91,7 @@ export interface NarrativeTimelineSnapshot {
   readonly hasStateTracking?: boolean;
   readonly activeToolNames?: readonly VirtualismCoreToolName[];
   readonly layerOrder?: readonly LayerId[];
+  readonly sandboxUi?: SandboxUiSurfaceDef;
   readonly revision: number;
 }
 
@@ -122,6 +124,7 @@ export interface StoryRenderData {
   readonly worldState: WorldStateSnapshot;
   readonly hudSurfaces: readonly A2UISurfaceSnapshot[];
   readonly a2uiSurfaces: Readonly<Record<string, A2UISurfaceSnapshot>>;
+  readonly sandboxUi?: SandboxUiSurfaceDef;
 }
 
 export interface StoryLocalActionInput {

@@ -9,9 +9,11 @@ import {
   PLUGIN_RECORD_TYPES,
   type RoomTranscriptEntry,
   type RoomTurnPayload,
+  type SandboxUiSurfaceDef,
   type ScenarioId,
   type ScenarioLockPayload,
   type SessionId,
+  sandboxUiSurfaceDefSchema,
   type VirtualismCoreToolName,
 } from '@virtualism/shared';
 import { createObservableStore, type ObservableSnapshot } from '../../../shared/store.ts';
@@ -229,6 +231,7 @@ export function createTurnStreamStore(): TurnStreamStore {
   let hasStateTracking: boolean | undefined;
   let activeToolNames: readonly VirtualismCoreToolName[] | undefined;
   let layerOrder: readonly LayerId[] | undefined;
+  let sandboxUi: SandboxUiSurfaceDef | undefined;
   let revision = 0;
 
   const ensureTurn = (turn: number): MutableTurnState => {
@@ -273,6 +276,7 @@ export function createTurnStreamStore(): TurnStreamStore {
       ...(hasStateTracking !== undefined ? { hasStateTracking } : {}),
       ...(activeToolNames !== undefined ? { activeToolNames } : {}),
       ...(layerOrder !== undefined ? { layerOrder } : {}),
+      ...(sandboxUi !== undefined ? { sandboxUi } : {}),
       revision,
     });
   };
@@ -298,6 +302,11 @@ export function createTurnStreamStore(): TurnStreamStore {
       activeToolNames =
         event.data.activeToolNames !== undefined ? [...event.data.activeToolNames] : undefined;
       layerOrder = event.data.layerOrder !== undefined ? [...event.data.layerOrder] : undefined;
+      const parsedSandboxUi =
+        event.data.sandboxUiSnapshot !== undefined
+          ? sandboxUiSurfaceDefSchema.safeParse(event.data.sandboxUiSnapshot)
+          : undefined;
+      sandboxUi = parsedSandboxUi?.success ? parsedSandboxUi.data : undefined;
 
       if (event.data.selectedOpening !== undefined) {
         const turn0 = ensureTurn(0);
@@ -691,6 +700,7 @@ export function createTurnStreamStore(): TurnStreamStore {
       hasStateTracking = undefined;
       activeToolNames = undefined;
       layerOrder = undefined;
+      sandboxUi = undefined;
       revision = 0;
       store.set(initialSnapshot);
     },

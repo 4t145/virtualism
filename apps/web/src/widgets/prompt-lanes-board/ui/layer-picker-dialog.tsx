@@ -1,11 +1,14 @@
 import { useLocalization } from '@fluent/react';
-import { isPlayableLayer, type LayerId, type PromptLayerDef } from '@virtualism/shared';
+import type { LayerId, PromptLayerDef } from '@virtualism/shared';
 import {
   Anchor,
   Check,
   Cpu,
   Database,
+  Folder,
   FolderOpen,
+  Package,
+  Play,
   Plus,
   Search,
   Sparkles,
@@ -24,13 +27,20 @@ import {
   DialogHeader,
   DialogTitle,
   Input,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
 } from '../../../shared/ui.ts';
 import {
-  archetypeLabelId,
-  CATALOG_FILTER_OPTIONS,
-  type CatalogFilterKey,
-  matchesCatalogFilter,
-} from '../model/archetypes.ts';
+  buildFolderTree,
+  collectCatalogTags,
+  type LibraryFolderSelection,
+  type LibraryKindFilter,
+  matchesKindAndFolderAndTags,
+  resolveLayerKind,
+} from '../model/folder-tags.ts';
 import {
   computeLayerOccupancy,
   type GeometricOperator,
@@ -52,6 +62,9 @@ export interface LayerPickerDialogProps {
   readonly onOpenLayerAsWork: (layerId: LayerId) => void;
   readonly onDeleteLayer: (layer: PromptLayerDef) => Promise<void>;
 }
+
+const FOLDER_FILTER_ALL = '__all__';
+const FOLDER_FILTER_ROOT = '__root__';
 
 function domainBadgeVariant(op: GeometricOperator): 'accent' | 'warning' | 'danger' | 'muted' {
   if (op === 'cutout') {
@@ -79,7 +92,9 @@ export function LayerPickerDialog({
   onDeleteLayer,
 }: LayerPickerDialogProps) {
   const { l10n } = useLocalization();
-  const [catalogFilter, setCatalogFilter] = useState<CatalogFilterKey>('all');
+  const [kindFilter, setKindFilter] = useState<LibraryKindFilter>('all');
+  const [folderSelectValue, setFolderSelectValue] = useState<string>(FOLDER_FILTER_ALL);
+  const [activeTags, setActiveTags] = useState<readonly string[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
 
   const byId = useMemo(() => {
@@ -90,24 +105,45 @@ export function LayerPickerDialog({
     return map;
   }, [catalog]);
 
-  const filteredLayers = useMemo(() => {
-    const query = searchQuery.trim().toLowerCase();
-    return catalog.filter((layer) => {
-      if (!matchesCatalogFilter(layer, catalogFilter)) {
-        return false;
-      }
-      if (query.length === 0) {
-        return true;
-      }
-      return (
-        layer.title.toLowerCase().includes(query) ||
-        layer.id.toLowerCase().includes(query) ||
-        (layer.summary?.toLowerCase().includes(query) ?? false)
-      );
-    });
-  }, [catalog, catalogFilter, searchQuery]);
+  const folderTree = useMemo(() => buildFolderTree(catalog), [catalog]);
+  const catalogTags = useMemo(() => collectCatalogTags(catalog), [catalog]);
+
+  const folderSelection = useMemo<LibraryFolderSelection>(() => {
+    if (folderSelectValue === FOLDER_FILTER_ALL) {
+      return { kind: 'all' };
+    }
+    if (folderSelectValue === FOLDER_FILTER_ROOT) {
+      return { kind: 'root' };
+    }
+    return { kind: 'folder', path: folderSelectValue };
+  }, [folderSelectValue]);
+
+  const filteredLayers = useMemo(
+    () =>
+      catalog.filter((layer) =>
+        matchesKindAndFolderAndTags(layer, {
+          kind: kindFilter,
+          folder: folderSelection,
+          tags: activeTags,
+          searchQuery,
+        }),
+      ),
+    [catalog, kindFilter, folderSelection, activeTags, searchQuery],
+  );
+
+  const toggleTag = (tag: string): void => {
+    setActiveTags((prev) =>
+      prev.includes(tag) ? prev.filter((item) => item !== tag) : [...prev, tag],
+    );
+  };
 
   const isAddBaseMode = mode === 'add-base';
+
+  const kindOptions: readonly { readonly key: LibraryKindFilter; readonly labelId: string }[] = [
+    { key: 'all', labelId: 'lanes-catalog-filter-all' },
+    { key: 'vrecipe', labelId: 'lanes-catalog-filter-vrecipe' },
+    { key: 'vlayer', labelId: 'lanes-catalog-filter-vlayer' },
+  ];
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -131,20 +167,48 @@ export function LayerPickerDialog({
           </DialogDescription>
         </DialogHeader>
 
-        {/* Search + Category Filter Tabs */}
+        {/* Search + Kind Tabs + Folder Select + #Tag Chips */}
         <div className="space-y-2.5">
-          <div className="relative">
-            <Search
-              className="pointer-events-none absolute top-2.5 left-2.5 h-3.5 w-3.5 text-fg-muted"
-              aria-hidden="true"
-            />
-            <Input
-              value={searchQuery}
-              onChange={(event) => setSearchQuery(event.target.value)}
-              placeholder={formatFluentAttribute(l10n, 'lanes-catalog-search-input', 'placeholder')}
-              aria-label={formatFluentAttribute(l10n, 'lanes-catalog-search-input', 'aria-label')}
-              className="h-9 pl-8 text-xs"
-            />
+          <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_200px]">
+            <div className="relative">
+              <Search
+                className="pointer-events-none absolute top-2.5 left-2.5 h-3.5 w-3.5 text-fg-muted"
+                aria-hidden="true"
+              />
+              <Input
+                value={searchQuery}
+                onChange={(event) => setSearchQuery(event.target.value)}
+                placeholder={formatFluentAttribute(
+                  l10n,
+                  'lanes-catalog-search-input',
+                  'placeholder',
+                )}
+                aria-label={formatFluentAttribute(l10n, 'lanes-catalog-search-input', 'aria-label')}
+                className="h-9 pl-8 text-xs"
+              />
+            </div>
+
+            <Select value={folderSelectValue} onValueChange={setFolderSelectValue}>
+              <SelectTrigger
+                aria-label={formatFluentMessage(l10n, 'lanes-picker-folder-filter-aria')}
+                className="h-9 text-xs"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={FOLDER_FILTER_ALL}>
+                  {formatFluentMessage(l10n, 'lanes-picker-folder-all')}
+                </SelectItem>
+                <SelectItem value={FOLDER_FILTER_ROOT}>
+                  {formatFluentMessage(l10n, 'lanes-picker-folder-root')}
+                </SelectItem>
+                {folderTree.allFolderPaths.map((path) => (
+                  <SelectItem key={path} value={path}>
+                    {path}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -152,8 +216,8 @@ export function LayerPickerDialog({
               className="flex flex-wrap gap-1 border-0 p-0"
               aria-label={formatFluentMessage(l10n, 'lanes-catalog-heading')}
             >
-              {CATALOG_FILTER_OPTIONS.map((opt) => {
-                const active = catalogFilter === opt.key;
+              {kindOptions.map((opt) => {
+                const active = kindFilter === opt.key;
                 return (
                   <Button
                     key={opt.key}
@@ -161,9 +225,11 @@ export function LayerPickerDialog({
                     size="sm"
                     className="h-7 px-2.5 text-xs"
                     aria-pressed={active}
-                    onClick={() => setCatalogFilter(opt.key)}
+                    onClick={() => setKindFilter(opt.key)}
                   >
-                    {formatFluentMessage(l10n, opt.labelId)}
+                    {opt.key === 'vrecipe' && <Play className="h-3 w-3" aria-hidden="true" />}
+                    {opt.key === 'vlayer' && <Package className="h-3 w-3" aria-hidden="true" />}
+                    <span>{formatFluentMessage(l10n, opt.labelId)}</span>
                   </Button>
                 );
               })}
@@ -172,6 +238,31 @@ export function LayerPickerDialog({
               {filteredLayers.length}
             </Badge>
           </div>
+
+          {catalogTags.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1">
+              {catalogTags.map((entry) => {
+                const active = activeTags.includes(entry.tag);
+                return (
+                  <button
+                    key={entry.tag}
+                    type="button"
+                    data-picker-tag={entry.tag}
+                    aria-pressed={active}
+                    onClick={() => toggleTag(entry.tag)}
+                    className={cn(
+                      'inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] transition-colors cursor-pointer',
+                      active
+                        ? 'border-accent-primary bg-accent-primary text-accent-foreground font-medium'
+                        : 'border-border-subtle bg-surface-canvas text-fg-secondary hover:border-border-strong',
+                    )}
+                  >
+                    {formatFluentMessage(l10n, 'lanes-editor-tag-pill', { tag: entry.tag })}
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
 
         {/* Scrollable Layer Cards (Single-Purpose Actions per Mode) */}
@@ -189,8 +280,8 @@ export function LayerPickerDialog({
                 const inBaseStack = baseEntryIds.includes(layer.id);
                 const occupancy = computeLayerOccupancy(layer);
                 const includeCount = layer.includes?.length ?? 0;
-                const playable = isPlayableLayer(layer);
-                const isDeletable = layer.archetype === 'tweak' || layer.archetype === 'recipe';
+                const kind = resolveLayerKind(layer);
+                const isRecipe = kind === 'vrecipe';
                 const causesCycle =
                   !isCurrentWork &&
                   wouldCreateIncludeCycle(
@@ -238,17 +329,25 @@ export function LayerPickerDialog({
                       <div className="min-w-0 flex-1 space-y-1">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="font-semibold text-fg-primary">{layer.title}</span>
-                          {layer.archetype !== undefined && (
+                          <Badge
+                            variant={isRecipe ? 'success' : 'muted'}
+                            className="px-1.5 py-0 text-[10px]"
+                          >
+                            {formatFluentMessage(
+                              l10n,
+                              isRecipe ? 'lanes-studio-badge-vrecipe' : 'lanes-studio-badge-vlayer',
+                            )}
+                          </Badge>
+                          {layer.folder !== undefined && (
                             <Badge
-                              variant={layer.archetype === 'recipe' ? 'accent' : 'muted'}
-                              className="px-1.5 py-0 text-[10px]"
+                              variant="muted"
+                              className="gap-1 px-1.5 py-0 font-mono text-[10px]"
                             >
-                              {formatFluentMessage(l10n, archetypeLabelId(layer.archetype))}
-                            </Badge>
-                          )}
-                          {playable && (
-                            <Badge variant="success" className="px-1.5 py-0 text-[10px]">
-                              {formatFluentMessage(l10n, 'lanes-picker-playable-badge')}
+                              <Folder
+                                className="h-2.5 w-2.5 text-accent-primary"
+                                aria-hidden="true"
+                              />
+                              <span>{layer.folder}</span>
                             </Badge>
                           )}
                           {includeCount > 0 && (
@@ -259,6 +358,19 @@ export function LayerPickerDialog({
                             </Badge>
                           )}
                         </div>
+
+                        {layer.tags !== undefined && layer.tags.length > 0 && (
+                          <div className="flex flex-wrap gap-1">
+                            {layer.tags.map((tag) => (
+                              <span
+                                key={tag}
+                                className="rounded bg-surface-panel px-1.5 py-0.5 text-[10px] text-fg-muted"
+                              >
+                                {formatFluentMessage(l10n, 'lanes-editor-tag-pill', { tag })}
+                              </span>
+                            ))}
+                          </div>
+                        )}
 
                         {layer.summary !== undefined && layer.summary.trim().length > 0 && (
                           <p className="line-clamp-2 text-[11px] leading-relaxed text-fg-secondary">
@@ -321,28 +433,26 @@ export function LayerPickerDialog({
                               </Button>
                             )}
 
-                            {isDeletable && (
-                              <Button
-                                variant="ghost"
-                                size="icon"
-                                className="h-7 w-7"
-                                disabled={deletingLayerId === layer.id}
-                                aria-label={formatFluentAttribute(
-                                  l10n,
-                                  'lanes-recipes-delete-aria',
-                                  'aria-label',
-                                  { title: layer.title },
-                                )}
-                                onClick={() => {
-                                  void onDeleteLayer(layer);
-                                }}
-                              >
-                                <Trash2
-                                  className="h-3.5 w-3.5 text-status-danger"
-                                  aria-hidden="true"
-                                />
-                              </Button>
-                            )}
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className="h-7 w-7"
+                              disabled={deletingLayerId === layer.id}
+                              aria-label={formatFluentAttribute(
+                                l10n,
+                                'lanes-recipes-delete-aria',
+                                'aria-label',
+                                { title: layer.title },
+                              )}
+                              onClick={() => {
+                                void onDeleteLayer(layer);
+                              }}
+                            >
+                              <Trash2
+                                className="h-3.5 w-3.5 text-status-danger"
+                                aria-hidden="true"
+                              />
+                            </Button>
                           </>
                         )}
                       </div>

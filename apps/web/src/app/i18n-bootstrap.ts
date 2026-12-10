@@ -4,6 +4,8 @@ import mechanicRollEnUs from '../entities/mechanic-roll/i18n/en-US.ftl';
 import mechanicRollZhCn from '../entities/mechanic-roll/i18n/zh-CN.ftl';
 import narrativeTurnEnUs from '../entities/narrative-turn/i18n/en-US.ftl';
 import narrativeTurnZhCn from '../entities/narrative-turn/i18n/zh-CN.ftl';
+import sandboxHudEnUs from '../entities/sandbox-hud/i18n/en-US.ftl';
+import sandboxHudZhCn from '../entities/sandbox-hud/i18n/zh-CN.ftl';
 import branchNavEnUs from '../features/branch-navigation/i18n/en-US.ftl';
 import branchNavZhCn from '../features/branch-navigation/i18n/zh-CN.ftl';
 import bundleImportEnUs from '../features/bundle-import/i18n/en-US.ftl';
@@ -48,6 +50,10 @@ export const BUILT_IN_SLICE_I18N_CONTRIBUTIONS: readonly FluentResourceContribut
   {
     namespace: 'entities.mechanic-roll',
     resources: { 'zh-CN': mechanicRollZhCn, 'en-US': mechanicRollEnUs },
+  },
+  {
+    namespace: 'entities.sandbox-hud',
+    resources: { 'zh-CN': sandboxHudZhCn, 'en-US': sandboxHudEnUs },
   },
   {
     namespace: 'features.branch-navigation',
