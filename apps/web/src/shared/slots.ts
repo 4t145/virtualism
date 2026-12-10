@@ -26,6 +26,7 @@ declare module '@deepseek-ai/cordis' {
     tavernI18n: import('./i18n.ts').TavernI18nService;
     tavernA2UI: import('./a2ui.ts').TavernA2UIService;
     tavernStoryUI: import('./story-ui.ts').TavernStoryUIService;
+    tavernStudio: import('./studio-extensions.ts').TavernStudioService;
   }
 }
 

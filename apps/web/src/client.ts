@@ -77,6 +77,13 @@ export {
   type WorldStateSnapshot,
 } from './shared/story-ui.ts';
 export {
+  createTavernStudioService,
+  type StudioCapabilityPanelProps,
+  type StudioCapabilityRegistration,
+  type TavernStudioService,
+  type TavernStudioSnapshot,
+} from './shared/studio-extensions.ts';
+export {
   type ColorSchemePreference,
   createTavernThemeService,
   OBSIDIAN_THEME_ID,
@@ -147,9 +154,11 @@ export {
   Textarea,
   type TextareaProps,
   useOptionalTavernStoryUI,
+  useOptionalTavernStudio,
   useTavernI18nState,
   useTavernLiveSessionState,
   useTavernShell,
   useTavernStoryUIState,
+  useTavernStudioState,
   useTavernThemeState,
 } from './shared/ui.ts';

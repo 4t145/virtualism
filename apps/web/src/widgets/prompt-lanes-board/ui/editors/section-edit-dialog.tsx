@@ -51,6 +51,8 @@ export interface SectionEditDialogProps {
   readonly open: boolean;
   readonly scope: SectionEditScope;
   readonly initial: SectionEditInitialValue | null;
+  /** True when an active mounted capability enables per-actor scoping (`enablesActorScoping`). */
+  readonly allowActorScoping?: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly onSubmit: (sectionId: string, patch: Readonly<LayerSectionPatch>) => boolean;
 }
@@ -111,6 +113,7 @@ export function SectionEditDialog({
   open,
   scope,
   initial,
+  allowActorScoping = false,
   onOpenChange,
   onSubmit,
 }: SectionEditDialogProps) {
@@ -128,6 +131,7 @@ export function SectionEditDialog({
   }, [open, initial]);
 
   const isNew = initial?.isNew ?? true;
+  const showActorField = allowActorScoping || (initial?.actor.trim().length ?? 0) > 0;
   const cleanId = form.id.trim();
   const liveGate =
     form.content.length > 0
@@ -164,7 +168,7 @@ export function SectionEditDialog({
       trimmedOrder.length > 0 && Number.isFinite(parsedOrder) ? parsedOrder : undefined;
 
     let parsedActor: LayerSectionPatch['actor'];
-    if (scope === 'layer') {
+    if (showActorField) {
       const trimmedActor = form.actor.trim();
       if (trimmedActor.length > 0) {
         const actorRes = characterIdSchema.safeParse(trimmedActor);
@@ -266,7 +270,7 @@ export function SectionEditDialog({
 
           <div
             className={
-              scope === 'layer' ? 'grid gap-2.5 sm:grid-cols-3' : 'grid gap-2.5 sm:grid-cols-2'
+              showActorField ? 'grid gap-2.5 sm:grid-cols-3' : 'grid gap-2.5 sm:grid-cols-2'
             }
           >
             <div className="space-y-1">
@@ -312,7 +316,7 @@ export function SectionEditDialog({
               </Select>
             </div>
 
-            {scope === 'layer' && (
+            {showActorField && (
               <div className="space-y-1">
                 <label
                   htmlFor="vt-section-dialog-actor"
@@ -322,6 +326,7 @@ export function SectionEditDialog({
                 </label>
                 <Input
                   id="vt-section-dialog-actor"
+                  data-section-actor-input="true"
                   value={form.actor}
                   onChange={(event) => setForm((prev) => ({ ...prev, actor: event.target.value }))}
                   placeholder={formatFluentAttribute(

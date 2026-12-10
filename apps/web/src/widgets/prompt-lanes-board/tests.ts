@@ -1,6 +1,7 @@
 import {
   BUILTIN_CAPABILITY_IDS,
   foldLayerStack,
+  isProjectLocalLayer,
   type PromptLayerDef,
   parseCharacterId,
   parseLayerId,
@@ -12,12 +13,12 @@ import {
 import { describe, expect, it } from 'vitest';
 import {
   buildMultiActorCapabilityConfig,
-  filterPublicWorldState,
   readMultiActorMaxTurns,
   setCastPlayerPersonaInConfig,
   upsertCastActorInConfig,
   upsertOpeningInConfig,
-} from './model/capability-editors.ts';
+} from '../../features/rp-capabilities.ts';
+import { filterPublicWorldState } from './model/capability-editors.ts';
 import {
   buildFolderTree,
   collectCatalogTags,
@@ -35,6 +36,7 @@ import {
   createLayerAlgebraStore,
   deriveLayerSlugId,
   hasOwnLayerPatches,
+  normalizePromptLayer,
   validateTier0Eligibility,
 } from './model/layer-algebra-store.ts';
 import {
@@ -46,6 +48,11 @@ import {
   computeStateTreeDiff,
   computeTriggerDiffs,
 } from './model/tree-diff.ts';
+import {
+  clearPersistedWorkspace,
+  readPersistedWorkspace,
+  writePersistedWorkspace,
+} from './model/workspace-persistence.ts';
 import { computeStackDropTargetIndex } from './ui/stack-workbench-pane.tsx';
 
 describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', () => {
@@ -129,7 +136,7 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
 
     expect(initial.activeWork.isNew).toBe(true);
     expect(initial.activeWork.draft.title).toBe('');
-    expect(initial.activeWork.draft.kind).toBe('vlayer');
+    expect(initial.activeWork.draft.kind).toBe('vrecipe');
     expect(initial.focus).toEqual({ kind: 'self' });
     expect(initial.totalLayerCount).toBe(1);
     expect(initial.baseEntryIds).toEqual([]);
@@ -238,7 +245,7 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
     expect(rpcPayload.entryLayerIds).toEqual([storyLayer.id]);
     expect(rpcPayload.draftTopLayer).toBeDefined();
     expect(rpcPayload.draftTopLayer?.includes).toBeUndefined();
-    expect(rpcPayload.draftTopLayer?.title).toBe('Untitled Draft');
+    expect(rpcPayload.draftTopLayer?.title).toBe('Untitled Project');
     expect(promptLayerDefSchema.safeParse(rpcPayload.draftTopLayer).success).toBe(true);
 
     // Tier 0 dynamic macro gate rejects dynamic macros
@@ -280,9 +287,9 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
     store.suppressTrigger('self:trig');
     expect(store.getSnapshot().activeWork.draft.triggers?.['self:trig']).toBeUndefined();
 
-    // 5. Capability toggle write-through:
-    // `drama-xml` is inherited ON from `storyLayer` -> turning OFF writes `null` mask
-    store.toggleCapability(BUILTIN_CAPABILITY_IDS.dramaXml, false);
+    // 5. Capability mount / mask / restore write-through:
+    // `drama-xml` is inherited ON from `storyLayer` -> masking writes `null` mask
+    store.maskDraftCapability(BUILTIN_CAPABILITY_IDS.dramaXml);
     expect(
       store.getSnapshot().activeWork.draft.capabilities?.[BUILTIN_CAPABILITY_IDS.dramaXml],
     ).toBeNull();
@@ -290,8 +297,8 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
       Object.hasOwn(store.getSnapshot().folded.capabilities, BUILTIN_CAPABILITY_IDS.dramaXml),
     ).toBe(false);
 
-    // Turning `drama-xml` back ON matches inherited -> deletes key cleanly from `★ Self Layer`
-    store.toggleCapability(BUILTIN_CAPABILITY_IDS.dramaXml, true);
+    // Removing the mask key cleanly restores inherited `drama-xml`
+    store.removeDraftCapabilityKey(BUILTIN_CAPABILITY_IDS.dramaXml);
     expect(
       Object.hasOwn(
         store.getSnapshot().activeWork.draft.capabilities ?? {},
@@ -302,11 +309,11 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
       Object.hasOwn(store.getSnapshot().folded.capabilities, BUILTIN_CAPABILITY_IDS.dramaXml),
     ).toBe(true);
 
-    // Turning ON non-inherited `mechanics` & `a2ui` writes default enabled values and mounts orthogonal tools
-    store.toggleCapability(BUILTIN_CAPABILITY_IDS.mechanics, true);
-    store.toggleCapability(BUILTIN_CAPABILITY_IDS.a2ui, true);
+    // Mounting non-inherited `mechanics` & `a2ui` mounts orthogonal tools; unmounting removes key cleanly
+    store.mountCapability(BUILTIN_CAPABILITY_IDS.mechanics, true);
+    store.mountCapability(BUILTIN_CAPABILITY_IDS.a2ui, true);
     expect(store.getSnapshot().folded.activeToolNames).toEqual(['render_a2ui', 'resolve_mechanic']);
-    store.toggleCapability(BUILTIN_CAPABILITY_IDS.a2ui, false);
+    store.removeDraftCapabilityKey(BUILTIN_CAPABILITY_IDS.a2ui);
     expect(
       Object.hasOwn(
         store.getSnapshot().activeWork.draft.capabilities ?? {},
@@ -343,18 +350,19 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
     expect(store.getSnapshot().focus).toEqual({ kind: 'self' });
     expect(store.getPreviewRpcPayload()).toEqual({ entryLayerIds: [selfCyclicRecipe.id] });
 
-    // Clicking "Stack in Studio" while editing a saved layer forks a fresh composite draft
-    // with `[saved.id, targetId]` instead of mutating the saved layer!
+    // Pushing onto a persisted root adds `tweakA` to its base stack, focuses `merged`, and marks it dirty for auto-save
     expect(store.pushToWorkBaseStack(tweakA.id)).toBe(true);
-    expect(store.getSnapshot().activeWork.isNew).toBe(true);
-    expect(store.getSnapshot().activeWork.draft.id).not.toBe(selfCyclicRecipe.id);
-    expect(store.getSnapshot().baseEntryIds).toEqual([selfCyclicRecipe.id, tweakA.id]);
+    expect(store.getSnapshot().activeWork.isNew).toBe(false);
+    expect(store.getSnapshot().activeWork.draft.id).toBe(selfCyclicRecipe.id);
+    expect(store.getSnapshot().baseEntryIds).toEqual([companionLayer.id, tweakA.id]);
+    expect(store.getSnapshot().dirtyLayerIds).toContain(selfCyclicRecipe.id);
     expect(store.getSnapshot().focus).toEqual({ kind: 'merged' });
 
-    // Removing currently open saved layer from catalog resets to fresh blank work
+    // Removing currently open saved layer from catalog switches cleanly to the next available top-level project
     expect(store.openLayerForEditing(selfCyclicRecipe.id)).toBe(true);
     store.removeCatalogLayer(selfCyclicRecipe.id);
-    expect(store.getSnapshot().activeWork.isNew).toBe(true);
+    expect(store.getSnapshot().activeWork.isNew).toBe(false);
+    expect(store.getSnapshot().activeWork.draft.id).toBe(storyLayer.id);
     expect(store.getSnapshot().focus).toEqual({ kind: 'self' });
   });
 
@@ -530,7 +538,7 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
         isSelfWinner: false,
       },
       {
-        primitive: 'advanced',
+        primitive: 'capabilities',
         key: BUILTIN_CAPABILITY_IDS.mechanics,
         originLayerId: baseLayer.id,
         originLayerTitle: 'World Base',
@@ -542,7 +550,7 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
         isSelfWinner: false,
       },
       {
-        primitive: 'cast',
+        primitive: 'capabilities',
         key: BUILTIN_CAPABILITY_IDS.cast,
         originLayerId: baseLayer.id,
         originLayerTitle: 'World Base',
@@ -618,7 +626,7 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
       summary: 'A quiet orbital teahouse.',
     });
     const derivedId = store.getSnapshot().activeWork.draft.id;
-    expect(derivedId.startsWith('recipe-')).toBe(true);
+    expect(derivedId.startsWith('project-')).toBe(true);
     expect(store.getSnapshot().activeWork.draft.folder).toBe('scifi/teahouse');
     expect(store.getSnapshot().activeWork.draft.tags).toEqual(['cozy', 'orbital']);
 
@@ -659,7 +667,7 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
 
     // 4. Base stack (cycle-safe) & Dynamic Capabilities (cast, openings, multi-actor)
     expect(store.addBaseLayer(loreLayer.id)).toBe(true);
-    store.setDraftCapabilityMode(BUILTIN_CAPABILITY_IDS.cast, 'enable');
+    store.mountCapability(BUILTIN_CAPABILITY_IDS.cast, { actors: {} });
     const ariaId = parseCharacterId('aria');
     let castCfg = upsertCastActorInConfig(
       store.getSnapshot().activeWork.draft.capabilities?.[BUILTIN_CAPABILITY_IDS.cast],
@@ -676,7 +684,7 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
     });
     store.setDraftCapabilityConfig(BUILTIN_CAPABILITY_IDS.cast, castCfg);
 
-    store.setDraftCapabilityMode(BUILTIN_CAPABILITY_IDS.openings, 'enable');
+    store.mountCapability(BUILTIN_CAPABILITY_IDS.openings, { items: {} });
     const openingsCfg = upsertOpeningInConfig(
       store.getSnapshot().activeWork.draft.capabilities?.[BUILTIN_CAPABILITY_IDS.openings],
       {
@@ -690,8 +698,7 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
     );
     store.setDraftCapabilityConfig(BUILTIN_CAPABILITY_IDS.openings, openingsCfg);
 
-    store.setDraftCapabilityMode(BUILTIN_CAPABILITY_IDS.multiActor, 'enable');
-    store.setDraftCapabilityConfig(
+    store.mountCapability(
       BUILTIN_CAPABILITY_IDS.multiActor,
       buildMultiActorCapabilityConfig(undefined, 3),
     );
@@ -701,7 +708,7 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
     expect(readCastCapability(draft.capabilities).actors[ariaId]?.name).toBe('Aria');
     expect(readCastCapability(draft.capabilities).playerPersona?.name).toBe('Traveler');
     expect(readOpeningsCapability(draft.capabilities)).toHaveLength(1);
-    expect(readMultiActorMaxTurns(draft.capabilities)).toBe(3);
+    expect(readMultiActorMaxTurns(draft.capabilities?.[BUILTIN_CAPABILITY_IDS.multiActor])).toBe(3);
 
     // Preview & Launch RPC payloads pass base entryLayerIds + stripped draftTopLayer
     const rpcPayload = store.getPreviewRpcPayload();
@@ -992,7 +999,7 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
     const castOverride = store
       .getSnapshot()
       .crossLayerOverrides.find(
-        (item) => item.primitive === 'cast' && item.key === BUILTIN_CAPABILITY_IDS.cast,
+        (item) => item.primitive === 'capabilities' && item.key === BUILTIN_CAPABILITY_IDS.cast,
       );
     expect(castOverride?.diffSummary).toEqual({
       added: 1,
@@ -1094,13 +1101,14 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
       { targetFolder: 'harbor-pack/world', layerIds: [loreLayer.id] },
     ]);
 
-    // Store Tier-1 Sandbox authoring, Explorer folder pre-fill & promoteToRecipeAndEnableOpenings
+    // Store Tier-1 Sandbox authoring, Explorer folder pre-fill & promoteToRecipe
     const store = createLayerAlgebraStore();
     store.startCreateNewLayer({ folder: 'mistport/characters' });
     expect(store.getSnapshot().activeWork.draft.folder).toBe('mistport/characters');
     expect(store.getSnapshot().activeWork.draft.kind).toBe('vlayer');
-    store.promoteToRecipeAndEnableOpenings();
+    store.promoteToRecipe();
     expect(store.getSnapshot().activeWork.draft.kind).toBe('vrecipe');
+    store.mountCapability(BUILTIN_CAPABILITY_IDS.openings, { items: {} });
     expect(
       Object.hasOwn(
         store.getSnapshot().activeWork.draft.capabilities ?? {},
@@ -1138,5 +1146,114 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
     expect(store.getSnapshot().folded.tables).toEqual({});
     expect(store.getSnapshot().folded.sandboxUi).toBeUndefined();
     expect(store.getSnapshot().folded.permissions).toBeUndefined();
+  });
+
+  it('edits owned Project-Local Layers in-place with lower-layer diffs, preserves dirty edits across server syncs, and tracks race-free auto-save versions', () => {
+    const projectId = parseLayerId('proj-clockwork');
+    const localLayerId = parseLayerId('local-clockwork-tweak');
+
+    const sharedBase: PromptLayerDef = {
+      id: parseLayerId('shared-world-core'),
+      version: '1.0.0',
+      title: 'Shared World Core',
+      kind: 'vlayer',
+      sections: {
+        'world:tone': { order: 100, title: 'Tone', content: 'Quiet brass gears.' },
+      },
+    };
+
+    const localLayer: PromptLayerDef = normalizePromptLayer({
+      id: localLayerId,
+      version: '1.0.0',
+      title: 'Project Tone Layer',
+      kind: 'vlayer',
+      ownerProjectId: projectId,
+      folder: 'should-be-stripped',
+      sections: {
+        'world:tone': { mode: 'append', content: 'Steam hisses at midnight.' },
+      },
+    });
+    expect(isProjectLocalLayer(localLayer, projectId)).toBe(true);
+    expect(localLayer.ownerProjectId).toBe(projectId);
+    expect(localLayer.kind).toBe('vlayer');
+    expect(localLayer.folder).toBeUndefined();
+
+    const projectRoot: PromptLayerDef = {
+      id: projectId,
+      version: '1.0.0',
+      title: 'Clockwork Chronicles',
+      kind: 'vrecipe',
+      includes: [sharedBase.id, localLayer.id],
+    };
+
+    const store = createLayerAlgebraStore();
+    store.loadCatalog([sharedBase, localLayer, projectRoot]);
+    expect(store.openLayerForEditing(projectId)).toBe(true);
+
+    // Selecting an external base enters read-only `base` focus; selecting an owned local layer enters `local-layer` focus
+    store.selectStackLayer(sharedBase.id);
+    expect(store.getSnapshot().focus).toEqual({ kind: 'base', layerId: sharedBase.id });
+    // Content edits are blocked while focused on read-only external dependency
+    store.upsertDraftSection('forbidden:edit', { content: 'Should be ignored' });
+    expect(store.getSnapshot().dirtyLayerIds).toEqual([]);
+
+    store.selectStackLayer(localLayer.id);
+    expect(store.getSnapshot().focus).toEqual({ kind: 'local-layer', layerId: localLayer.id });
+    expect(store.getSnapshot().focusedLocalLayer?.inheritedFolded.sections[0]?.content).toBe(
+      'Quiet brass gears.',
+    );
+    expect(store.getSnapshot().focusedLocalLayer?.sectionDiffs['world:tone']?.status).toBe(
+      'modified',
+    );
+
+    // Editing in-place mutates ONLY the project-local layer, preserves `ownerProjectId`, and marks it dirty
+    store.updateDraftMeta({ title: 'Clockwork Local Override' });
+    store.upsertDraftSection('local:note', { content: 'Copper lanterns glow.' });
+    const afterEdit = store.getSnapshot();
+    expect(afterEdit.dirtyLayerIds).toEqual([localLayerId]);
+    expect(afterEdit.focusedLocalLayer?.layer.title).toBe('Clockwork Local Override');
+    expect(afterEdit.focusedLocalLayer?.layer.ownerProjectId).toBe(projectId);
+    expect(afterEdit.folded.sections.map((s) => s.id)).toContain('local:note');
+
+    // Capture save batch v1, then simulate a newer edit v2 arriving BEFORE saveBatch(v1) resolves
+    const batchV1 = store.getDirtyLayersForSave('Untitled');
+    expect(batchV1.layers).toHaveLength(1);
+    expect(batchV1.layers[0]?.id).toBe(localLayerId);
+
+    store.upsertDraftSection('local:note', { content: 'Copper lanterns glow brightly.' });
+    // Stale server catalog sync MUST NOT clobber dirty in-memory edits
+    store.loadCatalog([sharedBase, localLayer, projectRoot]);
+    expect(store.getSnapshot().focusedLocalLayer?.layer.sections?.['local:note']?.content).toBe(
+      'Copper lanterns glow brightly.',
+    );
+
+    // Marking v1 saved leaves `localLayerId` dirty because v2 has a newer version!
+    store.markLayersSaved(batchV1.layers, batchV1.versions);
+    expect(store.getSnapshot().dirtyLayerIds).toEqual([localLayerId]);
+
+    // Flushing v2 clears `dirtyLayerIds` cleanly and sets status to `saved`
+    const batchV2 = store.getDirtyLayersForSave('Untitled');
+    store.markLayersSaved(batchV2.layers, batchV2.versions);
+    expect(store.getSnapshot().dirtyLayerIds).toEqual([]);
+    expect(store.getSnapshot().autoSaveStatus).toBe('saved');
+    expect(store.getLaunchRpcPayload()).toEqual({ entryLayerIds: [projectId] });
+
+    // Workspace persistence safely handles absent storage / roundtrip
+    clearPersistedWorkspace();
+    writePersistedWorkspace({
+      activeRootId: projectId,
+      focus: { kind: 'local-layer', layerId: localLayerId },
+      activeTab: 'triggers',
+      explorerOpen: false,
+    });
+    // In Node environment without window.localStorage, readPersistedWorkspace returns undefined cleanly without throwing
+    const persisted = readPersistedWorkspace();
+    if (persisted !== undefined) {
+      expect(persisted.activeRootId).toBe(projectId);
+      expect(persisted.focus).toEqual({ kind: 'local-layer', layerId: localLayerId });
+      expect(persisted.activeTab).toBe('triggers');
+      expect(persisted.explorerOpen).toBe(false);
+    }
+    clearPersistedWorkspace();
   });
 });

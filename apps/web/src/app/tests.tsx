@@ -40,6 +40,7 @@ import { createTavernA2UIService, registerBuiltInA2UICatalog } from '../entities
 import { MechanicRollCard } from '../entities/mechanic-roll.ts';
 import { SpeechBubble } from '../entities/narrative-turn.ts';
 import { CodeTrustDialog, createBundleImportFlowStore } from '../features/bundle-import.ts';
+import { registerBuiltInRpCapabilities } from '../features/rp-capabilities.ts';
 import { CanvasPage } from '../pages/canvas.tsx';
 import { ChatPage } from '../pages/chat.tsx';
 import { SettingsPage } from '../pages/settings.tsx';
@@ -52,6 +53,7 @@ import { createTavernLiveSessionBridge } from '../shared/live-session.ts';
 import { createTavernRpcClient, resolveCasAssetUrl } from '../shared/rpc-client.ts';
 import { TAVERN_CHILD_SLOT_SPECS, type TavernChildSlotKey } from '../shared/slots.ts';
 import { createTavernStoryUIService, DEFAULT_STORY_RENDERER_ID } from '../shared/story-ui.ts';
+import { createTavernStudioService } from '../shared/studio-extensions.ts';
 import {
   createTavernThemeService,
   OBSIDIAN_THEME_ID,
@@ -69,6 +71,7 @@ import {
 import { A2UISurfaceHost } from '../widgets/a2ui-surface-host.tsx';
 import { DebugObservabilityPanel } from '../widgets/cache-diagnostics.tsx';
 import { TurnRow } from '../widgets/chat-thread.tsx';
+import { clearPersistedWorkspace } from '../widgets/prompt-lanes-board.tsx';
 import { DefaultStoryRenderer, StoryStageWidget } from '../widgets/story-stage.tsx';
 import { registerBuiltInSliceI18nResources } from './i18n-bootstrap.ts';
 import { createShellNavigationStore } from './navigation-store.ts';
@@ -78,6 +81,7 @@ import * as shellPlugin from './shell-plugin.ts';
 describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI & UI)', () => {
   afterEach(() => {
     cleanup();
+    clearPersistedWorkspace();
   });
   it('bootstraps all built-in slice Fluent bundles in zh-CN and en-US and cleanly disposes', () => {
     const i18nController = createTavernI18nService({ initialLocale: 'zh-CN' });
@@ -98,8 +102,10 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
     expect(formatFluentMessage(zh, 'canvas-title')).toBe('图层工坊');
     expect(formatFluentMessage(zh, 'a2ui-modal-title')).toContain('交互');
     expect(formatFluentMessage(zh, 'lanes-tier0-heading')).toBe('常驻提示词');
-    expect(formatFluentMessage(zh, 'lanes-prim-tab-cast')).toBe('角色与开场');
-    expect(formatFluentMessage(zh, 'lanes-prim-tab-advanced')).toBe('脚本与高级');
+    expect(formatFluentMessage(zh, 'lanes-prim-tab-scripts')).toBe('脚本与界面');
+    expect(formatFluentMessage(zh, 'lanes-prim-tab-capabilities')).toBe('扩展能力');
+    expect(formatFluentMessage(zh, 'rp-cap-cast-label')).toContain('角色');
+    expect(formatFluentMessage(zh, 'rp-cap-openings-label')).toContain('开局');
     expect(formatFluentMessage(zh, 'lanes-explorer-heading')).toBe('资源目录');
     expect(formatFluentMessage(zh, 'lanes-tools-heading')).toBe('自动挂载工具');
     expect(formatFluentMessage(zh, 'lanes-studio-identity-title')).toBe('纯净原生对话');
@@ -112,8 +118,10 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
     );
     expect(formatFluentMessage(en, 'chat-theater-launcher-title')).toBe('Choose a Story to Begin');
     expect(formatFluentMessage(en, 'lanes-tier0-heading')).toBe('System Prompts');
-    expect(formatFluentMessage(en, 'lanes-prim-tab-cast')).toBe('Cast & Openings');
-    expect(formatFluentMessage(en, 'lanes-prim-tab-advanced')).toBe('Scripts & Advanced');
+    expect(formatFluentMessage(en, 'lanes-prim-tab-scripts')).toBe('Scripts & UI');
+    expect(formatFluentMessage(en, 'lanes-prim-tab-capabilities')).toBe('Capabilities');
+    expect(formatFluentMessage(en, 'rp-cap-cast-label')).toContain('Cast');
+    expect(formatFluentMessage(en, 'rp-cap-openings-label')).toContain('Opening');
     expect(formatFluentMessage(en, 'lanes-explorer-heading')).toBe('Explorer');
     expect(formatFluentMessage(en, 'lanes-tools-heading')).toBe('Auto-Mounted Tools');
     expect(formatFluentMessage(en, 'lanes-studio-identity-title')).toBe('Pure Native Chat');
@@ -578,6 +586,16 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
     expect(storyUI).toBeDefined();
     expect(storyUI?.listRendererIds()).toEqual([]);
     expect(storyUI?.getSnapshot().mechanicCardIds).toEqual([]);
+    const studio = rootCtx.get('tavernStudio');
+    expect(studio).toBeDefined();
+    expect(studio?.listCapabilities().map((c) => c.capabilityId)).toEqual([
+      'cast',
+      'openings',
+      'multi-actor',
+      'drama-xml',
+      'mechanics',
+      'a2ui',
+    ]);
     expect(slotCore.entries('root')).toHaveLength(1);
     expect(slotCore.entries('tavern.main.panel')).toHaveLength(4);
     expect(slotCore.entries('tavern.message.inline')).toHaveLength(1);
@@ -591,6 +609,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
     expect(rootCtx.get('tavernI18n')).toBeUndefined();
     expect(rootCtx.get('tavernA2UI')).toBeUndefined();
     expect(rootCtx.get('tavernStoryUI')).toBeUndefined();
+    expect(rootCtx.get('tavernStudio')).toBeUndefined();
     expect(overrideDisposed).toBeGreaterThanOrEqual(1);
     await baseFork.dispose();
   });
@@ -1578,6 +1597,10 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
             },
           };
         }
+        if (endpoint === 'layers/saveBatch') {
+          const parsed = VIRTUALISM_RPC_SCHEMAS['layers/saveBatch'].request.parse(payload);
+          return { ok: true, value: { layers: [...parsed.layers] } };
+        }
         if (endpoint === 'sessions/createFromLayers') {
           launchedStacks.push(payload);
           return {
@@ -1628,23 +1651,9 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         </LocalizationProvider>,
       );
 
+      // Wave 2 Project-Centric IDE auto-opens the first top-level Project (`Mistport Chronicle`)
       await waitFor(() => {
         expect(container.querySelector('[data-studio-explorer="true"]')).not.toBeNull();
-        expect(container.querySelector('[data-studio-inline-title="true"]')).not.toBeNull();
-        expect(container.querySelector('[data-stack-total-layers="1"]')).not.toBeNull();
-      });
-
-      // Open `mistport-dm-chronicle` directly from Left IDE Resource Explorer
-      const explorerStoryBtn = await waitFor(() => {
-        const el = container.querySelector('[data-explorer-file="mistport-dm-chronicle"]');
-        expect(el).not.toBeNull();
-        return el;
-      });
-      if (explorerStoryBtn instanceof HTMLElement) {
-        fireEvent.click(explorerStoryBtn);
-      }
-
-      await waitFor(() => {
         const titleEl = container.querySelector('[data-studio-inline-title="true"]');
         expect(titleEl instanceof HTMLInputElement ? titleEl.value : '').toBe('Mistport Chronicle');
         expect(container.querySelector('[data-stack-total-layers="2"]')).not.toBeNull();
@@ -2325,6 +2334,21 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
             },
           };
         }
+        if (endpoint === 'layers/save') {
+          const parsed = VIRTUALISM_RPC_SCHEMAS['layers/save'].request.parse(payload);
+          catalogLayers = [
+            ...catalogLayers.filter((item) => item.id !== parsed.layer.id),
+            parsed.layer,
+          ];
+          return { ok: true, value: { layer: parsed.layer } };
+        }
+        if (endpoint === 'layers/saveBatch') {
+          const parsed = VIRTUALISM_RPC_SCHEMAS['layers/saveBatch'].request.parse(payload);
+          for (const layer of parsed.layers) {
+            catalogLayers = [...catalogLayers.filter((item) => item.id !== layer.id), layer];
+          }
+          return { ok: true, value: { layers: [...parsed.layers] } };
+        }
         if (endpoint === 'layers/moveFolder') {
           const parsed = VIRTUALISM_RPC_SCHEMAS['layers/moveFolder'].request.parse(payload);
           moveFolderCalls.push(parsed);
@@ -2630,6 +2654,8 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
     const disposeSlices = registerBuiltInSliceI18nResources(i18nCtrl.service);
     const themeCtrl = createTavernThemeService({ initialPreference: 'dark' });
     const a2ui = createTavernA2UIService();
+    const studioService = createTavernStudioService();
+    const disposeRpCaps = registerBuiltInRpCapabilities(studioService, i18nCtrl.service);
     const liveSession = createTavernLiveSessionBridge();
 
     const companionLayer: PromptLayerDef = {
@@ -2718,6 +2744,14 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
           ];
           return { ok: true, value: { layer: parsed.layer } };
         }
+        if (endpoint === 'layers/saveBatch') {
+          const parsed = VIRTUALISM_RPC_SCHEMAS['layers/saveBatch'].request.parse(payload);
+          for (const layer of parsed.layers) {
+            savedLayers.push(layer);
+            storedLayers = [...storedLayers.filter((item) => item.id !== layer.id), layer];
+          }
+          return { ok: true, value: { layers: [...parsed.layers] } };
+        }
         if (endpoint === 'layers/delete') {
           const parsed = VIRTUALISM_RPC_SCHEMAS['layers/delete'].request.parse(payload);
           deletedLayerIds.push(parsed.layerId);
@@ -2781,6 +2815,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         theme: themeCtrl.service,
         i18n: i18nCtrl.service,
         a2ui,
+        tavernStudio: studioService,
         liveSession,
         rpc,
         remote: {} as TavernShellContextValue['remote'],
@@ -2815,38 +2850,41 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         </LocalizationProvider>,
       );
 
-      // 1. Unified Cold-Start Blank Work: 1 layer (never 0!), sleek 48px inline title bar,
-      // hidden-by-default DocPropertiesDrawer, zero permanent telemetry badges in top bar
+      // 1. Project-Centric IDE auto-opens the first top-level Project (`Lin Wan`) with 5 domain-agnostic tabs
       await waitFor(() => {
         expect(view.container.querySelector('[data-studio-header-bar="true"]')).not.toBeNull();
         expect(view.container.querySelector('[data-studio-explorer="true"]')).not.toBeNull();
         expect(view.container.querySelector('[data-active-stack-section="true"]')).not.toBeNull();
         expect(view.container.querySelector('[data-stack-total-layers="1"]')).not.toBeNull();
-        expect(
-          view.container.querySelector('[data-select-self-layer="true"]')?.textContent,
-        ).toContain('Untitled Layer');
+        const titleEl = view.container.querySelector('[data-studio-inline-title="true"]');
+        expect(titleEl instanceof HTMLInputElement ? titleEl.value : '').toBe('Lin Wan');
       });
       expect(view.container.querySelector('[data-doc-properties-drawer="true"]')).toBeNull();
       expect(view.container.querySelector('[data-studio-telemetry="true"]')).toBeNull();
-      expect(view.container.querySelector('[data-stack-identity="true"]')).toBeNull();
-      expect(view.container.querySelector('[data-create-blank-layer="true"]')).toBeNull();
       expect(view.container.querySelector('[data-runtime-projection-pane="true"]')).toBeNull();
       expect(view.container.querySelector('[data-base-stack-empty="true"]')).not.toBeNull();
 
-      // Verify all 5 clean progressive-disclosure tabs exist (and zero duplicate `includes` editor)
+      // Verify strictly 5 domain-agnostic tabs exist (zero hardcoded `cast` tab, zero duplicate `includes` editor)
       expect(view.container.querySelector('[data-primitive-tab="sections"]')).not.toBeNull();
       expect(view.container.querySelector('[data-primitive-tab="triggers"]')).not.toBeNull();
       expect(view.container.querySelector('[data-primitive-tab="state"]')).not.toBeNull();
-      expect(view.container.querySelector('[data-primitive-tab="cast"]')).not.toBeNull();
-      const initialAdvTab = view.container.querySelector('[data-primitive-tab="advanced"]');
-      expect(initialAdvTab).not.toBeNull();
-      if (initialAdvTab instanceof HTMLElement) {
-        fireEvent.mouseDown(initialAdvTab);
-        fireEvent.click(initialAdvTab);
-      }
+      expect(view.container.querySelector('[data-primitive-tab="scripts"]')).not.toBeNull();
+      expect(view.container.querySelector('[data-primitive-tab="capabilities"]')).not.toBeNull();
+      expect(view.container.querySelector('[data-primitive-tab="cast"]')).toBeNull();
       expect(view.container.querySelector('[data-includes-editor="true"]')).toBeNull();
 
-      // 2. Open single-purpose `add-base` LayerPickerDialog via [+ Add Base Layer]
+      // Create a fresh persisted Project via Explorer [+ New Project] so we can stack `saved-noir-mix` + `cozy-rain`
+      const createFirstProjBtn = view.container.querySelector('[data-explorer-new-project="true"]');
+      expect(createFirstProjBtn).not.toBeNull();
+      if (createFirstProjBtn instanceof HTMLElement) {
+        fireEvent.click(createFirstProjBtn);
+      }
+      await waitFor(() => {
+        const titleEl = view.container.querySelector('[data-studio-inline-title="true"]');
+        expect(titleEl instanceof HTMLInputElement ? titleEl.value : '').toBe('Untitled Project');
+      });
+
+      // 2. Open single-purpose `add-base` LayerPickerDialog via [+ Import External Module]
       const openBasePickerBtn = view.container.querySelector('[data-open-base-picker="true"]');
       expect(openBasePickerBtn).not.toBeNull();
       if (openBasePickerBtn instanceof HTMLElement) {
@@ -2858,7 +2896,6 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         return el;
       });
       if (pickerDialog instanceof HTMLElement) {
-        // Single-purpose `add-base` mode has zero secondary Edit buttons
         expect(pickerDialog.querySelector('[data-picker-open-doc]')).toBeNull();
         const recipeAddBtn = pickerDialog.querySelector('[data-picker-add-base="saved-noir-mix"]');
         expect(recipeAddBtn).not.toBeNull();
@@ -2876,14 +2913,13 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         }
       }
 
-      // 4 total layers: ★ Self Layer + saved-noir-mix (includes lin-wan-companion) + cozy-rain
+      // 4 total layers: ★ Project Entry + saved-noir-mix (includes lin-wan-companion) + cozy-rain
       // AND `saved-noir-mix` (`vrecipe`) defaults to COLLAPSED as a black-box package until expanded!
       await waitFor(() => {
         expect(view.container.querySelector('[data-stack-total-layers="4"]')).not.toBeNull();
         expect(
           view.container.querySelector('[data-vrecipe-blackbox-badge="saved-noir-mix"]'),
         ).not.toBeNull();
-        // Child `lin-wan-companion` is hidden while `saved-noir-mix` is default-collapsed!
         expect(
           view.container.querySelector('[data-stack-layer-id="lin-wan-companion"]'),
         ).toBeNull();
@@ -2901,7 +2937,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         ).not.toBeNull();
       });
 
-      // 3. Switch to Merged Overview -> CrossLayerOverridesBar + StateTreeDiffExplorer + direct write-through into ★ Self Layer
+      // 3. Switch to Merged Overview -> CrossLayerOverridesBar + StateTreeDiffExplorer
       const mergedOverviewBtn = view.container.querySelector(
         '[data-select-merged-overview="true"]',
       );
@@ -2950,50 +2986,24 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         expect(deletedFlag?.textContent).toContain('Deleted by Cozy Rain');
       });
 
-      // 3b. Transient Test Play without saving first passes `[saved-noir-mix, cozy-rain]` directly!
+      // Rename the active Project inline -> auto-save flushes cleanly before Test Play!
+      const mixTitleEl = view.container.querySelector('[data-studio-inline-title="true"]');
+      if (mixTitleEl instanceof HTMLInputElement) {
+        fireEvent.change(mixTitleEl, { target: { value: 'Rainy Cafe Mix' } });
+      }
       fireEvent.click(screen.getByRole('button', { name: 'Test Play' }));
       await waitFor(() => {
         expect(createSessionPayloads).toHaveLength(1);
         const launch = VIRTUALISM_RPC_SCHEMAS['sessions/createFromLayers'].request.parse(
           createSessionPayloads[0],
         );
-        expect(launch.entryLayerIds).toEqual(['saved-noir-mix', 'cozy-rain']);
-        expect(launch.draftTopLayer).toBeUndefined();
+        expect(launch.entryLayerIds).toHaveLength(1);
+        const persistedMix = storedLayers.find((item) => item.id === launch.entryLayerIds[0]);
+        expect(persistedMix?.title).toBe('Rainy Cafe Mix');
+        expect(persistedMix?.includes).toEqual(['saved-noir-mix', 'cozy-rain']);
       });
 
-      // 3b-ii. Untitled Save -> opens WorkSaveDialog with `vrecipe` defaulted ON (since bases exist) -> submit persists work!
-      const headerSaveBtn = view.container.querySelector('[data-studio-save-btn="true"]');
-      expect(headerSaveBtn).not.toBeNull();
-      if (headerSaveBtn instanceof HTMLElement) {
-        fireEvent.click(headerSaveBtn);
-      }
-      const untitledSaveDialog = await waitFor(() => {
-        const el = document.querySelector('[data-work-save-dialog="true"]');
-        expect(el).not.toBeNull();
-        return el;
-      });
-      if (untitledSaveDialog instanceof HTMLElement) {
-        const recipeKindBtn = untitledSaveDialog.querySelector('[data-save-kind-option="vrecipe"]');
-        expect(recipeKindBtn?.getAttribute('aria-pressed')).toBe('true');
-        fireEvent.change(within(untitledSaveDialog).getByRole('textbox', { name: 'Work title' }), {
-          target: { value: 'Rainy Cafe Mix' },
-        });
-        const submitBtn = untitledSaveDialog.querySelector('[data-work-save-submit="true"]');
-        expect(submitBtn).not.toBeNull();
-        if (submitBtn instanceof HTMLElement) {
-          fireEvent.click(submitBtn);
-        }
-      }
-      await waitFor(() => {
-        expect(savedLayers).toHaveLength(1);
-        expect(savedLayers[0]?.title).toBe('Rainy Cafe Mix');
-        expect(savedLayers[0]?.kind).toBe('vrecipe');
-        expect(savedLayers[0]?.includes).toEqual(['saved-noir-mix', 'cozy-rain']);
-        const titleEl = view.container.querySelector('[data-studio-inline-title="true"]');
-        expect(titleEl instanceof HTMLInputElement ? titleEl.value : '').toBe('Rainy Cafe Mix');
-      });
-
-      // 3c. Click base layer row `cozy-rain` -> BaseLayerReadonlyView (zero edit buttons) -> [Open Layer to Edit ↗] switches activeWork!
+      // 3c. Click base layer row `cozy-rain` -> BaseLayerReadonlyView (zero edit buttons) -> [Open Shared Source ↗] switches root!
       const selectCozyBase = view.container.querySelector('[data-select-layer="cozy-rain"]');
       expect(selectCozyBase).not.toBeNull();
       if (selectCozyBase instanceof HTMLElement) {
@@ -3018,7 +3028,9 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       await waitFor(() => {
         const titleEl = view.container.querySelector('[data-studio-inline-title="true"]');
         expect(titleEl instanceof HTMLInputElement ? titleEl.value : '').toBe('Cozy Rain');
-        expect(view.container.querySelector('[data-studio-doc-status="saved"]')).not.toBeNull();
+        expect(
+          view.container.querySelector('[data-studio-autosave-status="saved"]'),
+        ).not.toBeNull();
       });
 
       // 3d. On-demand CompilePreviewDialog opens from header bar and renders RuntimeProjectionPane
@@ -3036,13 +3048,17 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         }
       }
 
-      // 4. Create a brand-new work via Explorer [+ New] across all 5 clean tabs!
-      const newBlankBtn = view.container.querySelector('[data-explorer-new-btn="true"]');
-      expect(newBlankBtn).not.toBeNull();
-      if (newBlankBtn instanceof HTMLElement) {
-        fireEvent.click(newBlankBtn);
+      // 4. Create a brand-new Project via Explorer [+ New Project] and author across all 5 universal tabs!
+      const newProjectBtn = view.container.querySelector('[data-explorer-new-project="true"]');
+      expect(newProjectBtn).not.toBeNull();
+      if (newProjectBtn instanceof HTMLElement) {
+        fireEvent.click(newProjectBtn);
       }
-      // Inline editable document title directly in the 48px IDE top bar
+      await waitFor(() => {
+        const titleEl = view.container.querySelector('[data-studio-inline-title="true"]');
+        expect(titleEl instanceof HTMLInputElement ? titleEl.value : '').toBe('Untitled Project');
+      });
+
       const inlineTitleInput = view.container.querySelector('[data-studio-inline-title="true"]');
       expect(inlineTitleInput).not.toBeNull();
       if (inlineTitleInput instanceof HTMLInputElement) {
@@ -3074,7 +3090,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         expect(view.container.querySelector('[data-draft-tag-chip="orbital"]')).not.toBeNull();
       });
 
-      // Tab 1: System Prompts (opens dedicated modal dialog, zero inline card shift)
+      // Tab 1: System Prompts
       fireEvent.click(screen.getByRole('button', { name: 'Add System Prompt' }));
       const secDialog = await waitFor(() => {
         const el = document.querySelector('[data-section-editor-dialog="true"]');
@@ -3099,7 +3115,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         ).not.toBeNull();
       });
 
-      // Tab 2: Triggers (opens dedicated modal dialog)
+      // Tab 2: Triggers
       const triggersTab = view.container.querySelector('[data-primitive-tab="triggers"]');
       if (triggersTab instanceof HTMLElement) {
         fireEvent.mouseDown(triggersTab);
@@ -3127,7 +3143,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         expect(view.container.querySelector('[data-draft-trigger="mem-oolong"]')).not.toBeNull();
       });
 
-      // Tab 3: State & Data (Dynamic World State + progressive-disclosure Static Tables)
+      // Tab 3: State & Data (Dynamic World State + Static Lookup Tables)
       const stateTab = view.container.querySelector('[data-primitive-tab="state"]');
       if (stateTab instanceof HTMLElement) {
         fireEvent.mouseDown(stateTab);
@@ -3152,7 +3168,6 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         ).not.toBeNull();
       });
 
-      // Add a Static Lookup Table from the quiet divider bar in Tab 3
       const addTableBtn = view.container.querySelector('[data-add-sandbox-table="true"]');
       expect(addTableBtn).not.toBeNull();
       if (addTableBtn instanceof HTMLElement) {
@@ -3181,59 +3196,12 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         expect(view.container.querySelector('[data-sandbox-table-row="tea_menu"]')).not.toBeNull();
       });
 
-      // Tab 4: Cast & Openings (direct narrative authoring — no tri-state toggle card!)
-      const castTab = view.container.querySelector('[data-primitive-tab="cast"]');
-      expect(castTab).not.toBeNull();
-      if (castTab instanceof HTMLElement) {
-        fireEvent.mouseDown(castTab);
-        fireEvent.click(castTab);
-      }
-      fireEvent.click(await screen.findByRole('button', { name: 'Add Actor' }));
-      fireEvent.change(screen.getByRole('textbox', { name: 'Actor character ID' }), {
-        target: { value: 'aria' },
-      });
-      fireEvent.change(screen.getByRole('textbox', { name: 'Actor display name' }), {
-        target: { value: 'Aria' },
-      });
-      const actorFormEl = view.container.querySelector('[data-cast-actor-form="true"]');
-      if (actorFormEl instanceof HTMLElement) {
-        fireEvent.click(within(actorFormEl).getByRole('button', { name: 'Save' }));
-      }
-      fireEvent.change(screen.getByRole('textbox', { name: 'Player persona name' }), {
-        target: { value: 'Traveler' },
-      });
-
-      // While kind === 'vlayer', `openings` is gated behind `data-openings-vrecipe-gate="true"`
-      expect(view.container.querySelector('[data-openings-vrecipe-gate="true"]')).not.toBeNull();
-      const promoteOpeningsBtn = view.container.querySelector(
-        '[data-promote-to-vrecipe-openings="true"]',
-      );
-      expect(promoteOpeningsBtn).not.toBeNull();
-      if (promoteOpeningsBtn instanceof HTMLElement) {
-        fireEvent.click(promoteOpeningsBtn);
-      }
-      await waitFor(() => {
-        expect(view.container.querySelector('[data-openings-vrecipe-gate="true"]')).toBeNull();
-        expect(view.container.querySelector('[data-capability-panel="openings"]')).not.toBeNull();
-      });
-      fireEvent.click(screen.getByRole('button', { name: 'Add Opening Branch' }));
-      fireEvent.change(screen.getByRole('textbox', { name: 'Opening branch title' }), {
-        target: { value: 'First Dawn' },
-      });
-      fireEvent.change(screen.getByRole('textbox', { name: 'Opening segment text' }), {
-        target: { value: 'Soft steam curls above the ceramic cups.' },
-      });
-      const openFormEl = view.container.querySelector('[data-opening-editor-form="true"]');
-      if (openFormEl instanceof HTMLElement) {
-        fireEvent.click(within(openFormEl).getByRole('button', { name: 'Save' }));
-      }
-
-      // Tab 5: Scripts & Advanced (Sandbox Rule Script + live test + compact 4-switch Runtime Protocol card)
-      const advTab = view.container.querySelector('[data-primitive-tab="advanced"]');
-      expect(advTab).not.toBeNull();
-      if (advTab instanceof HTMLElement) {
-        fireEvent.mouseDown(advTab);
-        fireEvent.click(advTab);
+      // Tab 4: Scripts & UI (Sandbox Rule Script + live test)
+      const scriptsTab = view.container.querySelector('[data-primitive-tab="scripts"]');
+      expect(scriptsTab).not.toBeNull();
+      if (scriptsTab instanceof HTMLElement) {
+        fireEvent.mouseDown(scriptsTab);
+        fireEvent.click(scriptsTab);
       }
       const addScriptBtn = await waitFor(() => {
         const el = view.container.querySelector('[data-add-sandbox-script="true"]');
@@ -3276,10 +3244,61 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         expect(view.container.querySelector('[data-sandbox-script-row="brew_tea"]')).not.toBeNull();
       });
 
-      const enableMultiBtn = view.container.querySelector('[data-cap-tri="multi-actor:enable"]');
-      if (enableMultiBtn instanceof HTMLElement) {
-        fireEvent.click(enableMultiBtn);
+      // Tab 5: Capabilities Host -> mount `cast`, `openings`, and `multi-actor` on demand via Picker
+      const capTab = view.container.querySelector('[data-primitive-tab="capabilities"]');
+      expect(capTab).not.toBeNull();
+      if (capTab instanceof HTMLElement) {
+        fireEvent.mouseDown(capTab);
+        fireEvent.click(capTab);
       }
+      const mountCapability = async (capId: string): Promise<void> => {
+        const mountBtn = view.container.querySelector('[data-mount-capability-btn="true"]');
+        expect(mountBtn).not.toBeNull();
+        if (mountBtn instanceof HTMLElement) {
+          fireEvent.click(mountBtn);
+        }
+        const picker = await waitFor(() => {
+          const el = document.querySelector('[data-capability-picker="true"]');
+          expect(el).not.toBeNull();
+          return el;
+        });
+        const opt = picker?.querySelector(`[data-mount-capability-option="${capId}"]`);
+        expect(opt).not.toBeNull();
+        if (opt instanceof HTMLElement) {
+          fireEvent.click(opt);
+        }
+      };
+
+      await mountCapability('cast');
+      fireEvent.click(await screen.findByRole('button', { name: 'Add Actor' }));
+      fireEvent.change(screen.getByRole('textbox', { name: 'Actor character ID' }), {
+        target: { value: 'aria' },
+      });
+      fireEvent.change(screen.getByRole('textbox', { name: 'Actor display name' }), {
+        target: { value: 'Aria' },
+      });
+      const actorFormEl = view.container.querySelector('[data-cast-actor-form="true"]');
+      if (actorFormEl instanceof HTMLElement) {
+        fireEvent.click(within(actorFormEl).getByRole('button', { name: 'Save' }));
+      }
+      fireEvent.change(screen.getByRole('textbox', { name: 'Player persona name' }), {
+        target: { value: 'Traveler' },
+      });
+
+      await mountCapability('openings');
+      fireEvent.click(screen.getByRole('button', { name: 'Add Opening Branch' }));
+      fireEvent.change(screen.getByRole('textbox', { name: 'Opening branch title' }), {
+        target: { value: 'First Dawn' },
+      });
+      fireEvent.change(screen.getByRole('textbox', { name: 'Opening segment text' }), {
+        target: { value: 'Soft steam curls above the ceramic cups.' },
+      });
+      const openFormEl = view.container.querySelector('[data-opening-editor-form="true"]');
+      if (openFormEl instanceof HTMLElement) {
+        fireEvent.click(within(openFormEl).getByRole('button', { name: 'Save' }));
+      }
+
+      await mountCapability('multi-actor');
       const multiPanel = await waitFor(() => {
         const el = view.container.querySelector('[data-capability-panel="multi-actor"]');
         expect(el).not.toBeNull();
@@ -3289,30 +3308,25 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         fireEvent.click(within(multiPanel).getByRole('button', { name: '3' }));
       }
 
-      // 1-click Save via Top IDE Bar (titled work saves directly without modal!)
-      const saveDirectBtn = view.container.querySelector('[data-studio-save-btn="true"]');
-      expect(saveDirectBtn).not.toBeNull();
-      if (saveDirectBtn instanceof HTMLElement) {
-        fireEvent.click(saveDirectBtn);
-      }
+      // Immediate flush via Ctrl+S persists every tab edit cleanly via `layers/saveBatch`
+      fireEvent.keyDown(window, { key: 's', ctrlKey: true });
 
       await waitFor(() => {
-        expect(savedLayers).toHaveLength(2);
-        const saved = savedLayers[1];
-        expect(saved?.title).toBe('Moonlit Teahouse');
-        expect(saved?.kind).toBe('vrecipe');
-        expect(saved?.folder).toBe('scifi/teahouse');
-        expect(saved?.tags).toEqual(['cozy', 'orbital']);
-        expect(saved?.tables?.['tea_menu']).toEqual({ oolong: 5 });
-        expect(saved?.scripts?.['brew_tea']?.id).toBe('brew_tea');
-        expect(saved?.sections?.['teahouse:premise']?.content).toContain('orbital teahouse');
-        expect(saved?.triggers?.['mem-oolong']?.anchors).toEqual(['oolong', 'kettle']);
-        expect(saved?.state?.initialStateMerge).toEqual({ warmth: 80 });
-        expect(saved?.capabilities?.[BUILTIN_CAPABILITY_IDS.multiActor]).toEqual({
+        const teahouse = storedLayers.find((item) => item.title === 'Moonlit Teahouse');
+        expect(teahouse).toBeDefined();
+        expect(teahouse?.kind).toBe('vrecipe');
+        expect(teahouse?.folder).toBe('scifi/teahouse');
+        expect(teahouse?.tags).toEqual(['cozy', 'orbital']);
+        expect(teahouse?.tables?.['tea_menu']).toEqual({ oolong: 5 });
+        expect(teahouse?.scripts?.['brew_tea']?.id).toBe('brew_tea');
+        expect(teahouse?.sections?.['teahouse:premise']?.content).toContain('orbital teahouse');
+        expect(teahouse?.triggers?.['mem-oolong']?.anchors).toEqual(['oolong', 'kettle']);
+        expect(teahouse?.state?.initialStateMerge).toEqual({ warmth: 80 });
+        expect(teahouse?.capabilities?.[BUILTIN_CAPABILITY_IDS.multiActor]).toEqual({
           maxActorsPerTurn: 3,
         });
-        expect(saved?.capabilities?.[BUILTIN_CAPABILITY_IDS.cast]).toBeDefined();
-        expect(saved?.capabilities?.[BUILTIN_CAPABILITY_IDS.openings]).toBeDefined();
+        expect(teahouse?.capabilities?.[BUILTIN_CAPABILITY_IDS.cast]).toBeDefined();
+        expect(teahouse?.capabilities?.[BUILTIN_CAPABILITY_IDS.openings]).toBeDefined();
       });
 
       // Save As Copy… button lives inside the DocPropertiesDrawer and forks under a fresh ID
@@ -3329,6 +3343,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         expect(el).not.toBeNull();
         return el;
       });
+      const countBeforeCopy = savedLayers.length;
       if (copyDialog instanceof HTMLElement) {
         const copySubmit = copyDialog.querySelector('[data-work-save-submit="true"]');
         expect(copySubmit).not.toBeNull();
@@ -3336,20 +3351,21 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
           fireEvent.click(copySubmit);
         }
       }
-      await waitFor(() => {
-        expect(savedLayers).toHaveLength(3);
-        expect(savedLayers[2]?.title).toContain('Moonlit Teahouse');
-        expect(savedLayers[2]?.id).not.toBe(savedLayers[1]?.id);
+      const copiedLayer = await waitFor(() => {
+        expect(savedLayers.length).toBeGreaterThan(countBeforeCopy);
+        const latest = savedLayers.at(-1);
+        expect(latest?.title).toContain('Moonlit Teahouse');
+        return latest;
       });
 
-      // Test Play launches cleanly from the saved single layer
+      // Test Play launches cleanly from the saved copied project
       fireEvent.click(screen.getByRole('button', { name: 'Test Play' }));
       await waitFor(() => {
         expect(createSessionPayloads).toHaveLength(2);
         const launch = VIRTUALISM_RPC_SCHEMAS['sessions/createFromLayers'].request.parse(
           createSessionPayloads[1],
         );
-        expect(launch.entryLayerIds).toEqual([savedLayers[2]?.id]);
+        expect(launch.entryLayerIds).toEqual([copiedLayer?.id]);
       });
 
       // Open `lin-wan-companion` from Left IDE Explorer, then verify cycle guard blocks `saved-noir-mix`
@@ -3406,6 +3422,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
 
       view.unmount();
     } finally {
+      disposeRpCaps();
       navStore.dispose();
       disposeSlices();
       i18nCtrl.dispose();
@@ -3465,6 +3482,13 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         kind: 'vrecipe',
         folder: 'voyages',
       },
+      {
+        id: parseLayerId('custom-local-scene'),
+        version: '1.0.0',
+        title: 'Internal Local Scene',
+        kind: 'vlayer',
+        ownerProjectId: parseLayerId('custom-campaign-recipe'),
+      },
     ];
 
     const createdPayloads: unknown[] = [];
@@ -3482,6 +3506,10 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
               pendingCodeTrust: [],
             },
           };
+        }
+        if (endpoint === 'layers/saveBatch') {
+          const parsed = VIRTUALISM_RPC_SCHEMAS['layers/saveBatch'].request.parse(payload);
+          return { ok: true, value: { layers: [...parsed.layers] } };
         }
         if (endpoint === 'sessions/createFromLayers') {
           createdPayloads.push(payload);
@@ -3569,8 +3597,12 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         expect(view.container.querySelector('[data-theater-tag="tactical"]')).not.toBeNull();
       });
 
-      // Strict Pure Theater Anti-Clutter: ZERO vlayer bricks, ZERO folder paths, ZERO raw IDs/versions!
+      // Strict Pure Theater Anti-Clutter: ZERO vlayer bricks, ZERO project-local sub-layers, ZERO folder paths, ZERO raw IDs!
       expect(screen.queryByText(/Generic Tactical Rules/)).toBeNull();
+      expect(screen.queryByText(/Internal Local Scene/)).toBeNull();
+      expect(
+        view.container.querySelector('[data-theater-story-card="custom-local-scene"]'),
+      ).toBeNull();
       expect(screen.queryByText(/campaigns\/clockwork/)).toBeNull();
       expect(screen.queryByText(/custom-campaign-recipe/)).toBeNull();
 
@@ -4199,6 +4231,628 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
 
       view.unmount();
     } finally {
+      navStore.dispose();
+      disposeSlices();
+      i18nCtrl.dispose();
+      themeCtrl.dispose();
+    }
+  });
+
+  it('enforces zero RP/Persona leakage in core Studio and hosts pluggable TavernStudioService capabilities with generic JSON fallback', async () => {
+    const i18nCtrl = createTavernI18nService({ initialLocale: 'en-US' });
+    const disposeSlices = registerBuiltInSliceI18nResources(i18nCtrl.service);
+    const themeCtrl = createTavernThemeService({ initialPreference: 'dark' });
+    const a2ui = createTavernA2UIService();
+    const studioService = createTavernStudioService();
+    const disposeRpCaps = registerBuiltInRpCapabilities(studioService, i18nCtrl.service);
+    const liveSession = createTavernLiveSessionBridge();
+
+    const cleanProject: PromptLayerDef = {
+      id: parseLayerId('proj-clean-agent'),
+      version: '1.0.0',
+      title: 'Clean Productivity Agent',
+      kind: 'vrecipe',
+    };
+    let persistedLayers: PromptLayerDef[] = [cleanProject];
+
+    const rpc = createTavernRpcClient({
+      async call(_channel, endpoint, payload) {
+        if (endpoint === 'layers/list') {
+          return { ok: true, value: { layers: [...persistedLayers] } };
+        }
+        if (endpoint === 'assets/list') {
+          return {
+            ok: true,
+            value: { packages: [], layers: [...persistedLayers], pendingCodeTrust: [] },
+          };
+        }
+        if (endpoint === 'layers/saveBatch') {
+          const parsed = VIRTUALISM_RPC_SCHEMAS['layers/saveBatch'].request.parse(payload);
+          for (const layer of parsed.layers) {
+            persistedLayers = [...persistedLayers.filter((l) => l.id !== layer.id), layer];
+          }
+          return { ok: true, value: { layers: [...parsed.layers] } };
+        }
+        if (endpoint === 'layers/previewStack') {
+          return {
+            ok: true,
+            value: {
+              linearizedLayers: persistedLayers,
+              folded: foldLayerStack(persistedLayers),
+              compiledTier0: '',
+              estimatedPrefixTokens: 0,
+            },
+          };
+        }
+        return { ok: false, error: { code: 'UNKNOWN', message: endpoint, details: {} } };
+      },
+    });
+
+    const navStore = createShellNavigationStore({ initialPanel: 'canvas' });
+    const shellValue: TavernShellContextValue = {
+      theme: themeCtrl.service,
+      i18n: i18nCtrl.service,
+      a2ui,
+      tavernStudio: studioService,
+      liveSession,
+      rpc,
+      remote: {} as TavernShellContextValue['remote'],
+      activePanel: 'canvas',
+      previousWorkspacePanel: 'canvas',
+      activeSettingsSection: 'appearance',
+      setActivePanel: navStore.setActivePanel,
+      openSettings: navStore.openSettings,
+      setSettingsSection: navStore.setSettingsSection,
+      exitSettings: navStore.exitSettings,
+      activeSessionId: undefined,
+      setActiveSessionId: navStore.setActiveSessionId,
+      renderSlot: () => null,
+      SessionProvider: ({ children }) => <>{children}</>,
+    };
+
+    try {
+      const view = render(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <TavernShellProvider value={shellValue}>
+            <CanvasPage />
+          </TavernShellProvider>
+        </LocalizationProvider>,
+      );
+
+      // 1. Strictly 5 domain-agnostic tabs — ZERO `cast` / `角色与开场` tab!
+      await waitFor(() => {
+        const tabs = Array.from(view.container.querySelectorAll('[data-primitive-tab]')).map((el) =>
+          el.getAttribute('data-primitive-tab'),
+        );
+        expect(tabs).toEqual(['sections', 'triggers', 'state', 'scripts', 'capabilities']);
+      });
+
+      // 2. Clean non-RP project hides `actor` input completely in SectionEditDialog & TriggerEditDialog
+      fireEvent.click(screen.getByRole('button', { name: 'Add System Prompt' }));
+      const cleanSecDialog = await waitFor(() => {
+        const el = document.querySelector('[data-section-editor-dialog="true"]');
+        expect(el).not.toBeNull();
+        return el;
+      });
+      expect(cleanSecDialog?.querySelector('[data-section-actor-input="true"]')).toBeNull();
+      fireEvent.click(
+        within(cleanSecDialog as HTMLElement).getByRole('button', { name: 'Cancel' }),
+      );
+
+      const triggersTab = view.container.querySelector('[data-primitive-tab="triggers"]');
+      if (triggersTab instanceof HTMLElement) {
+        fireEvent.mouseDown(triggersTab);
+        fireEvent.click(triggersTab);
+      }
+      fireEvent.click(await screen.findByRole('button', { name: 'Add Trigger' }));
+      const cleanTrigDialog = await waitFor(() => {
+        const el = document.querySelector('[data-trigger-editor-dialog="true"]');
+        expect(el).not.toBeNull();
+        return el;
+      });
+      expect(cleanTrigDialog?.querySelector('[data-trigger-actor-input="true"]')).toBeNull();
+      fireEvent.click(
+        within(cleanTrigDialog as HTMLElement).getByRole('button', { name: 'Cancel' }),
+      );
+
+      // 3. Capabilities tab starts 100% empty with 0 RP forms and a clean [+ Mount Capability] button
+      const capTab = view.container.querySelector('[data-primitive-tab="capabilities"]');
+      if (capTab instanceof HTMLElement) {
+        fireEvent.mouseDown(capTab);
+        fireEvent.click(capTab);
+      }
+      await waitFor(() => {
+        expect(view.container.querySelector('[data-capabilities-empty="true"]')).not.toBeNull();
+        expect(view.container.querySelector('[data-capability-panel="cast"]')).toBeNull();
+        expect(view.container.querySelector('[data-capability-panel="openings"]')).toBeNull();
+      });
+
+      // 4. Dynamically register a 3rd-party custom plugin capability with a custom PanelComponent
+      const disposeCustomCap = studioService.registerCapability({
+        capabilityId: 'plugin-telemetry',
+        label: () => 'Telemetry Plugin',
+        description: () => 'Custom third-party telemetry panel.',
+        defaultValue: () => ({ sampleRate: 1 }),
+        PanelComponent: ({ config }) => (
+          <div data-custom-plugin-panel="plugin-telemetry">
+            {`Custom Telemetry Active: ${JSON.stringify(config)}`}
+          </div>
+        ),
+      });
+
+      // Open Capability Picker and mount `cast`, `plugin-telemetry`, and an unregistered custom ID
+      const openPicker = async (): Promise<HTMLElement> => {
+        const btn = view.container.querySelector('[data-mount-capability-btn="true"]');
+        expect(btn).not.toBeNull();
+        if (btn instanceof HTMLElement) {
+          fireEvent.click(btn);
+        }
+        const el = await waitFor(() => {
+          const dlg = document.querySelector('[data-capability-picker="true"]');
+          expect(dlg).not.toBeNull();
+          return dlg;
+        });
+        return el as HTMLElement;
+      };
+
+      const picker1 = await openPicker();
+      const mountCastOpt = picker1.querySelector('[data-mount-capability-option="cast"]');
+      expect(mountCastOpt).not.toBeNull();
+      if (mountCastOpt instanceof HTMLElement) {
+        fireEvent.click(mountCastOpt);
+      }
+      await waitFor(() => {
+        expect(view.container.querySelector('[data-capability-panel="cast"]')).not.toBeNull();
+      });
+
+      // Mounting `cast` (`enablesActorScoping: true`) dynamically unlocks the `actor` input in SectionEditDialog!
+      const sectionsTab = view.container.querySelector('[data-primitive-tab="sections"]');
+      if (sectionsTab instanceof HTMLElement) {
+        fireEvent.mouseDown(sectionsTab);
+        fireEvent.click(sectionsTab);
+      }
+      fireEvent.click(await screen.findByRole('button', { name: 'Add System Prompt' }));
+      const rpSecDialog = await waitFor(() => {
+        const el = document.querySelector('[data-section-editor-dialog="true"]');
+        expect(el).not.toBeNull();
+        return el;
+      });
+      expect(rpSecDialog?.querySelector('[data-section-actor-input="true"]')).not.toBeNull();
+      fireEvent.click(within(rpSecDialog as HTMLElement).getByRole('button', { name: 'Cancel' }));
+
+      // Return to Capabilities tab, mount 3rd-party `plugin-telemetry` & unregistered custom ID `custom-weather`
+      if (capTab instanceof HTMLElement) {
+        fireEvent.mouseDown(capTab);
+        fireEvent.click(capTab);
+      }
+      const picker2 = await openPicker();
+      const mountTelemetryOpt = picker2.querySelector(
+        '[data-mount-capability-option="plugin-telemetry"]',
+      );
+      expect(mountTelemetryOpt).not.toBeNull();
+      if (mountTelemetryOpt instanceof HTMLElement) {
+        fireEvent.click(mountTelemetryOpt);
+      }
+      await waitFor(() => {
+        const customPanel = view.container.querySelector(
+          '[data-custom-plugin-panel="plugin-telemetry"]',
+        );
+        expect(customPanel?.textContent).toContain('Custom Telemetry Active: {"sampleRate":1}');
+      });
+
+      // Mount unregistered custom capability ID -> renders generic TavernJsonTree + JSON editor fallback
+      const picker3 = await openPicker();
+      const customIdInput = picker3.querySelector('[data-custom-capability-input="true"]');
+      const customJsonInput = picker3.querySelector('[data-custom-capability-json-input="true"]');
+      if (customIdInput instanceof HTMLInputElement) {
+        fireEvent.change(customIdInput, { target: { value: 'custom-weather' } });
+      }
+      if (customJsonInput instanceof HTMLTextAreaElement) {
+        fireEvent.change(customJsonInput, { target: { value: '{"season":"autumn"}' } });
+      }
+      const mountCustomBtn = picker3.querySelector('[data-mount-custom-capability-btn="true"]');
+      expect(mountCustomBtn).not.toBeNull();
+      if (mountCustomBtn instanceof HTMLElement) {
+        fireEvent.click(mountCustomBtn);
+      }
+      await waitFor(() => {
+        const fallback = view.container.querySelector(
+          '[data-capability-generic-fallback="custom-weather"]',
+        );
+        expect(fallback).not.toBeNull();
+        expect(fallback?.textContent).toContain('autumn');
+      });
+
+      // Disposing the 3rd-party plugin reversibly falls back `plugin-telemetry` to generic JSON tree!
+      disposeCustomCap();
+      await waitFor(() => {
+        expect(
+          view.container.querySelector('[data-custom-plugin-panel="plugin-telemetry"]'),
+        ).toBeNull();
+        expect(
+          view.container.querySelector('[data-capability-generic-fallback="plugin-telemetry"]'),
+        ).not.toBeNull();
+      });
+
+      view.unmount();
+    } finally {
+      disposeRpCaps();
+      navStore.dispose();
+      disposeSlices();
+      i18nCtrl.dispose();
+      themeCtrl.dispose();
+    }
+  });
+
+  it('runs Project-Centric real-time auto-saving IDE with Project-Local in-place editing, 1-click Fork, Publish to Library, pre-launch flush, and F5 refresh survival', async () => {
+    const i18nCtrl = createTavernI18nService({ initialLocale: 'en-US' });
+    const disposeSlices = registerBuiltInSliceI18nResources(i18nCtrl.service);
+    const themeCtrl = createTavernThemeService({ initialPreference: 'dark' });
+    const a2ui = createTavernA2UIService();
+    const studioService = createTavernStudioService();
+    const disposeRpCaps = registerBuiltInRpCapabilities(studioService, i18nCtrl.service);
+    const liveSession = createTavernLiveSessionBridge();
+
+    const sharedWorldModule: PromptLayerDef = {
+      id: parseLayerId('shared-harbor-world'),
+      version: '1.0.0',
+      title: 'Shared Harbor World',
+      kind: 'vlayer',
+      sections: {
+        'world:setting': {
+          order: 100,
+          title: 'Harbor Setting',
+          content: 'Salt mist over brass lamps.',
+        },
+      },
+    };
+    const starterProject: PromptLayerDef = {
+      id: parseLayerId('proj-starter'),
+      version: '1.0.0',
+      title: 'Starter Story',
+      kind: 'vrecipe',
+      includes: [sharedWorldModule.id],
+    };
+
+    const backendDb = new Map<string, PromptLayerDef>([
+      [sharedWorldModule.id, sharedWorldModule],
+      [starterProject.id, starterProject],
+    ]);
+    const saveCalls: PromptLayerDef[] = [];
+    const saveBatchCalls: (readonly PromptLayerDef[])[] = [];
+    const rpcCallOrder: string[] = [];
+    const launchedPayloads: unknown[] = [];
+
+    const rpc = createTavernRpcClient({
+      async call(_channel, endpoint, payload) {
+        rpcCallOrder.push(endpoint);
+        if (endpoint === 'layers/list') {
+          return { ok: true, value: { layers: [...backendDb.values()] } };
+        }
+        if (endpoint === 'assets/list') {
+          return {
+            ok: true,
+            value: { packages: [], layers: [...backendDb.values()], pendingCodeTrust: [] },
+          };
+        }
+        if (endpoint === 'layers/save') {
+          const parsed = VIRTUALISM_RPC_SCHEMAS['layers/save'].request.parse(payload);
+          backendDb.set(parsed.layer.id, parsed.layer);
+          saveCalls.push(parsed.layer);
+          return { ok: true, value: { layer: parsed.layer } };
+        }
+        if (endpoint === 'layers/saveBatch') {
+          const parsed = VIRTUALISM_RPC_SCHEMAS['layers/saveBatch'].request.parse(payload);
+          for (const layer of parsed.layers) {
+            backendDb.set(layer.id, layer);
+          }
+          saveBatchCalls.push(parsed.layers);
+          return { ok: true, value: { layers: [...parsed.layers] } };
+        }
+        if (endpoint === 'layers/delete') {
+          const parsed = VIRTUALISM_RPC_SCHEMAS['layers/delete'].request.parse(payload);
+          const deletedLocalLayerIds: PromptLayerDef['id'][] = [];
+          backendDb.delete(parsed.layerId);
+          if (parsed.cascadeProjectLocal) {
+            for (const item of [...backendDb.values()]) {
+              if (item.ownerProjectId === parsed.layerId) {
+                backendDb.delete(item.id);
+                deletedLocalLayerIds.push(item.id);
+              }
+            }
+          }
+          return {
+            ok: true,
+            value: {
+              deleted: true,
+              layerId: parsed.layerId,
+              ...(deletedLocalLayerIds.length > 0 ? { deletedLocalLayerIds } : {}),
+            },
+          };
+        }
+        if (endpoint === 'layers/previewStack') {
+          return {
+            ok: true,
+            value: {
+              linearizedLayers: [starterProject],
+              folded: foldLayerStack([starterProject]),
+              compiledTier0: 'preview',
+              estimatedPrefixTokens: 12,
+            },
+          };
+        }
+        if (endpoint === 'sessions/createFromLayers') {
+          launchedPayloads.push(payload);
+          return {
+            ok: true,
+            value: {
+              sessionId: SessionId('sess-ide-launch'),
+              primaryLayerId: starterProject.id,
+              layerOrder: [starterProject.id],
+              mode: 'dm',
+              activeToolNames: [],
+            },
+          };
+        }
+        return { ok: false, error: { code: 'UNKNOWN', message: endpoint, details: {} } };
+      },
+    });
+
+    const navStore = createShellNavigationStore({ initialPanel: 'canvas' });
+    const makeShell = (): TavernShellContextValue => ({
+      theme: themeCtrl.service,
+      i18n: i18nCtrl.service,
+      a2ui,
+      tavernStudio: studioService,
+      liveSession,
+      rpc,
+      remote: {} as TavernShellContextValue['remote'],
+      activePanel: 'canvas',
+      previousWorkspacePanel: 'canvas',
+      activeSettingsSection: 'appearance',
+      setActivePanel: navStore.setActivePanel,
+      openSettings: navStore.openSettings,
+      setSettingsSection: navStore.setSettingsSection,
+      exitSettings: navStore.exitSettings,
+      activeSessionId: undefined,
+      setActiveSessionId: navStore.setActiveSessionId,
+      renderSlot: () => null,
+      SessionProvider: ({ children }) => <>{children}</>,
+    });
+
+    try {
+      const view1 = render(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <TavernShellProvider value={makeShell()}>
+            <CanvasPage />
+          </TavernShellProvider>
+        </LocalizationProvider>,
+      );
+
+      // 1. Two-Section Explorer: `My Projects` vs `Shared Library`, auto-opening `Starter Story`
+      await waitFor(() => {
+        const projectsSec = view1.container.querySelector(
+          '[data-explorer-projects-section="true"]',
+        );
+        const librarySec = view1.container.querySelector('[data-explorer-library-section="true"]');
+        expect(projectsSec?.querySelector('[data-explorer-file="proj-starter"]')).not.toBeNull();
+        expect(
+          librarySec?.querySelector('[data-explorer-file="shared-harbor-world"]'),
+        ).not.toBeNull();
+        expect(librarySec?.querySelector('[data-explorer-file="proj-starter"]')).toBeNull();
+      });
+
+      // 2. Click external Shared Library module in Column 2 -> read-only view -> 1-click Fork into Project!
+      const externalRowBtn = view1.container.querySelector(
+        '[data-select-layer="shared-harbor-world"]',
+      );
+      expect(externalRowBtn).not.toBeNull();
+      if (externalRowBtn instanceof HTMLElement) {
+        fireEvent.click(externalRowBtn);
+      }
+      const forkBtn = await waitFor(() => {
+        expect(
+          view1.container.querySelector('[data-base-layer-readonly-view="shared-harbor-world"]'),
+        ).not.toBeNull();
+        const btn = view1.container.querySelector(
+          '[data-fork-base-into-project="shared-harbor-world"]',
+        );
+        expect(btn).not.toBeNull();
+        return btn;
+      });
+      if (forkBtn instanceof HTMLElement) {
+        fireEvent.click(forkBtn);
+      }
+
+      // Fork atomically saves `[forkedLocal, updatedProject]` via `layers/saveBatch` and opens in-place!
+      const forkedLocalId = await waitFor(() => {
+        expect(saveBatchCalls.length).toBeGreaterThanOrEqual(1);
+        const batch = saveBatchCalls.at(-1);
+        const local = batch?.find((l) => l.ownerProjectId === starterProject.id);
+        expect(local).toBeDefined();
+        expect(local?.kind).toBe('vlayer');
+        expect(
+          view1.container.querySelector(`[data-local-layer-banner="${local?.id ?? ''}"]`),
+        ).not.toBeNull();
+        return local?.id;
+      });
+      expect(forkedLocalId).toBeDefined();
+
+      // Verify forked local layer appears nested under `Starter Story` and NEVER leaks into `Shared Library`
+      const projectsSection = view1.container.querySelector(
+        '[data-explorer-projects-section="true"]',
+      );
+      const librarySection = view1.container.querySelector(
+        '[data-explorer-library-section="true"]',
+      );
+      expect(
+        projectsSection?.querySelector(
+          `[data-explorer-project-children="proj-starter"] [data-explorer-file="${forkedLocalId ?? ''}"]`,
+        ),
+      ).not.toBeNull();
+      expect(
+        librarySection?.querySelector(`[data-explorer-file="${forkedLocalId ?? ''}"]`),
+      ).toBeNull();
+
+      // 3. Create another Project-Local Layer (`+ New Project Layer`) -> edits in-place -> auto-saves!
+      const createLocalBtn = view1.container.querySelector('[data-create-project-layer="true"]');
+      expect(createLocalBtn).not.toBeNull();
+      if (createLocalBtn instanceof HTMLElement) {
+        fireEvent.click(createLocalBtn);
+      }
+      const newLocalId = await waitFor(() => {
+        const banner = view1.container.querySelector('[data-local-layer-banner]');
+        const id = banner?.getAttribute('data-local-layer-banner');
+        expect(id).toBeTruthy();
+        expect(id).not.toBe(forkedLocalId);
+        return id as string;
+      });
+
+      // Edit the local layer's title via header breadcrumb inline input & add a prompt section
+      expect(
+        view1.container.querySelector('[data-studio-breadcrumb-project="true"]'),
+      ).not.toBeNull();
+      const titleInput = view1.container.querySelector('[data-studio-inline-title="true"]');
+      if (titleInput instanceof HTMLInputElement) {
+        fireEvent.change(titleInput, { target: { value: 'Harbor Weather Local' } });
+      }
+      fireEvent.click(screen.getByRole('button', { name: 'Add System Prompt' }));
+      const secDialog = await waitFor(() => {
+        const dlg = document.querySelector('[data-section-editor-dialog="true"]');
+        expect(dlg).not.toBeNull();
+        return dlg as HTMLElement;
+      });
+      fireEvent.change(within(secDialog).getByRole('textbox', { name: 'System prompt ID' }), {
+        target: { value: 'weather:fog' },
+      });
+      fireEvent.change(within(secDialog).getByRole('textbox', { name: 'System prompt content' }), {
+        target: { value: 'Thick coastal fog rolls in at midnight.' },
+      });
+      fireEvent.click(within(secDialog).getByRole('button', { name: 'Save' }));
+
+      // Wait for 300ms real-time auto-save to commit via `layers/saveBatch`
+      await waitFor(
+        () => {
+          const savedLocal = backendDb.get(newLocalId);
+          expect(savedLocal?.title).toBe('Harbor Weather Local');
+          expect(savedLocal?.sections?.['weather:fog']?.content).toBe(
+            'Thick coastal fog rolls in at midnight.',
+          );
+          expect(
+            view1.container.querySelector('[data-studio-autosave-status="saved"]'),
+          ).not.toBeNull();
+        },
+        { timeout: 2500 },
+      );
+
+      // 4. Publish the Project-Local Layer to Shared Library -> creates standalone copy without leaving Project
+      const publishBtn = view1.container.querySelector(
+        `[data-publish-local-to-library="${newLocalId}"]`,
+      );
+      expect(publishBtn).not.toBeNull();
+      if (publishBtn instanceof HTMLElement) {
+        fireEvent.click(publishBtn);
+      }
+      await waitFor(() => {
+        const published = saveCalls.find(
+          (l) => l.title === 'Harbor Weather Local' && l.ownerProjectId === undefined,
+        );
+        expect(published).toBeDefined();
+        expect(
+          view1.container
+            .querySelector('[data-explorer-library-section="true"]')
+            ?.querySelector(`[data-explorer-file="${published?.id ?? ''}"]`),
+        ).not.toBeNull();
+      });
+
+      // 5. Switch to Triggers tab, make a rapid edit, and immediately click `Test Play` BEFORE 300ms timer fires!
+      const triggersTab = view1.container.querySelector('[data-primitive-tab="triggers"]');
+      if (triggersTab instanceof HTMLElement) {
+        fireEvent.mouseDown(triggersTab);
+        fireEvent.click(triggersTab);
+      }
+      fireEvent.click(await screen.findByRole('button', { name: 'Add Trigger' }));
+      const trigDialog = await waitFor(() => {
+        const dlg = document.querySelector('[data-trigger-editor-dialog="true"]');
+        expect(dlg).not.toBeNull();
+        return dlg as HTMLElement;
+      });
+      fireEvent.change(within(trigDialog).getByRole('textbox', { name: 'Trigger ID' }), {
+        target: { value: 'trig-foghorn' },
+      });
+      fireEvent.change(within(trigDialog).getByRole('textbox', { name: 'Trigger anchors' }), {
+        target: { value: 'foghorn' },
+      });
+      fireEvent.change(within(trigDialog).getByRole('textbox', { name: 'Trigger content' }), {
+        target: { value: 'A distant foghorn echoes twice.' },
+      });
+      fireEvent.click(within(trigDialog).getByRole('button', { name: 'Save' }));
+
+      rpcCallOrder.length = 0;
+      fireEvent.click(screen.getByRole('button', { name: 'Test Play' }));
+      await waitFor(() => {
+        expect(launchedPayloads).toHaveLength(1);
+        const saveIdx = rpcCallOrder.indexOf('layers/saveBatch');
+        const launchIdx = rpcCallOrder.indexOf('sessions/createFromLayers');
+        expect(saveIdx).toBeGreaterThanOrEqual(0);
+        expect(launchIdx).toBeGreaterThan(saveIdx);
+        expect(backendDb.get(newLocalId)?.triggers?.['trig-foghorn']?.content).toBe(
+          'A distant foghorn echoes twice.',
+        );
+      });
+
+      // 6. Simulate Browser F5 Refresh: unmount completely & remount a brand-new <CanvasPage />!
+      view1.unmount();
+
+      const view2 = render(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <TavernShellProvider value={makeShell()}>
+            <CanvasPage />
+          </TavernShellProvider>
+        </LocalizationProvider>,
+      );
+
+      // Restores exact active project, `local-layer` focus, `triggers` tab, AND all auto-saved content!
+      await waitFor(() => {
+        expect(
+          view2.container.querySelector(`[data-local-layer-banner="${newLocalId}"]`),
+        ).not.toBeNull();
+        const restoredTitle = view2.container.querySelector('[data-studio-inline-title="true"]');
+        expect(restoredTitle instanceof HTMLInputElement ? restoredTitle.value : '').toBe(
+          'Harbor Weather Local',
+        );
+        expect(view2.container.querySelector('[data-draft-trigger="trig-foghorn"]')).not.toBeNull();
+      });
+
+      // Switch back to prompts tab and confirm the auto-saved section survived refresh intact!
+      const restoredSecTab = view2.container.querySelector('[data-primitive-tab="sections"]');
+      if (restoredSecTab instanceof HTMLElement) {
+        fireEvent.mouseDown(restoredSecTab);
+        fireEvent.click(restoredSecTab);
+      }
+      await waitFor(() => {
+        expect(view2.container.querySelector('[data-draft-section="weather:fog"]')).not.toBeNull();
+      });
+
+      // 7. Create a new standalone Shared Library module via `+ New Module`
+      const newLibBtn = view2.container.querySelector('[data-explorer-new-library-layer="true"]');
+      expect(newLibBtn).not.toBeNull();
+      if (newLibBtn instanceof HTMLElement) {
+        fireEvent.click(newLibBtn);
+      }
+      await waitFor(() => {
+        const titleEl = view2.container.querySelector('[data-studio-inline-title="true"]');
+        expect(titleEl instanceof HTMLInputElement ? titleEl.value : '').toBe('Untitled Module');
+        const createdLib = saveCalls.find(
+          (l) =>
+            l.title === 'Untitled Module' && l.kind === 'vlayer' && l.ownerProjectId === undefined,
+        );
+        expect(createdLib).toBeDefined();
+      });
+
+      view2.unmount();
+    } finally {
+      disposeRpCaps();
       navStore.dispose();
       disposeSlices();
       i18nCtrl.dispose();

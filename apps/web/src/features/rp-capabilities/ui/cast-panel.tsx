@@ -1,0 +1,362 @@
+import { useLocalization } from '@fluent/react';
+import {
+  type CastActorProfile,
+  casAssetUriSchema,
+  characterIdSchema,
+  readCastCapability,
+} from '@virtualism/shared';
+import { Pencil, Plus, Trash2 } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { formatFluentAttribute, formatFluentMessage } from '../../../shared/i18n.ts';
+import type { StudioCapabilityPanelProps } from '../../../shared/studio-extensions.ts';
+import { Badge, Button, Input } from '../../../shared/ui.ts';
+import {
+  removeCastActorFromConfig,
+  setCastPlayerPersonaInConfig,
+  upsertCastActorInConfig,
+} from '../model/capability-config.ts';
+
+interface ActorFormState {
+  readonly id: string;
+  readonly name: string;
+  readonly aliases: string;
+  readonly accentHue: string;
+  readonly avatar: string;
+}
+
+const EMPTY_ACTOR_FORM: ActorFormState = {
+  id: '',
+  name: '',
+  aliases: '',
+  accentHue: '210',
+  avatar: '',
+};
+
+/**
+ * Pluggable `cast` secondary capability panel: manages cast actor presentation profiles
+ * (avatars, aliases, accent hue) and optional `playerPersona`. Supports both live editing
+ * and `readOnly` inspection modes cleanly.
+ */
+export function CastCapabilityPanel({
+  config,
+  readOnly = false,
+  onChangeConfig,
+}: StudioCapabilityPanelProps) {
+  const { l10n } = useLocalization();
+  const [addingActor, setAddingActor] = useState(false);
+  const [editingActorId, setEditingActorId] = useState<string | null>(null);
+  const [actorForm, setActorForm] = useState<ActorFormState>(EMPTY_ACTOR_FORM);
+  const [actorError, setActorError] = useState<string | null>(null);
+
+  const castData = useMemo(() => readCastCapability({ cast: config }), [config]);
+  const castActors = Object.values(castData.actors);
+
+  const handleSaveActor = (): void => {
+    setActorError(null);
+    const idRes = characterIdSchema.safeParse(actorForm.id.trim());
+    if (!idRes.success) {
+      setActorError(formatFluentMessage(l10n, 'rp-cast-invalid-actor-id'));
+      return;
+    }
+    const cleanName = actorForm.name.trim();
+    if (cleanName.length === 0) {
+      return;
+    }
+
+    const parsedHue = Number(actorForm.accentHue.trim());
+    const validHue =
+      actorForm.accentHue.trim().length > 0 &&
+      Number.isFinite(parsedHue) &&
+      parsedHue >= 0 &&
+      parsedHue <= 360
+        ? parsedHue
+        : undefined;
+
+    let validAvatar: CastActorProfile['presentation']['avatar'];
+    const trimmedAvatar = actorForm.avatar.trim();
+    if (trimmedAvatar.length > 0) {
+      const avatarRes = casAssetUriSchema.safeParse(trimmedAvatar);
+      if (!avatarRes.success) {
+        setActorError(formatFluentMessage(l10n, 'rp-cast-invalid-avatar'));
+        return;
+      }
+      validAvatar = avatarRes.data;
+    }
+
+    const aliases = actorForm.aliases
+      .split(',')
+      .map((item) => item.trim())
+      .filter((item) => item.length > 0);
+
+    const profile: CastActorProfile = {
+      id: idRes.data,
+      name: cleanName,
+      ...(aliases.length > 0 ? { aliases } : {}),
+      presentation: {
+        ...(validAvatar !== undefined ? { avatar: validAvatar } : {}),
+        ...(validHue !== undefined ? { accentHue: validHue } : {}),
+      },
+    };
+
+    onChangeConfig(upsertCastActorInConfig(config, profile));
+    setAddingActor(false);
+    setEditingActorId(null);
+    setActorForm(EMPTY_ACTOR_FORM);
+  };
+
+  const handleRemoveActor = (actorId: CastActorProfile['id']): void => {
+    onChangeConfig(removeCastActorFromConfig(config, actorId));
+  };
+
+  const handleUpdatePlayerPersona = (nextName: string, nextDesc?: string): void => {
+    onChangeConfig(
+      setCastPlayerPersonaInConfig(
+        config,
+        nextName.trim().length > 0
+          ? {
+              name: nextName,
+              ...(nextDesc !== undefined ? { description: nextDesc } : {}),
+            }
+          : undefined,
+      ),
+    );
+  };
+
+  if (readOnly) {
+    return (
+      <div data-capability-panel="cast" className="space-y-2 text-xs">
+        {castActors.length === 0 && castData.playerPersona === undefined ? (
+          <p className="text-[11px] text-fg-muted">
+            {formatFluentMessage(l10n, 'rp-cast-actors-empty-readonly')}
+          </p>
+        ) : (
+          <>
+            {castActors.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {castActors.map((actor) => (
+                  <Badge key={actor.id} variant="muted">
+                    {actor.name}
+                  </Badge>
+                ))}
+              </div>
+            )}
+            {castData.playerPersona !== undefined && (
+              <div className="text-[11px] text-fg-secondary">
+                {formatFluentMessage(l10n, 'rp-cast-player-persona-readonly', {
+                  name: castData.playerPersona.name,
+                })}
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div data-capability-panel="cast" className="space-y-3 text-xs">
+      <div className="flex flex-wrap items-center justify-end gap-1.5">
+        <Button
+          variant="secondary"
+          size="sm"
+          data-cast-add-actor-btn="true"
+          onClick={() => {
+            setEditingActorId(null);
+            setActorForm(EMPTY_ACTOR_FORM);
+            setActorError(null);
+            setAddingActor(true);
+          }}
+        >
+          <Plus className="h-3 w-3" aria-hidden="true" />
+          <span>{formatFluentMessage(l10n, 'rp-cast-add-actor-btn')}</span>
+        </Button>
+      </div>
+
+      {(addingActor || editingActorId !== null) && (
+        <div
+          data-cast-actor-form="true"
+          className="space-y-2 rounded-lg border border-accent-primary/40 bg-surface-panel p-3"
+        >
+          <div className="grid gap-2 sm:grid-cols-2">
+            <Input
+              value={actorForm.id}
+              disabled={editingActorId !== null}
+              onChange={(event) => setActorForm((prev) => ({ ...prev, id: event.target.value }))}
+              placeholder={formatFluentAttribute(l10n, 'rp-cast-actor-id-input', 'placeholder')}
+              aria-label={formatFluentAttribute(l10n, 'rp-cast-actor-id-input', 'aria-label')}
+              className="font-mono text-xs"
+            />
+            <Input
+              value={actorForm.name}
+              onChange={(event) => setActorForm((prev) => ({ ...prev, name: event.target.value }))}
+              placeholder={formatFluentAttribute(l10n, 'rp-cast-actor-name-input', 'placeholder')}
+              aria-label={formatFluentAttribute(l10n, 'rp-cast-actor-name-input', 'aria-label')}
+              className="text-xs"
+            />
+          </div>
+
+          <div className="grid gap-2 sm:grid-cols-2">
+            <Input
+              value={actorForm.aliases}
+              onChange={(event) =>
+                setActorForm((prev) => ({ ...prev, aliases: event.target.value }))
+              }
+              placeholder={formatFluentAttribute(
+                l10n,
+                'rp-cast-actor-aliases-input',
+                'placeholder',
+              )}
+              aria-label={formatFluentAttribute(l10n, 'rp-cast-actor-aliases-input', 'aria-label')}
+              className="text-xs"
+            />
+            <Input
+              type="number"
+              min={0}
+              max={360}
+              value={actorForm.accentHue}
+              onChange={(event) =>
+                setActorForm((prev) => ({ ...prev, accentHue: event.target.value }))
+              }
+              placeholder={formatFluentAttribute(l10n, 'rp-cast-actor-hue-input', 'placeholder')}
+              aria-label={formatFluentAttribute(l10n, 'rp-cast-actor-hue-input', 'aria-label')}
+              className="font-mono text-xs"
+            />
+          </div>
+
+          <Input
+            value={actorForm.avatar}
+            onChange={(event) => setActorForm((prev) => ({ ...prev, avatar: event.target.value }))}
+            placeholder={formatFluentAttribute(l10n, 'rp-cast-actor-avatar-input', 'placeholder')}
+            aria-label={formatFluentAttribute(l10n, 'rp-cast-actor-avatar-input', 'aria-label')}
+            className="font-mono text-xs"
+          />
+
+          {actorError !== null && <Badge variant="danger">{actorError}</Badge>}
+
+          <div className="flex justify-end gap-1.5">
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                setAddingActor(false);
+                setEditingActorId(null);
+                setActorError(null);
+              }}
+            >
+              {formatFluentMessage(l10n, 'common-action-cancel')}
+            </Button>
+            <Button
+              variant="default"
+              size="sm"
+              disabled={actorForm.id.trim().length === 0 || actorForm.name.trim().length === 0}
+              onClick={handleSaveActor}
+            >
+              {formatFluentMessage(l10n, 'common-action-save')}
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {castActors.length === 0 && !addingActor ? (
+        <p className="rounded-lg border border-dashed border-border-subtle bg-surface-panel/50 px-3 py-2.5 text-[11px] text-fg-muted">
+          {formatFluentMessage(l10n, 'rp-cast-actors-empty')}
+        </p>
+      ) : (
+        <ul className="space-y-1.5">
+          {castActors.map((actor) => (
+            <li
+              key={actor.id}
+              data-cast-actor-row={actor.id}
+              className="flex items-center justify-between gap-2 rounded-lg border border-border-subtle bg-surface-panel px-3 py-2"
+            >
+              <div className="min-w-0 space-y-0.5">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="font-medium text-fg-primary">{actor.name}</span>
+                  <Badge variant="muted" className="font-mono text-[10px]">
+                    {actor.id}
+                  </Badge>
+                  {actor.presentation.accentHue !== undefined && (
+                    <Badge variant="muted" className="font-mono text-[10px]">
+                      {formatFluentMessage(l10n, 'rp-cast-hue-badge', {
+                        hue: actor.presentation.accentHue,
+                      })}
+                    </Badge>
+                  )}
+                </div>
+                {actor.aliases !== undefined && actor.aliases.length > 0 && (
+                  <div className="text-[10px] text-fg-muted">{actor.aliases.join(' · ')}</div>
+                )}
+              </div>
+
+              <div className="flex shrink-0 items-center gap-0.5">
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="h-6 w-6"
+                  aria-label={formatFluentMessage(l10n, 'common-action-edit')}
+                  onClick={() => {
+                    setAddingActor(false);
+                    setEditingActorId(actor.id);
+                    setActorError(null);
+                    setActorForm({
+                      id: actor.id,
+                      name: actor.name,
+                      aliases: (actor.aliases ?? []).join(', '),
+                      accentHue:
+                        actor.presentation.accentHue !== undefined
+                          ? String(actor.presentation.accentHue)
+                          : '',
+                      avatar: actor.presentation.avatar ?? '',
+                    });
+                  }}
+                >
+                  <Pencil className="h-3 w-3" aria-hidden="true" />
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="h-6 w-6"
+                  aria-label={formatFluentMessage(l10n, 'common-action-remove')}
+                  onClick={() => handleRemoveActor(actor.id)}
+                >
+                  <Trash2 className="h-3 w-3 text-status-danger" aria-hidden="true" />
+                </Button>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      <div className="space-y-1.5 rounded-lg border border-border-subtle bg-surface-panel p-2.5">
+        <div className="font-medium text-fg-secondary">
+          {formatFluentMessage(l10n, 'rp-cast-player-persona-heading')}
+        </div>
+        <div className="grid gap-2 sm:grid-cols-2">
+          <Input
+            value={castData.playerPersona?.name ?? ''}
+            onChange={(event) =>
+              handleUpdatePlayerPersona(event.target.value, castData.playerPersona?.description)
+            }
+            placeholder={formatFluentAttribute(l10n, 'rp-cast-player-name-input', 'placeholder')}
+            aria-label={formatFluentAttribute(l10n, 'rp-cast-player-name-input', 'aria-label')}
+            className="h-8 text-xs"
+          />
+          <Input
+            value={castData.playerPersona?.description ?? ''}
+            onChange={(event) => {
+              const nextName = castData.playerPersona?.name ?? '';
+              if (nextName.trim().length === 0) {
+                return;
+              }
+              handleUpdatePlayerPersona(nextName, event.target.value);
+            }}
+            disabled={(castData.playerPersona?.name ?? '').trim().length === 0}
+            placeholder={formatFluentAttribute(l10n, 'rp-cast-player-desc-input', 'placeholder')}
+            aria-label={formatFluentAttribute(l10n, 'rp-cast-player-desc-input', 'aria-label')}
+            className="h-8 text-xs"
+          />
+        </div>
+      </div>
+    </div>
+  );
+}

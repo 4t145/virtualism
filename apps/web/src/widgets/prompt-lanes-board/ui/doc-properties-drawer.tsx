@@ -1,18 +1,24 @@
 import { useLocalization } from '@fluent/react';
-import { normalizeFolderPath, normalizeLayerTags, parseLayerId } from '@virtualism/shared';
-import { CopyPlus, Plus, RotateCcw, X } from 'lucide-react';
+import {
+  normalizeFolderPath,
+  normalizeLayerTags,
+  type PromptLayerDef,
+  parseLayerId,
+} from '@virtualism/shared';
+import { CopyPlus, Plus, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { formatFluentAttribute, formatFluentMessage } from '../../../shared/i18n.ts';
 import { Badge, Button, Input, Textarea } from '../../../shared/ui.ts';
-import type { ActiveLayerEditorState, DraftLayerMetaPatch } from '../model/layer-algebra-store.ts';
+import type { DraftLayerMetaPatch } from '../model/layer-algebra-store.ts';
 
 export interface DocPropertiesDrawerProps {
-  readonly activeWork: ActiveLayerEditorState;
+  readonly layer: PromptLayerDef;
+  readonly isNew: boolean;
+  readonly isProjectLocal: boolean;
   readonly existingFolders: readonly string[];
   readonly saving: boolean;
   readonly onUpdateMeta: (patch: Readonly<DraftLayerMetaPatch>) => void;
-  readonly onResetDraft: () => void;
-  readonly onSaveWorkAsCopy: () => void;
+  readonly onSaveWorkAsCopy?: () => void;
 }
 
 /**
@@ -20,31 +26,31 @@ export interface DocPropertiesDrawerProps {
  * opens immediately onto prompts and domain editors with zero metadata noise.
  */
 export function DocPropertiesDrawer({
-  activeWork,
+  layer,
+  isNew,
+  isProjectLocal,
   existingFolders,
   saving,
   onUpdateMeta,
-  onResetDraft,
   onSaveWorkAsCopy,
 }: DocPropertiesDrawerProps) {
   const { l10n } = useLocalization();
-  const { draft, isNew, isDirty } = activeWork;
 
-  const [idInputText, setIdInputText] = useState<string>(draft.id);
+  const [idInputText, setIdInputText] = useState<string>(layer.id);
   const [idInputError, setIdInputError] = useState<string | null>(null);
-  const [folderInputText, setFolderInputText] = useState<string>(draft.folder ?? '');
+  const [folderInputText, setFolderInputText] = useState<string>(layer.folder ?? '');
   const [folderInputError, setFolderInputError] = useState<string | null>(null);
   const [tagDraft, setTagDraft] = useState<string>('');
 
   useEffect(() => {
-    setIdInputText(draft.id);
+    setIdInputText(layer.id);
     setIdInputError(null);
-  }, [draft.id]);
+  }, [layer.id]);
 
   useEffect(() => {
-    setFolderInputText(draft.folder ?? '');
+    setFolderInputText(layer.folder ?? '');
     setFolderInputError(null);
-  }, [draft.id, draft.folder]);
+  }, [layer.id, layer.folder]);
 
   const handleIdChange = (raw: string): void => {
     setIdInputText(raw);
@@ -87,13 +93,13 @@ export function DocPropertiesDrawer({
     if (pieces.length === 0) {
       return;
     }
-    const next = normalizeLayerTags([...(draft.tags ?? []), ...pieces]) ?? [];
+    const next = normalizeLayerTags([...(layer.tags ?? []), ...pieces]) ?? [];
     onUpdateMeta({ tags: next });
     setTagDraft('');
   };
 
   const handleRemoveTag = (tagToRemove: string): void => {
-    const next = (draft.tags ?? []).filter((tag) => tag !== tagToRemove);
+    const next = (layer.tags ?? []).filter((tag) => tag !== tagToRemove);
     onUpdateMeta({ tags: next });
   };
 
@@ -102,12 +108,14 @@ export function DocPropertiesDrawer({
       data-doc-properties-drawer="true"
       className="space-y-3 rounded-xl border border-border-subtle bg-surface-panel p-3.5 text-xs"
     >
-      <div className="grid gap-2.5 sm:grid-cols-3">
+      <div
+        className={isProjectLocal ? 'grid gap-2.5 sm:grid-cols-2' : 'grid gap-2.5 sm:grid-cols-3'}
+      >
         <div className="space-y-1">
           <label htmlFor="studio-layer-id" className="block text-[11px] text-fg-secondary">
             {formatFluentMessage(l10n, 'lanes-editor-id-label')}
           </label>
-          {isNew ? (
+          {isNew && !isProjectLocal ? (
             <Input
               id="studio-layer-id"
               value={idInputText}
@@ -120,7 +128,7 @@ export function DocPropertiesDrawer({
               id="studio-layer-id"
               className="flex h-8 items-center rounded-md border border-border-subtle bg-surface-canvas px-2.5 font-mono text-xs text-fg-muted"
             >
-              <span className="truncate">{draft.id}</span>
+              <span className="truncate">{layer.id}</span>
             </div>
           )}
         </div>
@@ -131,33 +139,35 @@ export function DocPropertiesDrawer({
           </label>
           <Input
             id="studio-layer-version"
-            value={draft.version}
+            value={layer.version}
             onChange={(event) => onUpdateMeta({ version: event.target.value })}
             aria-label={formatFluentAttribute(l10n, 'lanes-editor-version-input', 'aria-label')}
             className="h-8 font-mono text-xs"
           />
         </div>
 
-        <div className="space-y-1">
-          <label htmlFor="studio-layer-folder" className="block text-[11px] text-fg-secondary">
-            {formatFluentMessage(l10n, 'lanes-editor-folder-label')}
-          </label>
-          <Input
-            id="studio-layer-folder"
-            data-layer-folder-input="true"
-            list="studio-folder-suggestions"
-            value={folderInputText}
-            onChange={(event) => handleFolderChange(event.target.value)}
-            placeholder={formatFluentAttribute(l10n, 'lanes-editor-folder-input', 'placeholder')}
-            aria-label={formatFluentAttribute(l10n, 'lanes-editor-folder-input', 'aria-label')}
-            className="h-8 text-xs"
-          />
-          <datalist id="studio-folder-suggestions">
-            {existingFolders.map((path) => (
-              <option key={path} value={path} />
-            ))}
-          </datalist>
-        </div>
+        {!isProjectLocal && (
+          <div className="space-y-1">
+            <label htmlFor="studio-layer-folder" className="block text-[11px] text-fg-secondary">
+              {formatFluentMessage(l10n, 'lanes-editor-folder-label')}
+            </label>
+            <Input
+              id="studio-layer-folder"
+              data-layer-folder-input="true"
+              list="studio-folder-suggestions"
+              value={folderInputText}
+              onChange={(event) => handleFolderChange(event.target.value)}
+              placeholder={formatFluentAttribute(l10n, 'lanes-editor-folder-input', 'placeholder')}
+              aria-label={formatFluentAttribute(l10n, 'lanes-editor-folder-input', 'aria-label')}
+              className="h-8 text-xs"
+            />
+            <datalist id="studio-folder-suggestions">
+              {existingFolders.map((path) => (
+                <option key={path} value={path} />
+              ))}
+            </datalist>
+          </div>
+        )}
       </div>
 
       {(idInputError !== null || folderInputError !== null) && (
@@ -173,7 +183,7 @@ export function DocPropertiesDrawer({
           {formatFluentMessage(l10n, 'lanes-editor-tags-label')}
         </label>
         <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-border-subtle bg-surface-canvas px-2 py-1">
-          {draft.tags?.map((tag) => (
+          {layer.tags?.map((tag) => (
             <Badge
               key={tag}
               variant="muted"
@@ -230,7 +240,7 @@ export function DocPropertiesDrawer({
 
       {/* One-line Summary */}
       <Textarea
-        value={draft.summary ?? ''}
+        value={layer.summary ?? ''}
         onChange={(event) => onUpdateMeta({ summary: event.target.value })}
         placeholder={formatFluentAttribute(l10n, 'lanes-editor-summary-input', 'placeholder')}
         aria-label={formatFluentAttribute(l10n, 'lanes-editor-summary-input', 'aria-label')}
@@ -238,14 +248,9 @@ export function DocPropertiesDrawer({
         className="text-xs"
       />
 
-      {/* Footer Actions: Reset + Save As Copy */}
-      <div className="flex flex-wrap items-center justify-end gap-1.5 border-t border-border-subtle pt-2.5">
-        <Button variant="ghost" size="sm" disabled={!isDirty} onClick={onResetDraft}>
-          <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>{formatFluentMessage(l10n, 'lanes-editor-reset-btn')}</span>
-        </Button>
-
-        {!isNew && (
+      {/* Footer Actions: Save As Copy (for persisted root layers) */}
+      {!isNew && !isProjectLocal && onSaveWorkAsCopy !== undefined && (
+        <div className="flex flex-wrap items-center justify-end gap-1.5 border-t border-border-subtle pt-2.5">
           <Button
             variant="outline"
             size="sm"
@@ -256,8 +261,8 @@ export function DocPropertiesDrawer({
             <CopyPlus className="h-3.5 w-3.5" aria-hidden="true" />
             <span>{formatFluentMessage(l10n, 'lanes-studio-save-copy-btn')}</span>
           </Button>
-        )}
-      </div>
+        </div>
+      )}
     </section>
   );
 }

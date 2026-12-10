@@ -2,6 +2,8 @@ import { useLocalization } from '@fluent/react';
 import {
   assertNever,
   type ExportBundleFormat,
+  isProjectLocalLayer,
+  isTopLevelProject,
   type LayerId,
   type PendingCodeTrustSummary,
   type PromptLayerDef,
@@ -10,7 +12,7 @@ import {
   type SessionId,
 } from '@virtualism/shared';
 import { ShieldAlert } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createBundleImportApi, createBundleImportFlowStore } from '../features/bundle-import.ts';
 import { formatFluentMessage } from '../shared/i18n.ts';
 import { Badge, Button, type CanvasNavigationIntent, useTavernShell } from '../shared/ui.ts';
@@ -31,9 +33,18 @@ import {
 } from './prompt-lanes-board/model/folder-tags.ts';
 import {
   createLayerAlgebraStore,
+  deriveLayerSlugId,
   type LayerAlgebraWorkbenchStore,
+  normalizePromptLayer,
 } from './prompt-lanes-board/model/layer-algebra-store.ts';
 import { buildLayerTitleMap } from './prompt-lanes-board/model/tree-diff.ts';
+import {
+  clearPersistedWorkspace,
+  type PersistedIdeWorkspace,
+  readPersistedWorkspace,
+  WORKSPACE_STORAGE_KEY,
+  writePersistedWorkspace,
+} from './prompt-lanes-board/model/workspace-persistence.ts';
 import { BaseLayerReadonlyView } from './prompt-lanes-board/ui/base-layer-readonly-view.tsx';
 import { CompilePreviewDialog } from './prompt-lanes-board/ui/compile-preview-dialog.tsx';
 import { CrossLayerOverridesBar } from './prompt-lanes-board/ui/cross-layer-overrides-bar.tsx';
@@ -69,14 +80,19 @@ export {
 } from './prompt-lanes-board/model/geometric-matrix.ts';
 export {
   type ActiveLayerEditorState,
+  type AutoSaveStatus,
   createLayerAlgebraStore,
+  type DirtyLayersBatchPayload,
   type DraftLayerMetaPatch,
   deriveLayerSlugId,
   estimateFoldedPrefixTokens,
+  type FocusedLocalLayerContext,
   hasOwnLayerPatches,
   type LayerAlgebraWorkbenchState,
   type LayerAlgebraWorkbenchStore,
   type LayerFoldError,
+  normalizePromptLayer,
+  type OpenLayerOptions,
   type StudioStackFocus,
   TIER0_DYNAMIC_MACRO_REGEX,
   type Tier0GateResult,
@@ -109,6 +125,7 @@ export {
 } from './prompt-lanes-board/model/tree-diff.ts';
 export {
   buildFolderTree,
+  clearPersistedWorkspace,
   collectCatalogTags,
   type FolderTreeNode,
   type FolderTreeSummary,
@@ -117,11 +134,17 @@ export {
   type LibraryFolderSelection,
   type LibraryKindFilter,
   matchesKindAndFolderAndTags,
+  type PersistedIdeWorkspace,
   planFolderSubtreeRename,
+  readPersistedWorkspace,
   resolveLayerKind,
   type TagCountEntry,
   tryNormalizeFolderPath,
+  WORKSPACE_STORAGE_KEY,
+  writePersistedWorkspace,
 };
+
+const AUTO_SAVE_DEBOUNCE_MS = 300;
 
 function triggerBase64Download(fileName: string, mimeType: string, bytesBase64: string): void {
   if (typeof document === 'undefined' || typeof atob !== 'function') {
@@ -145,13 +168,17 @@ export interface PromptLanesBoardWidgetProps {
   readonly layers: readonly PromptLayerDef[];
   readonly pendingCodeTrust?: readonly PendingCodeTrustSummary[];
   readonly loadingCatalog?: boolean;
+  /** True once the initial server `layers/list` fetch has completed. */
+  readonly catalogLoaded?: boolean;
   readonly navigationIntent?: CanvasNavigationIntent;
   readonly initialEntryStack?: readonly LayerId[];
   readonly initialRecipeId?: LayerId;
   readonly algebraStore?: LayerAlgebraWorkbenchStore;
   readonly onRefreshCatalog?: () => void;
+  readonly onLayersPersisted?: (layers: readonly PromptLayerDef[]) => void;
   readonly onSavedLayer?: (layer: PromptLayerDef) => void;
   readonly onDeletedLayer?: (layerId: LayerId) => void;
+  readonly onDeletedLayers?: (layerIds: readonly LayerId[]) => void;
   readonly onLaunchSession?: (sessionId: SessionId) => void;
 }
 
@@ -159,16 +186,22 @@ export function PromptLanesBoardWidget({
   layers,
   pendingCodeTrust = [],
   loadingCatalog = false,
+  catalogLoaded = !loadingCatalog,
   navigationIntent,
   initialEntryStack,
   initialRecipeId,
   algebraStore: externalAlgebraStore,
   onRefreshCatalog,
+  onLayersPersisted,
   onSavedLayer,
   onDeletedLayer,
+  onDeletedLayers,
   onLaunchSession,
 }: PromptLanesBoardWidgetProps) {
   const { l10n } = useLocalization();
+  const l10nRef = useRef(l10n);
+  l10nRef.current = l10n;
+
   const { rpc, setActiveSessionId, setActivePanel } = useTavernShell();
   const store = useMemo(
     () => externalAlgebraStore ?? createLayerAlgebraStore(),
@@ -178,6 +211,8 @@ export function PromptLanesBoardWidget({
 
   const onRefreshCatalogRef = useRef(onRefreshCatalog);
   onRefreshCatalogRef.current = onRefreshCatalog;
+  const onLayersPersistedRef = useRef(onLayersPersisted);
+  onLayersPersistedRef.current = onLayersPersisted;
 
   const importStore = useMemo(
     () =>
@@ -190,18 +225,172 @@ export function PromptLanesBoardWidget({
     [rpc],
   );
 
-  const [explorerOpen, setExplorerOpen] = useState(true);
+  const [explorerOpen, setExplorerOpen] = useState<boolean>(
+    () => readPersistedWorkspace()?.explorerOpen ?? true,
+  );
   const [docPropsOpen, setDocPropsOpen] = useState(false);
   const [layerPickerMode, setLayerPickerMode] = useState<LayerPickerMode | null>(null);
   const [compilePreviewOpen, setCompilePreviewOpen] = useState(false);
   const [workSaveMode, setWorkSaveMode] = useState<WorkSaveMode | null>(null);
   const [savingWork, setSavingWork] = useState(false);
+  const [creatingItem, setCreatingItem] = useState(false);
   const [saveDialogError, setSaveDialogError] = useState<string | null>(null);
   const [deletingLayerId, setDeletingLayerId] = useState<LayerId | null>(null);
   const [launchingSession, setLaunchingSession] = useState(false);
   const [selectedOpeningId, setSelectedOpeningId] = useState<string>('');
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+
+  const hydratedRef = useRef(false);
+  const starterAttemptedRef = useRef(false);
+  const autoSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const inFlightSaveRef = useRef<Promise<boolean> | null>(null);
+
+  const flushAutoSave = useCallback(async (): Promise<boolean> => {
+    if (autoSaveTimerRef.current !== null) {
+      clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+
+    if (inFlightSaveRef.current !== null) {
+      const previousOk = await inFlightSaveRef.current;
+      if (!previousOk) {
+        return false;
+      }
+    }
+
+    const fallbackTitle = formatFluentMessage(l10nRef.current, 'lanes-studio-untitled-layer');
+    const batch = store.getDirtyLayersForSave(fallbackTitle);
+    if (batch.layers.length === 0) {
+      return true;
+    }
+
+    store.setAutoSaveStatus('saving');
+    const runBatch = (async (): Promise<boolean> => {
+      const res = await rpc.call('layers/saveBatch', { layers: [...batch.layers] });
+      if (!res.ok) {
+        store.setAutoSaveStatus('error', res.error.message);
+        return false;
+      }
+      store.markLayersSaved(res.value.layers, batch.versions);
+      onLayersPersistedRef.current?.(res.value.layers);
+
+      // Flush any trailing edits that arrived while the first batch was in flight.
+      const trailing = store.getDirtyLayersForSave(fallbackTitle);
+      if (trailing.layers.length > 0) {
+        const nextRes = await rpc.call('layers/saveBatch', { layers: [...trailing.layers] });
+        if (!nextRes.ok) {
+          store.setAutoSaveStatus('error', nextRes.error.message);
+          return false;
+        }
+        store.markLayersSaved(nextRes.value.layers, trailing.versions);
+        onLayersPersistedRef.current?.(nextRes.value.layers);
+      }
+      return true;
+    })();
+
+    inFlightSaveRef.current = runBatch;
+    try {
+      return await runBatch;
+    } finally {
+      if (inFlightSaveRef.current === runBatch) {
+        inFlightSaveRef.current = null;
+      }
+    }
+  }, [rpc, store]);
+
+  const flushAutoSaveRef = useRef(flushAutoSave);
+  flushAutoSaveRef.current = flushAutoSave;
+
+  // Debounced 300ms real-time auto-save trigger whenever any persisted layer is dirtied
+  useEffect(() => {
+    if (state.dirtyLayerIds.length === 0) {
+      return undefined;
+    }
+    if (autoSaveTimerRef.current !== null) {
+      clearTimeout(autoSaveTimerRef.current);
+    }
+    autoSaveTimerRef.current = setTimeout(() => {
+      autoSaveTimerRef.current = null;
+      void flushAutoSaveRef.current();
+    }, AUTO_SAVE_DEBOUNCE_MS);
+
+    return () => {
+      if (autoSaveTimerRef.current !== null) {
+        clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
+      }
+    };
+  }, [state.dirtyRevision, state.dirtyLayerIds.length]);
+
+  // Flush pending edits on unmount & handle Ctrl/⌘ + S immediate flush
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent): void => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
+        event.preventDefault();
+        void flushAutoSaveRef.current();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      if (autoSaveTimerRef.current !== null) {
+        clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
+      }
+      if (store.getSnapshot().dirtyLayerIds.length > 0) {
+        void flushAutoSaveRef.current();
+      }
+    };
+  }, [store]);
+
+  const createAndPersistRootLayer = useCallback(
+    async (kind: 'vrecipe' | 'vlayer', folder?: string): Promise<PromptLayerDef | null> => {
+      setActionError(null);
+      setStatusNotice(null);
+      setCreatingItem(true);
+      try {
+        const flushed = await flushAutoSaveRef.current();
+        if (!flushed) {
+          return null;
+        }
+        const defaultTitle = formatFluentMessage(
+          l10nRef.current,
+          kind === 'vrecipe'
+            ? 'lanes-studio-default-project-title'
+            : 'lanes-studio-default-library-title',
+        );
+        const existingIds = store.getSnapshot().catalog.map((l) => l.id);
+        const newId = deriveLayerSlugId(
+          defaultTitle,
+          kind === 'vrecipe' ? 'project' : 'layer',
+          existingIds,
+        );
+        const candidate: PromptLayerDef = normalizePromptLayer({
+          id: newId,
+          version: '1.0.0',
+          title: defaultTitle,
+          kind,
+          ...(folder !== undefined && folder.trim().length > 0 ? { folder } : {}),
+        });
+        const res = await rpc.call('layers/save', { layer: candidate });
+        if (!res.ok) {
+          setActionError(res.error.message);
+          return null;
+        }
+        store.applyCreatedRootLayer(res.value.layer);
+        onLayersPersistedRef.current?.([res.value.layer]);
+        onSavedLayer?.(res.value.layer);
+        return res.value.layer;
+      } finally {
+        setCreatingItem(false);
+      }
+    },
+    [rpc, store, onSavedLayer],
+  );
+
+  const createAndPersistRootLayerRef = useRef(createAndPersistRootLayer);
+  createAndPersistRootLayerRef.current = createAndPersistRootLayer;
 
   const appliedIntentKeyRef = useRef<string>('');
   const intentKey =
@@ -213,66 +402,131 @@ export function PromptLanesBoardWidget({
           ? `stack:${initialEntryStack.join(',')}`
           : '';
 
+  // Hydrate catalog + restore persisted workspace (or auto-create a starter Project if empty)
   useEffect(() => {
     store.loadCatalog(layers);
 
-    if (intentKey.length === 0 || appliedIntentKeyRef.current === intentKey) {
-      return;
-    }
+    if (intentKey.length > 0 && appliedIntentKeyRef.current !== intentKey) {
+      if (navigationIntent !== undefined) {
+        switch (navigationIntent.kind) {
+          case 'create-layer':
+            store.startCreateNewLayer({ kind: 'vrecipe' });
+            appliedIntentKeyRef.current = intentKey;
+            hydratedRef.current = true;
+            return;
+          case 'edit-layer':
+            if (layers.length > 0 && store.openLayerForEditing(navigationIntent.layerId)) {
+              appliedIntentKeyRef.current = intentKey;
+              hydratedRef.current = true;
+            }
+            return;
+          case 'push-to-stack':
+            if (layers.some((l) => l.id === navigationIntent.layerId)) {
+              store.pushToWorkBaseStack(navigationIntent.layerId);
+              appliedIntentKeyRef.current = intentKey;
+              hydratedRef.current = true;
+            }
+            return;
+          case 'set-stack':
+            if (layers.length > 0 || navigationIntent.layerIds.length === 0) {
+              store.openWorkWithBaseStack(navigationIntent.layerIds);
+              appliedIntentKeyRef.current = intentKey;
+              hydratedRef.current = true;
+            }
+            return;
+          case 'edit-recipe':
+            if (layers.length > 0 && store.openLayerForEditing(navigationIntent.recipeId)) {
+              appliedIntentKeyRef.current = intentKey;
+              hydratedRef.current = true;
+            }
+            return;
+          default:
+            assertNever(navigationIntent);
+        }
+      }
 
-    if (navigationIntent !== undefined) {
-      switch (navigationIntent.kind) {
-        case 'create-layer':
-          store.startCreateNewLayer();
+      if (layers.length === 0) {
+        return;
+      }
+
+      if (initialRecipeId !== undefined) {
+        if (store.openLayerForEditing(initialRecipeId)) {
           appliedIntentKeyRef.current = intentKey;
-          return;
-        case 'edit-layer':
-          if (layers.length > 0 && store.openLayerForEditing(navigationIntent.layerId)) {
-            appliedIntentKeyRef.current = intentKey;
-          }
-          return;
-        case 'push-to-stack':
-          if (layers.some((l) => l.id === navigationIntent.layerId)) {
-            store.pushToWorkBaseStack(navigationIntent.layerId);
-            appliedIntentKeyRef.current = intentKey;
-          }
-          return;
-        case 'set-stack':
-          if (layers.length > 0 || navigationIntent.layerIds.length === 0) {
-            store.openWorkWithBaseStack(navigationIntent.layerIds);
-            appliedIntentKeyRef.current = intentKey;
-          }
-          return;
-        case 'edit-recipe':
-          if (layers.length > 0 && store.openLayerForEditing(navigationIntent.recipeId)) {
-            appliedIntentKeyRef.current = intentKey;
-          }
-          return;
-        default:
-          assertNever(navigationIntent);
+          hydratedRef.current = true;
+        }
+        return;
       }
-    }
 
-    if (layers.length === 0) {
-      return;
-    }
-
-    if (initialRecipeId !== undefined) {
-      if (store.openLayerForEditing(initialRecipeId)) {
+      if (initialEntryStack !== undefined) {
+        store.openWorkWithBaseStack(initialEntryStack);
         appliedIntentKeyRef.current = intentKey;
+        hydratedRef.current = true;
+        return;
       }
+    }
+
+    if (!catalogLoaded || hydratedRef.current) {
       return;
     }
 
-    if (initialEntryStack !== undefined) {
-      store.openWorkWithBaseStack(initialEntryStack);
-      appliedIntentKeyRef.current = intentKey;
+    hydratedRef.current = true;
+    const persisted = readPersistedWorkspace();
+    if (
+      persisted?.activeRootId !== undefined &&
+      layers.some((layer) => layer.id === persisted.activeRootId)
+    ) {
+      store.openLayerForEditing(persisted.activeRootId, {
+        ...(persisted.focus !== undefined ? { focus: persisted.focus } : {}),
+        ...(persisted.activeTab !== undefined ? { tab: persisted.activeTab } : {}),
+      });
+      return;
     }
-  }, [layers, navigationIntent, initialEntryStack, initialRecipeId, intentKey, store]);
 
-  // Live host compilation preview via `layers/previewStack` for the unified active work
+    const defaultRoot =
+      layers.find((layer) => isTopLevelProject(layer)) ??
+      layers.find((layer) => layer.ownerProjectId === undefined) ??
+      layers[0];
+    if (defaultRoot !== undefined) {
+      store.openLayerForEditing(defaultRoot.id);
+      return;
+    }
+
+    if (!starterAttemptedRef.current) {
+      starterAttemptedRef.current = true;
+      void createAndPersistRootLayerRef.current('vrecipe');
+    }
+  }, [
+    layers,
+    catalogLoaded,
+    navigationIntent,
+    initialEntryStack,
+    initialRecipeId,
+    intentKey,
+    store,
+  ]);
+
+  // Persist workspace selection to localStorage so browser F5 refresh restores exact IDE state
+  useEffect(() => {
+    if (!hydratedRef.current) {
+      return;
+    }
+    writePersistedWorkspace({
+      ...(!state.activeWork.isNew ? { activeRootId: state.activeWork.draft.id } : {}),
+      focus: state.focus,
+      activeTab: state.activePrimitiveTab,
+      explorerOpen,
+    });
+  }, [
+    state.activeWork.isNew,
+    state.activeWork.draft.id,
+    state.focus,
+    state.activePrimitiveTab,
+    explorerOpen,
+  ]);
+
+  // Live host compilation preview via `layers/previewStack`
   const previewPayload = store.getPreviewRpcPayload();
-  const previewSignature = JSON.stringify(previewPayload);
+  const previewSignature = `${state.savedRevision}:${JSON.stringify(previewPayload)}`;
   const latestPreviewPayloadRef = useRef(previewPayload);
   latestPreviewPayloadRef.current = previewPayload;
 
@@ -297,6 +551,7 @@ export function PromptLanesBoardWidget({
 
   const untitledLayerLabel = formatFluentMessage(l10n, 'lanes-studio-untitled-layer');
   const activeWorkDisplayTitle = state.activeWork.draft.title.trim() || untitledLayerLabel;
+  const isProjectRoot = !state.activeWork.isNew && isTopLevelProject(state.activeWork.draft);
 
   const layerTitles = useMemo(
     () =>
@@ -306,22 +561,202 @@ export function PromptLanesBoardWidget({
     [state.catalog, state.activeWork.draft, activeWorkDisplayTitle],
   );
 
-  const persistLayer = async (
-    candidate: PromptLayerDef,
-    noticeKey: 'lanes-layer-saved-notice' | 'lanes-layer-saved-copy-notice',
-    fromDialog: boolean,
-  ): Promise<boolean> => {
+  const runAfterAutoSaveFlush = (action: () => void): void => {
+    if (store.getSnapshot().dirtyLayerIds.length === 0) {
+      action();
+      return;
+    }
+    void flushAutoSave().then(() => {
+      action();
+    });
+  };
+
+  const handleOpenLayer = (layerId: LayerId): void => {
+    setStatusNotice(null);
+    setActionError(null);
+    runAfterAutoSaveFlush(() => {
+      store.openLayerForEditing(layerId);
+    });
+  };
+
+  const handleOpenProjectLocalLayer = (projectId: LayerId, localLayerId: LayerId): void => {
+    setStatusNotice(null);
+    setActionError(null);
+    runAfterAutoSaveFlush(() => {
+      store.openProjectLocalLayer(projectId, localLayerId);
+    });
+  };
+
+  const handleCreateLocalLayer = async (targetProjectId?: LayerId): Promise<void> => {
+    setActionError(null);
+    setStatusNotice(null);
+    setCreatingItem(true);
+    try {
+      const flushed = await flushAutoSave();
+      if (!flushed) {
+        return;
+      }
+      const snap = store.getSnapshot();
+      const projectId = targetProjectId ?? snap.activeWork.draft.id;
+      const project = snap.catalog.find((layer) => layer.id === projectId);
+      if (project === undefined || !isTopLevelProject(project)) {
+        return;
+      }
+
+      const existingLocalsCount = snap.catalog.filter((layer) =>
+        isProjectLocalLayer(layer, project.id),
+      ).length;
+      const localTitle = formatFluentMessage(l10n, 'lanes-studio-default-local-title', {
+        index: existingLocalsCount + 1,
+      });
+      const localId = deriveLayerSlugId(
+        localTitle,
+        'local',
+        snap.catalog.map((l) => l.id),
+      );
+      const localLayer: PromptLayerDef = normalizePromptLayer({
+        id: localId,
+        version: '1.0.0',
+        title: localTitle,
+        kind: 'vlayer',
+        ownerProjectId: project.id,
+      });
+      const updatedProject: PromptLayerDef = normalizePromptLayer({
+        ...project,
+        includes: [...(project.includes ?? []), localId],
+      });
+
+      const res = await rpc.call('layers/saveBatch', {
+        layers: [localLayer, updatedProject],
+      });
+      if (!res.ok) {
+        setActionError(res.error.message);
+        return;
+      }
+      store.applyPersistedLayers(res.value.layers, {
+        activeRootId: project.id,
+        focus: { kind: 'local-layer', layerId: localId },
+      });
+      onLayersPersisted?.(res.value.layers);
+    } finally {
+      setCreatingItem(false);
+    }
+  };
+
+  const handleForkBaseIntoProject = async (baseLayerId: LayerId): Promise<void> => {
+    setActionError(null);
+    setStatusNotice(null);
+    setCreatingItem(true);
+    try {
+      const flushed = await flushAutoSave();
+      if (!flushed) {
+        return;
+      }
+      const snap = store.getSnapshot();
+      const project = snap.activeWork.draft;
+      const source = snap.catalog.find((layer) => layer.id === baseLayerId);
+      if (snap.activeWork.isNew || !isTopLevelProject(project) || source === undefined) {
+        return;
+      }
+
+      const {
+        ownerProjectId: _oldOwner,
+        folder: _oldFolder,
+        ...restSource
+      } = structuredClone(source);
+      const forkedTitle = formatFluentMessage(l10n, 'lanes-fork-local-title', {
+        title: source.title,
+      });
+      const forkedId = deriveLayerSlugId(
+        source.title,
+        'local',
+        snap.catalog.map((l) => l.id),
+      );
+      const forkedLayer: PromptLayerDef = normalizePromptLayer({
+        ...restSource,
+        id: forkedId,
+        title: forkedTitle,
+        kind: 'vlayer',
+        ownerProjectId: project.id,
+      });
+      const prevIncludes = project.includes ?? [];
+      const nextIncludes = prevIncludes.includes(baseLayerId)
+        ? prevIncludes.map((id) => (id === baseLayerId ? forkedId : id))
+        : [...prevIncludes, forkedId];
+      const updatedProject: PromptLayerDef = normalizePromptLayer({
+        ...project,
+        includes: nextIncludes,
+      });
+
+      const res = await rpc.call('layers/saveBatch', {
+        layers: [forkedLayer, updatedProject],
+      });
+      if (!res.ok) {
+        setActionError(res.error.message);
+        return;
+      }
+      store.applyPersistedLayers(res.value.layers, {
+        activeRootId: project.id,
+        focus: { kind: 'local-layer', layerId: forkedId },
+      });
+      onLayersPersisted?.(res.value.layers);
+      setStatusNotice(formatFluentMessage(l10n, 'lanes-fork-local-notice', { title: forkedTitle }));
+    } finally {
+      setCreatingItem(false);
+    }
+  };
+
+  const handlePublishLocalToLibrary = async (localLayerId: LayerId): Promise<void> => {
+    setActionError(null);
+    setStatusNotice(null);
+    setSavingWork(true);
+    try {
+      const flushed = await flushAutoSave();
+      if (!flushed) {
+        return;
+      }
+      const snap = store.getSnapshot();
+      const localLayer = snap.catalog.find((layer) => layer.id === localLayerId);
+      if (localLayer === undefined) {
+        return;
+      }
+      const { ownerProjectId: _stripped, ...restLocal } = structuredClone(localLayer);
+      const publishedId = deriveLayerSlugId(
+        localLayer.title,
+        'layer',
+        snap.catalog.map((l) => l.id),
+      );
+      const sharedCopy: PromptLayerDef = normalizePromptLayer({
+        ...restLocal,
+        id: publishedId,
+        kind: 'vlayer',
+      });
+      const res = await rpc.call('layers/save', { layer: sharedCopy });
+      if (!res.ok) {
+        setActionError(res.error.message);
+        return;
+      }
+      store.applyPersistedLayers([res.value.layer]);
+      onLayersPersisted?.([res.value.layer]);
+      onSavedLayer?.(res.value.layer);
+      setStatusNotice(
+        formatFluentMessage(l10n, 'lanes-local-published-notice', {
+          title: res.value.layer.title,
+        }),
+      );
+    } finally {
+      setSavingWork(false);
+    }
+  };
+
+  const persistCopyLayer = async (candidate: PromptLayerDef): Promise<boolean> => {
     setActionError(null);
     setSaveDialogError(null);
     setStatusNotice(null);
 
     const parsed = promptLayerDefSchema.safeParse(candidate);
     if (!parsed.success) {
-      if (fromDialog) {
-        setSaveDialogError(parsed.error.message);
-      } else {
-        setActionError(parsed.error.message);
-      }
+      setSaveDialogError(parsed.error.message);
       return false;
     }
 
@@ -329,31 +764,20 @@ export function PromptLanesBoardWidget({
     try {
       const res = await rpc.call('layers/save', { layer: parsed.data });
       if (!res.ok) {
-        if (fromDialog) {
-          setSaveDialogError(res.error.message);
-        } else {
-          setActionError(res.error.message);
-        }
+        setSaveDialogError(res.error.message);
         return false;
       }
       const saved = res.value.layer;
-      store.applySavedWork(saved);
-      setStatusNotice(formatFluentMessage(l10n, noticeKey, { title: saved.title }));
+      store.applyCreatedRootLayer(saved);
+      onLayersPersisted?.([saved]);
       onSavedLayer?.(saved);
+      setStatusNotice(
+        formatFluentMessage(l10n, 'lanes-layer-saved-copy-notice', { title: saved.title }),
+      );
       return true;
     } finally {
       setSavingWork(false);
     }
-  };
-
-  const handleSaveWork = (): void => {
-    const draft = state.activeWork.draft;
-    if (draft.title.trim().length === 0) {
-      setSaveDialogError(null);
-      setWorkSaveMode('save-untitled');
-      return;
-    }
-    void persistLayer(draft, 'lanes-layer-saved-notice', false);
   };
 
   const handleSaveWorkAsCopy = (): void => {
@@ -362,12 +786,17 @@ export function PromptLanesBoardWidget({
   };
 
   const handleWorkSaveDialogSubmit = async (request: WorkSaveRequest): Promise<void> => {
+    const flushed = await flushAutoSave();
+    if (!flushed) {
+      return;
+    }
     const {
       summary: _prevSummary,
       folder: _prevFolder,
       tags: _prevTags,
+      ownerProjectId: _prevOwner,
       ...draftRest
-    } = state.activeWork.draft;
+    } = store.getSnapshot().activeWork.draft;
     const candidate: PromptLayerDef = {
       ...draftRest,
       id: request.id,
@@ -378,23 +807,7 @@ export function PromptLanesBoardWidget({
       ...(request.tags !== undefined ? { tags: request.tags } : {}),
     };
 
-    if (request.mode === 'save-untitled') {
-      store.updateDraftMeta({
-        id: request.id,
-        title: request.title,
-        kind: request.kind,
-        folder: request.folder ?? '',
-        tags: request.tags ?? [],
-        ...(request.summary !== undefined ? { summary: request.summary } : { summary: '' }),
-        ...(request.hasCustomId ? { markCustomId: true } : {}),
-      });
-    }
-
-    const ok = await persistLayer(
-      candidate,
-      request.mode === 'save-copy' ? 'lanes-layer-saved-copy-notice' : 'lanes-layer-saved-notice',
-      true,
-    );
+    const ok = await persistCopyLayer(candidate);
     if (ok) {
       setWorkSaveMode(null);
     }
@@ -402,6 +815,10 @@ export function PromptLanesBoardWidget({
 
   const handleExportLayer = async (layerId: LayerId, format: ExportBundleFormat): Promise<void> => {
     setActionError(null);
+    const flushed = await flushAutoSave();
+    if (!flushed) {
+      return;
+    }
     const res = await rpc.call('assets/exportBundle', {
       format,
       targetId: layerId,
@@ -418,12 +835,41 @@ export function PromptLanesBoardWidget({
     setStatusNotice(null);
     setDeletingLayerId(layer.id);
     try {
-      const res = await rpc.call('layers/delete', { layerId: layer.id });
+      await flushAutoSave();
+      const snap = store.getSnapshot();
+
+      // If deleting a Project-Local Layer, detach it cleanly from its owning Project's `includes` first.
+      if (layer.ownerProjectId !== undefined) {
+        const ownerProject = snap.catalog.find((item) => item.id === layer.ownerProjectId);
+        if (ownerProject !== undefined && (ownerProject.includes ?? []).includes(layer.id)) {
+          const nextIncludes = (ownerProject.includes ?? []).filter((id) => id !== layer.id);
+          const { includes: _old, ...ownerRest } = ownerProject;
+          const updatedOwner = normalizePromptLayer(
+            nextIncludes.length > 0 ? { ...ownerRest, includes: nextIncludes } : ownerRest,
+          );
+          const saveOwnerRes = await rpc.call('layers/save', { layer: updatedOwner });
+          if (saveOwnerRes.ok) {
+            store.applyPersistedLayers([saveOwnerRes.value.layer]);
+            onLayersPersisted?.([saveOwnerRes.value.layer]);
+          }
+        }
+      }
+
+      const cascade = isTopLevelProject(layer);
+      const res = await rpc.call('layers/delete', {
+        layerId: layer.id,
+        ...(cascade ? { cascadeProjectLocal: true } : {}),
+      });
       if (res.ok) {
-        store.removeCatalogLayer(layer.id);
+        const deletedIds: readonly LayerId[] = [
+          layer.id,
+          ...(res.value.deletedLocalLayerIds ?? []),
+        ];
+        store.removeCatalogLayers(deletedIds);
         setStatusNotice(
           formatFluentMessage(l10n, 'lanes-recipe-deleted-notice', { title: layer.title }),
         );
+        onDeletedLayers?.(deletedIds);
         onDeletedLayer?.(layer.id);
       } else {
         setActionError(res.error.message);
@@ -431,6 +877,16 @@ export function PromptLanesBoardWidget({
     } finally {
       setDeletingLayerId(null);
     }
+  };
+
+  const handleRemoveStackLayer = (layerId: LayerId): void => {
+    const snap = store.getSnapshot();
+    const target = snap.catalog.find((item) => item.id === layerId);
+    if (target !== undefined && isProjectLocalLayer(target, snap.activeWork.draft.id)) {
+      void handleDeleteLayer(target);
+      return;
+    }
+    store.removeBaseLayer(layerId);
   };
 
   const activeOpenings = readOpeningsCapability(state.folded.capabilities);
@@ -443,6 +899,14 @@ export function PromptLanesBoardWidget({
     setActionError(null);
     setLaunchingSession(true);
     try {
+      const flushed = await flushAutoSave();
+      if (!flushed) {
+        const err = store.getSnapshot().autoSaveError;
+        if (err !== undefined) {
+          setActionError(err);
+        }
+        return;
+      }
       const payload = store.getLaunchRpcPayload(effectiveOpeningId || undefined);
       const res = await rpc.call('sessions/createFromLayers', payload);
       if (res.ok) {
@@ -462,7 +926,8 @@ export function PromptLanesBoardWidget({
 
   const existingLayerIds = state.catalog.map((item) => item.id);
   const existingFolders = useMemo(
-    () => buildFolderTree(state.catalog).allFolderPaths,
+    () =>
+      buildFolderTree(state.catalog.filter((l) => l.ownerProjectId === undefined)).allFolderPaths,
     [state.catalog],
   );
   const focusedBaseLayerId = state.focus.kind === 'base' ? state.focus.layerId : undefined;
@@ -471,15 +936,24 @@ export function PromptLanesBoardWidget({
       ? state.catalog.find((item) => item.id === focusedBaseLayerId)
       : undefined;
 
+  const focusedEditableLayer =
+    state.focus.kind === 'local-layer' && state.focusedLocalLayer !== undefined
+      ? state.focusedLocalLayer.layer
+      : state.activeWork.draft;
+  const editingLocalLayer =
+    state.focus.kind === 'local-layer' && state.focusedLocalLayer !== undefined;
+
   const renderRightDetailPane = () => {
     switch (state.focus.kind) {
       case 'self':
         return (
           <LayerEditorView
-            editor={state.activeWork}
+            layer={state.activeWork.draft}
+            isProjectLocal={false}
             activeTab={state.activePrimitiveTab}
             inheritedFolded={state.inheritedFolded}
             effectiveFolded={state.folded}
+            projectFolded={state.folded}
             stateTreeDiff={state.selfStateTreeDiff}
             capabilityDiffs={state.selfCapabilityDiffs}
             sectionDiffs={state.selfSectionDiffs}
@@ -497,9 +971,11 @@ export function PromptLanesBoardWidget({
             onSetInitialStateMerge={(initialStateMerge) =>
               store.setDraftInitialStateMerge(initialStateMerge)
             }
-            onSetCapabilityMode={(capId, mode) => store.setDraftCapabilityMode(capId, mode)}
+            onMountCapability={(capId, initialValue) => store.mountCapability(capId, initialValue)}
             onSetCapabilityConfig={(capId, value) => store.setDraftCapabilityConfig(capId, value)}
-            onPromoteToRecipe={() => store.promoteToRecipeAndEnableOpenings()}
+            onMaskCapability={(capId) => store.maskDraftCapability(capId)}
+            onRemoveCapabilityKey={(capId) => store.removeDraftCapabilityKey(capId)}
+            onPromoteToRecipe={() => store.promoteToRecipe()}
             onUpsertScript={(scriptId, script) => store.upsertDraftScript(scriptId, script)}
             onMaskScript={(scriptId) => store.maskDraftScript(scriptId)}
             onRemoveScriptKey={(scriptId) => store.removeDraftScriptKey(scriptId)}
@@ -511,6 +987,55 @@ export function PromptLanesBoardWidget({
             onSetRemoteInput={(layerId, lock) => store.setDraftRemoteInput(layerId, lock)}
           />
         );
+
+      case 'local-layer': {
+        const localCtx = state.focusedLocalLayer;
+        if (localCtx === undefined) {
+          return null;
+        }
+        return (
+          <LayerEditorView
+            layer={localCtx.layer}
+            isProjectLocal={true}
+            activeTab={state.activePrimitiveTab}
+            inheritedFolded={localCtx.inheritedFolded}
+            effectiveFolded={localCtx.effectiveFolded}
+            projectFolded={state.folded}
+            stateTreeDiff={localCtx.stateTreeDiff}
+            capabilityDiffs={localCtx.capabilityDiffs}
+            sectionDiffs={localCtx.sectionDiffs}
+            triggerDiffs={localCtx.triggerDiffs}
+            layerTitles={layerTitles}
+            onTabChange={(tab) => store.setActivePrimitiveTab(tab)}
+            onUpsertSection={(sectionId, patch) => store.upsertDraftSection(sectionId, patch)}
+            onMaskSection={(sectionId) => store.maskDraftSection(sectionId)}
+            onRemoveSectionKey={(sectionId) => store.removeDraftSectionKey(sectionId)}
+            onUpsertTrigger={(triggerId, patch) => store.upsertDraftTrigger(triggerId, patch)}
+            onMaskTrigger={(triggerId) => store.maskDraftTrigger(triggerId)}
+            onRemoveTriggerKey={(triggerId) => store.removeDraftTriggerKey(triggerId)}
+            onUpsertStateField={(fieldKey, schema) => store.upsertDraftStateField(fieldKey, schema)}
+            onRemoveStateFieldKey={(fieldKey) => store.removeDraftStateFieldKey(fieldKey)}
+            onSetInitialStateMerge={(initialStateMerge) =>
+              store.setDraftInitialStateMerge(initialStateMerge)
+            }
+            onMountCapability={(capId, initialValue) => store.mountCapability(capId, initialValue)}
+            onSetCapabilityConfig={(capId, value) => store.setDraftCapabilityConfig(capId, value)}
+            onMaskCapability={(capId) => store.maskDraftCapability(capId)}
+            onRemoveCapabilityKey={(capId) => store.removeDraftCapabilityKey(capId)}
+            onUpsertScript={(scriptId, script) => store.upsertDraftScript(scriptId, script)}
+            onMaskScript={(scriptId) => store.maskDraftScript(scriptId)}
+            onRemoveScriptKey={(scriptId) => store.removeDraftScriptKey(scriptId)}
+            onUpsertTable={(tableKey, data) => store.upsertDraftTable(tableKey, data)}
+            onMaskTable={(tableKey) => store.maskDraftTable(tableKey)}
+            onRemoveTableKey={(tableKey) => store.removeDraftTableKey(tableKey)}
+            onSetSandboxUi={(surface) => store.setDraftSandboxUi(surface)}
+            onSetPermissions={(permissions) => store.setDraftPermissions(permissions)}
+            onSetRemoteInput={(layerId, lock) => store.setDraftRemoteInput(layerId, lock)}
+            onPublishLocalToLibrary={handlePublishLocalToLibrary}
+            onExportLocalLayer={(layerId) => handleExportLayer(layerId, 'vlayer')}
+          />
+        );
+      }
 
       case 'merged':
         return (
@@ -546,9 +1071,13 @@ export function PromptLanesBoardWidget({
               }
               onSuppressTrigger={(triggerId) => store.suppressTrigger(triggerId)}
               onRestoreTrigger={(triggerId) => store.restoreTrigger(triggerId)}
-              onToggleCapability={(capabilityId, enabled) =>
-                store.toggleCapability(capabilityId, enabled)
+              onMountCapability={(capId, initialValue) =>
+                store.mountCapability(capId, initialValue)
               }
+              onSetCapabilityConfig={(capId, value) => store.setDraftCapabilityConfig(capId, value)}
+              onMaskCapability={(capId) => store.maskDraftCapability(capId)}
+              onRemoveCapabilityKey={(capId) => store.removeDraftCapabilityKey(capId)}
+              onPromoteToRecipe={() => store.promoteToRecipe()}
             />
           </>
         );
@@ -562,12 +1091,10 @@ export function PromptLanesBoardWidget({
             layer={focusedBaseLayer}
             activeTab={state.activePrimitiveTab}
             layerTitles={layerTitles}
+            canForkIntoProject={isProjectRoot}
             onTabChange={(tab) => store.setActivePrimitiveTab(tab)}
-            onOpenStandalone={(layerId) => {
-              setStatusNotice(null);
-              setActionError(null);
-              store.openLayerForEditing(layerId);
-            }}
+            onForkIntoProject={handleForkBaseIntoProject}
+            onOpenStandalone={handleOpenLayer}
           />
         );
 
@@ -584,48 +1111,60 @@ export function PromptLanesBoardWidget({
       {/* ① Single Sleek 48px Top IDE Bar */}
       <StudioHeaderBar
         activeWork={state.activeWork}
+        focus={state.focus}
+        {...(state.focusedLocalLayer !== undefined
+          ? { focusedLocalLayer: state.focusedLocalLayer.layer }
+          : {})}
         explorerOpen={explorerOpen}
         docPropsOpen={docPropsOpen}
-        saving={savingWork}
+        autoSaveStatus={state.autoSaveStatus}
+        hasPendingDirty={state.dirtyLayerIds.length > 0}
+        {...(state.autoSaveError !== undefined ? { autoSaveError: state.autoSaveError } : {})}
         launchingSession={launchingSession}
         availableOpenings={activeOpenings}
         selectedOpeningId={effectiveOpeningId}
         onToggleExplorer={() => setExplorerOpen((prev) => !prev)}
         onToggleDocProps={() => setDocPropsOpen((prev) => !prev)}
+        onSelectProjectRoot={() => store.selectSelfLayer()}
         onUpdateTitle={(title) => store.updateDraftMeta({ title })}
         onUpdateKind={(kind) => store.updateDraftMeta({ kind })}
         onSelectOpeningId={setSelectedOpeningId}
         onOpenCompilePreview={() => setCompilePreviewOpen(true)}
-        onSaveWork={handleSaveWork}
+        onRetryAutoSave={() => {
+          void flushAutoSave();
+        }}
         onStartSession={handleStartSession}
       />
 
       {/* Unified Full-Height 3-Pane IDE Body */}
       <div data-geometric-studio-grid="true" className="flex min-h-0 flex-1 overflow-hidden">
-        {/* ② Column 1: Collapsible IDE Resource Explorer */}
+        {/* ② Column 1: Two-Section IDE Resource Explorer (`我的项目` + `公共模块库`) */}
         {explorerOpen && (
           <StudioExplorerPane
             catalog={state.catalog}
             activeWork={state.activeWork}
+            focus={state.focus}
             baseEntryIds={state.baseEntryIds}
             pendingCodeTrust={pendingCodeTrust}
             loadingCatalog={loadingCatalog}
+            creatingItem={creatingItem}
             deletingLayerId={deletingLayerId}
             rpc={rpc}
             importStore={importStore}
-            onCreateNewWork={(folder) => {
-              setStatusNotice(null);
-              setActionError(null);
-              store.startCreateNewLayer(folder !== undefined ? { folder } : undefined);
+            onCreateProject={async (folder) => {
+              await createAndPersistRootLayer('vrecipe', folder);
             }}
-            onOpenLayer={(layerId) => {
-              setStatusNotice(null);
-              setActionError(null);
-              store.openLayerForEditing(layerId);
+            onCreateLibraryLayer={async (folder) => {
+              await createAndPersistRootLayer('vlayer', folder);
             }}
+            onCreateLocalLayerForProject={handleCreateLocalLayer}
+            onOpenLayer={handleOpenLayer}
+            onOpenProjectLocalLayer={handleOpenProjectLocalLayer}
             onAddBaseLayer={(layerId) => {
               store.addBaseLayer(layerId);
             }}
+            onForkIntoCurrentProject={handleForkBaseIntoProject}
+            onPublishLocalToLibrary={handlePublishLocalToLibrary}
             onExportLayer={handleExportLayer}
             onDeleteLayer={handleDeleteLayer}
             onRefreshCatalog={() => {
@@ -635,23 +1174,26 @@ export function PromptLanesBoardWidget({
           />
         )}
 
-        {/* ③ Column 2: Compact Layer Structure Stack */}
+        {/* ③ Column 2: Project / Module Layer Stack Workbench */}
         <StackWorkbenchPane
           draft={state.activeWork.draft}
+          isProjectRoot={isProjectRoot}
           selfOccupancy={state.selfOccupancy}
           baseEntryIds={state.baseEntryIds}
           stackTree={state.stackTree}
           totalLayerCount={state.totalLayerCount}
           focus={state.focus}
+          creatingLocalLayer={creatingItem}
           onSelectMergedOverview={() => store.selectMergedOverview()}
           onSelectSelfLayer={() => store.selectSelfLayer()}
-          onSelectBaseLayer={(layerId) => store.selectBaseLayer(layerId)}
-          onRemoveBaseLayer={(layerId) => store.removeBaseLayer(layerId)}
+          onSelectStackLayer={(layerId) => store.selectStackLayer(layerId)}
+          onRemoveBaseLayer={handleRemoveStackLayer}
           onMoveBaseLayer={(layerId, direction) => store.moveBaseLayer(layerId, direction)}
           onReorderBaseLayer={(sourceLayerId, targetIndex) =>
             store.reorderBaseLayer(sourceLayerId, targetIndex)
           }
           onClearBaseLayers={() => store.clearBaseLayers()}
+          onCreateProjectLocalLayer={() => handleCreateLocalLayer()}
           onOpenBasePicker={() => setLayerPickerMode('add-base')}
         />
 
@@ -723,14 +1265,15 @@ export function PromptLanesBoardWidget({
             </Badge>
           )}
 
-          {docPropsOpen && (
+          {docPropsOpen && state.focus.kind !== 'base' && (
             <DocPropertiesDrawer
-              activeWork={state.activeWork}
+              layer={focusedEditableLayer}
+              isNew={!editingLocalLayer && state.activeWork.isNew}
+              isProjectLocal={editingLocalLayer}
               existingFolders={existingFolders}
               saving={savingWork}
               onUpdateMeta={(patch) => store.updateDraftMeta(patch)}
-              onResetDraft={() => store.resetActiveWorkDraft()}
-              onSaveWorkAsCopy={handleSaveWorkAsCopy}
+              {...(!editingLocalLayer ? { onSaveWorkAsCopy: handleSaveWorkAsCopy } : {})}
             />
           )}
 
@@ -738,7 +1281,7 @@ export function PromptLanesBoardWidget({
         </section>
       </div>
 
-      {/* Single-Purpose Layer Picker Dialog ('add-base' / 'open-doc') */}
+      {/* Single-Purpose External Module Picker Dialog */}
       <LayerPickerDialog
         open={layerPickerMode !== null}
         mode={layerPickerMode ?? 'add-base'}
@@ -754,11 +1297,7 @@ export function PromptLanesBoardWidget({
         onAddBaseLayer={(layerId) => {
           store.addBaseLayer(layerId);
         }}
-        onOpenLayerAsWork={(layerId) => {
-          setStatusNotice(null);
-          setActionError(null);
-          store.openLayerForEditing(layerId);
-        }}
+        onOpenLayerAsWork={handleOpenLayer}
         onDeleteLayer={handleDeleteLayer}
       />
 
@@ -775,10 +1314,10 @@ export function PromptLanesBoardWidget({
         targetLabel={activeWorkDisplayTitle}
       />
 
-      {/* Unified Work Save / Save As Copy Dialog */}
+      {/* Save As Copy Dialog */}
       <WorkSaveDialog
         open={workSaveMode !== null}
-        mode={workSaveMode ?? 'save-untitled'}
+        mode={workSaveMode ?? 'save-copy'}
         draft={state.activeWork.draft}
         hasCustomId={state.activeWork.hasCustomId}
         baseLayerCount={state.baseEntryIds.length}

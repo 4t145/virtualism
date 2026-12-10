@@ -4,6 +4,8 @@ import {
   DomainError,
   type FoldedLayerComposition,
   foldLayerStack,
+  isProjectLocalLayer,
+  isTopLevelProject,
   type JsonObject,
   type LayerId,
   type LayerKind,
@@ -25,7 +27,6 @@ import {
   type VirtualismRpcRequest,
 } from '@virtualism/shared';
 import { createObservableStore, type ObservableSnapshot } from '../../../shared/store.ts';
-import { type CapabilityTriState, defaultEnabledCapabilityValue } from './capability-editors.ts';
 import { resolveLayerKind, tryNormalizeFolderPath } from './folder-tags.ts';
 import {
   buildCollapsibleStackTree,
@@ -56,7 +57,8 @@ export const TIER0_DYNAMIC_MACRO_REGEX = /\{\{\s*(time|date|random|dice|roll|sta
 
 const MAX_SLUG_LENGTH = 64;
 const MAX_PREFIX_LENGTH = 16;
-const DEFAULT_UNTITLED_RPC_TITLE = 'Untitled Draft';
+const DEFAULT_UNTITLED_RPC_TITLE = 'Untitled Project';
+const DEFAULT_LAYER_VERSION = '1.0.0';
 
 export type Tier0GateViolation =
   | {
@@ -191,9 +193,12 @@ export interface LayerFoldError {
   readonly message: string;
 }
 
+export type AutoSaveStatus = 'saved' | 'saving' | 'error';
+
 export type StudioStackFocus =
-  | { readonly kind: 'self' }
   | { readonly kind: 'merged' }
+  | { readonly kind: 'self' }
+  | { readonly kind: 'local-layer'; readonly layerId: LayerId }
   | { readonly kind: 'base'; readonly layerId: LayerId };
 
 export interface ActiveLayerEditorState {
@@ -202,6 +207,16 @@ export interface ActiveLayerEditorState {
   readonly draft: PromptLayerDef;
   readonly isDirty: boolean;
   readonly hasCustomId: boolean;
+}
+
+export interface FocusedLocalLayerContext {
+  readonly layer: PromptLayerDef;
+  readonly inheritedFolded: FoldedLayerComposition;
+  readonly effectiveFolded: FoldedLayerComposition;
+  readonly stateTreeDiff: TreeDiffResult;
+  readonly capabilityDiffs: readonly CapabilityDiffEntry[];
+  readonly sectionDiffs: Readonly<Record<string, SectionDiffEntry>>;
+  readonly triggerDiffs: Readonly<Record<string, TriggerDiffEntry>>;
 }
 
 export interface DraftLayerMetaPatch {
@@ -215,12 +230,25 @@ export interface DraftLayerMetaPatch {
   readonly markCustomId?: boolean;
 }
 
+export interface DirtyLayersBatchPayload {
+  readonly layers: readonly PromptLayerDef[];
+  readonly versions: ReadonlyMap<LayerId, number>;
+}
+
+export interface OpenLayerOptions {
+  readonly focus?: StudioStackFocus;
+  readonly tab?: StudioPrimitiveKey;
+}
+
 export interface LayerAlgebraWorkbenchState {
   readonly catalog: readonly PromptLayerDef[];
-  /** Always owns ONE active work: `draft` IS `★ 本层`, `draft.includes ?? []` IS the base stack. */
+  /** Active workspace root (`vrecipe` Project or standalone `vlayer` Shared Library module). */
   readonly activeWork: ActiveLayerEditorState;
   readonly focus: StudioStackFocus;
   readonly activePrimitiveTab: StudioPrimitiveKey;
+
+  /** Computed context when `focus.kind === 'local-layer'` (in-place project-local layer edit). */
+  readonly focusedLocalLayer?: FocusedLocalLayerContext;
 
   /** Explicit base layer IDs (`activeWork.draft.includes ?? []`) in bottom-to-top override order. */
   readonly baseEntryIds: readonly LayerId[];
@@ -251,6 +279,13 @@ export interface LayerAlgebraWorkbenchState {
   readonly removedSections: readonly LayerProvenanceEntry[];
   readonly removedTriggers: readonly LayerProvenanceEntry[];
 
+  // Real-time Auto-Save telemetry
+  readonly dirtyLayerIds: readonly LayerId[];
+  readonly dirtyRevision: number;
+  readonly savedRevision: number;
+  readonly autoSaveStatus: AutoSaveStatus;
+  readonly autoSaveError?: string;
+
   readonly estimatedPrefixTokens: number;
   readonly hostCompiledTier0?: string;
   readonly foldError?: LayerFoldError;
@@ -261,29 +296,55 @@ export interface LayerAlgebraWorkbenchState {
 export interface LayerAlgebraWorkbenchStore extends ObservableSnapshot<LayerAlgebraWorkbenchState> {
   loadCatalog(layers: readonly PromptLayerDef[], initialBaseStack?: readonly LayerId[]): void;
 
-  // Document Lifecycle & Navigation Intents
-  startCreateNewLayer(options?: Readonly<{ readonly folder?: string }>): void;
-  openLayerForEditing(layerId: LayerId, tab?: StudioPrimitiveKey): boolean;
+  // Document & Project Lifecycle
+  startCreateNewLayer(
+    options?: Readonly<{ readonly folder?: string; readonly kind?: LayerKind }>,
+  ): void;
+  openLayerForEditing(
+    layerId: LayerId,
+    tabOrOptions?: StudioPrimitiveKey | Readonly<OpenLayerOptions>,
+  ): boolean;
+  openProjectLocalLayer(
+    projectId: LayerId,
+    localLayerId: LayerId,
+    tab?: StudioPrimitiveKey,
+  ): boolean;
   openWorkWithBaseStack(layerIds: readonly LayerId[]): void;
   pushToWorkBaseStack(layerId: LayerId): boolean;
   resetActiveWorkDraft(): void;
   applySavedWork(savedLayer: PromptLayerDef): void;
+  applyCreatedRootLayer(savedLayer: PromptLayerDef): void;
+  applyPersistedLayers(
+    savedLayers: readonly PromptLayerDef[],
+    options?: Readonly<{ readonly activeRootId?: LayerId; readonly focus?: StudioStackFocus }>,
+  ): void;
   removeCatalogLayer(layerId: LayerId): void;
+  removeCatalogLayers(layerIds: readonly LayerId[]): void;
+
+  // Real-Time Auto-Save Coordination
+  getDirtyLayersForSave(fallbackTitle?: string): DirtyLayersBatchPayload;
+  markLayersSaved(
+    savedLayers: readonly PromptLayerDef[],
+    sentVersions: ReadonlyMap<LayerId, number>,
+  ): void;
+  setAutoSaveStatus(status: AutoSaveStatus, error?: string): void;
 
   // Studio Stack Focus & Primitive Tabs
   selectSelfLayer(tab?: StudioPrimitiveKey): void;
   selectMergedOverview(tab?: StudioPrimitiveKey): void;
+  selectLocalLayer(layerId: LayerId, tab?: StudioPrimitiveKey): void;
   selectBaseLayer(layerId: LayerId, tab?: StudioPrimitiveKey): void;
+  selectStackLayer(layerId: LayerId, tab?: StudioPrimitiveKey): void;
   setActivePrimitiveTab(tab: StudioPrimitiveKey): void;
 
-  // Underneath Base Stack Manipulation (`activeWork.draft.includes`)
+  // Underneath Stack Manipulation (`activeWork.draft.includes`)
   addBaseLayer(depId: LayerId): boolean;
   removeBaseLayer(depId: LayerId): void;
   moveBaseLayer(depId: LayerId, direction: 'up' | 'down'): void;
   reorderBaseLayer(sourceId: LayerId, targetEntryIndex: number): void;
   clearBaseLayers(): void;
 
-  // Direct Editing on `★ 本层` (`activeWork.draft`) & Write-Through from `合并总览`
+  // Direct Editing on focused editable layer (`activeWork.draft` or owned `local-layer`)
   updateDraftMeta(patch: Readonly<DraftLayerMetaPatch>): void;
   upsertDraftSection(sectionId: string, patch: Readonly<LayerSectionPatch>): boolean;
   maskDraftSection(sectionId: string): void;
@@ -298,10 +359,11 @@ export interface LayerAlgebraWorkbenchStore extends ObservableSnapshot<LayerAlge
   upsertDraftStateField(fieldKey: string, schema: StateFieldSchema | null): void;
   removeDraftStateFieldKey(fieldKey: string): void;
   setDraftInitialStateMerge(initialStateMerge: JsonObject | undefined): void;
-  setDraftCapabilityMode(capId: string, mode: CapabilityTriState): void;
+  mountCapability(capId: string, initialValue: CapabilityConfigValue): void;
   setDraftCapabilityConfig(capId: string, value: CapabilityConfigValue | null): void;
-  toggleCapability(capabilityId: string, enabled: boolean): void;
-  promoteToRecipeAndEnableOpenings(): void;
+  maskDraftCapability(capId: string): void;
+  removeDraftCapabilityKey(capId: string): void;
+  promoteToRecipe(): void;
 
   // Tier-1 Sandbox Authoring (`scripts`, `tables`, `sandboxUi`, `permissions`, `remoteInputs`)
   upsertDraftScript(scriptId: string, script: Readonly<SandboxMechanicScriptDef>): void;
@@ -345,8 +407,7 @@ export function estimateFoldedPrefixTokens(folded: Readonly<FoldedLayerCompositi
 }
 
 /**
- * Returns true iff `draft` defines any own primitive patches (sections, triggers,
- * state fields, initial state merge, or capabilities) beyond `includes` and metadata.
+ * Returns true iff `draft` defines any own primitive patches beyond `includes` and metadata.
  */
 export function hasOwnLayerPatches(draft: Readonly<PromptLayerDef>): boolean {
   if (draft.sections !== undefined && Object.keys(draft.sections).length > 0) {
@@ -385,31 +446,11 @@ export function hasOwnLayerPatches(draft: Readonly<PromptLayerDef>): boolean {
   return false;
 }
 
-function canonicalizeValue(value: unknown): unknown {
-  if (Array.isArray(value)) {
-    return value.map((item) => canonicalizeValue(item));
-  }
-  if (typeof value === 'object' && value !== null) {
-    const sorted: Record<string, unknown> = {};
-    for (const key of Object.keys(value).sort()) {
-      const prop: unknown = Reflect.get(value, key);
-      if (prop !== undefined) {
-        sorted[key] = canonicalizeValue(prop);
-      }
-    }
-    return sorted;
-  }
-  return value;
-}
-
-function isCanonicalEqual(a: unknown, b: unknown): boolean {
-  return JSON.stringify(canonicalizeValue(a)) === JSON.stringify(canonicalizeValue(b));
-}
-
-function normalizePromptLayer(layer: Readonly<PromptLayerDef>): PromptLayerDef {
+export function normalizePromptLayer(layer: Readonly<PromptLayerDef>): PromptLayerDef {
   const cleanSummary = layer.summary?.trim();
-  const resolvedKind = resolveLayerKind(layer);
-  const normalizedFolder = tryNormalizeFolderPath(layer.folder);
+  const isLocal = layer.ownerProjectId !== undefined;
+  const resolvedKind: LayerKind = isLocal ? 'vlayer' : resolveLayerKind(layer);
+  const normalizedFolder = isLocal ? undefined : tryNormalizeFolderPath(layer.folder);
   const normalizedTags = normalizeLayerTags(layer.tags);
   const dedupedIncludes: LayerId[] = [];
   if (layer.includes !== undefined) {
@@ -454,6 +495,7 @@ function normalizePromptLayer(layer: Readonly<PromptLayerDef>): PromptLayerDef {
     title: layer.title,
     ...(cleanSummary !== undefined && cleanSummary.length > 0 ? { summary: cleanSummary } : {}),
     kind: resolvedKind,
+    ...(layer.ownerProjectId !== undefined ? { ownerProjectId: layer.ownerProjectId } : {}),
     ...(normalizedFolder !== undefined ? { folder: normalizedFolder } : {}),
     ...(normalizedTags !== undefined ? { tags: normalizedTags } : {}),
     ...(hasIncludes ? { includes: dedupedIncludes } : {}),
@@ -473,6 +515,26 @@ function normalizePromptLayer(layer: Readonly<PromptLayerDef>): PromptLayerDef {
   };
 }
 
+function sanitizeLayerForPersistence(
+  layer: Readonly<PromptLayerDef>,
+  fallbackTitle: string,
+): PromptLayerDef {
+  const normalized = normalizePromptLayer(layer);
+  const safeTitle =
+    normalized.title.trim().length > 0
+      ? normalized.title.trim()
+      : fallbackTitle.trim().length > 0
+        ? fallbackTitle.trim()
+        : normalized.id;
+  const safeVersion =
+    normalized.version.trim().length > 0 ? normalized.version.trim() : DEFAULT_LAYER_VERSION;
+  return {
+    ...normalized,
+    title: safeTitle,
+    version: safeVersion,
+  };
+}
+
 function createBlankWork(
   existingIds: Iterable<string>,
   options?: Readonly<{
@@ -483,13 +545,13 @@ function createBlankWork(
 ): ActiveLayerEditorState {
   const includes = options?.includes !== undefined ? [...options.includes] : [];
   const hasBases = includes.length > 0;
-  const kind: LayerKind = options?.kind ?? (hasBases ? 'vrecipe' : 'vlayer');
+  const kind: LayerKind = options?.kind ?? (hasBases ? 'vrecipe' : 'vrecipe');
   const normalizedFolder = tryNormalizeFolderPath(options?.folder);
-  const id = deriveLayerSlugId('', kind === 'vrecipe' ? 'recipe' : 'layer', existingIds);
+  const id = deriveLayerSlugId('', kind === 'vrecipe' ? 'project' : 'layer', existingIds);
 
   const draft: PromptLayerDef = normalizePromptLayer({
     id,
-    version: '1.0.0',
+    version: DEFAULT_LAYER_VERSION,
     title: '',
     kind,
     ...(normalizedFolder !== undefined ? { folder: normalizedFolder } : {}),
@@ -514,8 +576,7 @@ function isNewWorkDirty(work: Readonly<ActiveLayerEditorState>): boolean {
     (draft.tags?.length ?? 0) > 0 ||
     (draft.includes?.length ?? 0) > 0 ||
     hasOwnLayerPatches(draft) ||
-    resolveLayerKind(draft) === 'vrecipe' ||
-    draft.version !== '1.0.0'
+    draft.version !== DEFAULT_LAYER_VERSION
   );
 }
 
@@ -538,11 +599,31 @@ function dedupeValidLayerIds(
   return result;
 }
 
+function upsertLayerInCatalog(
+  catalog: readonly PromptLayerDef[],
+  updated: PromptLayerDef,
+): readonly PromptLayerDef[] {
+  let found = false;
+  const next = catalog.map((item) => {
+    if (item.id === updated.id) {
+      found = true;
+      return updated;
+    }
+    return item;
+  });
+  return found ? next : [...next, updated];
+}
+
 function computeWorkbenchSnapshot(
   catalog: readonly PromptLayerDef[],
   rawActiveWork: ActiveLayerEditorState,
   focus: StudioStackFocus,
   activePrimitiveTab: StudioPrimitiveKey,
+  dirtyLayerIds: readonly LayerId[],
+  dirtyRevision: number,
+  savedRevision: number,
+  autoSaveStatus: AutoSaveStatus,
+  autoSaveError: string | undefined,
   revision: number,
   gateRejection?: Tier0GateViolation,
 ): LayerAlgebraWorkbenchState {
@@ -551,21 +632,19 @@ function computeWorkbenchSnapshot(
     catalogMap.set(layer.id, layer);
   }
 
+  const dirtySet = new Set<LayerId>(dirtyLayerIds);
+
   let resolvedWork: ActiveLayerEditorState = rawActiveWork;
   if (!resolvedWork.isNew) {
     const saved =
       resolvedWork.originalId !== undefined ? catalogMap.get(resolvedWork.originalId) : undefined;
     if (saved !== undefined) {
-      const dirty = !isCanonicalEqual(
-        normalizePromptLayer(resolvedWork.draft),
-        normalizePromptLayer(saved),
-      );
       resolvedWork = {
         ...resolvedWork,
-        isDirty: dirty,
+        draft: saved,
+        isDirty: dirtySet.has(saved.id),
       };
     } else {
-      // Saved backing layer disappeared from catalog -> detach cleanly as unsaved draft
       resolvedWork = {
         isNew: true,
         draft: resolvedWork.draft,
@@ -667,14 +746,57 @@ function computeWorkbenchSnapshot(
     (entry) => !entry.active,
   );
 
-  // Auto-fallback `{ kind: 'base' }` to `{ kind: 'self' }` if layer is no longer in base stack or catalog
+  // Validate & resolve focus mode (`local-layer` vs `base` vs `self` fallback)
   let resolvedFocus: StudioStackFocus = focus;
-  if (resolvedFocus.kind === 'base') {
-    const baseId = resolvedFocus.layerId;
-    const stillValid =
-      catalogMap.has(baseId) && linearizedBaseLayers.some((layer) => layer.id === baseId);
-    if (!stillValid) {
+  if (resolvedFocus.kind === 'local-layer') {
+    const target = catalogMap.get(resolvedFocus.layerId);
+    if (target === undefined || !isProjectLocalLayer(target, resolvedWork.draft.id)) {
       resolvedFocus = { kind: 'self' };
+    }
+  } else if (resolvedFocus.kind === 'base') {
+    const target = catalogMap.get(resolvedFocus.layerId);
+    if (target !== undefined && isProjectLocalLayer(target, resolvedWork.draft.id)) {
+      resolvedFocus = { kind: 'local-layer', layerId: target.id };
+    } else {
+      const stillValid =
+        target !== undefined && linearizedBaseLayers.some((layer) => layer.id === target.id);
+      if (!stillValid) {
+        resolvedFocus = { kind: 'self' };
+      }
+    }
+  }
+
+  // Compute in-place diffs & inherited context when editing a Project-Local Layer
+  let focusedLocalLayer: FocusedLocalLayerContext | undefined;
+  if (resolvedFocus.kind === 'local-layer') {
+    const localLayer = catalogMap.get(resolvedFocus.layerId);
+    if (localLayer !== undefined) {
+      const stackIdx = linearizedBaseLayers.findIndex((item) => item.id === localLayer.id);
+      const localInheritedLayers = stackIdx >= 0 ? linearizedBaseLayers.slice(0, stackIdx) : [];
+      const effectiveLocalForFold: PromptLayerDef = {
+        ...localLayer,
+        title: localLayer.title.trim().length > 0 ? localLayer.title.trim() : localLayer.id,
+      };
+      const localInheritedFolded =
+        localInheritedLayers.length > 0 ? foldLayerStack(localInheritedLayers) : EMPTY_FOLDED;
+      const localEffectiveFolded = foldLayerStack([...localInheritedLayers, effectiveLocalForFold]);
+
+      focusedLocalLayer = {
+        layer: localLayer,
+        inheritedFolded: localInheritedFolded,
+        effectiveFolded: localEffectiveFolded,
+        stateTreeDiff: computeSingleLayerStateTreeDiff(
+          localInheritedLayers,
+          effectiveLocalForFold,
+          localEffectiveFolded.stateContract,
+        ),
+        capabilityDiffs: computeSingleLayerCapabilityDiffs(
+          localInheritedLayers,
+          effectiveLocalForFold,
+        ),
+        sectionDiffs: computeSingleLayerSectionDiffs(localInheritedLayers, effectiveLocalForFold),
+        triggerDiffs: computeSingleLayerTriggerDiffs(localInheritedLayers, effectiveLocalForFold),
+      };
     }
   }
 
@@ -683,6 +805,7 @@ function computeWorkbenchSnapshot(
     activeWork: resolvedWork,
     focus: resolvedFocus,
     activePrimitiveTab,
+    ...(focusedLocalLayer !== undefined ? { focusedLocalLayer } : {}),
     baseEntryIds,
     linearizedBaseLayers,
     inheritedFolded,
@@ -702,6 +825,11 @@ function computeWorkbenchSnapshot(
     mergedTriggerDiffs,
     removedSections,
     removedTriggers,
+    dirtyLayerIds,
+    dirtyRevision,
+    savedRevision,
+    autoSaveStatus,
+    ...(autoSaveError !== undefined ? { autoSaveError } : {}),
     estimatedPrefixTokens: estimateFoldedPrefixTokens(folded),
     ...(foldError !== undefined ? { foldError } : {}),
     ...(gateRejection !== undefined ? { gateRejection } : {}),
@@ -712,25 +840,28 @@ function computeWorkbenchSnapshot(
 function computePreviewRpcPayload(
   activeWork: Readonly<ActiveLayerEditorState>,
   baseEntryIds: readonly LayerId[],
+  dirtyLayerIds: readonly LayerId[],
 ): VirtualismRpcRequest<'layers/previewStack'> {
   const baseIds = [...baseEntryIds];
 
-  // Case 1: Clean saved catalog layer -> launch directly by saved ID
-  if (!activeWork.isNew && !activeWork.isDirty) {
+  // Clean saved catalog root with no unsaved edits -> compile/launch directly by saved ID
+  if (!activeWork.isNew && dirtyLayerIds.length === 0) {
     return { entryLayerIds: [activeWork.draft.id] };
   }
 
-  // Case 2: Unsaved work with no own patches -> pure 0-layer chat (`[]`) or pure base stack (`['a', 'b']`)
+  // Unsaved work with no own patches -> pure 0-layer chat or base stack
   if (activeWork.isNew && !hasOwnLayerPatches(activeWork.draft)) {
     return { entryLayerIds: baseIds };
   }
 
-  // Case 3: Unsaved or dirty own patches in `★ 本层` -> linearize base stack + append stripped `draftTopLayer`
+  // Unsaved or dirty edits on top root -> linearize base stack + append stripped `draftTopLayer`
   const { includes: _strippedIncludes, ...draftWithoutIncludes } = activeWork.draft;
   const safeTitle = activeWork.draft.title.trim() || DEFAULT_UNTITLED_RPC_TITLE;
+  const safeVersion = activeWork.draft.version.trim() || DEFAULT_LAYER_VERSION;
   const draftTopLayer: PromptLayerDef = {
     ...draftWithoutIncludes,
     title: safeTitle,
+    version: safeVersion,
   };
   return {
     entryLayerIds: baseIds,
@@ -739,18 +870,26 @@ function computePreviewRpcPayload(
 }
 
 /**
- * React-free Unified Single-Work Canvas store powering `PromptLanesBoardWidget`.
- * At all times the Studio owns ONE Active Work (`activeWork.draft` = pinned top `★ Self Layer`,
- * `activeWork.draft.includes` = optional underneath Base Stack). Every edit in either `★ 本层`
- * or `合并总览` writes directly to `activeWork.draft`, eliminating split-brain draft overlays.
+ * React-free Project-Centric IDE workbench store powering `PromptLanesBoardWidget`.
+ * Tracks the active workspace root (`vrecipe` Project or standalone `vlayer`), in-place
+ * editing of owned Project-Local Layers (`ownerProjectId === root.id`), and monotonic
+ * per-layer dirty versions for race-free real-time `layers/saveBatch` auto-saving.
  */
 export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
+  const dirtyVersions = new Map<LayerId, number>();
+  let mutationSeq = 0;
+
   const initialWork = createBlankWork([]);
   const initialSnapshot = computeWorkbenchSnapshot(
     [],
     initialWork,
     { kind: 'self' },
     'sections',
+    [],
+    0,
+    0,
+    'saved',
+    undefined,
     0,
   );
 
@@ -762,17 +901,28 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
       activeWork?: ActiveLayerEditorState;
       focus?: StudioStackFocus;
       activePrimitiveTab?: StudioPrimitiveKey;
+      dirtyRevision?: number;
+      savedRevision?: number;
+      autoSaveStatus?: AutoSaveStatus;
+      autoSaveError?: string | undefined;
       gateRejection?: Tier0GateViolation | undefined;
     }>,
   ): void => {
     const prev = store.getSnapshot();
-    const prevPreviewSig = JSON.stringify(
-      computePreviewRpcPayload(prev.activeWork, prev.baseEntryIds),
-    );
+    const prevPreviewSig = `${prev.savedRevision}:${JSON.stringify(
+      computePreviewRpcPayload(prev.activeWork, prev.baseEntryIds, prev.dirtyLayerIds),
+    )}`;
     const catalog = next.catalog ?? prev.catalog;
     const activeWork = next.activeWork ?? prev.activeWork;
     const focus = next.focus ?? prev.focus;
     const activePrimitiveTab = next.activePrimitiveTab ?? prev.activePrimitiveTab;
+    const dirtyLayerIds = [...dirtyVersions.keys()];
+    const dirtyRevision = next.dirtyRevision ?? prev.dirtyRevision;
+    const savedRevision = next.savedRevision ?? prev.savedRevision;
+    const autoSaveStatus = next.autoSaveStatus ?? prev.autoSaveStatus;
+    const autoSaveError = Object.hasOwn(next, 'autoSaveError')
+      ? next.autoSaveError
+      : prev.autoSaveError;
     const gateRejection = Object.hasOwn(next, 'gateRejection') ? next.gateRejection : undefined;
 
     const computed = computeWorkbenchSnapshot(
@@ -780,12 +930,17 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
       activeWork,
       focus,
       activePrimitiveTab,
+      dirtyLayerIds,
+      dirtyRevision,
+      savedRevision,
+      autoSaveStatus,
+      autoSaveError,
       prev.revision + 1,
       gateRejection,
     );
-    const nextPreviewSig = JSON.stringify(
-      computePreviewRpcPayload(computed.activeWork, computed.baseEntryIds),
-    );
+    const nextPreviewSig = `${computed.savedRevision}:${JSON.stringify(
+      computePreviewRpcPayload(computed.activeWork, computed.baseEntryIds, computed.dirtyLayerIds),
+    )}`;
 
     if (prevPreviewSig === nextPreviewSig && prev.hostCompiledTier0 !== undefined) {
       store.set({
@@ -799,23 +954,78 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
     store.set(computed);
   };
 
-  const mutateActiveDraft = (
+  /**
+   * Mutates the active workspace root (`activeWork.draft`). Used for stack operations
+   * (`includes`) and root edits (`focus.kind === 'self' | 'merged'`).
+   */
+  const mutateRootLayer = (
     updater: (draft: PromptLayerDef) => PromptLayerDef,
     extra?: Readonly<{ hasCustomId?: boolean; focus?: StudioStackFocus }>,
   ): void => {
     const prev = store.getSnapshot();
     const nextDraft = normalizePromptLayer(updater(prev.activeWork.draft));
+    let nextCatalog = prev.catalog;
+    let nextDirtyRev = prev.dirtyRevision;
+
+    if (!prev.activeWork.isNew) {
+      nextCatalog = upsertLayerInCatalog(prev.catalog, nextDraft);
+      mutationSeq += 1;
+      dirtyVersions.set(nextDraft.id, mutationSeq);
+      nextDirtyRev += 1;
+    }
+
     const nextWork: ActiveLayerEditorState = {
       ...prev.activeWork,
       draft: nextDraft,
       isDirty: true,
       ...(extra?.hasCustomId !== undefined ? { hasCustomId: extra.hasCustomId } : {}),
     };
+
     recompute({
+      catalog: nextCatalog,
       activeWork: nextWork,
       ...(extra?.focus !== undefined ? { focus: extra.focus } : {}),
+      dirtyRevision: nextDirtyRev,
+      autoSaveError: undefined,
       gateRejection: undefined,
     });
+  };
+
+  /**
+   * Mutates the currently focused editable layer:
+   * - `focus.kind === 'local-layer'` -> edits the owned Project-Local Layer in `catalog` in-place
+   * - `focus.kind === 'self' | 'merged'` -> edits `activeWork.draft`
+   * - `focus.kind === 'base'` -> read-only protected no-op!
+   */
+  const mutateFocusedEditableLayer = (updater: (layer: PromptLayerDef) => PromptLayerDef): void => {
+    const prev = store.getSnapshot();
+    if (prev.focus.kind === 'base') {
+      return;
+    }
+    if (prev.focus.kind === 'local-layer') {
+      const targetId = prev.focus.layerId;
+      const existing = prev.catalog.find((item) => item.id === targetId);
+      if (existing === undefined || !isProjectLocalLayer(existing, prev.activeWork.draft.id)) {
+        return;
+      }
+      const ownerProjectId = existing.ownerProjectId;
+      const nextLocal = normalizePromptLayer({
+        ...updater(existing),
+        id: existing.id,
+        ...(ownerProjectId !== undefined ? { ownerProjectId } : {}),
+      });
+      const nextCatalog = upsertLayerInCatalog(prev.catalog, nextLocal);
+      mutationSeq += 1;
+      dirtyVersions.set(nextLocal.id, mutationSeq);
+      recompute({
+        catalog: nextCatalog,
+        dirtyRevision: prev.dirtyRevision + 1,
+        autoSaveError: undefined,
+        gateRejection: undefined,
+      });
+      return;
+    }
+    mutateRootLayer(updater);
   };
 
   return {
@@ -829,15 +1039,36 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
 
     loadCatalog(layers: readonly PromptLayerDef[], initialBaseStack?: readonly LayerId[]): void {
       const prev = store.getSnapshot();
-      const nextCatalog = [...layers];
-      const existingIds = nextCatalog.map((layer) => layer.id);
-      const catalogMap = new Map<LayerId, PromptLayerDef>();
-      for (const layer of nextCatalog) {
-        catalogMap.set(layer.id, layer);
+      const prevMap = new Map<LayerId, PromptLayerDef>();
+      for (const layer of prev.catalog) {
+        prevMap.set(layer.id, layer);
       }
 
+      // Preserve any locally dirty layers so background server refreshes never clobber edits.
+      const mergedMap = new Map<LayerId, PromptLayerDef>();
+      for (const serverLayer of layers) {
+        const cleaned = normalizePromptLayer(serverLayer);
+        if (dirtyVersions.has(cleaned.id)) {
+          const localDirty = prevMap.get(cleaned.id);
+          mergedMap.set(cleaned.id, localDirty ?? cleaned);
+        } else {
+          mergedMap.set(cleaned.id, cleaned);
+        }
+      }
+      for (const dirtyId of dirtyVersions.keys()) {
+        if (!mergedMap.has(dirtyId)) {
+          const localDirty = prevMap.get(dirtyId);
+          if (localDirty !== undefined) {
+            mergedMap.set(dirtyId, localDirty);
+          }
+        }
+      }
+
+      const nextCatalog = [...mergedMap.values()];
+      const existingIds = nextCatalog.map((layer) => layer.id);
+
       if (initialBaseStack !== undefined) {
-        const validIds = dedupeValidLayerIds(initialBaseStack, catalogMap);
+        const validIds = dedupeValidLayerIds(initialBaseStack, mergedMap);
         const compositeWork = createBlankWork(existingIds, {
           includes: validIds,
           kind: validIds.length > 0 ? 'vrecipe' : 'vlayer',
@@ -852,8 +1083,8 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
       }
 
       let nextWork = prev.activeWork;
-      if (nextWork.isNew && !nextWork.hasCustomId && catalogMap.has(nextWork.draft.id)) {
-        const prefix = (nextWork.draft.includes?.length ?? 0) > 0 ? 'recipe' : 'layer';
+      if (nextWork.isNew && !nextWork.hasCustomId && mergedMap.has(nextWork.draft.id)) {
+        const prefix = resolveLayerKind(nextWork.draft) === 'vrecipe' ? 'project' : 'layer';
         const nonCollidingId = deriveLayerSlugId(nextWork.draft.title, prefix, existingIds);
         nextWork = {
           ...nextWork,
@@ -868,11 +1099,16 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
       });
     },
 
-    startCreateNewLayer(options?: Readonly<{ readonly folder?: string }>): void {
+    startCreateNewLayer(
+      options?: Readonly<{ readonly folder?: string; readonly kind?: LayerKind }>,
+    ): void {
       const prev = store.getSnapshot();
       const blankWork = createBlankWork(
         prev.catalog.map((l) => l.id),
-        options?.folder !== undefined ? { folder: options.folder } : undefined,
+        {
+          ...(options?.folder !== undefined ? { folder: options.folder } : {}),
+          kind: options?.kind ?? 'vlayer',
+        },
       );
       recompute({
         activeWork: blankWork,
@@ -882,23 +1118,66 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
       });
     },
 
-    openLayerForEditing(layerId: LayerId, tab?: StudioPrimitiveKey): boolean {
+    openLayerForEditing(
+      layerId: LayerId,
+      tabOrOptions?: StudioPrimitiveKey | Readonly<OpenLayerOptions>,
+    ): boolean {
       const prev = store.getSnapshot();
       const target = prev.catalog.find((layer) => layer.id === layerId);
       if (target === undefined) {
         return false;
       }
+
+      const options: OpenLayerOptions | undefined =
+        typeof tabOrOptions === 'string' ? { tab: tabOrOptions } : tabOrOptions;
+
+      // If caller points directly at a project-local layer, open its owning project & focus in-place!
+      if (target.ownerProjectId !== undefined) {
+        return this.openProjectLocalLayer(target.ownerProjectId, target.id, options?.tab);
+      }
+
       const cleanedDraft = normalizePromptLayer(structuredClone(target));
       const nextWork: ActiveLayerEditorState = {
         isNew: false,
         originalId: target.id,
         draft: cleanedDraft,
-        isDirty: false,
+        isDirty: dirtyVersions.has(target.id),
         hasCustomId: true,
       };
       recompute({
         activeWork: nextWork,
-        focus: { kind: 'self' },
+        focus: options?.focus ?? { kind: 'self' },
+        ...(options?.tab !== undefined ? { activePrimitiveTab: options.tab } : {}),
+        gateRejection: undefined,
+      });
+      return true;
+    },
+
+    openProjectLocalLayer(
+      projectId: LayerId,
+      localLayerId: LayerId,
+      tab?: StudioPrimitiveKey,
+    ): boolean {
+      const prev = store.getSnapshot();
+      const project = prev.catalog.find((layer) => layer.id === projectId);
+      const localLayer = prev.catalog.find((layer) => layer.id === localLayerId);
+      if (
+        project === undefined ||
+        localLayer === undefined ||
+        !isProjectLocalLayer(localLayer, project.id)
+      ) {
+        return false;
+      }
+      const nextWork: ActiveLayerEditorState = {
+        isNew: false,
+        originalId: project.id,
+        draft: normalizePromptLayer(structuredClone(project)),
+        isDirty: dirtyVersions.has(project.id),
+        hasCustomId: true,
+      };
+      recompute({
+        activeWork: nextWork,
+        focus: { kind: 'local-layer', layerId: localLayer.id },
         ...(tab !== undefined ? { activePrimitiveTab: tab } : {}),
         gateRejection: undefined,
       });
@@ -956,7 +1235,7 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
         const shouldPromoteToRecipe =
           nextIncludes.length > 0 && prev.activeWork.draft.title.trim().length === 0;
 
-        mutateActiveDraft(
+        mutateRootLayer(
           (draft) => ({
             ...draft,
             ...(shouldPromoteToRecipe ? { kind: 'vrecipe' } : {}),
@@ -967,22 +1246,12 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
         return true;
       }
 
-      // When editing a saved catalog layer, never mutate it behind the user's back:
-      // fork into a fresh unsaved composite draft with `[activeWork.draft.id, layerId]` as base stack.
-      const deduped = dedupeValidLayerIds([prev.activeWork.draft.id, layerId], catalogMap);
-      const nextWork = createBlankWork(
-        prev.catalog.map((l) => l.id),
-        {
-          includes: deduped,
-          kind: 'vrecipe',
-        },
-      );
-      recompute({
-        activeWork: nextWork,
-        focus: { kind: 'merged' },
-        gateRejection: undefined,
-      });
-      return true;
+      // When editing a persisted root, add `layerId` onto the active root stack if cycle-free
+      const added = this.addBaseLayer(layerId);
+      if (added) {
+        this.selectMergedOverview();
+      }
+      return added;
     },
 
     resetActiveWorkDraft(): void {
@@ -994,67 +1263,137 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
           focus: { kind: 'self' },
           gateRejection: undefined,
         });
-        return;
       }
-      const saved =
-        prev.activeWork.originalId !== undefined
-          ? prev.catalog.find((layer) => layer.id === prev.activeWork.originalId)
-          : undefined;
-      if (saved === undefined) {
-        return;
-      }
-      recompute({
-        activeWork: {
-          isNew: false,
-          originalId: saved.id,
-          draft: normalizePromptLayer(structuredClone(saved)),
-          isDirty: false,
-          hasCustomId: true,
-        },
-        gateRejection: undefined,
-      });
     },
 
     applySavedWork(savedLayer: PromptLayerDef): void {
+      this.applyCreatedRootLayer(savedLayer);
+    },
+
+    applyCreatedRootLayer(savedLayer: PromptLayerDef): void {
       const prev = store.getSnapshot();
       const cleanedSaved = normalizePromptLayer(structuredClone(savedLayer));
-      const nextCatalog = [
-        ...prev.catalog.filter((item) => item.id !== cleanedSaved.id),
-        cleanedSaved,
-      ];
+      dirtyVersions.delete(cleanedSaved.id);
+      const nextCatalog = upsertLayerInCatalog(prev.catalog, cleanedSaved);
       const nextWork: ActiveLayerEditorState = {
         isNew: false,
         originalId: cleanedSaved.id,
-        draft: structuredClone(cleanedSaved),
+        draft: cleanedSaved,
         isDirty: false,
         hasCustomId: true,
       };
       recompute({
         catalog: nextCatalog,
         activeWork: nextWork,
+        focus: { kind: 'self' },
+        activePrimitiveTab: 'sections',
+        savedRevision: prev.savedRevision + 1,
+        autoSaveStatus: dirtyVersions.size === 0 ? 'saved' : prev.autoSaveStatus,
+        autoSaveError: undefined,
+        gateRejection: undefined,
+      });
+    },
+
+    applyPersistedLayers(
+      savedLayers: readonly PromptLayerDef[],
+      options?: Readonly<{ readonly activeRootId?: LayerId; readonly focus?: StudioStackFocus }>,
+    ): void {
+      const prev = store.getSnapshot();
+      let nextCatalog = prev.catalog;
+      for (const saved of savedLayers) {
+        const cleaned = normalizePromptLayer(structuredClone(saved));
+        dirtyVersions.delete(cleaned.id);
+        nextCatalog = upsertLayerInCatalog(nextCatalog, cleaned);
+      }
+
+      let nextWork = prev.activeWork;
+      if (options?.activeRootId !== undefined) {
+        const rootLayer = nextCatalog.find((item) => item.id === options.activeRootId);
+        if (rootLayer !== undefined) {
+          nextWork = {
+            isNew: false,
+            originalId: rootLayer.id,
+            draft: rootLayer,
+            isDirty: dirtyVersions.has(rootLayer.id),
+            hasCustomId: true,
+          };
+        }
+      }
+
+      recompute({
+        catalog: nextCatalog,
+        activeWork: nextWork,
+        ...(options?.focus !== undefined ? { focus: options.focus } : {}),
+        savedRevision: prev.savedRevision + 1,
+        autoSaveStatus: dirtyVersions.size === 0 ? 'saved' : prev.autoSaveStatus,
+        autoSaveError: undefined,
         gateRejection: undefined,
       });
     },
 
     removeCatalogLayer(layerId: LayerId): void {
-      const prev = store.getSnapshot();
-      const nextCatalog = prev.catalog.filter((item) => item.id !== layerId);
+      this.removeCatalogLayers([layerId]);
+    },
 
-      if (!prev.activeWork.isNew && prev.activeWork.originalId === layerId) {
-        const blank = createBlankWork(nextCatalog.map((l) => l.id));
+    removeCatalogLayers(layerIds: readonly LayerId[]): void {
+      const prev = store.getSnapshot();
+      if (layerIds.length === 0) {
+        return;
+      }
+      const removedSet = new Set<LayerId>(layerIds);
+      for (const id of removedSet) {
+        dirtyVersions.delete(id);
+      }
+
+      const nextCatalog = prev.catalog
+        .filter((item) => !removedSet.has(item.id))
+        .map((item) => {
+          if (item.includes === undefined || !item.includes.some((dep) => removedSet.has(dep))) {
+            return item;
+          }
+          const filtered = item.includes.filter((dep) => !removedSet.has(dep));
+          const { includes: _old, ...rest } = item;
+          return normalizePromptLayer(filtered.length > 0 ? { ...rest, includes: filtered } : rest);
+        });
+
+      const activeWasRemoved =
+        !prev.activeWork.isNew &&
+        prev.activeWork.originalId !== undefined &&
+        removedSet.has(prev.activeWork.originalId);
+
+      if (activeWasRemoved) {
+        const fallbackRoot =
+          nextCatalog.find((layer) => isTopLevelProject(layer)) ??
+          nextCatalog.find((layer) => layer.ownerProjectId === undefined);
+        if (fallbackRoot !== undefined) {
+          recompute({
+            catalog: nextCatalog,
+            activeWork: {
+              isNew: false,
+              originalId: fallbackRoot.id,
+              draft: fallbackRoot,
+              isDirty: dirtyVersions.has(fallbackRoot.id),
+              hasCustomId: true,
+            },
+            focus: { kind: 'self' },
+            savedRevision: prev.savedRevision + 1,
+            gateRejection: undefined,
+          });
+          return;
+        }
         recompute({
           catalog: nextCatalog,
-          activeWork: blank,
+          activeWork: createBlankWork(nextCatalog.map((l) => l.id)),
           focus: { kind: 'self' },
+          savedRevision: prev.savedRevision + 1,
           gateRejection: undefined,
         });
         return;
       }
 
-      const currentIncludes = prev.activeWork.draft.includes ?? [];
       let nextWork = prev.activeWork;
-      if (currentIncludes.includes(layerId)) {
-        const filtered = currentIncludes.filter((id) => id !== layerId);
+      if (prev.activeWork.isNew && prev.activeWork.draft.includes !== undefined) {
+        const filtered = prev.activeWork.draft.includes.filter((id) => !removedSet.has(id));
         const { includes: _removed, ...restDraft } = prev.activeWork.draft;
         nextWork = {
           ...prev.activeWork,
@@ -1067,7 +1406,76 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
       recompute({
         catalog: nextCatalog,
         activeWork: nextWork,
+        savedRevision: prev.savedRevision + 1,
         gateRejection: undefined,
+      });
+    },
+
+    getDirtyLayersForSave(fallbackTitle = DEFAULT_UNTITLED_RPC_TITLE): DirtyLayersBatchPayload {
+      const prev = store.getSnapshot();
+      const catalogMap = new Map<LayerId, PromptLayerDef>();
+      for (const layer of prev.catalog) {
+        catalogMap.set(layer.id, layer);
+      }
+
+      const layers: PromptLayerDef[] = [];
+      const versions = new Map<LayerId, number>();
+
+      for (const [layerId, version] of dirtyVersions.entries()) {
+        const raw = catalogMap.get(layerId);
+        if (raw === undefined) {
+          continue;
+        }
+        layers.push(sanitizeLayerForPersistence(raw, fallbackTitle));
+        versions.set(layerId, version);
+      }
+
+      return { layers, versions };
+    },
+
+    markLayersSaved(
+      savedLayers: readonly PromptLayerDef[],
+      sentVersions: ReadonlyMap<LayerId, number>,
+    ): void {
+      const prev = store.getSnapshot();
+      let nextCatalog = prev.catalog;
+      const savedMap = new Map<LayerId, PromptLayerDef>();
+      for (const layer of savedLayers) {
+        savedMap.set(layer.id, normalizePromptLayer(layer));
+      }
+
+      for (const [layerId, sentVer] of sentVersions.entries()) {
+        const currentVer = dirtyVersions.get(layerId);
+        if (currentVer !== undefined && currentVer === sentVer) {
+          dirtyVersions.delete(layerId);
+          const serverLayer = savedMap.get(layerId);
+          const inMemory = nextCatalog.find((item) => item.id === layerId);
+          // Avoid snapping an actively cleared title input back to the fallback placeholder while typing.
+          if (
+            serverLayer !== undefined &&
+            (inMemory === undefined || inMemory.title.trim().length > 0)
+          ) {
+            nextCatalog = upsertLayerInCatalog(nextCatalog, serverLayer);
+          }
+        }
+      }
+
+      recompute({
+        catalog: nextCatalog,
+        savedRevision: prev.savedRevision + 1,
+        autoSaveStatus: dirtyVersions.size === 0 ? 'saved' : 'saving',
+        autoSaveError: undefined,
+      });
+    },
+
+    setAutoSaveStatus(status: AutoSaveStatus, error?: string): void {
+      const prev = store.getSnapshot();
+      if (prev.autoSaveStatus === status && prev.autoSaveError === error) {
+        return;
+      }
+      recompute({
+        autoSaveStatus: status,
+        autoSaveError: error,
       });
     },
 
@@ -1087,11 +1495,30 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
       });
     },
 
+    selectLocalLayer(layerId: LayerId, tab?: StudioPrimitiveKey): void {
+      const prev = store.getSnapshot();
+      const target = prev.catalog.find((layer) => layer.id === layerId);
+      if (target === undefined || !isProjectLocalLayer(target, prev.activeWork.draft.id)) {
+        return;
+      }
+      recompute({
+        focus: { kind: 'local-layer', layerId },
+        ...(tab !== undefined ? { activePrimitiveTab: tab } : {}),
+        gateRejection: undefined,
+      });
+    },
+
     selectBaseLayer(layerId: LayerId, tab?: StudioPrimitiveKey): void {
       const prev = store.getSnapshot();
-      const existsInBase =
-        prev.catalog.some((layer) => layer.id === layerId) &&
-        prev.linearizedBaseLayers.some((layer) => layer.id === layerId);
+      const target = prev.catalog.find((layer) => layer.id === layerId);
+      if (target === undefined) {
+        return;
+      }
+      if (isProjectLocalLayer(target, prev.activeWork.draft.id)) {
+        this.selectLocalLayer(layerId, tab);
+        return;
+      }
+      const existsInBase = prev.linearizedBaseLayers.some((layer) => layer.id === layerId);
       if (!existsInBase) {
         return;
       }
@@ -1100,6 +1527,19 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
         ...(tab !== undefined ? { activePrimitiveTab: tab } : {}),
         gateRejection: undefined,
       });
+    },
+
+    selectStackLayer(layerId: LayerId, tab?: StudioPrimitiveKey): void {
+      const prev = store.getSnapshot();
+      const target = prev.catalog.find((layer) => layer.id === layerId);
+      if (target === undefined) {
+        return;
+      }
+      if (isProjectLocalLayer(target, prev.activeWork.draft.id)) {
+        this.selectLocalLayer(layerId, tab);
+      } else {
+        this.selectBaseLayer(layerId, tab);
+      }
     },
 
     setActivePrimitiveTab(tab: StudioPrimitiveKey): void {
@@ -1129,7 +1569,7 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
       if (wouldCreateIncludeCycle(draft.id, depId, catalogMap, draft.includes)) {
         return false;
       }
-      mutateActiveDraft((current) => ({
+      mutateRootLayer((current) => ({
         ...current,
         includes: [...(current.includes ?? []), depId],
       }));
@@ -1141,7 +1581,7 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
       if (!(prev.activeWork.draft.includes ?? []).includes(depId)) {
         return;
       }
-      mutateActiveDraft((draft) => {
+      mutateRootLayer((draft) => {
         const nextIncludes = (draft.includes ?? []).filter((id) => id !== depId);
         const { includes: _removed, ...rest } = draft;
         return nextIncludes.length > 0 ? { ...rest, includes: nextIncludes } : rest;
@@ -1167,7 +1607,7 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
       }
       current[idx] = b;
       current[targetIdx] = a;
-      mutateActiveDraft((draft) => ({ ...draft, includes: current }));
+      mutateRootLayer((draft) => ({ ...draft, includes: current }));
     },
 
     reorderBaseLayer(sourceId: LayerId, targetEntryIndex: number): void {
@@ -1186,7 +1626,7 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
         return;
       }
       current.splice(clampedTarget, 0, moved);
-      mutateActiveDraft((draft) => ({ ...draft, includes: current }));
+      mutateRootLayer((draft) => ({ ...draft, includes: current }));
     },
 
     clearBaseLayers(): void {
@@ -1194,7 +1634,7 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
       if ((prev.activeWork.draft.includes?.length ?? 0) === 0) {
         return;
       }
-      mutateActiveDraft((draft) => {
+      mutateRootLayer((draft) => {
         const { includes: _removed, ...rest } = draft;
         return rest;
       });
@@ -1202,8 +1642,28 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
 
     updateDraftMeta(patch: Readonly<DraftLayerMetaPatch>): void {
       const prev = store.getSnapshot();
-      const work = prev.activeWork;
 
+      // Editing a Project-Local Layer in-place: update its title / version / summary / tags directly
+      if (prev.focus.kind === 'local-layer' && prev.focusedLocalLayer !== undefined) {
+        const local = prev.focusedLocalLayer.layer;
+        const nextTitle = patch.title ?? local.title;
+        const nextSummary = Object.hasOwn(patch, 'summary') ? patch.summary : local.summary;
+        const nextTags = Object.hasOwn(patch, 'tags') ? normalizeLayerTags(patch.tags) : local.tags;
+
+        mutateFocusedEditableLayer((layer) => {
+          const { tags: _prevTags, summary: _prevSummary, ...rest } = layer;
+          return {
+            ...rest,
+            title: nextTitle,
+            version: patch.version ?? layer.version,
+            ...(nextSummary !== undefined ? { summary: nextSummary } : {}),
+            ...(nextTags !== undefined ? { tags: nextTags } : {}),
+          };
+        });
+        return;
+      }
+
+      const work = prev.activeWork;
       const nextKind: LayerKind = patch.kind ?? resolveLayerKind(work.draft);
       const nextTitle = patch.title ?? work.draft.title;
       let nextId = patch.id ?? work.draft.id;
@@ -1217,7 +1677,7 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
         (patch.title !== undefined || patch.kind !== undefined) &&
         nextTitle.trim().length > 0
       ) {
-        const prefix = nextKind === 'vrecipe' ? 'recipe' : 'layer';
+        const prefix = nextKind === 'vrecipe' ? 'project' : 'layer';
         nextId = deriveLayerSlugId(
           nextTitle,
           prefix,
@@ -1242,7 +1702,7 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
         ? normalizeLayerTags(patch.tags)
         : work.draft.tags;
 
-      mutateActiveDraft(
+      mutateRootLayer(
         (draft) => {
           const { folder: _prevFolder, tags: _prevTags, summary: _prevSummary, ...rest } = draft;
           return {
@@ -1279,7 +1739,7 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
         content: patch.content,
         ...(patch.actor !== undefined ? { actor: patch.actor } : {}),
       };
-      mutateActiveDraft((draft) => ({
+      mutateFocusedEditableLayer((draft) => ({
         ...draft,
         sections: {
           ...(draft.sections ?? {}),
@@ -1294,7 +1754,7 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
       if (cleanId.length === 0) {
         return;
       }
-      mutateActiveDraft((draft) => ({
+      mutateFocusedEditableLayer((draft) => ({
         ...draft,
         sections: {
           ...(draft.sections ?? {}),
@@ -1304,7 +1764,7 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
     },
 
     removeDraftSectionKey(sectionId: string): void {
-      mutateActiveDraft((draft) => {
+      mutateFocusedEditableLayer((draft) => {
         if (draft.sections === undefined || !Object.hasOwn(draft.sections, sectionId)) {
           return draft;
         }
@@ -1317,7 +1777,11 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
 
     suppressSection(sectionId: string): void {
       const prev = store.getSnapshot();
-      const existsInInherited = prev.inheritedFolded.sections.some((sec) => sec.id === sectionId);
+      const baseFolded =
+        prev.focus.kind === 'local-layer'
+          ? (prev.focusedLocalLayer?.inheritedFolded ?? EMPTY_FOLDED)
+          : prev.inheritedFolded;
+      const existsInInherited = baseFolded.sections.some((sec) => sec.id === sectionId);
       if (existsInInherited) {
         this.maskDraftSection(sectionId);
       } else {
@@ -1334,7 +1798,7 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
       if (cleanId.length === 0) {
         return;
       }
-      mutateActiveDraft((draft) => ({
+      mutateFocusedEditableLayer((draft) => ({
         ...draft,
         triggers: {
           ...(draft.triggers ?? {}),
@@ -1348,7 +1812,7 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
       if (cleanId.length === 0) {
         return;
       }
-      mutateActiveDraft((draft) => ({
+      mutateFocusedEditableLayer((draft) => ({
         ...draft,
         triggers: {
           ...(draft.triggers ?? {}),
@@ -1358,7 +1822,7 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
     },
 
     removeDraftTriggerKey(triggerId: string): void {
-      mutateActiveDraft((draft) => {
+      mutateFocusedEditableLayer((draft) => {
         if (draft.triggers === undefined || !Object.hasOwn(draft.triggers, triggerId)) {
           return draft;
         }
@@ -1371,7 +1835,11 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
 
     suppressTrigger(triggerId: string): void {
       const prev = store.getSnapshot();
-      const existsInInherited = prev.inheritedFolded.triggers.some((trig) => trig.id === triggerId);
+      const baseFolded =
+        prev.focus.kind === 'local-layer'
+          ? (prev.focusedLocalLayer?.inheritedFolded ?? EMPTY_FOLDED)
+          : prev.inheritedFolded;
+      const existsInInherited = baseFolded.triggers.some((trig) => trig.id === triggerId);
       if (existsInInherited) {
         this.maskDraftTrigger(triggerId);
       } else {
@@ -1388,7 +1856,7 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
       if (cleanKey.length === 0) {
         return;
       }
-      mutateActiveDraft((draft) => ({
+      mutateFocusedEditableLayer((draft) => ({
         ...draft,
         state: {
           ...(draft.state ?? {}),
@@ -1401,7 +1869,7 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
     },
 
     removeDraftStateFieldKey(fieldKey: string): void {
-      mutateActiveDraft((draft) => {
+      mutateFocusedEditableLayer((draft) => {
         if (
           draft.state?.fieldsPatch === undefined ||
           !Object.hasOwn(draft.state.fieldsPatch, fieldKey)
@@ -1424,7 +1892,7 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
     },
 
     setDraftInitialStateMerge(initialStateMerge: JsonObject | undefined): void {
-      mutateActiveDraft((draft) => {
+      mutateFocusedEditableLayer((draft) => {
         const hasInitial =
           initialStateMerge !== undefined && Object.keys(initialStateMerge).length > 0;
         const nextState: StateContractPatchDef = {
@@ -1440,77 +1908,65 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
       });
     },
 
-    setDraftCapabilityMode(capId: string, mode: CapabilityTriState): void {
-      mutateActiveDraft((draft) => {
-        const nextCaps: Record<string, CapabilityConfigValue | null> = {
-          ...(draft.capabilities ?? {}),
-        };
-        if (mode === 'inherit') {
-          delete nextCaps[capId];
-        } else if (mode === 'disable') {
-          nextCaps[capId] = false;
-        } else {
-          const existing = nextCaps[capId];
-          if (existing === undefined || existing === false || existing === null) {
-            nextCaps[capId] = defaultEnabledCapabilityValue(capId);
-          }
-        }
-        const { capabilities: _removed, ...rest } = draft;
-        return Object.keys(nextCaps).length > 0 ? { ...rest, capabilities: nextCaps } : rest;
-      });
-    },
-
-    setDraftCapabilityConfig(capId: string, value: CapabilityConfigValue | null): void {
-      mutateActiveDraft((draft) => ({
+    mountCapability(capId: string, initialValue: CapabilityConfigValue): void {
+      const cleanId = capId.trim();
+      if (cleanId.length === 0) {
+        return;
+      }
+      mutateFocusedEditableLayer((draft) => ({
         ...draft,
         capabilities: {
           ...(draft.capabilities ?? {}),
-          [capId]: value,
+          [cleanId]: initialValue,
         },
       }));
     },
 
-    toggleCapability(capabilityId: string, enabled: boolean): void {
-      const prev = store.getSnapshot();
-      const inheritedActive = Object.hasOwn(prev.inheritedFolded.capabilities, capabilityId);
-      mutateActiveDraft((draft) => {
-        const nextCaps: Record<string, CapabilityConfigValue | null> = {
+    setDraftCapabilityConfig(capId: string, value: CapabilityConfigValue | null): void {
+      const cleanId = capId.trim();
+      if (cleanId.length === 0) {
+        return;
+      }
+      mutateFocusedEditableLayer((draft) => ({
+        ...draft,
+        capabilities: {
           ...(draft.capabilities ?? {}),
-        };
-        if (inheritedActive === enabled) {
-          delete nextCaps[capabilityId];
-        } else if (!inheritedActive && enabled) {
-          nextCaps[capabilityId] = defaultEnabledCapabilityValue(capabilityId);
-        } else {
-          // Inherited active && !enabled -> explicitly mask inherited capability with `null`
-          nextCaps[capabilityId] = null;
+          [cleanId]: value,
+        },
+      }));
+    },
+
+    maskDraftCapability(capId: string): void {
+      const cleanId = capId.trim();
+      if (cleanId.length === 0) {
+        return;
+      }
+      mutateFocusedEditableLayer((draft) => ({
+        ...draft,
+        capabilities: {
+          ...(draft.capabilities ?? {}),
+          [cleanId]: null,
+        },
+      }));
+    },
+
+    removeDraftCapabilityKey(capId: string): void {
+      mutateFocusedEditableLayer((draft) => {
+        if (draft.capabilities === undefined || !Object.hasOwn(draft.capabilities, capId)) {
+          return draft;
         }
+        const nextCaps: Record<string, CapabilityConfigValue | null> = { ...draft.capabilities };
+        delete nextCaps[capId];
         const { capabilities: _removed, ...rest } = draft;
         return Object.keys(nextCaps).length > 0 ? { ...rest, capabilities: nextCaps } : rest;
       });
     },
 
-    promoteToRecipeAndEnableOpenings(): void {
-      mutateActiveDraft((draft) => {
-        const nextCaps: Record<string, CapabilityConfigValue | null> = {
-          ...(draft.capabilities ?? {}),
-        };
-        const existingOpenings = nextCaps[BUILTIN_CAPABILITY_IDS.openings];
-        if (
-          existingOpenings === undefined ||
-          existingOpenings === false ||
-          existingOpenings === null
-        ) {
-          nextCaps[BUILTIN_CAPABILITY_IDS.openings] = defaultEnabledCapabilityValue(
-            BUILTIN_CAPABILITY_IDS.openings,
-          );
-        }
-        return {
-          ...draft,
-          kind: 'vrecipe',
-          capabilities: nextCaps,
-        };
-      });
+    promoteToRecipe(): void {
+      mutateRootLayer((draft) => ({
+        ...draft,
+        kind: 'vrecipe',
+      }));
     },
 
     upsertDraftScript(scriptId: string, script: Readonly<SandboxMechanicScriptDef>): void {
@@ -1519,7 +1975,7 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
         return;
       }
       const cleanDesc = script.description?.trim();
-      mutateActiveDraft((draft) => ({
+      mutateFocusedEditableLayer((draft) => ({
         ...draft,
         scripts: {
           ...(draft.scripts ?? {}),
@@ -1537,7 +1993,7 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
       if (cleanId.length === 0) {
         return;
       }
-      mutateActiveDraft((draft) => ({
+      mutateFocusedEditableLayer((draft) => ({
         ...draft,
         scripts: {
           ...(draft.scripts ?? {}),
@@ -1547,7 +2003,7 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
     },
 
     removeDraftScriptKey(scriptId: string): void {
-      mutateActiveDraft((draft) => {
+      mutateFocusedEditableLayer((draft) => {
         if (draft.scripts === undefined || !Object.hasOwn(draft.scripts, scriptId)) {
           return draft;
         }
@@ -1563,7 +2019,7 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
       if (cleanKey.length === 0) {
         return;
       }
-      mutateActiveDraft((draft) => ({
+      mutateFocusedEditableLayer((draft) => ({
         ...draft,
         tables: {
           ...(draft.tables ?? {}),
@@ -1577,7 +2033,7 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
       if (cleanKey.length === 0) {
         return;
       }
-      mutateActiveDraft((draft) => ({
+      mutateFocusedEditableLayer((draft) => ({
         ...draft,
         tables: {
           ...(draft.tables ?? {}),
@@ -1587,7 +2043,7 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
     },
 
     removeDraftTableKey(tableKey: string): void {
-      mutateActiveDraft((draft) => {
+      mutateFocusedEditableLayer((draft) => {
         if (draft.tables === undefined || !Object.hasOwn(draft.tables, tableKey)) {
           return draft;
         }
@@ -1599,7 +2055,7 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
     },
 
     setDraftSandboxUi(surface: SandboxUiSurfaceDef | null | undefined): void {
-      mutateActiveDraft((draft) => {
+      mutateFocusedEditableLayer((draft) => {
         const { sandboxUi: _removed, ...rest } = draft;
         if (surface === undefined) {
           return rest;
@@ -1609,7 +2065,7 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
     },
 
     setDraftPermissions(permissions: SandboxPermissionsDef | null | undefined): void {
-      mutateActiveDraft((draft) => {
+      mutateFocusedEditableLayer((draft) => {
         const { permissions: _removed, ...rest } = draft;
         if (permissions === undefined) {
           return rest;
@@ -1619,7 +2075,7 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
     },
 
     setDraftRemoteInput(layerId: LayerId, lock: RemoteLayerInputLock | undefined): void {
-      mutateActiveDraft((draft) => {
+      mutateFocusedEditableLayer((draft) => {
         const nextInputs: Record<LayerId, RemoteLayerInputLock> = {
           ...(draft.remoteInputs ?? {}),
         };
@@ -1663,7 +2119,7 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
 
     getPreviewRpcPayload(): VirtualismRpcRequest<'layers/previewStack'> {
       const prev = store.getSnapshot();
-      return computePreviewRpcPayload(prev.activeWork, prev.baseEntryIds);
+      return computePreviewRpcPayload(prev.activeWork, prev.baseEntryIds, prev.dirtyLayerIds);
     },
 
     getLaunchRpcPayload(openingId?: string): VirtualismRpcRequest<'sessions/createFromLayers'> {

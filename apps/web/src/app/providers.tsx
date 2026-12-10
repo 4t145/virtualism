@@ -9,6 +9,7 @@ import type { TavernLiveSessionBridge } from '../shared/live-session.ts';
 import type { TavernRpcClient } from '../shared/rpc-client.ts';
 import type { TavernMainPanelId } from '../shared/slots.ts';
 import type { TavernStoryUIService } from '../shared/story-ui.ts';
+import type { TavernStudioService } from '../shared/studio-extensions.ts';
 import type { TavernThemeService } from '../shared/theme.ts';
 import {
   type TavernRenderSlotFn,
@@ -23,6 +24,7 @@ export interface TavernRootProvidersProps {
   readonly i18n: TavernI18nService;
   readonly a2ui: TavernA2UIService;
   readonly storyUI?: TavernStoryUIService;
+  readonly tavernStudio?: TavernStudioService;
   readonly liveSession: TavernLiveSessionBridge;
   readonly rpc: TavernRpcClient;
   readonly remote: ClientRemote;
@@ -38,6 +40,7 @@ export function TavernRootProviders({
   i18n,
   a2ui,
   storyUI,
+  tavernStudio,
   liveSession,
   rpc,
   remote,
@@ -78,6 +81,7 @@ export function TavernRootProviders({
       i18n,
       a2ui,
       ...(storyUI !== undefined ? { storyUI } : {}),
+      ...(tavernStudio !== undefined ? { tavernStudio } : {}),
       liveSession,
       rpc,
       remote,
@@ -112,6 +116,7 @@ export function TavernRootProviders({
       i18n,
       a2ui,
       storyUI,
+      tavernStudio,
       liveSession,
       rpc,
       remote,

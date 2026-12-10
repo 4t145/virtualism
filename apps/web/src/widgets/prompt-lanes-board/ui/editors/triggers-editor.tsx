@@ -19,6 +19,7 @@ export interface TriggersEditorProps {
   readonly inheritedTriggers: readonly ResolvedLayerTrigger[];
   readonly triggerDiffs?: Readonly<Record<string, TriggerDiffEntry>>;
   readonly layerTitles?: ReadonlyMap<LayerId, string>;
+  readonly allowActorScoping?: boolean;
   readonly onUpsertTrigger: (triggerId: string, patch: Readonly<LayerTriggerPatch>) => void;
   readonly onMaskTrigger: (triggerId: string) => void;
   readonly onRemoveTriggerKey: (triggerId: string) => void;
@@ -29,6 +30,7 @@ export function TriggersEditor({
   inheritedTriggers,
   triggerDiffs,
   layerTitles,
+  allowActorScoping = false,
   onUpsertTrigger,
   onMaskTrigger,
   onRemoveTriggerKey,
@@ -110,6 +112,7 @@ export function TriggersEditor({
         open={dialogInitial !== null}
         scope="layer"
         initial={dialogInitial}
+        allowActorScoping={allowActorScoping}
         onOpenChange={(nextOpen) => {
           if (!nextOpen) {
             setDialogInitial(null);

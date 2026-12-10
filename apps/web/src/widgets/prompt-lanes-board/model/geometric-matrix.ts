@@ -1,5 +1,4 @@
 import {
-  BUILTIN_CAPABILITY_IDS,
   type FoldedLayerComposition,
   isPlainObject,
   type LayerId,
@@ -14,13 +13,10 @@ import type {
   TriggerDiffEntry,
 } from './tree-diff.ts';
 
-export type StudioPrimitiveKey = 'sections' | 'triggers' | 'state' | 'cast' | 'advanced';
+export type StudioPrimitiveKey = 'sections' | 'triggers' | 'state' | 'scripts' | 'capabilities';
 
-export function resolveCapabilityPrimitiveTab(capabilityKey: string): 'cast' | 'advanced' {
-  return capabilityKey === BUILTIN_CAPABILITY_IDS.cast ||
-    capabilityKey === BUILTIN_CAPABILITY_IDS.openings
-    ? 'cast'
-    : 'advanced';
+export function resolveCapabilityPrimitiveTab(_capabilityKey: string): 'capabilities' {
+  return 'capabilities';
 }
 
 /**
@@ -317,7 +313,7 @@ function resolveOverrideDiffSummary(
     const rootNode = options.stateTreeDiff.roots.find((node) => node.key === key);
     return rootNode !== undefined ? summarizeTreeRoot(rootNode) : undefined;
   }
-  if ((primitive === 'cast' || primitive === 'advanced') && options.capabilityDiffs !== undefined) {
+  if (primitive === 'capabilities' && options.capabilityDiffs !== undefined) {
     const capDiff = options.capabilityDiffs.find((entry) => entry.capabilityId === key);
     if (capDiff?.configTreeDiff !== undefined && capDiff.active) {
       return summarizeTreeResult(capDiff.configTreeDiff);
@@ -420,6 +416,9 @@ export function extractCrossLayerOverrides(
   collect('sections', folded.provenance.sections);
   collect('triggers', folded.provenance.triggers);
   collect('state', folded.provenance.stateFields);
+  if (folded.provenance.scripts !== undefined) {
+    collect('scripts', folded.provenance.scripts);
+  }
   collect(resolveCapabilityPrimitiveTab, folded.provenance.capabilities);
 
   return results;

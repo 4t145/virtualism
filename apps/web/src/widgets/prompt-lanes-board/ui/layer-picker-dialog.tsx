@@ -97,6 +97,7 @@ export function LayerPickerDialog({
   const [activeTags, setActiveTags] = useState<readonly string[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
 
+  // Full catalog map for accurate transitive include cycle checks
   const byId = useMemo(() => {
     const map = new Map<LayerId, PromptLayerDef>();
     for (const layer of catalog) {
@@ -105,8 +106,14 @@ export function LayerPickerDialog({
     return map;
   }, [catalog]);
 
-  const folderTree = useMemo(() => buildFolderTree(catalog), [catalog]);
-  const catalogTags = useMemo(() => collectCatalogTags(catalog), [catalog]);
+  // Only expose top-level Shared Library modules and Projects (hide internal project-local layers)
+  const pickableCatalog = useMemo(
+    () => catalog.filter((layer) => layer.ownerProjectId === undefined),
+    [catalog],
+  );
+
+  const folderTree = useMemo(() => buildFolderTree(pickableCatalog), [pickableCatalog]);
+  const catalogTags = useMemo(() => collectCatalogTags(pickableCatalog), [pickableCatalog]);
 
   const folderSelection = useMemo<LibraryFolderSelection>(() => {
     if (folderSelectValue === FOLDER_FILTER_ALL) {
@@ -120,7 +127,7 @@ export function LayerPickerDialog({
 
   const filteredLayers = useMemo(
     () =>
-      catalog.filter((layer) =>
+      pickableCatalog.filter((layer) =>
         matchesKindAndFolderAndTags(layer, {
           kind: kindFilter,
           folder: folderSelection,
@@ -128,7 +135,7 @@ export function LayerPickerDialog({
           searchQuery,
         }),
       ),
-    [catalog, kindFilter, folderSelection, activeTags, searchQuery],
+    [pickableCatalog, kindFilter, folderSelection, activeTags, searchQuery],
   );
 
   const toggleTag = (tag: string): void => {
@@ -265,7 +272,7 @@ export function LayerPickerDialog({
           )}
         </div>
 
-        {/* Scrollable Layer Cards (Single-Purpose Actions per Mode) */}
+        {/* Scrollable Layer Cards */}
         <div className="min-h-0 flex-1 overflow-y-auto pr-1">
           {filteredLayers.length === 0 ? (
             <p className="rounded-lg border border-dashed border-border-subtle bg-surface-canvas/50 p-6 text-center text-xs text-fg-muted">

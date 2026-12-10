@@ -1,12 +1,15 @@
 import { useLocalization } from '@fluent/react';
-import type { LayerKind, LayerOpeningDef } from '@virtualism/shared';
+import type { LayerKind, LayerOpeningDef, PromptLayerDef } from '@virtualism/shared';
 import {
+  AlertCircle,
+  Check,
   ChevronDown,
+  ChevronRight,
   FileCode2,
+  Loader2,
   Package,
   PanelLeft,
   Play,
-  Save,
   SlidersHorizontal,
 } from 'lucide-react';
 import { formatFluentAttribute, formatFluentMessage } from '../../../shared/i18n.ts';
@@ -22,55 +25,77 @@ import {
   SelectValue,
 } from '../../../shared/ui.ts';
 import { resolveLayerKind } from '../model/folder-tags.ts';
-import type { ActiveLayerEditorState } from '../model/layer-algebra-store.ts';
+import type {
+  ActiveLayerEditorState,
+  AutoSaveStatus,
+  StudioStackFocus,
+} from '../model/layer-algebra-store.ts';
 
 export interface StudioHeaderBarProps {
   readonly activeWork: ActiveLayerEditorState;
+  readonly focus: StudioStackFocus;
+  readonly focusedLocalLayer?: PromptLayerDef;
   readonly explorerOpen: boolean;
   readonly docPropsOpen: boolean;
-  readonly saving: boolean;
+  readonly autoSaveStatus: AutoSaveStatus;
+  readonly hasPendingDirty: boolean;
+  readonly autoSaveError?: string;
   readonly launchingSession: boolean;
   readonly availableOpenings: readonly LayerOpeningDef[];
   readonly selectedOpeningId: string;
   readonly onToggleExplorer: () => void;
   readonly onToggleDocProps: () => void;
+  readonly onSelectProjectRoot: () => void;
   readonly onUpdateTitle: (title: string) => void;
   readonly onUpdateKind: (kind: LayerKind) => void;
   readonly onSelectOpeningId: (openingId: string) => void;
   readonly onOpenCompilePreview: () => void;
-  readonly onSaveWork: () => void;
+  readonly onRetryAutoSave: () => void;
   readonly onStartSession: () => Promise<void>;
 }
 
 /**
- * Single sleek 48px IDE top bar: Explorer toggle, compact vlayer/vrecipe switcher,
- * inline editable document title, dirty/saved badge, collapsible Document Properties toggle,
- * and calm 3-action bar (Compile Preview, Save, Test Play).
+ * Single sleek 48px IDE top bar: Explorer toggle, inline breadcrumb & title editor
+ * (targeting the active Project root or focused Project-Local Layer), live real-time
+ * auto-save indicator, collapsible Document Properties toggle, Compile Preview, and Test Play.
  */
 export function StudioHeaderBar({
   activeWork,
+  focus,
+  focusedLocalLayer,
   explorerOpen,
   docPropsOpen,
-  saving,
+  autoSaveStatus,
+  hasPendingDirty,
+  autoSaveError,
   launchingSession,
   availableOpenings,
   selectedOpeningId,
   onToggleExplorer,
   onToggleDocProps,
+  onSelectProjectRoot,
   onUpdateTitle,
   onUpdateKind,
   onSelectOpeningId,
   onOpenCompilePreview,
-  onSaveWork,
+  onRetryAutoSave,
   onStartSession,
 }: StudioHeaderBarProps) {
   const { l10n } = useLocalization();
-  const { draft, isNew, isDirty } = activeWork;
+  const { draft } = activeWork;
   const kind = resolveLayerKind(draft);
+  const editingLocalLayer = focus.kind === 'local-layer' && focusedLocalLayer !== undefined;
+  const projectDisplayTitle =
+    draft.title.trim().length > 0
+      ? draft.title.trim()
+      : formatFluentMessage(l10n, 'lanes-studio-untitled-layer');
 
-  const isUnsaved = isNew || isDirty;
-  const statusKey = isUnsaved ? 'lanes-studio-status-unsaved' : 'lanes-studio-saved-badge';
-  const statusVariant = isUnsaved ? 'warning' : 'success';
+  const effectiveAutoSave: AutoSaveStatus =
+    autoSaveStatus === 'error'
+      ? 'error'
+      : autoSaveStatus === 'saving' || hasPendingDirty
+        ? 'saving'
+        : 'saved';
 
   const effectiveOpeningId =
     selectedOpeningId.length > 0 && availableOpenings.some((o) => o.id === selectedOpeningId)
@@ -82,7 +107,7 @@ export function StudioHeaderBar({
       data-studio-header-bar="true"
       className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border-subtle bg-surface-panel px-3"
     >
-      {/* Left: Explorer toggle, Kind switcher, Inline title input, Dirty/Saved pill, Properties toggle */}
+      {/* Left: Explorer toggle, Kind switcher or Local Layer breadcrumb, Inline title, Properties toggle */}
       <div className="flex min-w-0 flex-1 items-center gap-2">
         <Button
           variant={explorerOpen ? 'secondary' : 'ghost'}
@@ -97,59 +122,78 @@ export function StudioHeaderBar({
           <PanelLeft className="h-4 w-4" aria-hidden="true" />
         </Button>
 
-        <fieldset
-          data-layer-kind-toggle="true"
-          aria-label={formatFluentMessage(l10n, 'lanes-editor-kind-label')}
-          className="m-0 inline-flex shrink-0 items-center rounded-lg border border-border-subtle bg-surface-canvas p-0.5"
-        >
-          <button
-            type="button"
-            data-kind-option="vlayer"
-            aria-pressed={kind === 'vlayer'}
-            onClick={() => onUpdateKind('vlayer')}
-            className={cn(
-              'flex h-6 items-center gap-1 rounded-md px-2 text-[11px] font-medium transition-colors cursor-pointer',
-              kind === 'vlayer'
-                ? 'bg-accent-primary text-accent-foreground shadow-xs'
-                : 'text-fg-secondary hover:text-fg-primary',
-            )}
-          >
-            <Package className="h-3 w-3 shrink-0" aria-hidden="true" />
-            <span>{formatFluentMessage(l10n, 'lanes-studio-kind-short-vlayer')}</span>
-          </button>
-          <button
-            type="button"
-            data-kind-option="vrecipe"
-            aria-pressed={kind === 'vrecipe'}
-            onClick={() => onUpdateKind('vrecipe')}
-            className={cn(
-              'flex h-6 items-center gap-1 rounded-md px-2 text-[11px] font-medium transition-colors cursor-pointer',
-              kind === 'vrecipe'
-                ? 'bg-status-success text-accent-foreground shadow-xs'
-                : 'text-fg-secondary hover:text-fg-primary',
-            )}
-          >
-            <Play className="h-3 w-3 shrink-0" aria-hidden="true" />
-            <span>{formatFluentMessage(l10n, 'lanes-studio-kind-short-vrecipe')}</span>
-          </button>
-        </fieldset>
+        {editingLocalLayer && focusedLocalLayer !== undefined ? (
+          <div className="flex min-w-0 flex-1 items-center gap-1.5">
+            <button
+              type="button"
+              data-studio-breadcrumb-project="true"
+              onClick={onSelectProjectRoot}
+              className="max-w-[160px] shrink-0 truncate rounded px-1.5 py-1 text-xs font-medium text-fg-secondary transition-colors hover:bg-surface-elevated hover:text-fg-primary cursor-pointer"
+            >
+              {projectDisplayTitle}
+            </button>
+            <ChevronRight className="h-3.5 w-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
+            <Badge variant="accent" className="shrink-0 px-1.5 py-0 text-[10px]">
+              {formatFluentMessage(l10n, 'lanes-stack-local-badge')}
+            </Badge>
+            <Input
+              data-studio-inline-title="true"
+              value={focusedLocalLayer.title}
+              onChange={(event) => onUpdateTitle(event.target.value)}
+              placeholder={formatFluentAttribute(l10n, 'lanes-editor-title-input', 'placeholder')}
+              aria-label={formatFluentAttribute(l10n, 'lanes-editor-title-input', 'aria-label')}
+              className="h-8 min-w-[120px] max-w-[260px] flex-1 border-transparent bg-transparent px-2 text-sm font-semibold text-fg-primary shadow-none hover:border-border-subtle focus-visible:border-accent-primary focus-visible:bg-surface-canvas"
+            />
+          </div>
+        ) : (
+          <>
+            <fieldset
+              data-layer-kind-toggle="true"
+              aria-label={formatFluentMessage(l10n, 'lanes-editor-kind-label')}
+              className="m-0 inline-flex shrink-0 items-center rounded-lg border border-border-subtle bg-surface-canvas p-0.5"
+            >
+              <button
+                type="button"
+                data-kind-option="vlayer"
+                aria-pressed={kind === 'vlayer'}
+                onClick={() => onUpdateKind('vlayer')}
+                className={cn(
+                  'flex h-6 items-center gap-1 rounded-md px-2 text-[11px] font-medium transition-colors cursor-pointer',
+                  kind === 'vlayer'
+                    ? 'bg-accent-primary text-accent-foreground shadow-xs'
+                    : 'text-fg-secondary hover:text-fg-primary',
+                )}
+              >
+                <Package className="h-3 w-3 shrink-0" aria-hidden="true" />
+                <span>{formatFluentMessage(l10n, 'lanes-studio-kind-short-vlayer')}</span>
+              </button>
+              <button
+                type="button"
+                data-kind-option="vrecipe"
+                aria-pressed={kind === 'vrecipe'}
+                onClick={() => onUpdateKind('vrecipe')}
+                className={cn(
+                  'flex h-6 items-center gap-1 rounded-md px-2 text-[11px] font-medium transition-colors cursor-pointer',
+                  kind === 'vrecipe'
+                    ? 'bg-status-success text-accent-foreground shadow-xs'
+                    : 'text-fg-secondary hover:text-fg-primary',
+                )}
+              >
+                <Play className="h-3 w-3 shrink-0" aria-hidden="true" />
+                <span>{formatFluentMessage(l10n, 'lanes-studio-kind-short-vrecipe')}</span>
+              </button>
+            </fieldset>
 
-        <Input
-          data-studio-inline-title="true"
-          value={draft.title}
-          onChange={(event) => onUpdateTitle(event.target.value)}
-          placeholder={formatFluentAttribute(l10n, 'lanes-editor-title-input', 'placeholder')}
-          aria-label={formatFluentAttribute(l10n, 'lanes-editor-title-input', 'aria-label')}
-          className="h-8 min-w-[140px] max-w-[280px] flex-1 border-transparent bg-transparent px-2 text-sm font-semibold text-fg-primary shadow-none hover:border-border-subtle focus-visible:border-accent-primary focus-visible:bg-surface-canvas"
-        />
-
-        <Badge
-          variant={statusVariant}
-          data-studio-doc-status={isNew ? 'draft' : isDirty ? 'dirty' : 'saved'}
-          className="shrink-0 text-[10px]"
-        >
-          {formatFluentMessage(l10n, statusKey)}
-        </Badge>
+            <Input
+              data-studio-inline-title="true"
+              value={draft.title}
+              onChange={(event) => onUpdateTitle(event.target.value)}
+              placeholder={formatFluentAttribute(l10n, 'lanes-editor-title-input', 'placeholder')}
+              aria-label={formatFluentAttribute(l10n, 'lanes-editor-title-input', 'aria-label')}
+              className="h-8 min-w-[140px] max-w-[280px] flex-1 border-transparent bg-transparent px-2 text-sm font-semibold text-fg-primary shadow-none hover:border-border-subtle focus-visible:border-accent-primary focus-visible:bg-surface-canvas"
+            />
+          </>
+        )}
 
         <Button
           variant={docPropsOpen ? 'secondary' : 'ghost'}
@@ -168,8 +212,40 @@ export function StudioHeaderBar({
         </Button>
       </div>
 
-      {/* Right: Calm 3-action bar (Compile Preview, Save, Opening + Test Play) */}
+      {/* Right: Live Auto-Save status + Compile Preview + Opening selector + Test Play */}
       <div className="flex shrink-0 items-center gap-1.5">
+        {effectiveAutoSave === 'error' ? (
+          <button
+            type="button"
+            data-studio-autosave-status="error"
+            title={autoSaveError}
+            onClick={onRetryAutoSave}
+            className="inline-flex h-7 items-center gap-1 rounded-md border border-status-danger/50 bg-status-danger/10 px-2 text-[11px] font-medium text-status-danger transition-colors hover:bg-status-danger/20 cursor-pointer"
+          >
+            <AlertCircle className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <span>{formatFluentMessage(l10n, 'lanes-studio-autosave-error')}</span>
+          </button>
+        ) : effectiveAutoSave === 'saving' ? (
+          <span
+            data-studio-autosave-status="saving"
+            className="inline-flex h-7 items-center gap-1 rounded-md border border-border-subtle bg-surface-canvas px-2 text-[11px] text-fg-secondary"
+          >
+            <Loader2
+              className="h-3 w-3 shrink-0 animate-spin text-accent-primary"
+              aria-hidden="true"
+            />
+            <span>{formatFluentMessage(l10n, 'lanes-studio-autosave-saving')}</span>
+          </span>
+        ) : (
+          <span
+            data-studio-autosave-status="saved"
+            className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11px] text-status-success"
+          >
+            <Check className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <span>{formatFluentMessage(l10n, 'lanes-studio-autosave-saved')}</span>
+          </span>
+        )}
+
         <Button
           variant="ghost"
           size="sm"
@@ -179,22 +255,6 @@ export function StudioHeaderBar({
         >
           <FileCode2 className="h-3.5 w-3.5" aria-hidden="true" />
           <span>{formatFluentMessage(l10n, 'lanes-studio-compile-preview-btn')}</span>
-        </Button>
-
-        <Button
-          variant={isUnsaved ? 'secondary' : 'outline'}
-          size="sm"
-          className="h-8 px-2.5 text-xs"
-          disabled={saving}
-          data-studio-save-btn="true"
-          onClick={onSaveWork}
-        >
-          <Save className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>
-            {saving
-              ? formatFluentMessage(l10n, 'lanes-save-submitting')
-              : formatFluentMessage(l10n, 'lanes-studio-save-btn')}
-          </span>
         </Button>
 
         {availableOpenings.length > 1 && (

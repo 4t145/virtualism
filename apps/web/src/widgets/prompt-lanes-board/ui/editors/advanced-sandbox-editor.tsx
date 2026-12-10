@@ -1,7 +1,5 @@
 import { useLocalization } from '@fluent/react';
 import {
-  BUILTIN_CAPABILITY_IDS,
-  type CapabilityConfigValue,
   casSha256Schema,
   type FoldedLayerComposition,
   type JsonObject,
@@ -23,40 +21,25 @@ import {
   Pencil,
   Play,
   Plus,
-  SlidersHorizontal,
   Trash2,
   X,
 } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { formatFluentAttribute, formatFluentMessage } from '../../../../shared/i18n.ts';
 import {
   Badge,
   Button,
   CollapsiblePanel,
-  cn,
   Input,
   Switch,
   TavernJsonTree,
   Textarea,
   useTavernShell,
 } from '../../../../shared/ui.ts';
-import {
-  buildMultiActorCapabilityConfig,
-  type CapabilityTriState,
-  MAX_MULTI_ACTOR_TURNS,
-  MIN_MULTI_ACTOR_TURNS,
-  readCapabilityTriState,
-  readMultiActorMaxTurns,
-} from '../../model/capability-editors.ts';
-import type { CapabilityDiffEntry } from '../../model/tree-diff.ts';
 
 export interface AdvancedSandboxEditorProps {
   readonly draft: PromptLayerDef;
-  readonly inheritedCapabilities: Readonly<Record<string, true | JsonObject>>;
   readonly effectiveFolded: FoldedLayerComposition;
-  readonly capabilityDiffs?: readonly CapabilityDiffEntry[];
-  readonly onSetCapabilityMode: (capId: string, mode: CapabilityTriState) => void;
-  readonly onSetCapabilityConfig: (capId: string, value: CapabilityConfigValue | null) => void;
   readonly onUpsertScript: (scriptId: string, script: Readonly<SandboxMechanicScriptDef>) => void;
   readonly onMaskScript: (scriptId: string) => void;
   readonly onRemoveScriptKey: (scriptId: string) => void;
@@ -64,33 +47,6 @@ export interface AdvancedSandboxEditorProps {
   readonly onSetPermissions: (permissions: SandboxPermissionsDef | null | undefined) => void;
   readonly onSetRemoteInput: (layerId: LayerId, lock: RemoteLayerInputLock | undefined) => void;
 }
-
-const RUNTIME_PROTOCOL_SWITCHES = [
-  {
-    id: BUILTIN_CAPABILITY_IDS.dramaXml,
-    labelKey: 'lanes-cap-drama-xml-label',
-    descKey: 'lanes-cap-drama-xml-desc',
-    toolBadge: null,
-  },
-  {
-    id: BUILTIN_CAPABILITY_IDS.mechanics,
-    labelKey: 'lanes-cap-mechanics-label',
-    descKey: 'lanes-cap-mechanics-desc',
-    toolBadge: 'resolve_mechanic',
-  },
-  {
-    id: BUILTIN_CAPABILITY_IDS.a2ui,
-    labelKey: 'lanes-cap-a2ui-label',
-    descKey: 'lanes-cap-a2ui-desc',
-    toolBadge: 'render_a2ui',
-  },
-  {
-    id: BUILTIN_CAPABILITY_IDS.multiActor,
-    labelKey: 'lanes-cap-multi-actor-label',
-    descKey: 'lanes-cap-multi-actor-desc',
-    toolBadge: null,
-  },
-] as const;
 
 type ScriptTestRunState =
   | { readonly kind: 'idle' }
@@ -109,17 +65,12 @@ type ScriptTestRunState =
     };
 
 /**
- * Tab 5 (`脚本与高级`): Progressive-disclosure authoring for Sandbox Rule Scripts (+ live tester),
- * Custom HTML HUD (`sandboxUi`), compact 4-switch Runtime Protocol card, and collapsed panels
- * for External Permissions (`permissions`) & Remote Dependency Locks (`remoteInputs`).
+ * Tab 4 (`脚本与界面`): Domain-agnostic authoring for Tier-1 Sandbox Rule Scripts (+ live tester),
+ * Custom HTML HUD (`sandboxUi`), External Permissions (`permissions`), and Remote Dependency Locks (`remoteInputs`).
  */
 export function AdvancedSandboxEditor({
   draft,
-  inheritedCapabilities,
   effectiveFolded,
-  capabilityDiffs,
-  onSetCapabilityMode,
-  onSetCapabilityConfig,
   onUpsertScript,
   onMaskScript,
   onRemoveScriptKey,
@@ -199,20 +150,6 @@ export function AdvancedSandboxEditor({
 
   const ownScripts = Object.entries(draft.scripts ?? {});
   const ownRemoteInputs = Object.entries(draft.remoteInputs ?? {});
-
-  const capDiffById = useMemo(() => {
-    const map = new Map<string, CapabilityDiffEntry>();
-    for (const item of capabilityDiffs ?? []) {
-      map.set(item.capabilityId, item);
-    }
-    return map;
-  }, [capabilityDiffs]);
-
-  const multiActorMode = readCapabilityTriState(
-    draft.capabilities,
-    BUILTIN_CAPABILITY_IDS.multiActor,
-  );
-  const multiActorMax = readMultiActorMaxTurns(draft.capabilities);
 
   const effectivePerm: SandboxPermissionsDef =
     draft.permissions !== undefined && draft.permissions !== null ? draft.permissions : {};
@@ -427,7 +364,7 @@ export function AdvancedSandboxEditor({
   const showSandboxUiEditor = hasSandboxUi || configuringSandboxUi;
 
   return (
-    <div data-editor-panel="advanced" className="space-y-4 text-xs">
+    <div data-editor-panel="scripts" className="space-y-4 text-xs">
       {/* Section A: Sandbox Rule Scripts (`scripts`) + Live Tester */}
       <section
         data-sandbox-scripts-section="true"
@@ -824,130 +761,8 @@ export function AdvancedSandboxEditor({
         )}
       </section>
 
-      {/* Section C: Single Compact Runtime Protocol Card (4 Switches) + Collapsed Advanced Disclosures */}
-      <section
-        data-advanced-runtime-section="true"
-        className="space-y-3 rounded-lg border border-border-subtle bg-surface-canvas p-3"
-      >
-        <div className="flex items-center gap-1.5 font-semibold text-fg-primary">
-          <SlidersHorizontal className="h-3.5 w-3.5 text-accent-primary" aria-hidden="true" />
-          <span>{formatFluentMessage(l10n, 'lanes-advanced-runtime-heading')}</span>
-        </div>
-
-        <div className="divide-y divide-border-subtle rounded-md border border-border-subtle bg-surface-panel">
-          {RUNTIME_PROTOCOL_SWITCHES.map((cap) => {
-            const triState = readCapabilityTriState(draft.capabilities, cap.id);
-            const capDiff = capDiffById.get(cap.id);
-            const inheritedOn =
-              Object.hasOwn(inheritedCapabilities, cap.id) ||
-              (capDiff !== undefined && capDiff.previousLayerId !== undefined);
-
-            return (
-              <div
-                key={cap.id}
-                data-draft-capability={cap.id}
-                data-draft-capability-mode={triState}
-                className="space-y-2 px-3 py-2.5"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="min-w-0 flex-1 space-y-0.5">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="font-medium text-fg-primary">
-                        {formatFluentMessage(l10n, cap.labelKey)}
-                      </span>
-                      {cap.toolBadge !== null && (
-                        <Badge variant="muted" className="font-mono text-[10px]">
-                          {cap.toolBadge}
-                        </Badge>
-                      )}
-                      {inheritedOn && triState === 'inherit' && (
-                        <Badge variant="success" className="text-[10px]">
-                          {formatFluentMessage(l10n, 'lanes-cap-inherited-on')}
-                        </Badge>
-                      )}
-                    </div>
-                    <p className="text-[11px] text-fg-muted">
-                      {formatFluentMessage(l10n, cap.descKey)}
-                    </p>
-                  </div>
-
-                  <fieldset
-                    aria-label={formatFluentMessage(l10n, cap.labelKey)}
-                    className="m-0 inline-flex shrink-0 items-center rounded-md border border-border-subtle bg-surface-canvas p-0.5"
-                  >
-                    {(
-                      [
-                        { mode: 'inherit' as const, labelKey: 'lanes-cap-tri-inherit' },
-                        { mode: 'enable' as const, labelKey: 'lanes-cap-tri-enable' },
-                        { mode: 'disable' as const, labelKey: 'lanes-cap-tri-disable' },
-                      ] as const
-                    ).map((opt) => {
-                      const selected = triState === opt.mode;
-                      return (
-                        <button
-                          key={opt.mode}
-                          type="button"
-                          data-cap-tri={`${cap.id}:${opt.mode}`}
-                          aria-pressed={selected}
-                          onClick={() => onSetCapabilityMode(cap.id, opt.mode)}
-                          className={cn(
-                            'rounded px-2 py-0.5 text-[11px] font-medium transition-colors cursor-pointer',
-                            selected
-                              ? opt.mode === 'enable'
-                                ? 'bg-accent-primary text-accent-foreground'
-                                : opt.mode === 'disable'
-                                  ? 'bg-status-danger/20 text-status-danger'
-                                  : 'bg-surface-elevated text-fg-primary'
-                              : 'text-fg-muted hover:text-fg-primary',
-                          )}
-                        >
-                          {formatFluentMessage(l10n, opt.labelKey)}
-                        </button>
-                      );
-                    })}
-                  </fieldset>
-                </div>
-
-                {cap.id === BUILTIN_CAPABILITY_IDS.multiActor && multiActorMode === 'enable' && (
-                  <div
-                    data-capability-panel="multi-actor"
-                    className="flex flex-wrap items-center justify-between gap-2 border-t border-border-subtle/70 pt-2"
-                  >
-                    <span className="text-[11px] text-fg-secondary">
-                      {formatFluentMessage(l10n, 'lanes-multi-actor-max-label')}
-                    </span>
-                    <div className="flex items-center gap-1">
-                      {[1, 2, 3, 4].map((count) => (
-                        <Button
-                          key={count}
-                          variant={multiActorMax === count ? 'default' : 'outline'}
-                          size="sm"
-                          className="h-6 w-7 px-0 font-mono text-[11px]"
-                          aria-pressed={multiActorMax === count}
-                          onClick={() =>
-                            onSetCapabilityConfig(
-                              BUILTIN_CAPABILITY_IDS.multiActor,
-                              buildMultiActorCapabilityConfig(
-                                draft.capabilities?.[BUILTIN_CAPABILITY_IDS.multiActor],
-                                Math.min(
-                                  MAX_MULTI_ACTOR_TURNS,
-                                  Math.max(MIN_MULTI_ACTOR_TURNS, count),
-                                ),
-                              ),
-                            )
-                          }
-                        >
-                          {count}
-                        </Button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
-
+      {/* Section C: Collapsed Disclosures for External Permissions (`permissions`) & Remote Dependency Locks (`remoteInputs`) */}
+      <section data-sandbox-advanced-disclosures="true" className="space-y-2.5">
         {/* Collapsed Disclosure 1: External Permissions (`permissions`) */}
         <CollapsiblePanel
           title={formatFluentMessage(l10n, 'lanes-sandbox-perm-heading')}

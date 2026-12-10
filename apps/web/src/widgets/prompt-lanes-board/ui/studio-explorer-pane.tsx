@@ -3,6 +3,9 @@ import {
   casSha256Schema,
   compareUtf16,
   type ExportBundleFormat,
+  isProjectLocalLayer,
+  isSharedLibraryLayer,
+  isTopLevelProject,
   type LayerId,
   normalizeFolderPath,
   type PendingCodeTrustSummary,
@@ -13,7 +16,10 @@ import {
   ChevronDown,
   ChevronRight,
   CloudDownload,
+  CopyPlus,
   Download,
+  FileCode2,
+  FilePlus2,
   Folder,
   FolderInput,
   FolderOpen,
@@ -29,6 +35,7 @@ import {
   QrCode,
   RefreshCw,
   Search,
+  Share2,
   ShieldAlert,
   Trash2,
   Upload,
@@ -44,7 +51,7 @@ import {
 } from '../../../features/bundle-import.ts';
 import { formatFluentAttribute, formatFluentMessage } from '../../../shared/i18n.ts';
 import type { TavernRpcClient } from '../../../shared/rpc-client.ts';
-import { Button, cn, Input } from '../../../shared/ui.ts';
+import { Badge, Button, cn, Input } from '../../../shared/ui.ts';
 import {
   buildFolderTree,
   collectCatalogTags,
@@ -55,84 +62,113 @@ import {
   tryNormalizeFolderPath,
 } from '../model/folder-tags.ts';
 import { wouldCreateIncludeCycle } from '../model/geometric-matrix.ts';
-import type { ActiveLayerEditorState } from '../model/layer-algebra-store.ts';
+import type { ActiveLayerEditorState, StudioStackFocus } from '../model/layer-algebra-store.ts';
 import { type FolderMoveTarget, MoveFolderDialog } from './move-folder-dialog.tsx';
 
 export interface StudioExplorerPaneProps {
   readonly catalog: readonly PromptLayerDef[];
   readonly activeWork: ActiveLayerEditorState;
+  readonly focus: StudioStackFocus;
   readonly baseEntryIds: readonly LayerId[];
   readonly pendingCodeTrust: readonly PendingCodeTrustSummary[];
   readonly loadingCatalog: boolean;
+  readonly creatingItem?: boolean;
   readonly deletingLayerId: LayerId | null;
   readonly rpc: TavernRpcClient;
   readonly importStore: BundleImportFlowStore;
-  readonly onCreateNewWork: (folder?: string) => void;
+  readonly onCreateProject: (folder?: string) => Promise<void>;
+  readonly onCreateLibraryLayer: (folder?: string) => Promise<void>;
+  readonly onCreateLocalLayerForProject: (projectId: LayerId) => Promise<void>;
   readonly onOpenLayer: (layerId: LayerId) => void;
+  readonly onOpenProjectLocalLayer: (projectId: LayerId, localLayerId: LayerId) => void;
   readonly onAddBaseLayer: (layerId: LayerId) => void;
+  readonly onForkIntoCurrentProject: (layerId: LayerId) => Promise<void>;
+  readonly onPublishLocalToLibrary: (layerId: LayerId) => Promise<void>;
   readonly onExportLayer: (layerId: LayerId, format: ExportBundleFormat) => Promise<void>;
   readonly onDeleteLayer: (layer: PromptLayerDef) => Promise<void>;
   readonly onRefreshCatalog: () => void;
   readonly onStatusNotice: (message: string) => void;
 }
 
-function sortExplorerLayers(layers: readonly PromptLayerDef[]): readonly PromptLayerDef[] {
-  return [...layers].sort((a, b) => {
-    const aKind = resolveLayerKind(a);
-    const bKind = resolveLayerKind(b);
-    if (aKind !== bKind) {
-      return aKind === 'vrecipe' ? -1 : 1;
-    }
-    return compareUtf16(a.title, b.title);
-  });
+type ExplorerSectionKind = 'projects' | 'library';
+
+function sortByTitle(layers: readonly PromptLayerDef[]): readonly PromptLayerDef[] {
+  return [...layers].sort((a, b) => compareUtf16(a.title, b.title));
 }
 
-interface ExplorerFileRowProps {
+function groupByFolder(layers: readonly PromptLayerDef[]): {
+  readonly filesByFolder: ReadonlyMap<string, readonly PromptLayerDef[]>;
+  readonly rootFiles: readonly PromptLayerDef[];
+} {
+  const grouped = new Map<string, PromptLayerDef[]>();
+  const roots: PromptLayerDef[] = [];
+  for (const layer of layers) {
+    const normalized = tryNormalizeFolderPath(layer.folder);
+    if (normalized === undefined) {
+      roots.push(layer);
+      continue;
+    }
+    const bucket = grouped.get(normalized);
+    if (bucket !== undefined) {
+      bucket.push(layer);
+    } else {
+      grouped.set(normalized, [layer]);
+    }
+  }
+  const sortedMap = new Map<string, readonly PromptLayerDef[]>();
+  for (const [folderPath, items] of grouped.entries()) {
+    sortedMap.set(folderPath, sortByTitle(items));
+  }
+  return {
+    filesByFolder: sortedMap,
+    rootFiles: sortByTitle(roots),
+  };
+}
+
+interface ExplorerLocalChildRowProps {
+  readonly projectId: LayerId;
   readonly layer: PromptLayerDef;
   readonly depth: number;
-  readonly isOpen: boolean;
-  readonly canAddAsBase: boolean;
+  readonly isActiveLocal: boolean;
   readonly menuOpen: boolean;
   readonly busy: boolean;
-  readonly onOpenLayer: (layerId: LayerId) => void;
+  readonly onOpenProjectLocalLayer: (projectId: LayerId, localLayerId: LayerId) => void;
   readonly onToggleMenu: (layerId: LayerId) => void;
-  readonly onAddBaseLayer: (layerId: LayerId) => void;
-  readonly onRequestMove: (layer: PromptLayerDef) => void;
+  readonly onCloseMenu: () => void;
+  readonly onPublishLocalToLibrary: (layerId: LayerId) => Promise<void>;
   readonly onExportLayer: (layerId: LayerId, format: ExportBundleFormat) => Promise<void>;
   readonly onDeleteLayer: (layer: PromptLayerDef) => Promise<void>;
-  readonly onCloseMenu: () => void;
 }
 
-function ExplorerFileRow({
+function ExplorerLocalChildRow({
+  projectId,
   layer,
   depth,
-  isOpen,
-  canAddAsBase,
+  isActiveLocal,
   menuOpen,
   busy,
-  onOpenLayer,
+  onOpenProjectLocalLayer,
   onToggleMenu,
-  onAddBaseLayer,
-  onRequestMove,
+  onCloseMenu,
+  onPublishLocalToLibrary,
   onExportLayer,
   onDeleteLayer,
-  onCloseMenu,
-}: ExplorerFileRowProps) {
+}: ExplorerLocalChildRowProps) {
   const { l10n } = useLocalization();
-  const kind = resolveLayerKind(layer);
-  const isRecipe = kind === 'vrecipe';
-  const indentPadding = Math.min(depth, 5) * 12;
+  const indentPadding = Math.min(depth, 6) * 12;
 
   return (
     <li
       data-explorer-file-row={layer.id}
+      data-explorer-file-ownership="local"
+      data-explorer-owner-project={projectId}
       className="relative"
-      style={indentPadding > 0 ? { paddingLeft: `${indentPadding}px` } : undefined}
+      style={{ paddingLeft: `${indentPadding}px` }}
     >
       <div
         className={cn(
-          'group flex items-center gap-0.5 rounded-md pr-0.5 text-xs transition-colors',
-          isOpen
+          'group flex items-center gap-0.5 rounded-md pr-0.5 text-[11px] transition-colors',
+          isActiveLocal
             ? 'bg-accent-primary/15 font-medium text-accent-primary'
             : 'text-fg-secondary hover:bg-surface-elevated hover:text-fg-primary',
         )}
@@ -140,26 +176,214 @@ function ExplorerFileRow({
         <button
           type="button"
           data-explorer-file={layer.id}
+          data-explorer-file-kind="vlayer"
+          data-explorer-local-file={layer.id}
+          aria-current={isActiveLocal ? 'true' : undefined}
+          onClick={() => onOpenProjectLocalLayer(projectId, layer.id)}
+          className="flex min-w-0 flex-1 items-center gap-1.5 px-2 py-1 text-left cursor-pointer"
+        >
+          <FileCode2
+            className={cn(
+              'h-3 w-3 shrink-0',
+              isActiveLocal ? 'text-accent-primary' : 'text-fg-muted',
+            )}
+            aria-hidden="true"
+          />
+          <span className="truncate">{layer.title}</span>
+        </button>
+
+        <div data-explorer-popover-root="true" className="relative shrink-0">
+          <button
+            type="button"
+            data-explorer-file-menu={layer.id}
+            aria-expanded={menuOpen}
+            aria-label={formatFluentAttribute(l10n, 'lanes-explorer-file-menu-aria', 'aria-label', {
+              title: layer.title,
+            })}
+            title={formatFluentAttribute(l10n, 'lanes-explorer-file-menu-aria', 'title', {
+              title: layer.title,
+            })}
+            onClick={(event) => {
+              event.stopPropagation();
+              onToggleMenu(layer.id);
+            }}
+            className={cn(
+              'flex h-5 w-5 items-center justify-center rounded text-fg-muted transition-opacity hover:bg-surface-canvas hover:text-fg-primary cursor-pointer',
+              menuOpen ? 'opacity-100' : 'opacity-65 group-hover:opacity-100',
+            )}
+          >
+            <MoreHorizontal className="h-3 w-3" aria-hidden="true" />
+          </button>
+
+          {menuOpen && (
+            <div
+              role="menu"
+              data-explorer-file-popover={layer.id}
+              className="absolute right-0 top-6 z-30 w-44 rounded-lg border border-border-strong bg-surface-panel p-1 text-xs shadow-lg"
+            >
+              <button
+                type="button"
+                role="menuitem"
+                data-file-action-publish-local={layer.id}
+                onClick={() => {
+                  onCloseMenu();
+                  void onPublishLocalToLibrary(layer.id);
+                }}
+                className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-fg-primary transition-colors hover:bg-surface-elevated cursor-pointer"
+              >
+                <Share2 className="h-3.5 w-3.5 shrink-0 text-accent-primary" aria-hidden="true" />
+                <span className="truncate">
+                  {formatFluentMessage(l10n, 'lanes-local-publish-to-library-btn')}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                data-file-action-export={layer.id}
+                data-export-format="vlayer"
+                onClick={() => {
+                  onCloseMenu();
+                  void onExportLayer(layer.id, 'vlayer');
+                }}
+                className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-fg-primary transition-colors hover:bg-surface-elevated cursor-pointer"
+              >
+                <Download className="h-3.5 w-3.5 shrink-0 text-fg-secondary" aria-hidden="true" />
+                <span className="truncate">
+                  {formatFluentMessage(l10n, 'lanes-explorer-action-export-vlayer')}
+                </span>
+              </button>
+
+              <div className="my-1 border-t border-border-subtle" />
+
+              <button
+                type="button"
+                role="menuitem"
+                data-file-action-delete={layer.id}
+                disabled={busy}
+                onClick={() => {
+                  onCloseMenu();
+                  void onDeleteLayer(layer);
+                }}
+                className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-status-danger transition-colors hover:bg-status-danger/10 disabled:opacity-45 cursor-pointer"
+              >
+                <Trash2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span className="truncate">
+                  {formatFluentMessage(l10n, 'common-action-delete')}
+                </span>
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    </li>
+  );
+}
+
+interface ExplorerFileRowProps {
+  readonly section: ExplorerSectionKind;
+  readonly layer: PromptLayerDef;
+  readonly localChildren: readonly PromptLayerDef[];
+  readonly depth: number;
+  readonly activeRootId: LayerId | undefined;
+  readonly activeProjectRoot: boolean;
+  readonly focus: StudioStackFocus;
+  readonly canAddAsBase: boolean;
+  readonly openFileMenuId: LayerId | null;
+  readonly deletingLayerId: LayerId | null;
+  readonly onOpenLayer: (layerId: LayerId) => void;
+  readonly onOpenProjectLocalLayer: (projectId: LayerId, localLayerId: LayerId) => void;
+  readonly onToggleMenu: (layerId: LayerId) => void;
+  readonly onCloseMenu: () => void;
+  readonly onCreateLocalLayerForProject: (projectId: LayerId) => Promise<void>;
+  readonly onAddBaseLayer: (layerId: LayerId) => void;
+  readonly onForkIntoCurrentProject: (layerId: LayerId) => Promise<void>;
+  readonly onPublishLocalToLibrary: (layerId: LayerId) => Promise<void>;
+  readonly onRequestMove: (layer: PromptLayerDef) => void;
+  readonly onExportLayer: (layerId: LayerId, format: ExportBundleFormat) => Promise<void>;
+  readonly onDeleteLayer: (layer: PromptLayerDef) => Promise<void>;
+}
+
+function ExplorerFileRow({
+  section,
+  layer,
+  localChildren,
+  depth,
+  activeRootId,
+  activeProjectRoot,
+  focus,
+  canAddAsBase,
+  openFileMenuId,
+  deletingLayerId,
+  onOpenLayer,
+  onOpenProjectLocalLayer,
+  onToggleMenu,
+  onCloseMenu,
+  onCreateLocalLayerForProject,
+  onAddBaseLayer,
+  onForkIntoCurrentProject,
+  onPublishLocalToLibrary,
+  onRequestMove,
+  onExportLayer,
+  onDeleteLayer,
+}: ExplorerFileRowProps) {
+  const { l10n } = useLocalization();
+  const kind = resolveLayerKind(layer);
+  const isProject = section === 'projects';
+  const isRootActive = activeRootId === layer.id;
+  const isDirectlyFocused = isRootActive && focus.kind !== 'local-layer';
+  const menuOpen = openFileMenuId === layer.id;
+  const busy = deletingLayerId === layer.id;
+  const indentPadding = Math.min(depth, 5) * 12;
+
+  return (
+    <li
+      data-explorer-file-row={layer.id}
+      data-explorer-file-ownership={isProject ? 'project' : 'library'}
+      className="relative space-y-0.5"
+    >
+      <div
+        style={indentPadding > 0 ? { paddingLeft: `${indentPadding}px` } : undefined}
+        className={cn(
+          'group flex items-center gap-0.5 rounded-md pr-0.5 text-xs transition-colors',
+          isDirectlyFocused
+            ? 'bg-accent-primary/15 font-medium text-accent-primary'
+            : isRootActive
+              ? 'bg-surface-elevated font-medium text-fg-primary'
+              : 'text-fg-secondary hover:bg-surface-elevated hover:text-fg-primary',
+        )}
+      >
+        <button
+          type="button"
+          data-explorer-file={layer.id}
           data-explorer-file-kind={kind}
-          aria-current={isOpen ? 'true' : undefined}
+          aria-current={isDirectlyFocused ? 'true' : undefined}
           onClick={() => onOpenLayer(layer.id)}
           className="flex min-w-0 flex-1 items-center gap-1.5 px-2 py-1 text-left cursor-pointer"
         >
-          {isRecipe ? (
+          {isProject ? (
             <Play
               className={cn(
                 'h-3 w-3 shrink-0',
-                isOpen ? 'text-accent-primary' : 'text-status-success',
+                isDirectlyFocused ? 'text-accent-primary' : 'text-status-success',
               )}
               aria-hidden="true"
             />
           ) : (
             <Package
-              className={cn('h-3 w-3 shrink-0', isOpen ? 'text-accent-primary' : 'text-fg-muted')}
+              className={cn(
+                'h-3 w-3 shrink-0',
+                isDirectlyFocused ? 'text-accent-primary' : 'text-fg-muted',
+              )}
               aria-hidden="true"
             />
           )}
           <span className="truncate">{layer.title}</span>
+          {isProject && localChildren.length > 0 && (
+            <span className="ml-auto shrink-0 font-mono text-[10px] text-fg-muted">
+              {localChildren.length}
+            </span>
+          )}
         </button>
 
         <div data-explorer-popover-root="true" className="relative shrink-0">
@@ -189,8 +413,29 @@ function ExplorerFileRow({
             <div
               role="menu"
               data-explorer-file-popover={layer.id}
-              className="absolute right-0 top-7 z-30 w-44 rounded-lg border border-border-strong bg-surface-panel p-1 text-xs shadow-lg"
+              className="absolute right-0 top-7 z-30 w-48 rounded-lg border border-border-strong bg-surface-panel p-1 text-xs shadow-lg"
             >
+              {isProject && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-file-action-new-local={layer.id}
+                  onClick={() => {
+                    onCloseMenu();
+                    void onCreateLocalLayerForProject(layer.id);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-fg-primary transition-colors hover:bg-surface-elevated cursor-pointer"
+                >
+                  <FilePlus2
+                    className="h-3.5 w-3.5 shrink-0 text-accent-primary"
+                    aria-hidden="true"
+                  />
+                  <span className="truncate">
+                    {formatFluentMessage(l10n, 'lanes-explorer-action-new-local')}
+                  </span>
+                </button>
+              )}
+
               <button
                 type="button"
                 role="menuitem"
@@ -204,9 +449,36 @@ function ExplorerFileRow({
               >
                 <Layers className="h-3.5 w-3.5 shrink-0 text-accent-primary" aria-hidden="true" />
                 <span className="truncate">
-                  {formatFluentMessage(l10n, 'lanes-explorer-action-add-base')}
+                  {formatFluentMessage(
+                    l10n,
+                    isProject
+                      ? 'lanes-explorer-action-add-project-base'
+                      : 'lanes-explorer-action-add-base',
+                  )}
                 </span>
               </button>
+
+              {!isProject && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-file-action-fork-local={layer.id}
+                  disabled={!activeProjectRoot}
+                  onClick={() => {
+                    onCloseMenu();
+                    void onForkIntoCurrentProject(layer.id);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-fg-primary transition-colors hover:bg-surface-elevated disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
+                >
+                  <CopyPlus
+                    className="h-3.5 w-3.5 shrink-0 text-accent-primary"
+                    aria-hidden="true"
+                  />
+                  <span className="truncate">
+                    {formatFluentMessage(l10n, 'lanes-explorer-action-fork-local')}
+                  </span>
+                </button>
+              )}
 
               <button
                 type="button"
@@ -242,7 +514,7 @@ function ExplorerFileRow({
                 <span className="truncate">
                   {formatFluentMessage(
                     l10n,
-                    isRecipe
+                    isProject
                       ? 'lanes-explorer-action-export-vrecipe'
                       : 'lanes-explorer-action-export-vlayer',
                   )}
@@ -280,44 +552,89 @@ function ExplorerFileRow({
               >
                 <Trash2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 <span className="truncate">
-                  {formatFluentMessage(l10n, 'common-action-delete')}
+                  {formatFluentMessage(
+                    l10n,
+                    isProject
+                      ? 'lanes-explorer-action-delete-project'
+                      : 'lanes-explorer-action-delete-module',
+                  )}
                 </span>
               </button>
             </div>
           )}
         </div>
       </div>
+
+      {/* Nested Project-Local Layers directly beneath their owning Project */}
+      {isProject && localChildren.length > 0 && (
+        <ul
+          data-explorer-project-children={layer.id}
+          className="space-y-0.5 border-l border-border-subtle/70 ml-3 pl-1"
+        >
+          {localChildren.map((localLayer) => (
+            <ExplorerLocalChildRow
+              key={localLayer.id}
+              projectId={layer.id}
+              layer={localLayer}
+              depth={depth}
+              isActiveLocal={
+                isRootActive && focus.kind === 'local-layer' && focus.layerId === localLayer.id
+              }
+              menuOpen={openFileMenuId === localLayer.id}
+              busy={deletingLayerId === localLayer.id}
+              onOpenProjectLocalLayer={onOpenProjectLocalLayer}
+              onToggleMenu={onToggleMenu}
+              onCloseMenu={onCloseMenu}
+              onPublishLocalToLibrary={onPublishLocalToLibrary}
+              onExportLayer={onExportLayer}
+              onDeleteLayer={onDeleteLayer}
+            />
+          ))}
+        </ul>
+      )}
     </li>
   );
 }
 
 interface ExplorerFolderBranchProps {
+  readonly section: ExplorerSectionKind;
   readonly node: FolderTreeNode;
   readonly filesByFolder: ReadonlyMap<string, readonly PromptLayerDef[]>;
+  readonly localChildrenByProject: ReadonlyMap<LayerId, readonly PromptLayerDef[]>;
   readonly selectedFolder: string | undefined;
   readonly collapsedPaths: ReadonlySet<string>;
-  readonly openLayerId: LayerId | undefined;
+  readonly activeRootId: LayerId | undefined;
+  readonly activeProjectRoot: boolean;
+  readonly focus: StudioStackFocus;
   readonly openFileMenuId: LayerId | null;
   readonly deletingLayerId: LayerId | null;
   readonly canAddBaseCheck: (layerId: LayerId) => boolean;
-  readonly onToggleCollapse: (path: string) => void;
+  readonly onToggleCollapse: (key: string) => void;
   readonly onSelectFolder: (path: string) => void;
   readonly onRenameFolder: (node: FolderTreeNode) => void;
   readonly onOpenLayer: (layerId: LayerId) => void;
+  readonly onOpenProjectLocalLayer: (projectId: LayerId, localLayerId: LayerId) => void;
   readonly onToggleFileMenu: (layerId: LayerId) => void;
   readonly onCloseFileMenu: () => void;
+  readonly onCreateLocalLayerForProject: (projectId: LayerId) => Promise<void>;
   readonly onAddBaseLayer: (layerId: LayerId) => void;
+  readonly onForkIntoCurrentProject: (layerId: LayerId) => Promise<void>;
+  readonly onPublishLocalToLibrary: (layerId: LayerId) => Promise<void>;
   readonly onRequestMoveLayer: (layer: PromptLayerDef) => void;
   readonly onExportLayer: (layerId: LayerId, format: ExportBundleFormat) => Promise<void>;
   readonly onDeleteLayer: (layer: PromptLayerDef) => Promise<void>;
 }
 
 function ExplorerFolderBranch({
+  section,
   node,
   filesByFolder,
+  localChildrenByProject,
   selectedFolder,
   collapsedPaths,
-  openLayerId,
+  activeRootId,
+  activeProjectRoot,
+  focus,
   openFileMenuId,
   deletingLayerId,
   canAddBaseCheck,
@@ -325,15 +642,20 @@ function ExplorerFolderBranch({
   onSelectFolder,
   onRenameFolder,
   onOpenLayer,
+  onOpenProjectLocalLayer,
   onToggleFileMenu,
   onCloseFileMenu,
+  onCreateLocalLayerForProject,
   onAddBaseLayer,
+  onForkIntoCurrentProject,
+  onPublishLocalToLibrary,
   onRequestMoveLayer,
   onExportLayer,
   onDeleteLayer,
 }: ExplorerFolderBranchProps) {
   const { l10n } = useLocalization();
-  const isCollapsed = collapsedPaths.has(node.path);
+  const collapseKey = `${section}:${node.path}`;
+  const isCollapsed = collapsedPaths.has(collapseKey);
   const isSelected = selectedFolder === node.path;
   const directFiles = filesByFolder.get(node.path) ?? [];
   const hasEntries = node.children.length > 0 || directFiles.length > 0;
@@ -358,11 +680,9 @@ function ExplorerFolderBranch({
             l10n,
             'lanes-explorer-folder-toggle-aria',
             'aria-label',
-            {
-              name: node.name,
-            },
+            { name: node.name },
           )}
-          onClick={() => onToggleCollapse(node.path)}
+          onClick={() => onToggleCollapse(collapseKey)}
           className="flex h-6 w-5 shrink-0 items-center justify-center rounded text-fg-muted hover:text-fg-primary cursor-pointer"
         >
           {isCollapsed ? (
@@ -394,9 +714,7 @@ function ExplorerFolderBranch({
             l10n,
             'lanes-explorer-rename-folder-aria',
             'aria-label',
-            {
-              folder: node.path,
-            },
+            { folder: node.path },
           )}
           title={formatFluentAttribute(l10n, 'lanes-explorer-rename-folder-aria', 'title', {
             folder: node.path,
@@ -416,11 +734,15 @@ function ExplorerFolderBranch({
           {node.children.map((child) => (
             <ExplorerFolderBranch
               key={child.path}
+              section={section}
               node={child}
               filesByFolder={filesByFolder}
+              localChildrenByProject={localChildrenByProject}
               selectedFolder={selectedFolder}
               collapsedPaths={collapsedPaths}
-              openLayerId={openLayerId}
+              activeRootId={activeRootId}
+              activeProjectRoot={activeProjectRoot}
+              focus={focus}
               openFileMenuId={openFileMenuId}
               deletingLayerId={deletingLayerId}
               canAddBaseCheck={canAddBaseCheck}
@@ -428,9 +750,13 @@ function ExplorerFolderBranch({
               onSelectFolder={onSelectFolder}
               onRenameFolder={onRenameFolder}
               onOpenLayer={onOpenLayer}
+              onOpenProjectLocalLayer={onOpenProjectLocalLayer}
               onToggleFileMenu={onToggleFileMenu}
               onCloseFileMenu={onCloseFileMenu}
+              onCreateLocalLayerForProject={onCreateLocalLayerForProject}
               onAddBaseLayer={onAddBaseLayer}
+              onForkIntoCurrentProject={onForkIntoCurrentProject}
+              onPublishLocalToLibrary={onPublishLocalToLibrary}
               onRequestMoveLayer={onRequestMoveLayer}
               onExportLayer={onExportLayer}
               onDeleteLayer={onDeleteLayer}
@@ -440,19 +766,27 @@ function ExplorerFolderBranch({
           {directFiles.map((layer) => (
             <ExplorerFileRow
               key={layer.id}
+              section={section}
               layer={layer}
+              localChildren={localChildrenByProject.get(layer.id) ?? []}
               depth={node.depth + 1}
-              isOpen={openLayerId === layer.id}
+              activeRootId={activeRootId}
+              activeProjectRoot={activeProjectRoot}
+              focus={focus}
               canAddAsBase={canAddBaseCheck(layer.id)}
-              menuOpen={openFileMenuId === layer.id}
-              busy={deletingLayerId === layer.id}
+              openFileMenuId={openFileMenuId}
+              deletingLayerId={deletingLayerId}
               onOpenLayer={onOpenLayer}
+              onOpenProjectLocalLayer={onOpenProjectLocalLayer}
               onToggleMenu={onToggleFileMenu}
+              onCloseMenu={onCloseFileMenu}
+              onCreateLocalLayerForProject={onCreateLocalLayerForProject}
               onAddBaseLayer={onAddBaseLayer}
+              onForkIntoCurrentProject={onForkIntoCurrentProject}
+              onPublishLocalToLibrary={onPublishLocalToLibrary}
               onRequestMove={onRequestMoveLayer}
               onExportLayer={onExportLayer}
               onDeleteLayer={onDeleteLayer}
-              onCloseMenu={onCloseFileMenu}
             />
           ))}
         </ul>
@@ -462,22 +796,31 @@ function ExplorerFolderBranch({
 }
 
 /**
- * Column 1: Collapsible VS Code / Obsidian-style IDE Resource Explorer.
- * Houses hierarchical folders + nested files, inline drag-and-drop & URL imports,
- * search + `#tag` filtering, and per-file `⋯` overflow menus.
+ * Column 1: Two-Section Project-Centric IDE Resource Explorer.
+ * - Section 1 (`我的项目`): top-level playable Projects (`isTopLevelProject`) grouped by folder,
+ *   with each project's owned Project-Local Layers (`ownerProjectId === project.id`) nested underneath.
+ * - Section 2 (`公共模块库`): reusable Shared Library modules (`isSharedLibraryLayer`) grouped by folder,
+ *   completely clean of project-internal local files.
  */
 export function StudioExplorerPane({
   catalog,
   activeWork,
+  focus,
   baseEntryIds,
   pendingCodeTrust,
   loadingCatalog,
+  creatingItem = false,
   deletingLayerId,
   rpc,
   importStore,
-  onCreateNewWork,
+  onCreateProject,
+  onCreateLibraryLayer,
+  onCreateLocalLayerForProject,
   onOpenLayer,
+  onOpenProjectLocalLayer,
   onAddBaseLayer,
+  onForkIntoCurrentProject,
+  onPublishLocalToLibrary,
   onExportLayer,
   onDeleteLayer,
   onRefreshCatalog,
@@ -546,58 +889,103 @@ export function StudioExplorerPane({
     return map;
   }, [catalog]);
 
-  const catalogTags = useMemo(() => collectCatalogTags(catalog), [catalog]);
+  // Partition catalog into Projects, Project-Local Children, and Shared Library Modules
+  const { allProjects, allLibraryModules, localChildrenByProject } = useMemo(() => {
+    const projects: PromptLayerDef[] = [];
+    const library: PromptLayerDef[] = [];
+    const localsByOwner = new Map<LayerId, PromptLayerDef[]>();
+
+    for (const layer of catalog) {
+      if (isProjectLocalLayer(layer)) {
+        const ownerId = layer.ownerProjectId;
+        if (ownerId !== undefined) {
+          const bucket = localsByOwner.get(ownerId);
+          if (bucket !== undefined) {
+            bucket.push(layer);
+          } else {
+            localsByOwner.set(ownerId, [layer]);
+          }
+        }
+      } else if (isTopLevelProject(layer)) {
+        projects.push(layer);
+      } else if (isSharedLibraryLayer(layer)) {
+        library.push(layer);
+      }
+    }
+
+    const sortedLocals = new Map<LayerId, readonly PromptLayerDef[]>();
+    for (const [ownerId, children] of localsByOwner.entries()) {
+      sortedLocals.set(ownerId, sortByTitle(children));
+    }
+
+    return {
+      allProjects: projects,
+      allLibraryModules: library,
+      localChildrenByProject: sortedLocals,
+    };
+  }, [catalog]);
+
+  const catalogTags = useMemo(
+    () => collectCatalogTags([...allProjects, ...allLibraryModules]),
+    [allProjects, allLibraryModules],
+  );
 
   const isFiltering = searchQuery.trim().length > 0 || activeTags.length > 0;
 
-  const filteredCatalog = useMemo(
+  const filteredProjects = useMemo(() => {
+    return allProjects.filter((project) => {
+      if (
+        matchesKindAndFolderAndTags(project, {
+          tags: activeTags,
+          searchQuery,
+        })
+      ) {
+        return true;
+      }
+      // Keep parent project visible when search matches one of its owned project-local layers
+      const children = localChildrenByProject.get(project.id) ?? [];
+      return children.some((child) =>
+        matchesKindAndFolderAndTags(child, {
+          tags: activeTags,
+          searchQuery,
+        }),
+      );
+    });
+  }, [allProjects, localChildrenByProject, activeTags, searchQuery]);
+
+  const filteredLibraryModules = useMemo(
     () =>
-      catalog.filter((layer) =>
+      allLibraryModules.filter((layer) =>
         matchesKindAndFolderAndTags(layer, {
           tags: activeTags,
           searchQuery,
         }),
       ),
-    [catalog, activeTags, searchQuery],
+    [allLibraryModules, activeTags, searchQuery],
   );
 
   const allExistingFolders = useMemo(
-    () => buildFolderTree(catalog, customFolders).allFolderPaths,
-    [catalog, customFolders],
+    () => buildFolderTree([...allProjects, ...allLibraryModules], customFolders).allFolderPaths,
+    [allProjects, allLibraryModules, customFolders],
   );
 
-  const visibleFolderTree = useMemo(
-    () => buildFolderTree(filteredCatalog, isFiltering ? undefined : customFolders),
-    [filteredCatalog, isFiltering, customFolders],
+  const projectFolderTree = useMemo(
+    () => buildFolderTree(filteredProjects, isFiltering ? undefined : customFolders),
+    [filteredProjects, isFiltering, customFolders],
+  );
+  const projectGroups = useMemo(() => groupByFolder(filteredProjects), [filteredProjects]);
+
+  const libraryFolderTree = useMemo(
+    () => buildFolderTree(filteredLibraryModules),
+    [filteredLibraryModules],
+  );
+  const libraryGroups = useMemo(
+    () => groupByFolder(filteredLibraryModules),
+    [filteredLibraryModules],
   );
 
-  const { filesByFolder, rootFiles } = useMemo(() => {
-    const grouped = new Map<string, PromptLayerDef[]>();
-    const roots: PromptLayerDef[] = [];
-    for (const layer of filteredCatalog) {
-      const normalized = tryNormalizeFolderPath(layer.folder);
-      if (normalized === undefined) {
-        roots.push(layer);
-        continue;
-      }
-      const bucket = grouped.get(normalized);
-      if (bucket !== undefined) {
-        bucket.push(layer);
-      } else {
-        grouped.set(normalized, [layer]);
-      }
-    }
-    const sortedMap = new Map<string, readonly PromptLayerDef[]>();
-    for (const [folderPath, items] of grouped.entries()) {
-      sortedMap.set(folderPath, sortExplorerLayers(items));
-    }
-    return {
-      filesByFolder: sortedMap,
-      rootFiles: sortExplorerLayers(roots),
-    };
-  }, [filteredCatalog]);
-
-  const openLayerId = !activeWork.isNew ? activeWork.draft.id : undefined;
+  const activeRootId = !activeWork.isNew ? activeWork.draft.id : undefined;
+  const activeProjectRoot = !activeWork.isNew && isTopLevelProject(activeWork.draft);
 
   const canAddBaseCheck = (layerId: LayerId): boolean => {
     if (layerId === activeWork.draft.id) {
@@ -614,13 +1002,13 @@ export function StudioExplorerPane({
     );
   };
 
-  const handleToggleCollapse = (path: string): void => {
+  const handleToggleCollapse = (key: string): void => {
     setCollapsedPaths((prev) => {
       const next = new Set(prev);
-      if (next.has(path)) {
-        next.delete(path);
+      if (next.has(key)) {
+        next.delete(key);
       } else {
-        next.add(path);
+        next.add(key);
       }
       return next;
     });
@@ -628,14 +1016,6 @@ export function StudioExplorerPane({
 
   const handleSelectFolder = (path: string): void => {
     setSelectedFolder((prev) => (prev === path ? undefined : path));
-    setCollapsedPaths((prev) => {
-      if (!prev.has(path)) {
-        return prev;
-      }
-      const next = new Set(prev);
-      next.delete(path);
-      return next;
-    });
   };
 
   const handleToggleTag = (tag: string): void => {
@@ -780,6 +1160,30 @@ export function StudioExplorerPane({
     }
   };
 
+  const handleRequestMoveLayer = (layer: PromptLayerDef): void => {
+    setMoveError(null);
+    setMoveTarget({
+      kind: 'layer',
+      layerId: layer.id,
+      layerTitle: layer.title,
+      ...(layer.folder !== undefined ? { currentFolder: layer.folder } : {}),
+    });
+  };
+
+  const handleRequestRenameFolder = (targetNode: FolderTreeNode): void => {
+    setMoveError(null);
+    setMoveTarget({
+      kind: 'rename-folder',
+      currentFolder: targetNode.path,
+      itemCount: targetNode.totalCount,
+    });
+  };
+
+  const handleToggleFileMenu = (id: LayerId): void => {
+    setImportMenuOpen(false);
+    setOpenFileMenuId((prev) => (prev === id ? null : id));
+  };
+
   return (
     <aside
       data-studio-explorer="true"
@@ -796,7 +1200,7 @@ export function StudioExplorerPane({
       }}
       onDrop={handleDrop}
       className={cn(
-        'flex min-h-0 w-60 shrink-0 flex-col border-r border-border-subtle bg-surface-panel transition-colors',
+        'flex min-h-0 w-64 shrink-0 flex-col border-r border-border-subtle bg-surface-panel transition-colors',
         dragActive && 'ring-2 ring-inset ring-accent-primary bg-accent-primary/5',
       )}
     >
@@ -821,123 +1225,107 @@ export function StudioExplorerPane({
           {formatFluentMessage(l10n, 'lanes-explorer-heading')}
         </span>
 
-        <div className="flex shrink-0 items-center gap-1">
+        <div data-explorer-popover-root="true" className="relative shrink-0">
           <Button
-            variant="ghost"
+            variant={importMenuOpen ? 'secondary' : 'ghost'}
             size="sm"
             className="h-6 gap-0.5 px-1.5 text-[11px]"
-            data-explorer-new-btn="true"
-            onClick={() => onCreateNewWork(selectedFolder)}
+            data-explorer-import-btn="true"
+            aria-expanded={importMenuOpen}
+            onClick={() => {
+              setOpenFileMenuId(null);
+              setImportMenuOpen((prev) => !prev);
+            }}
           >
-            <Plus className="h-3 w-3" aria-hidden="true" />
-            <span>{formatFluentMessage(l10n, 'lanes-explorer-new-btn')}</span>
+            <span>{formatFluentMessage(l10n, 'lanes-explorer-import-btn')}</span>
+            <ChevronDown className="h-3 w-3" aria-hidden="true" />
           </Button>
 
-          <div data-explorer-popover-root="true" className="relative">
-            <Button
-              variant={importMenuOpen ? 'secondary' : 'ghost'}
-              size="sm"
-              className="h-6 gap-0.5 px-1.5 text-[11px]"
-              data-explorer-import-btn="true"
-              aria-expanded={importMenuOpen}
-              onClick={() => {
-                setOpenFileMenuId(null);
-                setImportMenuOpen((prev) => !prev);
-              }}
+          {importMenuOpen && (
+            <div
+              role="menu"
+              data-explorer-import-menu="true"
+              className="absolute right-0 top-7 z-30 w-48 rounded-lg border border-border-strong bg-surface-panel p-1 text-xs shadow-lg"
             >
-              <span>{formatFluentMessage(l10n, 'lanes-explorer-import-btn')}</span>
-              <ChevronDown className="h-3 w-3" aria-hidden="true" />
-            </Button>
-
-            {importMenuOpen && (
-              <div
-                role="menu"
-                data-explorer-import-menu="true"
-                className="absolute right-0 top-7 z-30 w-48 rounded-lg border border-border-strong bg-surface-panel p-1 text-xs shadow-lg"
+              <button
+                type="button"
+                role="menuitem"
+                data-import-local-file="true"
+                onClick={() => {
+                  setImportMenuOpen(false);
+                  fileInputRef.current?.click();
+                }}
+                className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-fg-primary transition-colors hover:bg-surface-elevated cursor-pointer"
               >
-                <button
-                  type="button"
-                  role="menuitem"
-                  data-import-local-file="true"
-                  onClick={() => {
-                    setImportMenuOpen(false);
-                    fileInputRef.current?.click();
-                  }}
-                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-fg-primary transition-colors hover:bg-surface-elevated cursor-pointer"
-                >
-                  <Upload className="h-3.5 w-3.5 shrink-0 text-accent-primary" aria-hidden="true" />
-                  <span className="truncate">
-                    {formatFluentMessage(l10n, 'lanes-explorer-import-local')}
-                  </span>
-                </button>
+                <Upload className="h-3.5 w-3.5 shrink-0 text-accent-primary" aria-hidden="true" />
+                <span className="truncate">
+                  {formatFluentMessage(l10n, 'lanes-explorer-import-local')}
+                </span>
+              </button>
 
-                <button
-                  type="button"
-                  role="menuitem"
-                  data-open-url-import="true"
-                  onClick={() => {
-                    setImportMenuOpen(false);
-                    setUrlImportOpen(true);
-                  }}
-                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-fg-primary transition-colors hover:bg-surface-elevated cursor-pointer"
-                >
-                  <CloudDownload
-                    className="h-3.5 w-3.5 shrink-0 text-accent-primary"
-                    aria-hidden="true"
-                  />
-                  <span className="truncate">
-                    {formatFluentMessage(l10n, 'lanes-explorer-import-url')}
-                  </span>
-                </button>
+              <button
+                type="button"
+                role="menuitem"
+                data-open-url-import="true"
+                onClick={() => {
+                  setImportMenuOpen(false);
+                  setUrlImportOpen(true);
+                }}
+                className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-fg-primary transition-colors hover:bg-surface-elevated cursor-pointer"
+              >
+                <CloudDownload
+                  className="h-3.5 w-3.5 shrink-0 text-accent-primary"
+                  aria-hidden="true"
+                />
+                <span className="truncate">
+                  {formatFluentMessage(l10n, 'lanes-explorer-import-url')}
+                </span>
+              </button>
 
-                <div className="my-1 border-t border-border-subtle" />
+              <div className="my-1 border-t border-border-subtle" />
 
-                <button
-                  type="button"
-                  role="menuitem"
-                  data-explorer-new-folder="true"
-                  onClick={() => {
-                    setImportMenuOpen(false);
-                    setFolderError(null);
-                    setDraftFolderInput(selectedFolder !== undefined ? `${selectedFolder}/` : '');
-                    setCreatingFolder(true);
-                  }}
-                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-fg-primary transition-colors hover:bg-surface-elevated cursor-pointer"
-                >
-                  <FolderPlus
-                    className="h-3.5 w-3.5 shrink-0 text-fg-secondary"
-                    aria-hidden="true"
-                  />
-                  <span className="truncate">
-                    {formatFluentMessage(l10n, 'lanes-explorer-new-folder')}
-                  </span>
-                </button>
+              <button
+                type="button"
+                role="menuitem"
+                data-explorer-new-folder="true"
+                onClick={() => {
+                  setImportMenuOpen(false);
+                  setFolderError(null);
+                  setDraftFolderInput(selectedFolder !== undefined ? `${selectedFolder}/` : '');
+                  setCreatingFolder(true);
+                }}
+                className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-fg-primary transition-colors hover:bg-surface-elevated cursor-pointer"
+              >
+                <FolderPlus className="h-3.5 w-3.5 shrink-0 text-fg-secondary" aria-hidden="true" />
+                <span className="truncate">
+                  {formatFluentMessage(l10n, 'lanes-explorer-new-folder')}
+                </span>
+              </button>
 
-                <button
-                  type="button"
-                  role="menuitem"
-                  data-explorer-refresh-btn="true"
-                  disabled={loadingCatalog}
-                  onClick={() => {
-                    setImportMenuOpen(false);
-                    onRefreshCatalog();
-                  }}
-                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-fg-primary transition-colors hover:bg-surface-elevated disabled:opacity-50 cursor-pointer"
-                >
-                  <RefreshCw
-                    className={cn(
-                      'h-3.5 w-3.5 shrink-0 text-fg-secondary',
-                      loadingCatalog && 'animate-spin',
-                    )}
-                    aria-hidden="true"
-                  />
-                  <span className="truncate">
-                    {formatFluentMessage(l10n, 'lanes-explorer-refresh')}
-                  </span>
-                </button>
-              </div>
-            )}
-          </div>
+              <button
+                type="button"
+                role="menuitem"
+                data-explorer-refresh-btn="true"
+                disabled={loadingCatalog}
+                onClick={() => {
+                  setImportMenuOpen(false);
+                  onRefreshCatalog();
+                }}
+                className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-fg-primary transition-colors hover:bg-surface-elevated disabled:opacity-50 cursor-pointer"
+              >
+                <RefreshCw
+                  className={cn(
+                    'h-3.5 w-3.5 shrink-0 text-fg-secondary',
+                    loadingCatalog && 'animate-spin',
+                  )}
+                  aria-hidden="true"
+                />
+                <span className="truncate">
+                  {formatFluentMessage(l10n, 'lanes-explorer-refresh')}
+                </span>
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
@@ -1003,7 +1391,7 @@ export function StudioExplorerPane({
         </div>
       )}
 
-      {/* Compact Inline Import Status Pill (only visible during/after an upload) */}
+      {/* Compact Inline Import Status Pill */}
       {importState.kind !== 'idle' && importState.kind !== 'awaiting-code-trust' && (
         <div
           data-explorer-import-status={importState.kind}
@@ -1182,92 +1570,202 @@ export function StudioExplorerPane({
         )}
       </div>
 
-      {/* VS Code-Style Nested Folder & File Tree */}
-      <div className="min-h-0 flex-1 overflow-y-auto px-1.5 py-1.5">
-        {visibleFolderTree.roots.length === 0 && rootFiles.length === 0 ? (
-          <p className="px-2 py-4 text-center text-[11px] leading-relaxed text-fg-muted">
-            {formatFluentMessage(l10n, 'lanes-explorer-empty')}
-          </p>
-        ) : (
-          <ul className="space-y-0.5">
-            {visibleFolderTree.roots.map((node) => (
-              <ExplorerFolderBranch
-                key={node.path}
-                node={node}
-                filesByFolder={filesByFolder}
-                selectedFolder={selectedFolder}
-                collapsedPaths={collapsedPaths}
-                openLayerId={openLayerId}
-                openFileMenuId={openFileMenuId}
-                deletingLayerId={deletingLayerId}
-                canAddBaseCheck={canAddBaseCheck}
-                onToggleCollapse={handleToggleCollapse}
-                onSelectFolder={handleSelectFolder}
-                onRenameFolder={(targetNode) => {
-                  setMoveError(null);
-                  setMoveTarget({
-                    kind: 'rename-folder',
-                    currentFolder: targetNode.path,
-                    itemCount: targetNode.totalCount,
-                  });
-                }}
-                onOpenLayer={onOpenLayer}
-                onToggleFileMenu={(id) => {
-                  setImportMenuOpen(false);
-                  setOpenFileMenuId((prev) => (prev === id ? null : id));
-                }}
-                onCloseFileMenu={() => setOpenFileMenuId(null)}
-                onAddBaseLayer={onAddBaseLayer}
-                onRequestMoveLayer={(layer) => {
-                  setMoveError(null);
-                  setMoveTarget({
-                    kind: 'layer',
-                    layerId: layer.id,
-                    layerTitle: layer.title,
-                    ...(layer.folder !== undefined ? { currentFolder: layer.folder } : {}),
-                  });
-                }}
-                onExportLayer={onExportLayer}
-                onDeleteLayer={onDeleteLayer}
-              />
-            ))}
+      {/* Two-Tier Resource Tree: Section 1 (我的项目) + Section 2 (公共模块库) */}
+      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-1.5 py-2">
+        {/* Section 1: Projects */}
+        <section data-explorer-projects-section="true" className="space-y-1">
+          <div className="flex items-center justify-between gap-1 px-1">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <span className="truncate text-[11px] font-semibold text-fg-primary">
+                {formatFluentMessage(l10n, 'lanes-explorer-projects-heading')}
+              </span>
+              <Badge variant="muted" className="px-1 py-0 font-mono text-[10px]">
+                {filteredProjects.length}
+              </Badge>
+            </div>
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-6 gap-0.5 px-1.5 text-[11px]"
+              disabled={creatingItem}
+              data-explorer-new-project="true"
+              data-explorer-new-btn="true"
+              onClick={() => {
+                void onCreateProject(selectedFolder);
+              }}
+            >
+              <Plus className="h-3 w-3" aria-hidden="true" />
+              <span>{formatFluentMessage(l10n, 'lanes-explorer-new-project-btn')}</span>
+            </Button>
+          </div>
 
-            {rootFiles.map((layer) => (
-              <ExplorerFileRow
-                key={layer.id}
-                layer={layer}
-                depth={0}
-                isOpen={openLayerId === layer.id}
-                canAddAsBase={canAddBaseCheck(layer.id)}
-                menuOpen={openFileMenuId === layer.id}
-                busy={deletingLayerId === layer.id}
-                onOpenLayer={onOpenLayer}
-                onToggleMenu={(id) => {
-                  setImportMenuOpen(false);
-                  setOpenFileMenuId((prev) => (prev === id ? null : id));
-                }}
-                onAddBaseLayer={onAddBaseLayer}
-                onRequestMove={(targetLayer) => {
-                  setMoveError(null);
-                  setMoveTarget({
-                    kind: 'layer',
-                    layerId: targetLayer.id,
-                    layerTitle: targetLayer.title,
-                    ...(targetLayer.folder !== undefined
-                      ? { currentFolder: targetLayer.folder }
-                      : {}),
-                  });
-                }}
-                onExportLayer={onExportLayer}
-                onDeleteLayer={onDeleteLayer}
-                onCloseMenu={() => setOpenFileMenuId(null)}
-              />
-            ))}
-          </ul>
-        )}
+          {projectFolderTree.roots.length === 0 && projectGroups.rootFiles.length === 0 ? (
+            <p className="rounded-md border border-dashed border-border-subtle px-2 py-2.5 text-center text-[11px] text-fg-muted">
+              {formatFluentMessage(l10n, 'lanes-explorer-projects-empty')}
+            </p>
+          ) : (
+            <ul className="space-y-0.5">
+              {projectFolderTree.roots.map((node) => (
+                <ExplorerFolderBranch
+                  key={`projects:${node.path}`}
+                  section="projects"
+                  node={node}
+                  filesByFolder={projectGroups.filesByFolder}
+                  localChildrenByProject={localChildrenByProject}
+                  selectedFolder={selectedFolder}
+                  collapsedPaths={collapsedPaths}
+                  activeRootId={activeRootId}
+                  activeProjectRoot={activeProjectRoot}
+                  focus={focus}
+                  openFileMenuId={openFileMenuId}
+                  deletingLayerId={deletingLayerId}
+                  canAddBaseCheck={canAddBaseCheck}
+                  onToggleCollapse={handleToggleCollapse}
+                  onSelectFolder={handleSelectFolder}
+                  onRenameFolder={handleRequestRenameFolder}
+                  onOpenLayer={onOpenLayer}
+                  onOpenProjectLocalLayer={onOpenProjectLocalLayer}
+                  onToggleFileMenu={handleToggleFileMenu}
+                  onCloseFileMenu={() => setOpenFileMenuId(null)}
+                  onCreateLocalLayerForProject={onCreateLocalLayerForProject}
+                  onAddBaseLayer={onAddBaseLayer}
+                  onForkIntoCurrentProject={onForkIntoCurrentProject}
+                  onPublishLocalToLibrary={onPublishLocalToLibrary}
+                  onRequestMoveLayer={handleRequestMoveLayer}
+                  onExportLayer={onExportLayer}
+                  onDeleteLayer={onDeleteLayer}
+                />
+              ))}
+
+              {projectGroups.rootFiles.map((project) => (
+                <ExplorerFileRow
+                  key={project.id}
+                  section="projects"
+                  layer={project}
+                  localChildren={localChildrenByProject.get(project.id) ?? []}
+                  depth={0}
+                  activeRootId={activeRootId}
+                  activeProjectRoot={activeProjectRoot}
+                  focus={focus}
+                  canAddAsBase={canAddBaseCheck(project.id)}
+                  openFileMenuId={openFileMenuId}
+                  deletingLayerId={deletingLayerId}
+                  onOpenLayer={onOpenLayer}
+                  onOpenProjectLocalLayer={onOpenProjectLocalLayer}
+                  onToggleMenu={handleToggleFileMenu}
+                  onCloseMenu={() => setOpenFileMenuId(null)}
+                  onCreateLocalLayerForProject={onCreateLocalLayerForProject}
+                  onAddBaseLayer={onAddBaseLayer}
+                  onForkIntoCurrentProject={onForkIntoCurrentProject}
+                  onPublishLocalToLibrary={onPublishLocalToLibrary}
+                  onRequestMove={handleRequestMoveLayer}
+                  onExportLayer={onExportLayer}
+                  onDeleteLayer={onDeleteLayer}
+                />
+              ))}
+            </ul>
+          )}
+        </section>
+
+        {/* Section 2: Shared Library Modules */}
+        <section
+          data-explorer-library-section="true"
+          className="space-y-1 border-t border-border-subtle pt-2.5"
+        >
+          <div className="flex items-center justify-between gap-1 px-1">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <span className="truncate text-[11px] font-semibold text-fg-primary">
+                {formatFluentMessage(l10n, 'lanes-explorer-library-heading')}
+              </span>
+              <Badge variant="muted" className="px-1 py-0 font-mono text-[10px]">
+                {filteredLibraryModules.length}
+              </Badge>
+            </div>
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-6 gap-0.5 px-1.5 text-[11px]"
+              disabled={creatingItem}
+              data-explorer-new-library-layer="true"
+              onClick={() => {
+                void onCreateLibraryLayer(selectedFolder);
+              }}
+            >
+              <Plus className="h-3 w-3" aria-hidden="true" />
+              <span>{formatFluentMessage(l10n, 'lanes-explorer-new-library-btn')}</span>
+            </Button>
+          </div>
+
+          {libraryFolderTree.roots.length === 0 && libraryGroups.rootFiles.length === 0 ? (
+            <p className="rounded-md border border-dashed border-border-subtle px-2 py-2.5 text-center text-[11px] text-fg-muted">
+              {formatFluentMessage(l10n, 'lanes-explorer-library-empty')}
+            </p>
+          ) : (
+            <ul className="space-y-0.5">
+              {libraryFolderTree.roots.map((node) => (
+                <ExplorerFolderBranch
+                  key={`library:${node.path}`}
+                  section="library"
+                  node={node}
+                  filesByFolder={libraryGroups.filesByFolder}
+                  localChildrenByProject={localChildrenByProject}
+                  selectedFolder={selectedFolder}
+                  collapsedPaths={collapsedPaths}
+                  activeRootId={activeRootId}
+                  activeProjectRoot={activeProjectRoot}
+                  focus={focus}
+                  openFileMenuId={openFileMenuId}
+                  deletingLayerId={deletingLayerId}
+                  canAddBaseCheck={canAddBaseCheck}
+                  onToggleCollapse={handleToggleCollapse}
+                  onSelectFolder={handleSelectFolder}
+                  onRenameFolder={handleRequestRenameFolder}
+                  onOpenLayer={onOpenLayer}
+                  onOpenProjectLocalLayer={onOpenProjectLocalLayer}
+                  onToggleFileMenu={handleToggleFileMenu}
+                  onCloseFileMenu={() => setOpenFileMenuId(null)}
+                  onCreateLocalLayerForProject={onCreateLocalLayerForProject}
+                  onAddBaseLayer={onAddBaseLayer}
+                  onForkIntoCurrentProject={onForkIntoCurrentProject}
+                  onPublishLocalToLibrary={onPublishLocalToLibrary}
+                  onRequestMoveLayer={handleRequestMoveLayer}
+                  onExportLayer={onExportLayer}
+                  onDeleteLayer={onDeleteLayer}
+                />
+              ))}
+
+              {libraryGroups.rootFiles.map((layer) => (
+                <ExplorerFileRow
+                  key={layer.id}
+                  section="library"
+                  layer={layer}
+                  localChildren={[]}
+                  depth={0}
+                  activeRootId={activeRootId}
+                  activeProjectRoot={activeProjectRoot}
+                  focus={focus}
+                  canAddAsBase={canAddBaseCheck(layer.id)}
+                  openFileMenuId={openFileMenuId}
+                  deletingLayerId={deletingLayerId}
+                  onOpenLayer={onOpenLayer}
+                  onOpenProjectLocalLayer={onOpenProjectLocalLayer}
+                  onToggleMenu={handleToggleFileMenu}
+                  onCloseMenu={() => setOpenFileMenuId(null)}
+                  onCreateLocalLayerForProject={onCreateLocalLayerForProject}
+                  onAddBaseLayer={onAddBaseLayer}
+                  onForkIntoCurrentProject={onForkIntoCurrentProject}
+                  onPublishLocalToLibrary={onPublishLocalToLibrary}
+                  onRequestMove={handleRequestMoveLayer}
+                  onExportLayer={onExportLayer}
+                  onDeleteLayer={onDeleteLayer}
+                />
+              ))}
+            </ul>
+          )}
+        </section>
       </div>
 
-      {/* Selected Folder Footer Indicator (subtle context pill when a folder is selected) */}
+      {/* Selected Folder Footer Indicator */}
       {selectedFolder !== undefined && (
         <div className="flex shrink-0 items-center justify-between gap-1.5 border-t border-border-subtle bg-surface-canvas/70 px-2.5 py-1 text-[10px] text-fg-muted">
           <span className="truncate font-mono">{selectedFolder}</span>

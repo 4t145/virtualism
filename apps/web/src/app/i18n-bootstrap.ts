@@ -14,6 +14,8 @@ import pluginMarketEnUs from '../features/plugin-market/i18n/en-US.ftl';
 import pluginMarketZhCn from '../features/plugin-market/i18n/zh-CN.ftl';
 import prefsSwitchEnUs from '../features/preferences-switch/i18n/en-US.ftl';
 import prefsSwitchZhCn from '../features/preferences-switch/i18n/zh-CN.ftl';
+import rpCapabilitiesEnUs from '../features/rp-capabilities/i18n/en-US.ftl';
+import rpCapabilitiesZhCn from '../features/rp-capabilities/i18n/zh-CN.ftl';
 import canvasPageEnUs from '../pages/canvas/i18n/en-US.ftl';
 import canvasPageZhCn from '../pages/canvas/i18n/zh-CN.ftl';
 import chatPageEnUs from '../pages/chat/i18n/en-US.ftl';
@@ -68,6 +70,10 @@ export const BUILT_IN_SLICE_I18N_CONTRIBUTIONS: readonly FluentResourceContribut
   {
     namespace: 'features.preferences-switch',
     resources: { 'zh-CN': prefsSwitchZhCn, 'en-US': prefsSwitchEnUs },
+  },
+  {
+    namespace: 'features.rp-capabilities',
+    resources: { 'zh-CN': rpCapabilitiesZhCn, 'en-US': rpCapabilitiesEnUs },
   },
   {
     namespace: 'widgets.nav-rail',

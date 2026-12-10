@@ -4,13 +4,19 @@ import {
   dropTargetForElements,
 } from '@atlaskit/pragmatic-drag-and-drop/element/adapter';
 import { useLocalization } from '@fluent/react';
-import { assertNever, type LayerId, type PromptLayerDef } from '@virtualism/shared';
+import {
+  assertNever,
+  isProjectLocalLayer,
+  type LayerId,
+  type PromptLayerDef,
+} from '@virtualism/shared';
 import {
   ArrowDown,
   ArrowUp,
   ChevronDown,
   ChevronRight,
   CircleSlash,
+  FilePlus2,
   GripVertical,
   Layers,
   Plus,
@@ -32,18 +38,21 @@ export type StackDropEdge = 'top' | 'bottom';
 
 export interface StackWorkbenchPaneProps {
   readonly draft: PromptLayerDef;
+  readonly isProjectRoot: boolean;
   readonly selfOccupancy: FourDotOccupancy;
   readonly baseEntryIds: readonly LayerId[];
   readonly stackTree: readonly StackTreeNode[];
   readonly totalLayerCount: number;
   readonly focus: StudioStackFocus;
+  readonly creatingLocalLayer?: boolean;
   readonly onSelectMergedOverview: () => void;
   readonly onSelectSelfLayer: () => void;
-  readonly onSelectBaseLayer: (layerId: LayerId) => void;
+  readonly onSelectStackLayer: (layerId: LayerId) => void;
   readonly onRemoveBaseLayer: (layerId: LayerId) => void;
   readonly onMoveBaseLayer: (layerId: LayerId, direction: 'up' | 'down') => void;
   readonly onReorderBaseLayer: (sourceLayerId: LayerId, targetIndex: number) => void;
   readonly onClearBaseLayers: () => void;
+  readonly onCreateProjectLocalLayer?: () => Promise<void>;
   readonly onOpenBasePicker: () => void;
 }
 
@@ -67,7 +76,7 @@ function readDropEdge(data: Readonly<Record<string | symbol, unknown>>): StackDr
 
 /**
  * Translates a visual top-to-bottom drop (where index 0 on screen is the highest-precedence
- * base layer right beneath `★ Self Layer`) into the target index in bottom-to-top `baseEntryIds`.
+ * layer right beneath the root entry) into the target index in bottom-to-top `baseEntryIds`.
  */
 export function computeStackDropTargetIndex(
   entryLayerIds: readonly LayerId[],
@@ -165,12 +174,13 @@ function FourDotStrip({ occupancy }: Readonly<{ occupancy: FourDotOccupancy }>) 
 
 interface StackTreeBranchProps {
   readonly node: StackTreeNode;
+  readonly rootProjectId: LayerId;
   readonly baseEntryIds: readonly LayerId[];
   readonly focus: StudioStackFocus;
   readonly expandedRecipeKeys: ReadonlySet<string>;
   readonly collapsedLayerKeys: ReadonlySet<string>;
   readonly onToggleCollapse: (treeKey: string, isRecipeBlackbox: boolean) => void;
-  readonly onSelectBaseLayer: (layerId: LayerId) => void;
+  readonly onSelectStackLayer: (layerId: LayerId) => void;
   readonly onMoveBaseLayer: (layerId: LayerId, direction: 'up' | 'down') => void;
   readonly onReorderBaseLayer: (sourceLayerId: LayerId, targetIndex: number) => void;
   readonly onRemoveBaseLayer: (layerId: LayerId) => void;
@@ -178,12 +188,13 @@ interface StackTreeBranchProps {
 
 function StackTreeBranch({
   node,
+  rootProjectId,
   baseEntryIds,
   focus,
   expandedRecipeKeys,
   collapsedLayerKeys,
   onToggleCollapse,
-  onSelectBaseLayer,
+  onSelectStackLayer,
   onMoveBaseLayer,
   onReorderBaseLayer,
   onRemoveBaseLayer,
@@ -201,13 +212,18 @@ function StackTreeBranch({
 
   const canDragReorder = node.isExplicit && node.depth === 0 && baseEntryIds.length > 1;
   const hasChildren = node.children.length > 0;
+  const isOwnedLocal = node.layer !== undefined && isProjectLocalLayer(node.layer, rootProjectId);
   const nodeKind = node.layer !== undefined ? resolveLayerKind(node.layer) : undefined;
-  const isRecipeBlackbox = nodeKind === 'vrecipe' && hasChildren;
+  const isRecipeBlackbox = !isOwnedLocal && nodeKind === 'vrecipe' && hasChildren;
   const enclosedCount = isRecipeBlackbox ? countDistinctDescendantLayers(node) : 0;
   const isCollapsed = isRecipeBlackbox
     ? !expandedRecipeKeys.has(node.treeKey)
     : collapsedLayerKeys.has(node.treeKey);
-  const isSelected = focus.kind === 'base' && focus.layerId === node.layerId;
+
+  const isSelected = isOwnedLocal
+    ? focus.kind === 'local-layer' && focus.layerId === node.layerId
+    : focus.kind === 'base' && focus.layerId === node.layerId;
+
   const explicitIdx = node.isExplicit ? baseEntryIds.indexOf(node.layerId) : -1;
   const canMoveUp = node.isExplicit && explicitIdx < baseEntryIds.length - 1;
   const canMoveDown = node.isExplicit && explicitIdx > 0;
@@ -286,6 +302,7 @@ function StackTreeBranch({
     <li
       data-stack-layer-id={node.layerId}
       data-stack-layer-role={node.isExplicit ? 'explicit' : 'included'}
+      data-stack-layer-ownership={isOwnedLocal ? 'local' : 'external'}
       data-stack-depth={node.depth}
       className="space-y-1"
     >
@@ -295,11 +312,13 @@ function StackTreeBranch({
         style={indentPadding > 0 ? { marginLeft: `${indentPadding}px` } : undefined}
         className={cn(
           'flex items-center gap-1 rounded-lg border px-2 py-1.5 text-xs transition-colors',
-          isSelected
-            ? 'border-status-warning bg-status-warning/15 text-fg-primary'
-            : node.isExplicit
-              ? 'border-border-subtle bg-surface-canvas text-fg-primary hover:border-border-strong'
-              : 'border-border-subtle/70 border-l-2 border-l-border-strong bg-surface-canvas/55 text-fg-secondary hover:border-border-strong',
+          isSelected && isOwnedLocal
+            ? 'border-accent-primary bg-accent-primary/15 text-fg-primary'
+            : isSelected
+              ? 'border-status-warning bg-status-warning/15 text-fg-primary'
+              : node.isExplicit
+                ? 'border-border-subtle bg-surface-canvas text-fg-primary hover:border-border-strong'
+                : 'border-border-subtle/70 border-l-2 border-l-border-strong bg-surface-canvas/55 text-fg-secondary hover:border-border-strong',
           isDragging && 'opacity-50',
           dropEdge === 'top' && 'border-t-2 border-t-accent-primary',
           dropEdge === 'bottom' && 'border-b-2 border-b-accent-primary',
@@ -353,7 +372,7 @@ function StackTreeBranch({
           type="button"
           data-select-layer={node.layerId}
           aria-current={isSelected ? 'true' : undefined}
-          onClick={() => onSelectBaseLayer(node.layerId)}
+          onClick={() => onSelectStackLayer(node.layerId)}
           className="flex min-w-0 flex-1 flex-col gap-0.5 text-left cursor-pointer"
         >
           <div className="flex items-center gap-1.5">
@@ -366,7 +385,15 @@ function StackTreeBranch({
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
             <FourDotStrip occupancy={node.occupancy} />
-            {isRecipeBlackbox ? (
+            {isOwnedLocal ? (
+              <Badge
+                variant="accent"
+                data-stack-local-badge={node.layerId}
+                className="px-1.5 py-0 text-[10px]"
+              >
+                {formatFluentMessage(l10n, 'lanes-stack-local-badge')}
+              </Badge>
+            ) : isRecipeBlackbox ? (
               <Badge
                 variant="accent"
                 data-vrecipe-blackbox-badge={node.layerId}
@@ -377,16 +404,18 @@ function StackTreeBranch({
                 })}
               </Badge>
             ) : (
-              nodeKind !== undefined && (
-                <span className="text-[10px] text-fg-muted">
-                  {formatFluentMessage(
-                    l10n,
-                    nodeKind === 'vrecipe'
-                      ? 'lanes-studio-badge-vrecipe'
-                      : 'lanes-studio-badge-vlayer',
-                  )}
-                </span>
-              )
+              <Badge
+                variant="muted"
+                data-stack-external-badge={node.layerId}
+                className="px-1.5 py-0 text-[10px]"
+              >
+                {formatFluentMessage(
+                  l10n,
+                  nodeKind === 'vrecipe'
+                    ? 'lanes-studio-badge-vrecipe'
+                    : 'lanes-stack-external-badge',
+                )}
+              </Badge>
             )}
             {node.isCyclicRef && (
               <Badge variant="danger" className="px-1 py-0 text-[10px]">
@@ -439,12 +468,13 @@ function StackTreeBranch({
             <StackTreeBranch
               key={child.treeKey}
               node={child}
+              rootProjectId={rootProjectId}
               baseEntryIds={baseEntryIds}
               focus={focus}
               expandedRecipeKeys={expandedRecipeKeys}
               collapsedLayerKeys={collapsedLayerKeys}
               onToggleCollapse={onToggleCollapse}
-              onSelectBaseLayer={onSelectBaseLayer}
+              onSelectStackLayer={onSelectStackLayer}
               onMoveBaseLayer={onMoveBaseLayer}
               onReorderBaseLayer={onReorderBaseLayer}
               onRemoveBaseLayer={onRemoveBaseLayer}
@@ -458,22 +488,25 @@ function StackTreeBranch({
 
 export function StackWorkbenchPane({
   draft,
+  isProjectRoot,
   selfOccupancy,
   baseEntryIds,
   stackTree,
   totalLayerCount,
   focus,
+  creatingLocalLayer = false,
   onSelectMergedOverview,
   onSelectSelfLayer,
-  onSelectBaseLayer,
+  onSelectStackLayer,
   onRemoveBaseLayer,
   onMoveBaseLayer,
   onReorderBaseLayer,
   onClearBaseLayers,
+  onCreateProjectLocalLayer,
   onOpenBasePicker,
 }: StackWorkbenchPaneProps) {
   const { l10n } = useLocalization();
-  // `vrecipe` nodes with children default to COLLAPSED (black-box Nix Flake package UX) until expanded;
+  // External `vrecipe` nodes with children default to COLLAPSED (black-box package UX) until expanded;
   // regular `vlayer` nodes default to EXPANDED until collapsed.
   const [expandedRecipeKeys, setExpandedRecipeKeys] = useState<ReadonlySet<string>>(
     () => new Set(),
@@ -515,18 +548,21 @@ export function StackWorkbenchPane({
   return (
     <aside
       data-stack-workbench-pane="true"
-      className="flex min-h-0 w-56 shrink-0 flex-col border-r border-border-subtle bg-surface-canvas/50"
+      className="flex min-h-0 w-60 shrink-0 flex-col border-r border-border-subtle bg-surface-canvas/50"
     >
       <section
         data-active-stack-section="true"
         className="flex min-h-0 flex-1 flex-col gap-2.5 p-2.5"
       >
-        {/* Header: Work Layer Stack + Total Count (always >= 1) */}
+        {/* Header: Project/Module Layer Stack + Total Count (always >= 1) */}
         <div className="flex shrink-0 items-center justify-between gap-2 text-xs">
           <div className="flex min-w-0 items-center gap-1.5 font-semibold text-fg-primary">
             <Layers className="h-3.5 w-3.5 shrink-0 text-accent-primary" aria-hidden="true" />
             <span className="truncate">
-              {formatFluentMessage(l10n, 'lanes-stack-work-heading')}
+              {formatFluentMessage(
+                l10n,
+                isProjectRoot ? 'lanes-stack-project-heading' : 'lanes-stack-module-heading',
+              )}
             </span>
           </div>
           <Badge
@@ -566,7 +602,7 @@ export function StackWorkbenchPane({
           </Badge>
         </button>
 
-        {/* Pinned Top Row: ★ Self Layer */}
+        {/* Pinned Top Row: ★ Project Root Entry / ★ Self Layer */}
         <div className="shrink-0 border-t border-border-subtle pt-2">
           <button
             type="button"
@@ -582,10 +618,17 @@ export function StackWorkbenchPane({
           >
             <div className="flex w-full items-center justify-between gap-1.5">
               <span className="truncate font-semibold">
-                {formatFluentMessage(l10n, 'lanes-studio-doc-title', { title: selfDisplayTitle })}
+                {formatFluentMessage(
+                  l10n,
+                  isProjectRoot ? 'lanes-stack-project-root-title' : 'lanes-studio-doc-title',
+                  { title: selfDisplayTitle },
+                )}
               </span>
               <Badge variant="accent" className="shrink-0 px-1 py-0 text-[10px]">
-                {formatFluentMessage(l10n, 'lanes-stack-self-badge')}
+                {formatFluentMessage(
+                  l10n,
+                  isProjectRoot ? 'lanes-stack-project-entry-badge' : 'lanes-stack-self-badge',
+                )}
               </Badge>
             </div>
             <div className="flex w-full items-center justify-between gap-1.5">
@@ -602,7 +645,7 @@ export function StackWorkbenchPane({
           </button>
         </div>
 
-        {/* Underneath Base Stack (`includes`, scrollable middle region) */}
+        {/* Underneath Layer Stack (`includes`, scrollable middle region) */}
         <div className="flex min-h-0 flex-1 flex-col gap-2 border-t border-border-subtle pt-2">
           <div className="flex shrink-0 items-center justify-between gap-2 text-[11px]">
             <span className="font-medium text-fg-secondary">
@@ -636,12 +679,13 @@ export function StackWorkbenchPane({
                   <StackTreeBranch
                     key={node.treeKey}
                     node={node}
+                    rootProjectId={draft.id}
                     baseEntryIds={baseEntryIds}
                     focus={focus}
                     expandedRecipeKeys={expandedRecipeKeys}
                     collapsedLayerKeys={collapsedLayerKeys}
                     onToggleCollapse={handleToggleCollapse}
-                    onSelectBaseLayer={onSelectBaseLayer}
+                    onSelectStackLayer={onSelectStackLayer}
                     onMoveBaseLayer={onMoveBaseLayer}
                     onReorderBaseLayer={onReorderBaseLayer}
                     onRemoveBaseLayer={onRemoveBaseLayer}
@@ -652,10 +696,25 @@ export function StackWorkbenchPane({
           </div>
         </div>
 
-        {/* Bottom Single Action: + Add Base Layer */}
-        <div className="shrink-0 border-t border-border-subtle pt-2">
+        {/* Bottom Actions: + Create Project-Local Layer & + Import External Module */}
+        <div className="flex shrink-0 flex-col gap-1.5 border-t border-border-subtle pt-2">
+          {isProjectRoot && onCreateProjectLocalLayer !== undefined && (
+            <Button
+              variant="secondary"
+              size="sm"
+              className="h-8 w-full justify-center text-xs"
+              data-create-project-layer="true"
+              disabled={creatingLocalLayer}
+              onClick={() => {
+                void onCreateProjectLocalLayer();
+              }}
+            >
+              <FilePlus2 className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{formatFluentMessage(l10n, 'lanes-stack-create-local-btn')}</span>
+            </Button>
+          )}
           <Button
-            variant="secondary"
+            variant={isProjectRoot ? 'outline' : 'secondary'}
             size="sm"
             className="h-8 w-full justify-center text-xs"
             data-open-base-picker="true"

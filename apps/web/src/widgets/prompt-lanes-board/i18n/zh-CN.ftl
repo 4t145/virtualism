@@ -67,7 +67,7 @@ lanes-stack-self-subtitle-standalone = 当前正在编辑的图层本身
 lanes-stack-base-heading = ↓ 基底依赖
 lanes-stack-clear-base-btn = 清空基底
 lanes-stack-base-empty-hint = 无基底依赖（独立图层）。点击下方添加可复用基底。
-lanes-stack-add-base-btn = 添加基底
+lanes-stack-add-base-btn = 引入外部模块
 lanes-stack-move-higher =
     .aria-label = 提升叠放优先级（移向栈顶）
     .title = 移向栈顶（优先覆盖下层）
@@ -142,9 +142,8 @@ lanes-overrides-summary-mixed = { $parts }: { $paths }
 lanes-prim-tab-sections = 提示词
 lanes-prim-tab-triggers = 触发词
 lanes-prim-tab-state = 状态与数据
-lanes-prim-tab-cast = 角色与开场
-lanes-prim-tab-advanced = 脚本与高级
-lanes-prim-tab-capabilities = 功能开关
+lanes-prim-tab-scripts = 脚本与界面
+lanes-prim-tab-capabilities = 扩展能力
 
 # Merged Overview Context & Write-Through Copy
 lanes-merged-context-banner = 合并总览：展示「下层基底」与「★ 本层」叠加后的最终生效结果。此处的新增、改写、屏蔽与开关会直接写入「★ 本层」，不会改动任何下层基底。
@@ -158,9 +157,10 @@ lanes-action-restore = 恢复下层原版
 lanes-action-restore-base = 撤销本层屏蔽（恢复基底）
 
 # Read-Only Base Layer Inspector
-lanes-base-readonly-title = 🔒 只读透视基底：{ $title }
-lanes-base-readonly-desc = 为防止误改公共积木影响其他作品，下层基底在此仅支持只读查看。若需覆盖其内容，请切换到「★ 本层」或「合并总览」；若需直接修改原图层，请点击右侧单独打开。
-lanes-base-readonly-open-btn = 单独打开编辑此图层 ↗
+lanes-base-readonly-title = 🔒 外部依赖只读透视：{ $title }
+lanes-base-readonly-desc = 为防止误改公共模块库影响其他项目，外部依赖在此仅支持只读查看。点击「复制到本项目中修改」可一键派生为项目内图层，或单独打开公共库源文件编辑。
+lanes-base-readonly-fork-btn = 复制到本项目中修改
+lanes-base-readonly-open-btn = 单独打开公共库源文件 ↗
 lanes-base-readonly-includes-label = 本基底进一步引用：
 lanes-base-readonly-sections-empty = 该基底图层未声明常驻提示词。
 lanes-base-readonly-triggers-empty = 该基底图层未声明按需触发词条。
@@ -722,3 +722,78 @@ lanes-move-folder-input =
     .aria-label = 目标目录路径
 lanes-move-folder-hint = 使用 "/" 分隔多级目录；留空则移动到根目录 (/)。
 lanes-move-folder-confirm = 确认移动
+
+# Wave 2: Auto-Saving Project IDE & Pluggable Secondary Capabilities
+lanes-studio-autosave-saved = 已自动保存
+lanes-studio-autosave-saving = 正在自动保存…
+lanes-studio-autosave-error = 自动保存失败 · 点击重试
+lanes-studio-default-project-title = 未命名项目
+lanes-studio-default-library-title = 未命名公共模块
+lanes-studio-default-local-title = 项目图层 { $index }
+
+lanes-stack-project-heading = 项目叠加结构
+lanes-stack-module-heading = 模块叠加结构
+lanes-stack-project-root-title = ★ 项目顶层入口：{ $title }
+lanes-stack-project-entry-badge = 项目入口
+lanes-stack-local-badge = 项目内
+lanes-stack-external-badge = 公共库
+lanes-stack-create-local-btn = 新建项目内图层
+
+lanes-local-layer-banner-title = 项目内图层：{ $title }
+lanes-local-layer-banner-desc = 归属于当前项目的局部图层，可直接原地编辑并实时自动保存。
+lanes-local-publish-to-library-btn = 发布到公共模块库
+lanes-local-export-vlayer-btn = 单独导出 .vlayer
+lanes-local-published-notice = 已将「{ $title }」发布到公共模块库
+
+lanes-fork-local-title = { $title }（项目副本）
+lanes-fork-local-notice = 已将「{ $title }」复制到本项目中以供修改
+
+lanes-explorer-projects-heading = 我的项目
+lanes-explorer-new-project-btn = 新建项目
+lanes-explorer-projects-empty = 暂无项目，点击「新建项目」立即开始创作。
+lanes-explorer-library-heading = 公共模块库
+lanes-explorer-new-library-btn = 新建公共模块
+lanes-explorer-library-empty = 暂无可复用的公共模块。
+lanes-explorer-action-new-local = 新建项目内图层
+lanes-explorer-action-add-project-base = 引入为当前项目基底
+lanes-explorer-action-fork-local = 复制进当前项目修改
+lanes-explorer-action-delete-project = 删除项目
+lanes-explorer-action-delete-module = 删除模块
+
+lanes-overrides-category-scripts = 脚本与界面
+lanes-folded-scripts-empty = 当前叠加结构暂未配置沙箱脚本或自定义 HTML 界面。
+lanes-base-readonly-scripts-empty = 该外部依赖未声明沙箱脚本或自定义 HTML 界面。
+
+lanes-cap-host-heading = 已挂载扩展能力
+lanes-cap-mount-btn = 挂载扩展能力
+lanes-cap-host-empty-title = 当前未挂载任何二级扩展能力
+lanes-cap-host-empty-desc = 核心工作台保持纯净无冗余表单。按需挂载已注册的扩展能力插件，或任意自定义能力 ID。
+lanes-cap-source-own = 本层挂载
+lanes-cap-source-inherited = 继承自下层
+lanes-cap-source-override = 本层覆盖
+lanes-cap-masked-badge = 已在本层屏蔽
+lanes-cap-unmount-btn = 卸载
+lanes-cap-mask-btn = 屏蔽
+lanes-cap-revert-override-btn = 撤销覆盖
+lanes-cap-restore-inherited-btn = 恢复继承
+lanes-cap-picker-title = 挂载二级扩展能力
+lanes-cap-picker-desc = 从已注册的 Studio 扩展能力插件中选择，或挂载任意自定义能力 ID 与 JSON 配置。
+lanes-cap-picker-no-registered = 当前工作台尚未注册任何扩展能力插件。
+lanes-cap-picker-recipe-recommended = 仅配方推荐
+lanes-cap-picker-mounted = 已挂载
+lanes-cap-picker-mount-action = 挂载
+lanes-cap-custom-heading = 挂载自定义能力 ID
+lanes-cap-custom-desc = 支持挂载任意未注册的自定义或第三方扩展能力 ID，自动渲染通用 JSON 树与编辑器。
+lanes-cap-custom-id-input =
+    .placeholder = 自定义能力 ID（如 my-plugin-combat）
+    .aria-label = 自定义能力 ID
+lanes-cap-custom-json-input =
+    .placeholder = 可选 JSON 对象配置（留空则设为 true）
+    .aria-label = 自定义能力 JSON 配置
+lanes-cap-custom-id-required = 请输入扩展能力 ID。
+lanes-cap-custom-mount-btn = 挂载自定义能力
+lanes-cap-generic-edit-json-btn = 编辑 JSON 配置
+lanes-cap-generic-apply-json-btn = 应用 JSON
+lanes-cap-generic-json-input =
+    .aria-label = 扩展能力 JSON 配置
+lanes-cap-generic-json-invalid = 请输入 true 或合法的 JSON 对象。

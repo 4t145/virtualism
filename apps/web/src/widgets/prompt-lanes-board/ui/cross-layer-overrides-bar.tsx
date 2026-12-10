@@ -1,13 +1,8 @@
 import { type ReactLocalization, useLocalization } from '@fluent/react';
-import {
-  assertNever,
-  BUILTIN_CAPABILITY_IDS,
-  type LayerId,
-  type LayerProvenanceAction,
-} from '@virtualism/shared';
+import { assertNever, type LayerId, type LayerProvenanceAction } from '@virtualism/shared';
 import { ArrowUpRight, CheckCircle2, GitMerge } from 'lucide-react';
 import { formatFluentAttribute, formatFluentMessage } from '../../../shared/i18n.ts';
-import { cn } from '../../../shared/ui.ts';
+import { cn, type TavernStudioService, useTavernStudioState } from '../../../shared/ui.ts';
 import type {
   CrossLayerOverrideItem,
   OverrideDiffSummary,
@@ -30,10 +25,10 @@ function categoryMessageId(primitive: StudioPrimitiveKey): string {
       return 'lanes-overrides-category-triggers';
     case 'state':
       return 'lanes-overrides-category-state';
-    case 'cast':
-      return 'lanes-overrides-category-cast';
-    case 'advanced':
-      return 'lanes-overrides-category-advanced';
+    case 'scripts':
+      return 'lanes-overrides-category-scripts';
+    case 'capabilities':
+      return 'lanes-overrides-category-capabilities';
     default:
       return assertNever(primitive);
   }
@@ -58,36 +53,17 @@ function actionMessageId(action: LayerProvenanceAction): string {
   }
 }
 
-function capabilityShortLabelId(capabilityKey: string): string | undefined {
-  switch (capabilityKey) {
-    case BUILTIN_CAPABILITY_IDS.dramaXml:
-      return 'lanes-overrides-cap-drama-xml';
-    case BUILTIN_CAPABILITY_IDS.mechanics:
-      return 'lanes-overrides-cap-mechanics';
-    case BUILTIN_CAPABILITY_IDS.a2ui:
-      return 'lanes-overrides-cap-a2ui';
-    case BUILTIN_CAPABILITY_IDS.multiActor:
-      return 'lanes-overrides-cap-multi-actor';
-    case BUILTIN_CAPABILITY_IDS.cast:
-      return 'lanes-overrides-cap-cast';
-    case BUILTIN_CAPABILITY_IDS.openings:
-      return 'lanes-overrides-cap-openings';
-    default:
-      return undefined;
-  }
-}
-
 function resolveItemDisplayLabel(
-  l10n: ReactLocalization,
+  studioService: TavernStudioService,
   item: Readonly<CrossLayerOverrideItem>,
 ): string {
   if (item.itemTitle !== undefined) {
     return item.itemTitle;
   }
-  if (item.primitive === 'cast' || item.primitive === 'advanced') {
-    const labelId = capabilityShortLabelId(item.key);
-    if (labelId !== undefined) {
-      return formatFluentMessage(l10n, labelId);
+  if (item.primitive === 'capabilities') {
+    const reg = studioService.getCapability(item.key);
+    if (reg !== undefined) {
+      return reg.label();
     }
   }
   return item.key;
@@ -163,6 +139,7 @@ export function CrossLayerOverridesBar({
   onSelectOverride,
 }: CrossLayerOverridesBarProps) {
   const { l10n } = useLocalization();
+  const { service: studioService } = useTavernStudioState();
 
   if (linearizedLayerCount <= 1 && overrides.length === 0) {
     return null;
@@ -200,7 +177,7 @@ export function CrossLayerOverridesBar({
       <div className="flex flex-wrap gap-1.5">
         {overrides.map((item) => {
           const category = formatFluentMessage(l10n, categoryMessageId(item.primitive));
-          const itemLabel = resolveItemDisplayLabel(l10n, item);
+          const itemLabel = resolveItemDisplayLabel(studioService, item);
           const actionLabel =
             item.diffSummary !== undefined
               ? formatDiffSummaryLabel(l10n, item.diffSummary)

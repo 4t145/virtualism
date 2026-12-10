@@ -1,3 +1,10 @@
+export {
+  createTavernStudioService,
+  type StudioCapabilityPanelProps,
+  type StudioCapabilityRegistration,
+  type TavernStudioService,
+  type TavernStudioSnapshot,
+} from './studio-extensions.ts';
 export { AIBranchSelector, type AIBranchSelectorProps } from './ui/ai-branch.tsx';
 export {
   AIMessageBubble,
@@ -88,9 +95,11 @@ export {
   TavernShellProvider,
   type TavernShellProviderProps,
   useOptionalTavernStoryUI,
+  useOptionalTavernStudio,
   useTavernI18nState,
   useTavernLiveSessionState,
   useTavernShell,
   useTavernStoryUIState,
+  useTavernStudioState,
   useTavernThemeState,
 } from './ui/tavern-context.tsx';

@@ -53,6 +53,8 @@ export interface TriggerEditDialogProps {
   readonly open: boolean;
   readonly scope: TriggerEditScope;
   readonly initial: TriggerEditInitialValue | null;
+  /** True when an active mounted capability enables per-actor scoping (`enablesActorScoping`). */
+  readonly allowActorScoping?: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly onSubmit: (triggerId: string, patch: Readonly<LayerTriggerPatch>) => void;
 }
@@ -111,6 +113,7 @@ export function TriggerEditDialog({
   open,
   scope,
   initial,
+  allowActorScoping = false,
   onOpenChange,
   onSubmit,
 }: TriggerEditDialogProps) {
@@ -128,6 +131,7 @@ export function TriggerEditDialog({
   }, [open, initial]);
 
   const isNew = initial?.isNew ?? true;
+  const showActorField = allowActorScoping || (initial?.actor.trim().length ?? 0) > 0;
   const cleanId = form.id.trim();
   const canSave = cleanId.length > 0 && form.content.trim().length > 0;
 
@@ -143,14 +147,16 @@ export function TriggerEditDialog({
       trimmedOrder.length > 0 && Number.isFinite(parsedOrder) ? parsedOrder : undefined;
 
     let parsedActor: LayerTriggerPatch['actor'];
-    const trimmedActor = form.actor.trim();
-    if (trimmedActor.length > 0) {
-      const actorRes = characterIdSchema.safeParse(trimmedActor);
-      if (!actorRes.success) {
-        setFormError(formatFluentMessage(l10n, 'lanes-editor-invalid-actor-id'));
-        return;
+    if (showActorField) {
+      const trimmedActor = form.actor.trim();
+      if (trimmedActor.length > 0) {
+        const actorRes = characterIdSchema.safeParse(trimmedActor);
+        if (!actorRes.success) {
+          setFormError(formatFluentMessage(l10n, 'lanes-editor-invalid-actor-id'));
+          return;
+        }
+        parsedActor = actorRes.data;
       }
-      parsedActor = actorRes.data;
     }
 
     const anchors = form.anchors
@@ -371,8 +377,12 @@ export function TriggerEditDialog({
             />
           </div>
 
-          {/* Row 4: Lifecycle & Actor Scope */}
-          <div className="grid gap-2.5 sm:grid-cols-3">
+          {/* Row 4: Lifecycle & Optional Actor Scope */}
+          <div
+            className={
+              showActorField ? 'grid gap-2.5 sm:grid-cols-3' : 'grid gap-2.5 sm:grid-cols-2'
+            }
+          >
             <div className="space-y-1">
               <label
                 htmlFor="vt-trigger-dialog-sticky"
@@ -427,22 +437,29 @@ export function TriggerEditDialog({
               />
             </div>
 
-            <div className="space-y-1">
-              <label
-                htmlFor="vt-trigger-dialog-actor"
-                className="block text-[11px] font-medium text-fg-secondary"
-              >
-                {formatFluentMessage(l10n, 'lanes-edit-dialog-field-actor')}
-              </label>
-              <Input
-                id="vt-trigger-dialog-actor"
-                value={form.actor}
-                onChange={(event) => setForm((prev) => ({ ...prev, actor: event.target.value }))}
-                placeholder={formatFluentAttribute(l10n, 'lanes-editor-actor-input', 'placeholder')}
-                aria-label={formatFluentAttribute(l10n, 'lanes-editor-actor-input', 'aria-label')}
-                className="h-8 font-mono text-xs"
-              />
-            </div>
+            {showActorField && (
+              <div className="space-y-1">
+                <label
+                  htmlFor="vt-trigger-dialog-actor"
+                  className="block text-[11px] font-medium text-fg-secondary"
+                >
+                  {formatFluentMessage(l10n, 'lanes-edit-dialog-field-actor')}
+                </label>
+                <Input
+                  id="vt-trigger-dialog-actor"
+                  data-trigger-actor-input="true"
+                  value={form.actor}
+                  onChange={(event) => setForm((prev) => ({ ...prev, actor: event.target.value }))}
+                  placeholder={formatFluentAttribute(
+                    l10n,
+                    'lanes-editor-actor-input',
+                    'placeholder',
+                  )}
+                  aria-label={formatFluentAttribute(l10n, 'lanes-editor-actor-input', 'aria-label')}
+                  className="h-8 font-mono text-xs"
+                />
+              </div>
+            )}
           </div>
 
           {/* Segmented Author / Preview / Diff Tabs */}

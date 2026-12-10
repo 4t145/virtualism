@@ -83,7 +83,7 @@ lanes-stack-self-subtitle-standalone = The standalone layer you are editing
 lanes-stack-base-heading = ↓ Base Layers
 lanes-stack-clear-base-btn = Clear Bases
 lanes-stack-base-empty-hint = No base layers (standalone). Click below to stack reusable bricks underneath.
-lanes-stack-add-base-btn = Add Base Layer
+lanes-stack-add-base-btn = Import External Module
 lanes-stack-move-higher =
     .aria-label = Raise stack precedence (move higher)
     .title = Move higher (overrides lower layers)
@@ -166,8 +166,7 @@ lanes-overrides-summary-mixed = { $parts }: { $paths }
 lanes-prim-tab-sections = Prompts
 lanes-prim-tab-triggers = Triggers
 lanes-prim-tab-state = State & Data
-lanes-prim-tab-cast = Cast & Openings
-lanes-prim-tab-advanced = Scripts & Advanced
+lanes-prim-tab-scripts = Scripts & UI
 lanes-prim-tab-capabilities = Capabilities
 
 # Merged Overview Context & Write-Through Copy
@@ -182,9 +181,10 @@ lanes-action-restore = Restore Base
 lanes-action-restore-base = Undo Mask (Restore Base)
 
 # Read-Only Base Layer Inspector
-lanes-base-readonly-title = 🔒 Read-Only Base Layer: { $title }
-lanes-base-readonly-desc = Base layers are read-only here to prevent accidental edits to shared bricks. To override items for this work, switch to ★ Self Layer or Merged Overview; to modify the original layer itself, open it directly on the right.
-lanes-base-readonly-open-btn = Open Layer to Edit ↗
+lanes-base-readonly-title = 🔒 External Dependency (Read-Only): { $title }
+lanes-base-readonly-desc = External shared modules and recipes are read-only here to keep shared libraries safe. Fork a copy into this project to customize it locally, or open the original source module directly.
+lanes-base-readonly-fork-btn = Fork into Project to Edit
+lanes-base-readonly-open-btn = Open Shared Source ↗
 lanes-base-readonly-includes-label = Further includes:
 lanes-base-readonly-sections-empty = This base layer defines no system prompts.
 lanes-base-readonly-triggers-empty = This base layer defines no triggered lore or rules.
@@ -798,3 +798,78 @@ lanes-move-folder-input =
     .aria-label = Target folder path
 lanes-move-folder-hint = Use "/" for nested directories, or leave blank to move to Root (/).
 lanes-move-folder-confirm = Move
+
+# Wave 2: Auto-Saving Project IDE & Pluggable Secondary Capabilities
+lanes-studio-autosave-saved = Auto-saved
+lanes-studio-autosave-saving = Saving…
+lanes-studio-autosave-error = Auto-save failed · Click to retry
+lanes-studio-default-project-title = Untitled Project
+lanes-studio-default-library-title = Untitled Module
+lanes-studio-default-local-title = Project Layer { $index }
+
+lanes-stack-project-heading = Project Layer Stack
+lanes-stack-module-heading = Module Layer Stack
+lanes-stack-project-root-title = ★ Project Entry: { $title }
+lanes-stack-project-entry-badge = Project Entry
+lanes-stack-local-badge = Local
+lanes-stack-external-badge = Shared
+lanes-stack-create-local-btn = New Project Layer
+
+lanes-local-layer-banner-title = Project-Local Layer: { $title }
+lanes-local-layer-banner-desc = Owned by this project and editable in-place with real-time auto-save.
+lanes-local-publish-to-library-btn = Publish to Shared Library
+lanes-local-export-vlayer-btn = Export .vlayer
+lanes-local-published-notice = Published "{ $title }" to Shared Library
+
+lanes-fork-local-title = { $title } (Project Copy)
+lanes-fork-local-notice = Forked "{ $title }" into this project for local editing
+
+lanes-explorer-projects-heading = My Projects
+lanes-explorer-new-project-btn = New Project
+lanes-explorer-projects-empty = No projects yet. Click "New Project" to start.
+lanes-explorer-library-heading = Shared Library
+lanes-explorer-new-library-btn = New Module
+lanes-explorer-library-empty = No shared modules yet.
+lanes-explorer-action-new-local = New Project Layer
+lanes-explorer-action-add-project-base = Include as Project Base
+lanes-explorer-action-fork-local = Fork into Current Project
+lanes-explorer-action-delete-project = Delete Project
+lanes-explorer-action-delete-module = Delete Module
+
+lanes-overrides-category-scripts = Scripts & UI
+lanes-folded-scripts-empty = No sandbox scripts or custom HTML HUD configured in this stack.
+lanes-base-readonly-scripts-empty = This external dependency defines no sandbox scripts or custom HTML HUD.
+
+lanes-cap-host-heading = Mounted Capabilities
+lanes-cap-mount-btn = Mount Capability
+lanes-cap-host-empty-title = No secondary capabilities mounted yet
+lanes-cap-host-empty-desc = Keep projects lean by default. Mount capability plugins (or any custom capability ID) on demand.
+lanes-cap-source-own = Mounted Here
+lanes-cap-source-inherited = Inherited
+lanes-cap-source-override = Overridden Here
+lanes-cap-masked-badge = Masked (Disabled Here)
+lanes-cap-unmount-btn = Unmount
+lanes-cap-mask-btn = Mask
+lanes-cap-revert-override-btn = Revert Override
+lanes-cap-restore-inherited-btn = Restore Inherited
+lanes-cap-picker-title = Mount Secondary Capability
+lanes-cap-picker-desc = Choose from registered Studio capability plugins or mount a custom capability ID with JSON configuration.
+lanes-cap-picker-no-registered = No capability plugins are registered in this Studio instance.
+lanes-cap-picker-recipe-recommended = Recipe Recommended
+lanes-cap-picker-mounted = Mounted
+lanes-cap-picker-mount-action = Mount
+lanes-cap-custom-heading = Mount Custom Capability ID
+lanes-cap-custom-desc = Mount any custom or third-party capability identifier; unregistered capabilities automatically render a JSON tree and editor.
+lanes-cap-custom-id-input =
+    .placeholder = Custom capability ID (e.g. my-plugin-combat)
+    .aria-label = Custom capability ID
+lanes-cap-custom-json-input =
+    .placeholder = Optional JSON object config (leave blank for true)
+    .aria-label = Custom capability JSON configuration
+lanes-cap-custom-id-required = Please enter a capability ID.
+lanes-cap-custom-mount-btn = Mount Custom Capability
+lanes-cap-generic-edit-json-btn = Edit JSON Config
+lanes-cap-generic-apply-json-btn = Apply JSON
+lanes-cap-generic-json-input =
+    .aria-label = Capability JSON configuration
+lanes-cap-generic-json-invalid = Please enter "true" or a valid JSON object.

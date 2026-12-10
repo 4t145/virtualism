@@ -7,6 +7,7 @@ import {
   type FoldedLayerComposition,
   foldLayerStack,
   isPlainObject,
+  isTopLevelProject,
   type LayerId,
   type LayerOpeningDef,
   type LocalActionPayload,
@@ -57,7 +58,7 @@ import {
 import { DebugObservabilityPanel } from '../widgets/cache-diagnostics.tsx';
 import { ChatComposerWidget } from '../widgets/chat-composer.tsx';
 import { ChatConversationStream } from '../widgets/chat-thread.tsx';
-import { collectCatalogTags, resolveLayerKind } from '../widgets/prompt-lanes-board.tsx';
+import { collectCatalogTags } from '../widgets/prompt-lanes-board.tsx';
 import { StoryStageWidget } from '../widgets/story-stage.tsx';
 
 interface PlayableStoryCardEntry {
@@ -89,7 +90,7 @@ function buildPlayableStoryCards(
   }
 
   return availableLayers
-    .filter((layer) => resolveLayerKind(layer) === 'vrecipe')
+    .filter((layer) => isTopLevelProject(layer))
     .map((layer) => {
       const folded = previewStoryFold(layer, layerById);
       const actors = Object.values(readCastCapability(folded.capabilities).actors);

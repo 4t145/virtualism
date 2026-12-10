@@ -1,10 +1,5 @@
 import { useLocalization } from '@fluent/react';
-import {
-  BUILTIN_CAPABILITY_IDS,
-  type FoldedLayerComposition,
-  readCastCapability,
-  readOpeningsCapability,
-} from '@virtualism/shared';
+import type { FoldedLayerComposition } from '@virtualism/shared';
 import { Anchor, Cpu, Database, FileCode2, FlaskConical, Sparkles, Wrench } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { formatFluentMessage } from '../../../shared/i18n.ts';
@@ -16,8 +11,9 @@ import {
   TabsList,
   TabsTrigger,
   TavernJsonTree,
+  useTavernStudioState,
 } from '../../../shared/ui.ts';
-import { filterPublicWorldState, readMultiActorMaxTurns } from '../model/capability-editors.ts';
+import { filterPublicWorldState } from '../model/capability-editors.ts';
 import { CompiledPrefixPreview } from './compiled-prefix-preview.tsx';
 import { TriggerProbePanel } from './trigger-probe-panel.tsx';
 
@@ -39,17 +35,10 @@ export function RuntimeProjectionPane({
   embedded = false,
 }: RuntimeProjectionPaneProps) {
   const { l10n } = useLocalization();
+  const { service: studioService } = useTavernStudioState();
   const [activeTab, setActiveTab] = useState<RuntimeTab>('lanes');
 
-  const isDramaXml = Object.hasOwn(folded.capabilities, BUILTIN_CAPABILITY_IDS.dramaXml);
-  const isMultiActor = Object.hasOwn(folded.capabilities, BUILTIN_CAPABILITY_IDS.multiActor);
-  const maxActorsPerTurn = readMultiActorMaxTurns(folded.capabilities);
-  const castData = useMemo(() => readCastCapability(folded.capabilities), [folded.capabilities]);
-  const actorCount = Object.keys(castData.actors).length;
-  const openings = useMemo(
-    () => readOpeningsCapability(folded.capabilities),
-    [folded.capabilities],
-  );
+  const activeCapabilityIds = Object.keys(folded.capabilities);
   const publicWorldState = useMemo(
     () => filterPublicWorldState(folded.initialWorldState, folded.stateContract),
     [folded.initialWorldState, folded.stateContract],
@@ -162,30 +151,19 @@ export function RuntimeProjectionPane({
               <span>{formatFluentMessage(l10n, 'lanes-runtime-lane1-title')}</span>
             </div>
             <div className="flex flex-wrap gap-1.5">
-              <Badge variant={isDramaXml ? 'accent' : 'success'}>
-                {formatFluentMessage(
-                  l10n,
-                  isDramaXml ? 'lanes-runtime-expr-drama' : 'lanes-runtime-expr-markdown',
-                )}
-              </Badge>
-              {isMultiActor && (
-                <Badge variant="accent">
-                  {formatFluentMessage(l10n, 'lanes-runtime-multi-actor-badge', {
-                    max: maxActorsPerTurn,
-                  })}
+              {activeCapabilityIds.length === 0 ? (
+                <Badge variant="success">
+                  {formatFluentMessage(l10n, 'lanes-runtime-expr-markdown')}
                 </Badge>
-              )}
-              {actorCount > 0 && (
-                <Badge variant="muted">
-                  {formatFluentMessage(l10n, 'lanes-actors-heading', { count: actorCount })}
-                </Badge>
-              )}
-              {openings.length > 0 && (
-                <Badge variant="muted">
-                  {formatFluentMessage(l10n, 'lanes-runtime-openings-badge', {
-                    count: openings.length,
-                  })}
-                </Badge>
+              ) : (
+                activeCapabilityIds.map((capId) => {
+                  const reg = studioService.getCapability(capId);
+                  return (
+                    <Badge key={capId} variant="accent">
+                      {reg !== undefined ? reg.label() : capId}
+                    </Badge>
+                  );
+                })
               )}
             </div>
           </div>

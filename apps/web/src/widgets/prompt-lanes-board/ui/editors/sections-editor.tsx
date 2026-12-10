@@ -19,6 +19,7 @@ export interface SectionsEditorProps {
   readonly inheritedSections: readonly ResolvedLayerSection[];
   readonly sectionDiffs?: Readonly<Record<string, SectionDiffEntry>>;
   readonly layerTitles?: ReadonlyMap<LayerId, string>;
+  readonly allowActorScoping?: boolean;
   readonly onUpsertSection: (sectionId: string, patch: Readonly<LayerSectionPatch>) => boolean;
   readonly onMaskSection: (sectionId: string) => void;
   readonly onRemoveSectionKey: (sectionId: string) => void;
@@ -29,6 +30,7 @@ export function SectionsEditor({
   inheritedSections,
   sectionDiffs,
   layerTitles,
+  allowActorScoping = false,
   onUpsertSection,
   onMaskSection,
   onRemoveSectionKey,
@@ -100,6 +102,7 @@ export function SectionsEditor({
         open={dialogInitial !== null}
         scope="layer"
         initial={dialogInitial}
+        allowActorScoping={allowActorScoping}
         onOpenChange={(nextOpen) => {
           if (!nextOpen) {
             setDialogInitial(null);

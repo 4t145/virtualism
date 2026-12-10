@@ -18,6 +18,11 @@ import {
   type TavernStoryUIService,
   type TavernStoryUISnapshot,
 } from '../story-ui.ts';
+import {
+  createTavernStudioService,
+  type TavernStudioService,
+  type TavernStudioSnapshot,
+} from '../studio-extensions.ts';
 import type { TavernThemeService, TavernThemeSnapshot } from '../theme.ts';
 
 export type TavernRenderSlotFn = PropsRenderSlots<TavernChildSlotKey>['renderSlot'];
@@ -35,6 +40,7 @@ export interface TavernShellContextValue {
   readonly i18n: TavernI18nService;
   readonly a2ui: TavernA2UIService;
   readonly storyUI?: TavernStoryUIService;
+  readonly tavernStudio?: TavernStudioService;
   readonly liveSession: TavernLiveSessionBridge;
   readonly rpc: TavernRpcClient;
   readonly remote: ClientRemote;
@@ -113,6 +119,7 @@ export function useTavernLiveSessionState(): {
 
 const NOOP_SUBSCRIBE = () => () => undefined;
 const NOOP_STORY_UI_SNAPSHOT = (): TavernStoryUISnapshot | undefined => undefined;
+const NOOP_STUDIO_SNAPSHOT = (): TavernStudioSnapshot | undefined => undefined;
 const EMPTY_DEFAULT_STORY_RENDERER: StoryRendererComponent = () => null;
 
 export function useOptionalTavernStoryUI(): {
@@ -141,6 +148,35 @@ export function useTavernStoryUIState(
     [fallbackDefaultComponent],
   );
   const activeService = storyUI ?? fallbackService;
+  const snapshot = useSyncExternalStore(
+    activeService.subscribe,
+    activeService.getSnapshot,
+    activeService.getSnapshot,
+  );
+  return { snapshot, service: activeService };
+}
+
+export function useOptionalTavernStudio(): {
+  readonly snapshot: TavernStudioSnapshot | undefined;
+  readonly service: TavernStudioService | undefined;
+} {
+  const shell = useContext(TavernShellContext);
+  const service = shell?.tavernStudio;
+  const snapshot = useSyncExternalStore(
+    service !== undefined ? service.subscribe : NOOP_SUBSCRIBE,
+    service !== undefined ? service.getSnapshot : NOOP_STUDIO_SNAPSHOT,
+    service !== undefined ? service.getSnapshot : NOOP_STUDIO_SNAPSHOT,
+  );
+  return { snapshot, service };
+}
+
+export function useTavernStudioState(): {
+  readonly snapshot: TavernStudioSnapshot;
+  readonly service: TavernStudioService;
+} {
+  const shell = useContext(TavernShellContext);
+  const fallbackService = useMemo(() => createTavernStudioService(), []);
+  const activeService = shell?.tavernStudio ?? fallbackService;
   const snapshot = useSyncExternalStore(
     activeService.subscribe,
     activeService.getSnapshot,
