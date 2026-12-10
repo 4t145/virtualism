@@ -5,8 +5,8 @@ lanes-board-save-error = Action failed: { $message }
 # Top Document Bar
 lanes-studio-untitled-layer = Untitled Layer
 lanes-studio-doc-title = ★ { $title }
-lanes-studio-badge-playable = Playable
-lanes-studio-badge-brick = Layer Brick
+lanes-studio-badge-vrecipe = Playable Recipe (vrecipe)
+lanes-studio-badge-vlayer = Modular Layer (vlayer)
 lanes-studio-status-draft = Unsaved Draft
 lanes-studio-unsaved-badge = Unsaved Edits
 lanes-studio-saved-badge = Saved
@@ -47,8 +47,6 @@ lanes-work-save-field-summary-label = One-Line Summary (optional)
 lanes-work-save-field-summary-input =
     .placeholder = Short note describing this work's tone or scenario…
     .aria-label = Work summary
-lanes-work-save-field-playable-label = Mark as Playable Experience
-lanes-work-save-field-playable-desc = Shows in the Playable Experiences shelf with a direct Start button; turn off to store as a modular brick.
 lanes-save-advanced-id-toggle = Advanced: Custom Layer ID (auto: { $previewId })
 lanes-save-field-id-input =
     .placeholder = Leave blank to auto-generate ({ $previewId })
@@ -90,6 +88,11 @@ lanes-stack-remove-layer =
 lanes-tree-toggle-aria =
     .aria-label = Expand or collapse included layers for "{ $title }"
 lanes-tree-cycle-badge = Cycle
+lanes-stack-vrecipe-blackbox-badge =
+    { $count ->
+        [one] Recipe Pack · 1 enclosed layer
+       *[other] Recipe Pack · { $count } enclosed layers
+    }
 
 lanes-dot-sections-title = System Prompts
 lanes-dot-triggers-title = Triggered Lore & Rules
@@ -99,13 +102,14 @@ lanes-dot-capabilities-title = Capabilities
 # Single-Purpose Layer Picker Dialog (add-base / open-doc)
 lanes-catalog-heading = Available Layers
 lanes-catalog-search-input =
-    .placeholder = Search layers by title or ID…
+    .placeholder = Search layers by title, ID, folder, or #tag…
     .aria-label = Search available layers
 lanes-catalog-filter-all = All
-lanes-catalog-filter-recipe = Recipes & Stories
-lanes-catalog-filter-persona = Personas
-lanes-catalog-filter-world-rules = Worlds & Rules
-lanes-catalog-filter-tweak = Tweaks
+lanes-catalog-filter-vrecipe = Playable Recipes (vrecipe)
+lanes-catalog-filter-vlayer = Modular Layers (vlayer)
+lanes-picker-folder-filter-aria = Filter layers by folder
+lanes-picker-folder-all = All Folders
+lanes-picker-folder-root = Root (/)
 lanes-catalog-empty = No layers match this filter.
 lanes-recipes-deps-badge =
     { $count ->
@@ -116,25 +120,16 @@ lanes-recipes-delete-aria =
     .aria-label = Delete layer "{ $title }"
 
 lanes-picker-base-title = Select Base Layer
-lanes-picker-base-desc = Pick an existing brick or recipe to stack underneath ★ Self Layer; later bases sit higher.
+lanes-picker-base-desc = Pick an existing modular layer or recipe to stack underneath ★ Self Layer; later bases sit higher.
 lanes-picker-add-base-btn = Add as Base
 lanes-picker-current-self-badge = Current Self
 lanes-picker-in-base-badge = In Base Stack
 lanes-picker-cycle-blocked = Cycle Blocked
-lanes-picker-playable-badge = Playable
 
 lanes-picker-open-title = Open Existing Layer
 lanes-picker-open-desc = Choose a saved layer or recipe to load into the Layer Studio canvas.
 lanes-picker-open-doc-btn = Open to Edit
 lanes-picker-currently-open-badge = Currently Open
-
-lanes-archetype-persona = Persona
-lanes-archetype-lore = Lore
-lanes-archetype-rules = Rules
-lanes-archetype-preset = Preset
-lanes-archetype-story = Story
-lanes-archetype-tweak = Tweak
-lanes-archetype-recipe = Recipe
 
 # Right Column: Cross-Layer Overrides Bar & 4 Content Tabs
 lanes-overrides-heading = Cross-Layer Overrides ({ $count })
@@ -205,9 +200,22 @@ lanes-editor-id-input =
 lanes-editor-version-label = Version
 lanes-editor-version-input =
     .aria-label = Layer version
-lanes-editor-archetype-label = Archetype
-lanes-editor-playable-label = Mark as Playable Experience
-lanes-editor-playable-desc = Shows in the Playable Experiences shelf with a direct Start button
+lanes-editor-kind-label = Asset Kind
+lanes-editor-kind-vlayer = Modular Layer (vlayer)
+lanes-editor-kind-vrecipe = Playable Recipe (vrecipe)
+lanes-editor-folder-label = Virtual Folder (optional)
+lanes-editor-folder-input =
+    .placeholder = e.g. fantasy/characters (blank = Root)
+    .aria-label = Virtual folder path
+lanes-editor-invalid-folder = Folder path cannot contain "." or ".." segments, control characters, or exceed 128 characters.
+lanes-editor-tags-label = Tags (#tags)
+lanes-editor-tags-input =
+    .placeholder = Type a tag and press Enter or comma…
+    .aria-label = Add tag
+lanes-editor-tags-add-aria = Add tag
+lanes-editor-tag-pill = #{ $tag }
+lanes-editor-tag-remove-aria =
+    .aria-label = Remove tag { $tag }
 lanes-editor-summary-input =
     .placeholder = Short summary describing this layer's role or tone (optional)…
     .aria-label = Layer summary
@@ -372,6 +380,103 @@ lanes-openings-overrides-input =
     .placeholder = Optional stateOverrides JSON
     .aria-label = Opening stateOverrides JSON
 lanes-openings-speech-char-required = Speech segments require a character ID.
+lanes-openings-vrecipe-gate-desc = Opening branches belong to playable recipes (vrecipe); modular layers (vlayer) only supply reusable lore, state, and capabilities.
+lanes-openings-vrecipe-gate-btn = Switch to Playable Recipe & Configure Openings
+
+# Tier-1 Sandbox Authoring Panel
+lanes-sandbox-panel-heading = Tier-1 Isolated Sandbox (Scripts, Tables, Custom HUD & Permissions)
+lanes-sandbox-panel-desc = Define deterministic Worker-thread scripts (resolve_mechanic), zero-token lookup tables (ctx.tables), isolated HTML HUDs, and explicit OCap permissions.
+lanes-sandbox-scripts-heading = Sandbox Rule Scripts (scripts)
+lanes-sandbox-scripts-desc = Executed in an isolated Worker thread via resolve_mechanic with ctx.dice, ctx.state, ctx.tables, and optional statePatch return.
+lanes-sandbox-scripts-add = Add Script
+lanes-sandbox-scripts-empty = No sandbox scripts defined on ★ Self Layer yet.
+lanes-sandbox-script-id-input =
+    .placeholder = Mechanic ID (e.g. calc_check)
+    .aria-label = Sandbox script ID
+lanes-sandbox-script-desc-input =
+    .placeholder = Short tool description for the LLM (optional)
+    .aria-label = Sandbox script description
+lanes-sandbox-script-code-input =
+    .placeholder = const roll = ctx.dice.roll('2d20kh1 + 4'); return { total: roll.total };
+    .aria-label = Sandbox script JavaScript code
+lanes-sandbox-script-id-required = Script ID is required.
+lanes-sandbox-script-code-required = Enter JavaScript code before running a test.
+lanes-sandbox-test-args-label = Live Test Arguments (JSON)
+lanes-sandbox-test-args-input =
+    .placeholder = { "{ \"dc\": 12 }" }
+    .aria-label = Script test arguments JSON
+lanes-sandbox-test-run-btn = Test Script
+lanes-sandbox-test-ok-badge = Ran in { $ms } ms
+lanes-sandbox-test-output-label = Script Return Data
+lanes-sandbox-test-state-label = Reconciled Next World State
+lanes-sandbox-test-error-badge = Script error [{ $code }]: { $message }
+lanes-sandbox-masked-badge = Masked (null)
+lanes-sandbox-inherited-scripts-label = Inherited scripts:
+
+lanes-sandbox-tables-heading = Static Lookup Tables (tables)
+lanes-sandbox-tables-desc = Structured JSON reference tables exposed via ctx.tables with zero Tier 0 prompt token cost.
+lanes-sandbox-tables-add = Add Table
+lanes-sandbox-tables-empty = No static lookup tables defined on ★ Self Layer yet.
+lanes-sandbox-table-key-input =
+    .placeholder = Table key (e.g. loot_table)
+    .aria-label = Static table key
+lanes-sandbox-table-json-input =
+    .placeholder = { "{ \"common\": [\"Lantern\", \"Rope\"] }" }
+    .aria-label = Static table JSON object
+lanes-sandbox-inherited-tables-label = Inherited tables:
+
+lanes-sandbox-ui-heading = Isolated Custom HUD (sandboxUi)
+lanes-sandbox-ui-desc = Renders inside a cross-origin-isolated iframe (sandbox="allow-scripts" only) communicating via window.Virtualism.
+lanes-sandbox-ui-title-input =
+    .placeholder = HUD Title (optional)
+    .aria-label = Sandbox HUD title
+lanes-sandbox-ui-height-input =
+    .placeholder = Height px (280)
+    .aria-label = Sandbox HUD height in pixels
+lanes-sandbox-ui-html-input =
+    .placeholder = <div id="hud"></div><script>window.Virtualism.onState(s => { ... });</script>
+    .aria-label = Sandbox HUD HTML source
+lanes-sandbox-ui-apply = Apply HUD
+lanes-sandbox-ui-clear = Clear HUD
+
+lanes-sandbox-perm-heading = External Permissions & User Grant (permissions)
+lanes-sandbox-perm-desc = Capabilities stay disabled unless both declared here and explicitly granted by the user.
+lanes-sandbox-perm-storage-label = Persistent KV Storage (ctx.storage)
+lanes-sandbox-perm-storage-desc = Allows scripts to read and write scoped key-value state across turns.
+lanes-sandbox-perm-net-label = Allowed HTTPS Domains (ctx.net)
+lanes-sandbox-perm-net-input =
+    .placeholder = api.example.com
+    .aria-label = Allowed HTTPS domain
+lanes-sandbox-perm-net-add = Add Domain
+lanes-sandbox-perm-net-remove-aria =
+    .aria-label = Remove domain { $domain }
+lanes-sandbox-perm-status-label = Granted to this layer:
+lanes-sandbox-perm-granted-storage = Storage Granted
+lanes-sandbox-perm-granted-net =
+    { $count ->
+        [one] 1 Net Domain
+       *[other] { $count } Net Domains
+    }
+lanes-sandbox-perm-granted-none = None Granted
+lanes-sandbox-perm-grant-btn = Grant Declared Permissions
+lanes-sandbox-perm-revoke-btn = Revoke
+lanes-sandbox-perm-granted-notice = Permissions granted for this layer.
+lanes-sandbox-perm-revoked-notice = Permissions revoked for this layer.
+
+lanes-sandbox-remote-inputs-heading = Remote Dependency Locks (remoteInputs · { $count })
+lanes-sandbox-remote-inputs-desc = Pin remote URL and optional SHA-256 hashes for included base layers so recipes auto-pull dependencies like a Nix Flake.
+lanes-sandbox-remote-id-input =
+    .placeholder = Dependency layer ID
+    .aria-label = Remote dependency layer ID
+lanes-sandbox-remote-url-input =
+    .placeholder = https://example.com/layer.vlayer
+    .aria-label = Remote dependency URL
+lanes-sandbox-remote-sha-input =
+    .placeholder = Optional 64-hex SHA-256
+    .aria-label = Remote dependency SHA-256
+lanes-sandbox-remote-add-btn = Pin Remote Input
+lanes-sandbox-remote-invalid-url = Enter a valid http:// or https:// URL.
+lanes-sandbox-remote-invalid-sha = SHA-256 must be 64 lowercase hex characters.
 
 # Live Compiled Preview & Trigger Probe Dialog
 lanes-compile-dialog-title = Compile Preview & Trigger Probe

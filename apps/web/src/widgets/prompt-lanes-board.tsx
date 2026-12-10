@@ -12,6 +12,21 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'reac
 import { formatFluentMessage } from '../shared/i18n.ts';
 import { Badge, Button, type CanvasNavigationIntent, useTavernShell } from '../shared/ui.ts';
 import {
+  buildFolderTree,
+  collectCatalogTags,
+  type FolderTreeNode,
+  type FolderTreeSummary,
+  isFolderInSubtree,
+  type LayerCatalogFilterCriteria,
+  type LibraryFolderSelection,
+  type LibraryKindFilter,
+  matchesKindAndFolderAndTags,
+  planFolderSubtreeRename,
+  resolveLayerKind,
+  type TagCountEntry,
+  tryNormalizeFolderPath,
+} from './prompt-lanes-board/model/folder-tags.ts';
+import {
   createLayerAlgebraStore,
   type LayerAlgebraWorkbenchStore,
 } from './prompt-lanes-board/model/layer-algebra-store.ts';
@@ -37,6 +52,7 @@ export {
   buildCollapsibleStackTree,
   type CrossLayerOverrideItem,
   computeLayerOccupancy,
+  countDistinctDescendantLayers,
   extractCrossLayerOverrides,
   type FourDotOccupancy,
   type GeometricOperator,
@@ -85,6 +101,21 @@ export {
   type TreeDiffStatus,
   type TriggerDiffEntry,
 } from './prompt-lanes-board/model/tree-diff.ts';
+export {
+  buildFolderTree,
+  collectCatalogTags,
+  type FolderTreeNode,
+  type FolderTreeSummary,
+  isFolderInSubtree,
+  type LayerCatalogFilterCriteria,
+  type LibraryFolderSelection,
+  type LibraryKindFilter,
+  matchesKindAndFolderAndTags,
+  planFolderSubtreeRename,
+  resolveLayerKind,
+  type TagCountEntry,
+  tryNormalizeFolderPath,
+};
 
 export interface PromptLanesBoardWidgetProps {
   readonly layers: readonly PromptLayerDef[];
@@ -285,20 +316,29 @@ export function PromptLanesBoardWidget({
   };
 
   const handleWorkSaveDialogSubmit = async (request: WorkSaveRequest): Promise<void> => {
-    const { summary: _prevSummary, ...draftRest } = state.activeWork.draft;
+    const {
+      summary: _prevSummary,
+      folder: _prevFolder,
+      tags: _prevTags,
+      ...draftRest
+    } = state.activeWork.draft;
     const candidate: PromptLayerDef = {
       ...draftRest,
       id: request.id,
       title: request.title,
-      playable: request.playable,
+      kind: request.kind,
       ...(request.summary !== undefined ? { summary: request.summary } : {}),
+      ...(request.folder !== undefined ? { folder: request.folder } : {}),
+      ...(request.tags !== undefined ? { tags: request.tags } : {}),
     };
 
     if (request.mode === 'save-untitled') {
       store.updateDraftMeta({
         id: request.id,
         title: request.title,
-        playable: request.playable,
+        kind: request.kind,
+        folder: request.folder ?? '',
+        tags: request.tags ?? [],
         ...(request.summary !== undefined ? { summary: request.summary } : { summary: '' }),
         ...(request.hasCustomId ? { markCustomId: true } : {}),
       });
@@ -362,6 +402,10 @@ export function PromptLanesBoardWidget({
   };
 
   const existingLayerIds = state.catalog.map((item) => item.id);
+  const existingFolders = useMemo(
+    () => buildFolderTree(state.catalog).allFolderPaths,
+    [state.catalog],
+  );
   const focusedBaseLayerId = state.focus.kind === 'base' ? state.focus.layerId : undefined;
   const focusedBaseLayer =
     focusedBaseLayerId !== undefined
@@ -381,6 +425,7 @@ export function PromptLanesBoardWidget({
             capabilityDiffs={state.selfCapabilityDiffs}
             sectionDiffs={state.selfSectionDiffs}
             triggerDiffs={state.selfTriggerDiffs}
+            existingFolders={existingFolders}
             layerTitles={layerTitles}
             saving={savingWork}
             onTabChange={(tab) => store.setActivePrimitiveTab(tab)}
@@ -398,6 +443,16 @@ export function PromptLanesBoardWidget({
             }
             onSetCapabilityMode={(capId, mode) => store.setDraftCapabilityMode(capId, mode)}
             onSetCapabilityConfig={(capId, value) => store.setDraftCapabilityConfig(capId, value)}
+            onPromoteToRecipe={() => store.promoteToRecipeAndEnableOpenings()}
+            onUpsertScript={(scriptId, script) => store.upsertDraftScript(scriptId, script)}
+            onMaskScript={(scriptId) => store.maskDraftScript(scriptId)}
+            onRemoveScriptKey={(scriptId) => store.removeDraftScriptKey(scriptId)}
+            onUpsertTable={(tableKey, data) => store.upsertDraftTable(tableKey, data)}
+            onMaskTable={(tableKey) => store.maskDraftTable(tableKey)}
+            onRemoveTableKey={(tableKey) => store.removeDraftTableKey(tableKey)}
+            onSetSandboxUi={(surface) => store.setDraftSandboxUi(surface)}
+            onSetPermissions={(permissions) => store.setDraftPermissions(permissions)}
+            onSetRemoteInput={(layerId, lock) => store.setDraftRemoteInput(layerId, lock)}
             onSaveLayer={handleSaveWork}
             onResetDraft={() => store.resetActiveWorkDraft()}
           />
@@ -536,6 +591,7 @@ export function PromptLanesBoardWidget({
         hasCustomId={state.activeWork.hasCustomId}
         baseLayerCount={state.baseEntryIds.length}
         existingLayerIds={existingLayerIds}
+        existingFolders={existingFolders}
         saving={savingWork}
         errorMessage={saveDialogError}
         onOpenChange={(nextOpen) => {

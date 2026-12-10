@@ -274,7 +274,13 @@ export function FoldedPrimitivesView({
   const stateRootCount = stateTreeDiff.roots.length;
   const actorProfiles = Object.values(readCastCapability(folded.capabilities).actors);
   const foldedOpenings = readOpeningsCapability(folded.capabilities);
-  const capCount = Object.keys(folded.capabilities).length;
+  const foldedScripts = Object.values(folded.scripts);
+  const foldedTables = Object.entries(folded.tables);
+  const capCount =
+    Object.keys(folded.capabilities).length +
+    foldedScripts.length +
+    foldedTables.length +
+    (folded.sandboxUi !== undefined ? 1 : 0);
 
   return (
     <section
@@ -825,6 +831,70 @@ export function FoldedPrimitivesView({
                   </div>
                 );
               })}
+            </div>
+          )}
+
+          {/* Folded Tier-1 Sandbox Scripts, Tables & Isolated Story UI Summary */}
+          {(foldedScripts.length > 0 ||
+            foldedTables.length > 0 ||
+            folded.sandboxUi !== undefined) && (
+            <div
+              data-folded-sandbox-summary="true"
+              className="space-y-2.5 rounded-lg border border-border-subtle bg-surface-canvas p-3"
+            >
+              <div className="font-semibold text-fg-primary">
+                {formatFluentMessage(l10n, 'lanes-sandbox-panel-heading')}
+              </div>
+
+              {foldedScripts.length > 0 && (
+                <div className="space-y-1">
+                  <div className="text-[11px] text-fg-secondary">
+                    {formatFluentMessage(l10n, 'lanes-sandbox-scripts-heading')}
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {foldedScripts.map((script) => (
+                      <Badge key={script.id} variant="accent" className="font-mono text-[10px]">
+                        {script.id}
+                      </Badge>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {foldedTables.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="text-[11px] text-fg-secondary">
+                    {formatFluentMessage(l10n, 'lanes-sandbox-tables-heading')}
+                  </div>
+                  <div className="space-y-1.5">
+                    {foldedTables.map(([tableKey, tableData]) => (
+                      <div
+                        key={tableKey}
+                        className="max-h-40 overflow-auto rounded border border-border-subtle bg-surface-panel p-2"
+                      >
+                        <TavernJsonTree
+                          data={tableData}
+                          label={tableKey}
+                          copyable={true}
+                          expandTopLevel={false}
+                        />
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {folded.sandboxUi !== undefined && (
+                <div className="flex items-center gap-2 text-[11px]">
+                  <span className="text-fg-secondary">
+                    {formatFluentMessage(l10n, 'lanes-sandbox-ui-heading')}
+                  </span>
+                  <Badge variant="accent" className="text-[10px]">
+                    {folded.sandboxUi.title ??
+                      formatFluentMessage(l10n, 'lanes-sandbox-ui-heading')}
+                  </Badge>
+                </div>
+              )}
             </div>
           )}
         </TabsContent>

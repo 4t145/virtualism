@@ -1,12 +1,20 @@
 import { useLocalization } from '@fluent/react';
-import { type LayerId, type PromptLayerDef, parseLayerId } from '@virtualism/shared';
-import { Save } from 'lucide-react';
+import {
+  type LayerId,
+  type LayerKind,
+  normalizeFolderPath,
+  normalizeLayerTags,
+  type PromptLayerDef,
+  parseLayerId,
+} from '@virtualism/shared';
+import { Package, Play, Plus, Save, X } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { formatFluentAttribute, formatFluentMessage } from '../../../shared/i18n.ts';
 import {
   Badge,
   Button,
   CollapsiblePanel,
+  cn,
   Dialog,
   DialogContent,
   DialogDescription,
@@ -14,9 +22,9 @@ import {
   DialogHeader,
   DialogTitle,
   Input,
-  Switch,
   Textarea,
 } from '../../../shared/ui.ts';
+import { resolveLayerKind } from '../model/folder-tags.ts';
 import { deriveLayerSlugId } from '../model/layer-algebra-store.ts';
 
 export type WorkSaveMode = 'save-untitled' | 'save-copy';
@@ -26,7 +34,9 @@ export interface WorkSaveRequest {
   readonly id: LayerId;
   readonly title: string;
   readonly summary?: string;
-  readonly playable: boolean;
+  readonly kind: LayerKind;
+  readonly folder?: string;
+  readonly tags?: readonly string[];
   readonly hasCustomId: boolean;
 }
 
@@ -37,6 +47,7 @@ export interface WorkSaveDialogProps {
   readonly hasCustomId: boolean;
   readonly baseLayerCount: number;
   readonly existingLayerIds: readonly LayerId[];
+  readonly existingFolders: readonly string[];
   readonly saving: boolean;
   readonly errorMessage: string | null;
   readonly onOpenChange: (open: boolean) => void;
@@ -49,13 +60,16 @@ function countSelfLayerEntries(draft: Readonly<PromptLayerDef>): number {
     Object.keys(draft.triggers ?? {}).length +
     Object.keys(draft.state?.fieldsPatch ?? {}).length +
     Object.keys(draft.state?.initialStateMerge ?? {}).length +
-    Object.keys(draft.capabilities ?? {}).length
+    Object.keys(draft.capabilities ?? {}).length +
+    Object.keys(draft.scripts ?? {}).length +
+    Object.keys(draft.tables ?? {}).length +
+    (draft.sandboxUi !== undefined && draft.sandboxUi !== null ? 1 : 0)
   );
 }
 
 /**
  * Unified save modal for naming an untitled draft work or forking a saved work
- * via "Save As Copy…" without split-brain recipe vs. tweak save modes.
+ * via "Save As Copy…" with explicit `vlayer` vs `vrecipe` kind, folder, and `#tags`.
  */
 export function WorkSaveDialog({
   open,
@@ -64,6 +78,7 @@ export function WorkSaveDialog({
   hasCustomId,
   baseLayerCount,
   existingLayerIds,
+  existingFolders,
   saving,
   errorMessage,
   onOpenChange,
@@ -72,7 +87,10 @@ export function WorkSaveDialog({
   const { l10n } = useLocalization();
   const [title, setTitle] = useState('');
   const [summary, setSummary] = useState('');
-  const [playable, setPlayable] = useState(false);
+  const [kind, setKind] = useState<LayerKind>('vlayer');
+  const [folder, setFolder] = useState('');
+  const [tags, setTags] = useState<readonly string[]>([]);
+  const [tagDraft, setTagDraft] = useState('');
   const [customId, setCustomId] = useState('');
   const [validationError, setValidationError] = useState<string | null>(null);
 
@@ -81,6 +99,8 @@ export function WorkSaveDialog({
       return;
     }
     setValidationError(null);
+    setTagDraft('');
+    const draftKind = resolveLayerKind(draft);
     if (mode === 'save-copy') {
       const baseTitle = draft.title.trim();
       setTitle(
@@ -89,13 +109,16 @@ export function WorkSaveDialog({
           : '',
       );
       setSummary(draft.summary ?? '');
-      setPlayable(draft.playable === true);
+      setKind(draftKind);
+      setFolder(draft.folder ?? '');
+      setTags(draft.tags ?? []);
       setCustomId('');
     } else {
       setTitle(draft.title);
       setSummary(draft.summary ?? '');
-      // Default Playable to ON when underneath base layers exist
-      setPlayable(draft.playable === true || baseLayerCount > 0);
+      setKind(draftKind === 'vrecipe' || baseLayerCount > 0 ? 'vrecipe' : 'vlayer');
+      setFolder(draft.folder ?? '');
+      setTags(draft.tags ?? []);
       setCustomId(hasCustomId ? draft.id : '');
     }
   }, [open, mode, draft, hasCustomId, baseLayerCount, l10n]);
@@ -104,11 +127,24 @@ export function WorkSaveDialog({
     if (mode === 'save-untitled' && hasCustomId) {
       return draft.id;
     }
-    const prefix = playable ? 'recipe' : 'layer';
+    const prefix = kind === 'vrecipe' ? 'recipe' : 'layer';
     return deriveLayerSlugId(title, prefix, existingLayerIds);
-  }, [mode, hasCustomId, draft.id, playable, title, existingLayerIds]);
+  }, [mode, hasCustomId, draft.id, kind, title, existingLayerIds]);
 
   const selfPatchCount = useMemo(() => countSelfLayerEntries(draft), [draft]);
+
+  const handleAddTag = (raw: string): void => {
+    const pieces = raw
+      .split(',')
+      .map((part) => part.trim())
+      .filter((part) => part.length > 0);
+    if (pieces.length === 0) {
+      return;
+    }
+    const next = normalizeLayerTags([...tags, ...pieces]) ?? [];
+    setTags(next);
+    setTagDraft('');
+  };
 
   const handleConfirm = async (): Promise<void> => {
     setValidationError(null);
@@ -118,6 +154,20 @@ export function WorkSaveDialog({
     }
     const trimmedSummary = summary.trim();
     const trimmedCustomId = customId.trim();
+
+    let normalizedFolder: string | undefined;
+    const trimmedFolder = folder.trim();
+    if (trimmedFolder.length > 0) {
+      try {
+        normalizedFolder = normalizeFolderPath(trimmedFolder);
+      } catch (cause) {
+        setValidationError(cause instanceof Error ? cause.message : String(cause));
+        return;
+      }
+    }
+
+    const pendingTagPieces = tagDraft.trim().length > 0 ? [tagDraft.trim()] : [];
+    const normalizedTags = normalizeLayerTags([...tags, ...pendingTagPieces]);
 
     let targetId: LayerId;
     let nextHasCustomId = mode === 'save-untitled' ? hasCustomId : false;
@@ -139,7 +189,9 @@ export function WorkSaveDialog({
       id: targetId,
       title: trimmedTitle,
       ...(trimmedSummary.length > 0 ? { summary: trimmedSummary } : {}),
-      playable,
+      kind,
+      ...(normalizedFolder !== undefined ? { folder: normalizedFolder } : {}),
+      ...(normalizedTags !== undefined ? { tags: normalizedTags } : {}),
       hasCustomId: nextHasCustomId,
     });
   };
@@ -162,7 +214,7 @@ export function WorkSaveDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="space-y-4">
+        <div className="space-y-3.5 text-xs">
           <div className="space-y-1.5">
             <label
               htmlFor="work-save-title-input"
@@ -187,6 +239,142 @@ export function WorkSaveDialog({
             />
           </div>
 
+          {/* 2-Button Kind Segmented Toggle (vlayer vs vrecipe) */}
+          <div className="space-y-1.5">
+            <span className="block text-xs font-medium text-fg-primary">
+              {formatFluentMessage(l10n, 'lanes-editor-kind-label')}
+            </span>
+            <fieldset
+              data-work-save-kind-toggle="true"
+              aria-label={formatFluentMessage(l10n, 'lanes-editor-kind-label')}
+              className="m-0 grid grid-cols-2 gap-1.5 border-0 p-0"
+            >
+              <button
+                type="button"
+                data-save-kind-option="vlayer"
+                aria-pressed={kind === 'vlayer'}
+                onClick={() => setKind('vlayer')}
+                className={cn(
+                  'flex items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-medium transition-colors cursor-pointer',
+                  kind === 'vlayer'
+                    ? 'border-accent-primary bg-accent-primary/15 text-fg-primary'
+                    : 'border-border-subtle bg-surface-canvas text-fg-secondary hover:border-border-strong',
+                )}
+              >
+                <Package className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{formatFluentMessage(l10n, 'lanes-editor-kind-vlayer')}</span>
+              </button>
+              <button
+                type="button"
+                data-save-kind-option="vrecipe"
+                aria-pressed={kind === 'vrecipe'}
+                onClick={() => setKind('vrecipe')}
+                className={cn(
+                  'flex items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-medium transition-colors cursor-pointer',
+                  kind === 'vrecipe'
+                    ? 'border-status-success bg-status-success/15 text-fg-primary'
+                    : 'border-border-subtle bg-surface-canvas text-fg-secondary hover:border-border-strong',
+                )}
+              >
+                <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{formatFluentMessage(l10n, 'lanes-editor-kind-vrecipe')}</span>
+              </button>
+            </fieldset>
+          </div>
+
+          <div className="grid gap-2.5 sm:grid-cols-2">
+            <div className="space-y-1">
+              <label
+                htmlFor="work-save-folder-input"
+                className="block text-xs font-medium text-fg-secondary"
+              >
+                {formatFluentMessage(l10n, 'lanes-editor-folder-label')}
+              </label>
+              <Input
+                id="work-save-folder-input"
+                list="work-save-folder-suggestions"
+                value={folder}
+                onChange={(event) => {
+                  setFolder(event.target.value);
+                  setValidationError(null);
+                }}
+                placeholder={formatFluentAttribute(
+                  l10n,
+                  'lanes-editor-folder-input',
+                  'placeholder',
+                )}
+                aria-label={formatFluentAttribute(l10n, 'lanes-editor-folder-input', 'aria-label')}
+                className="h-8 text-xs"
+              />
+              <datalist id="work-save-folder-suggestions">
+                {existingFolders.map((path) => (
+                  <option key={path} value={path} />
+                ))}
+              </datalist>
+            </div>
+
+            <div className="space-y-1">
+              <label
+                htmlFor="work-save-tag-input"
+                className="block text-xs font-medium text-fg-secondary"
+              >
+                {formatFluentMessage(l10n, 'lanes-editor-tags-label')}
+              </label>
+              <div className="flex items-center gap-1">
+                <Input
+                  id="work-save-tag-input"
+                  value={tagDraft}
+                  onChange={(event) => setTagDraft(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter' || event.key === ',') {
+                      event.preventDefault();
+                      handleAddTag(tagDraft);
+                    }
+                  }}
+                  placeholder={formatFluentAttribute(
+                    l10n,
+                    'lanes-editor-tags-input',
+                    'placeholder',
+                  )}
+                  aria-label={formatFluentAttribute(l10n, 'lanes-editor-tags-input', 'aria-label')}
+                  className="h-8 text-xs"
+                />
+                <Button
+                  variant="secondary"
+                  size="icon"
+                  className="h-8 w-8 shrink-0"
+                  aria-label={formatFluentMessage(l10n, 'lanes-editor-tags-add-aria')}
+                  onClick={() => handleAddTag(tagDraft)}
+                >
+                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                </Button>
+              </div>
+            </div>
+          </div>
+
+          {tags.length > 0 && (
+            <div className="flex flex-wrap gap-1.5">
+              {tags.map((tag) => (
+                <Badge key={tag} variant="muted" className="gap-1 pr-1 text-[11px]">
+                  <span>{formatFluentMessage(l10n, 'lanes-editor-tag-pill', { tag })}</span>
+                  <button
+                    type="button"
+                    aria-label={formatFluentAttribute(
+                      l10n,
+                      'lanes-editor-tag-remove-aria',
+                      'aria-label',
+                      { tag },
+                    )}
+                    onClick={() => setTags((prev) => prev.filter((item) => item !== tag))}
+                    className="rounded p-0.5 hover:bg-surface-elevated cursor-pointer"
+                  >
+                    <X className="h-2.5 w-2.5" aria-hidden="true" />
+                  </button>
+                </Badge>
+              ))}
+            </div>
+          )}
+
           <div className="space-y-1.5">
             <label
               htmlFor="work-save-summary-input"
@@ -209,22 +397,6 @@ export function WorkSaveDialog({
                 'aria-label',
               )}
               rows={2}
-            />
-          </div>
-
-          <div className="flex items-center justify-between gap-3 rounded-lg border border-border-subtle bg-surface-canvas px-3 py-2.5 text-xs">
-            <div className="min-w-0 space-y-0.5">
-              <div className="font-medium text-fg-primary">
-                {formatFluentMessage(l10n, 'lanes-work-save-field-playable-label')}
-              </div>
-              <p className="text-[11px] text-fg-muted">
-                {formatFluentMessage(l10n, 'lanes-work-save-field-playable-desc')}
-              </p>
-            </div>
-            <Switch
-              checked={playable}
-              aria-label={formatFluentMessage(l10n, 'lanes-work-save-field-playable-label')}
-              onCheckedChange={setPlayable}
             />
           </div>
 

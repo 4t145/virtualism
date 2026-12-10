@@ -1,4 +1,8 @@
-import { assertNever, type PendingCodeTrustSummary } from '@virtualism/shared';
+import {
+  assertNever,
+  type ImportFromUrlRequest,
+  type PendingCodeTrustSummary,
+} from '@virtualism/shared';
 import { createObservableStore, type ObservableSnapshot } from '../../../shared/store.ts';
 import type { BundleImportApi } from '../api/upload-client.ts';
 
@@ -17,6 +21,7 @@ export type BundleImportState =
       readonly packageName: string;
       readonly version: string;
       readonly counts: ImportedAssetCounts;
+      readonly resolvedRemoteInputsCount?: number;
     }
   | {
       readonly kind: 'awaiting-code-trust';
@@ -46,6 +51,7 @@ export interface ImportFileInput {
 
 export interface BundleImportFlowStore extends ObservableSnapshot<BundleImportState> {
   importFile(input: Readonly<ImportFileInput>, signal?: AbortSignal): Promise<void>;
+  importFromUrl(request: Readonly<ImportFromUrlRequest>, signal?: AbortSignal): Promise<void>;
   presentPendingTrust(pending: Readonly<PendingCodeTrustSummary>): void;
   resolveCodeTrust(approved: boolean, signal?: AbortSignal): Promise<void>;
   reset(): void;
@@ -158,6 +164,67 @@ export function createBundleImportFlowStore(
             kind: 'rejected',
             code: outcome.code,
             message: outcome.message,
+          });
+          return;
+
+        default:
+          assertNever(outcome);
+      }
+    },
+
+    async importFromUrl(
+      request: Readonly<ImportFromUrlRequest>,
+      signal?: AbortSignal,
+    ): Promise<void> {
+      signal?.throwIfAborted();
+      if (options.api.importFromUrl === undefined) {
+        store.set({
+          kind: 'rejected',
+          code: 'IMPORT_FROM_URL_UNSUPPORTED',
+          message: 'Remote URL import is unavailable in this environment.',
+        });
+        return;
+      }
+
+      store.set({ kind: 'uploading', fileName: request.url });
+      const res = await options.api.importFromUrl(request, signal);
+      if (!res.ok) {
+        store.set({
+          kind: 'rejected',
+          code: res.error.code,
+          message: res.error.message,
+        });
+        return;
+      }
+
+      const outcome = res.value;
+      switch (outcome.kind) {
+        case 'imported-fast':
+          store.set({
+            kind: 'imported',
+            packageName: outcome.packageName,
+            version: outcome.version,
+            counts: { worlds: 0, characters: 0, scenarios: 0, overlays: 0 },
+            ...(outcome.resolvedRemoteInputsCount > 0
+              ? { resolvedRemoteInputsCount: outcome.resolvedRemoteInputsCount }
+              : {}),
+          });
+          options.onImported?.();
+          return;
+
+        case 'requires-code-trust':
+          store.set({
+            kind: 'awaiting-code-trust',
+            pending: outcome.pending,
+            submitting: false,
+          });
+          return;
+
+        case 'rejected':
+          store.set({
+            kind: 'rejected',
+            code: outcome.reason.code,
+            message: outcome.reason.message,
           });
           return;
 

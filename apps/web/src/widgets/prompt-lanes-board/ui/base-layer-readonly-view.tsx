@@ -2,13 +2,12 @@ import { type ReactLocalization, useLocalization } from '@fluent/react';
 import {
   BUILTIN_CAPABILITY_IDS,
   isPlainObject,
-  isPlayableLayer,
   type LayerId,
   type PromptLayerDef,
   readCastCapability,
   readOpeningsCapability,
 } from '@virtualism/shared';
-import { Anchor, Cpu, Database, ExternalLink, Lock, Sparkles } from 'lucide-react';
+import { Anchor, Cpu, Database, ExternalLink, Folder, Lock, Sparkles } from 'lucide-react';
 import { useMemo } from 'react';
 import { formatFluentMessage } from '../../../shared/i18n.ts';
 import {
@@ -20,8 +19,8 @@ import {
   TabsTrigger,
   TavernJsonTree,
 } from '../../../shared/ui.ts';
-import { archetypeLabelId } from '../model/archetypes.ts';
 import { readMultiActorMaxTurns } from '../model/capability-editors.ts';
+import { resolveLayerKind } from '../model/folder-tags.ts';
 import type { StudioPrimitiveKey } from '../model/geometric-matrix.ts';
 import { resolveLayerDisplayTitle } from '../model/tree-diff.ts';
 import { ExpandablePromptBody } from './expandable-prompt-body.tsx';
@@ -78,7 +77,10 @@ export function BaseLayerReadonlyView({
     stateFieldEntries.length +
     (initialStateMerge !== undefined ? Object.keys(initialStateMerge).length : 0);
   const capabilityEntries = Object.entries(layer.capabilities ?? {});
-  const playable = isPlayableLayer(layer);
+  const scriptEntries = Object.entries(layer.scripts ?? {});
+  const tableEntries = Object.entries(layer.tables ?? {});
+  const kind = resolveLayerKind(layer);
+  const isRecipe = kind === 'vrecipe';
 
   const castData = useMemo(() => readCastCapability(layer.capabilities), [layer.capabilities]);
   const castActors = Object.values(castData.actors);
@@ -104,16 +106,23 @@ export function BaseLayerReadonlyView({
                   title: layer.title.trim() || layer.id,
                 })}
               </span>
-              {layer.archetype !== undefined && (
-                <Badge variant="muted" className="px-1.5 py-0 text-[10px]">
-                  {formatFluentMessage(l10n, archetypeLabelId(layer.archetype))}
+              <Badge variant={isRecipe ? 'success' : 'muted'} className="px-1.5 py-0 text-[10px]">
+                {formatFluentMessage(
+                  l10n,
+                  isRecipe ? 'lanes-studio-badge-vrecipe' : 'lanes-studio-badge-vlayer',
+                )}
+              </Badge>
+              {layer.folder !== undefined && (
+                <Badge variant="muted" className="gap-1 px-1.5 py-0 font-mono text-[10px]">
+                  <Folder className="h-2.5 w-2.5 text-accent-primary" aria-hidden="true" />
+                  <span>{layer.folder}</span>
                 </Badge>
               )}
-              {playable && (
-                <Badge variant="success" className="px-1.5 py-0 text-[10px]">
-                  {formatFluentMessage(l10n, 'lanes-studio-badge-playable')}
+              {layer.tags?.map((tag) => (
+                <Badge key={tag} variant="muted" className="px-1.5 py-0 text-[10px]">
+                  {formatFluentMessage(l10n, 'lanes-editor-tag-pill', { tag })}
                 </Badge>
-              )}
+              ))}
               <Badge variant="muted" className="font-mono text-[10px]">
                 {layer.id}
               </Badge>
@@ -472,9 +481,12 @@ export function BaseLayerReadonlyView({
             )}
           </TabsContent>
 
-          {/* Tab 4: Read-Only Capabilities, Cast & Openings */}
+          {/* Tab 4: Read-Only Capabilities, Cast, Openings & Tier-1 Sandbox */}
           <TabsContent value="capabilities" className="space-y-2.5 pt-2 text-xs">
-            {capabilityEntries.length === 0 ? (
+            {capabilityEntries.length === 0 &&
+            scriptEntries.length === 0 &&
+            tableEntries.length === 0 &&
+            layer.sandboxUi === undefined ? (
               <p className="rounded-lg border border-dashed border-border-subtle bg-surface-canvas/50 p-4 text-center text-fg-muted">
                 {formatFluentMessage(l10n, 'lanes-base-readonly-caps-empty')}
               </p>
@@ -570,6 +582,44 @@ export function BaseLayerReadonlyView({
                     </div>
                   );
                 })}
+
+                {scriptEntries.length > 0 && (
+                  <div className="space-y-1.5 rounded-lg border border-border-subtle bg-surface-canvas p-3">
+                    <div className="font-semibold text-fg-primary">
+                      {formatFluentMessage(l10n, 'lanes-sandbox-scripts-heading')}
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {scriptEntries.map(([scriptId, def]) => (
+                        <Badge
+                          key={scriptId}
+                          variant={def === null ? 'danger' : 'accent'}
+                          className="font-mono text-[10px]"
+                        >
+                          {scriptId}
+                        </Badge>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {tableEntries.length > 0 && (
+                  <div className="space-y-1.5 rounded-lg border border-border-subtle bg-surface-canvas p-3">
+                    <div className="font-semibold text-fg-primary">
+                      {formatFluentMessage(l10n, 'lanes-sandbox-tables-heading')}
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {tableEntries.map(([tableKey, val]) => (
+                        <Badge
+                          key={tableKey}
+                          variant={val === null ? 'danger' : 'muted'}
+                          className="font-mono text-[10px]"
+                        >
+                          {tableKey}
+                        </Badge>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </TabsContent>

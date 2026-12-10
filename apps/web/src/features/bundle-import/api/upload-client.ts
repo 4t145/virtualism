@@ -1,4 +1,4 @@
-import type { VirtualismRpcResponse } from '@virtualism/shared';
+import type { ImportFromUrlRequest, VirtualismRpcResponse } from '@virtualism/shared';
 import jsQR from 'jsqr';
 import type {
   BundleUploadOutcome,
@@ -8,6 +8,7 @@ import type {
 } from '../../../shared/rpc-client.ts';
 
 export type ApproveCodeTrustResponse = VirtualismRpcResponse<'assets/approveCodeTrust'>;
+export type ImportFromUrlResponse = VirtualismRpcResponse<'assets/importFromUrl'>;
 
 export interface BundleImportApi {
   uploadBundle(
@@ -19,6 +20,10 @@ export interface BundleImportApi {
     approved: boolean,
     signal?: AbortSignal,
   ): Promise<VirtualismRpcCallResult<ApproveCodeTrustResponse>>;
+  importFromUrl?(
+    request: Readonly<ImportFromUrlRequest>,
+    signal?: AbortSignal,
+  ): Promise<VirtualismRpcCallResult<ImportFromUrlResponse>>;
 }
 
 export function createBundleImportApi(rpc: TavernRpcClient): BundleImportApi {
@@ -28,6 +33,9 @@ export function createBundleImportApi(rpc: TavernRpcClient): BundleImportApi {
     },
     approveCodeTrust(stagingId, approved, signal) {
       return rpc.call('assets/approveCodeTrust', { stagingId, approved }, signal);
+    },
+    importFromUrl(request, signal) {
+      return rpc.call('assets/importFromUrl', request, signal);
     },
   };
 }

@@ -1,3 +1,4 @@
+import { parseCasSha256, parseLayerId } from '@virtualism/shared';
 import { describe, expect, it } from 'vitest';
 import { type BundleImportApi, decodeQrSourceUrlFromRgba } from './api/upload-client.ts';
 import { createBundleImportFlowStore } from './model/import-flow-store.ts';
@@ -115,5 +116,65 @@ describe('features/bundle-import', () => {
     const blank = new Uint8ClampedArray(32 * 32 * 4);
     expect(decodeQrSourceUrlFromRgba(blank, 32, 32)).toBeUndefined();
     expect(decodeQrSourceUrlFromRgba(blank, 0, 0)).toBeUndefined();
+  });
+
+  it('supports one-click importFromUrl including resolvedRemoteInputsCount and rejection handling', async () => {
+    let importedCalls = 0;
+    const api: BundleImportApi = {
+      async uploadBundle() {
+        return { ok: false, error: { code: 'UNUSED', message: 'unused' } };
+      },
+      async approveCodeTrust(stagingId) {
+        return { ok: true, value: { stagingId, status: 'rejected' } };
+      },
+      async importFromUrl(request) {
+        if (request.url.includes('blocked')) {
+          return {
+            ok: true,
+            value: {
+              kind: 'rejected',
+              reason: { code: 'SSRF_BLOCKED', message: 'Private host denied' },
+            },
+          };
+        }
+        return {
+          ok: true,
+          value: {
+            kind: 'imported-fast',
+            packageId: 'pkg-remote-1',
+            packageName: 'remote-citadel',
+            version: '1.0.0',
+            archiveSha256: parseCasSha256('a'.repeat(64)),
+            layerIds: [parseLayerId('remote-citadel')],
+            ingestedMediaCount: 0,
+            resolvedRemoteInputsCount: 2,
+          },
+        };
+      },
+    };
+
+    const store = createBundleImportFlowStore({
+      api,
+      onImported: () => {
+        importedCalls += 1;
+      },
+    });
+
+    await store.importFromUrl({ url: 'https://example.org/citadel.vrecipe' });
+    expect(store.getSnapshot()).toEqual({
+      kind: 'imported',
+      packageName: 'remote-citadel',
+      version: '1.0.0',
+      counts: { worlds: 0, characters: 0, scenarios: 0, overlays: 0 },
+      resolvedRemoteInputsCount: 2,
+    });
+    expect(importedCalls).toBe(1);
+
+    await store.importFromUrl({ url: 'https://blocked.example.org/bad.vrecipe' });
+    expect(store.getSnapshot()).toEqual({
+      kind: 'rejected',
+      code: 'SSRF_BLOCKED',
+      message: 'Private host denied',
+    });
   });
 });

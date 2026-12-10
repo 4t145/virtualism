@@ -169,6 +169,37 @@ export function computeLayerOccupancy(layer: Readonly<PromptLayerDef>): FourDotO
       }
     }
   }
+  if (layer.scripts !== undefined) {
+    for (const [key, scriptVal] of Object.entries(layer.scripts)) {
+      if (!Object.hasOwn(layer.scripts, key)) {
+        continue;
+      }
+      if (scriptVal === null) {
+        capCutout += 1;
+      } else {
+        capOpaque += 1;
+      }
+    }
+  }
+  if (layer.tables !== undefined) {
+    for (const [key, tableVal] of Object.entries(layer.tables)) {
+      if (!Object.hasOwn(layer.tables, key)) {
+        continue;
+      }
+      if (tableVal === null) {
+        capCutout += 1;
+      } else {
+        capBlend += 1;
+      }
+    }
+  }
+  if (layer.sandboxUi !== undefined) {
+    if (layer.sandboxUi === null) {
+      capCutout += 1;
+    } else {
+      capOpaque += 1;
+    }
+  }
 
   return {
     sections: summarizeOperator(secOpaque, secBlend, secCutout),
@@ -493,4 +524,22 @@ export function buildCollapsibleStackTree(
   return [...entryLayerIds]
     .reverse()
     .map((layerId, idx) => buildNode(layerId, 0, true, `root[${idx}]`, new Set<LayerId>()));
+}
+
+/**
+ * Counts distinct non-cyclic descendant layers enclosed inside a `StackTreeNode`
+ * (driving the `vrecipe` black-box dependency badge count).
+ */
+export function countDistinctDescendantLayers(node: Readonly<StackTreeNode>): number {
+  const seen = new Set<LayerId>();
+  const visit = (children: readonly StackTreeNode[]): void => {
+    for (const child of children) {
+      if (!child.isCyclicRef) {
+        seen.add(child.layerId);
+        visit(child.children);
+      }
+    }
+  };
+  visit(node.children);
+  return seen.size;
 }

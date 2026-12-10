@@ -1,13 +1,12 @@
 import { type ReactLocalization, useLocalization } from '@fluent/react';
 import {
-  assertNever,
   BUILTIN_CAPABILITY_IDS,
+  type ExportBundleFormat,
   type FoldedLayerComposition,
   foldLayerStack,
   inspectLayerPrimitives,
-  isPlayableLayer,
-  type LayerArchetype,
   type LayerId,
+  type LayerKind,
   type LayerPrimitiveInspection,
   linearizeLayerIncludes,
   type PendingCodeTrustSummary,
@@ -16,19 +15,26 @@ import {
   readOpeningsCapability,
 } from '@virtualism/shared';
 import {
-  Blocks,
+  ChevronRight,
   CircleSlash,
+  CloudDownload,
   Download,
+  Folder,
+  FolderInput,
+  FolderPen,
+  Hash,
   Image as ImageIcon,
   Layers,
   LayoutGrid,
+  Package,
   Pencil,
   Play,
   Plus,
   RefreshCw,
+  Search,
   ShieldAlert,
-  Sparkles,
   Trash2,
+  X,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { CharacterAvatarBadge } from '../entities/character-card.ts';
@@ -38,7 +44,7 @@ import {
   createBundleImportApi,
   createBundleImportFlowStore,
 } from '../features/bundle-import.ts';
-import { formatFluentMessage } from '../shared/i18n.ts';
+import { formatFluentAttribute, formatFluentMessage } from '../shared/i18n.ts';
 import {
   Badge,
   Button,
@@ -49,6 +55,7 @@ import {
   CardHeader,
   CardTitle,
   cn,
+  Input,
   Select,
   SelectContent,
   SelectItem,
@@ -56,6 +63,18 @@ import {
   SelectValue,
   useTavernShell,
 } from '../shared/ui.ts';
+import {
+  buildFolderTree,
+  collectCatalogTags,
+  type LibraryFolderSelection,
+  type LibraryKindFilter,
+  matchesKindAndFolderAndTags,
+  planFolderSubtreeRename,
+  resolveLayerKind,
+} from '../widgets/prompt-lanes-board/model/folder-tags.ts';
+import { FolderTreeSidebar } from './library/ui/folder-tree-sidebar.tsx';
+import { type FolderMoveTarget, MoveFolderDialog } from './library/ui/move-folder-dialog.tsx';
+import { UrlImportDialog, type UrlImportSuccessInfo } from './library/ui/url-import-dialog.tsx';
 
 function triggerBase64Download(fileName: string, mimeType: string, bytesBase64: string): void {
   if (typeof document === 'undefined' || typeof atob !== 'function') {
@@ -75,60 +94,11 @@ function triggerBase64Download(fileName: string, mimeType: string, bytesBase64: 
   URL.revokeObjectURL(url);
 }
 
-type LayerFilterKey = 'all' | 'playable' | 'bricks' | 'persona' | 'world-rules' | 'tweak-recipe';
-
 interface IndexedLibraryLayer {
   readonly layer: PromptLayerDef;
+  readonly kind: LayerKind;
   readonly folded: FoldedLayerComposition;
-  readonly playable: boolean;
   readonly primitives: LayerPrimitiveInspection;
-}
-
-function matchesLayerFilter(item: Readonly<IndexedLibraryLayer>, filter: LayerFilterKey): boolean {
-  const { layer, playable } = item;
-  switch (filter) {
-    case 'all':
-      return true;
-    case 'playable':
-      return playable;
-    case 'bricks':
-      return !playable;
-    case 'persona':
-      return layer.archetype === 'persona';
-    case 'world-rules':
-      return (
-        layer.archetype === 'lore' ||
-        layer.archetype === 'rules' ||
-        layer.archetype === 'preset' ||
-        layer.archetype === 'story' ||
-        layer.archetype === undefined
-      );
-    case 'tweak-recipe':
-      return layer.archetype === 'tweak' || layer.archetype === 'recipe';
-    default:
-      return assertNever(filter);
-  }
-}
-
-function archetypeMessageId(archetype: LayerArchetype): string {
-  switch (archetype) {
-    case 'persona':
-      return 'library-archetype-persona';
-    case 'lore':
-      return 'library-archetype-lore';
-    case 'rules':
-      return 'library-archetype-rules';
-    case 'preset':
-      return 'library-archetype-preset';
-    case 'story':
-      return 'library-archetype-story';
-    case 'tweak':
-      return 'library-archetype-tweak';
-    case 'recipe':
-      return 'library-archetype-recipe';
-    default:
-      return assertNever(archetype);
-  }
 }
 
 function previewLayerFold(
@@ -185,14 +155,15 @@ interface LayerCardViewProps {
   readonly item: IndexedLibraryLayer;
   readonly busyId: string | null;
   readonly selectedOpeningId: string;
+  readonly activeTags: readonly string[];
+  readonly onToggleTag: (tag: string) => void;
+  readonly onSelectFolder: (folderPath: string) => void;
   readonly onSelectOpening: (layerId: LayerId, openingId: string) => void;
   readonly onStartExperience: (layerId: LayerId, openingId?: string) => Promise<void>;
   readonly onEditLayer: (layerId: LayerId) => void;
   readonly onPushToStack: (layerId: LayerId) => void;
-  readonly onExportLayer: (
-    layerId: LayerId,
-    format: 'vtavern' | 'polyglot-poster',
-  ) => Promise<void>;
+  readonly onRequestMoveFolder: (layer: PromptLayerDef) => void;
+  readonly onExportLayer: (layerId: LayerId, format: ExportBundleFormat) => Promise<void>;
   readonly onDeleteLayer: (layerId: LayerId) => Promise<void>;
 }
 
@@ -200,15 +171,21 @@ function LibraryLayerCard({
   item,
   busyId,
   selectedOpeningId,
+  activeTags,
+  onToggleTag,
+  onSelectFolder,
   onSelectOpening,
   onStartExperience,
   onEditLayer,
   onPushToStack,
+  onRequestMoveFolder,
   onExportLayer,
   onDeleteLayer,
 }: LayerCardViewProps) {
   const { l10n } = useLocalization();
-  const { layer, folded, playable, primitives } = item;
+  const { layer, kind, folded, primitives } = item;
+  const isRecipe = kind === 'vrecipe';
+  const primaryExportFormat: ExportBundleFormat = isRecipe ? 'vrecipe' : 'vlayer';
 
   const isDramaXml = Object.hasOwn(folded.capabilities, BUILTIN_CAPABILITY_IDS.dramaXml);
   const isMultiActor = Object.hasOwn(folded.capabilities, BUILTIN_CAPABILITY_IDS.multiActor);
@@ -260,7 +237,7 @@ function LibraryLayerCard({
   return (
     <Card
       data-layer-card={layer.id}
-      data-layer-playable={playable ? 'true' : 'false'}
+      data-layer-kind={kind}
       className="flex flex-col justify-between"
     >
       <CardHeader className="pb-2">
@@ -292,23 +269,68 @@ function LibraryLayerCard({
           </div>
 
           <div className="flex shrink-0 flex-wrap items-center gap-1">
-            <Badge variant={playable ? 'success' : 'muted'}>
-              {formatFluentMessage(
-                l10n,
-                playable ? 'library-badge-playable' : 'library-badge-brick',
+            <Badge
+              variant={isRecipe ? 'success' : 'muted'}
+              data-layer-kind-badge={kind}
+              className="gap-1"
+            >
+              {isRecipe ? (
+                <Play className="h-3 w-3" aria-hidden="true" />
+              ) : (
+                <Package className="h-3 w-3" aria-hidden="true" />
               )}
+              <span>
+                {formatFluentMessage(
+                  l10n,
+                  isRecipe ? 'library-badge-vrecipe' : 'library-badge-vlayer',
+                )}
+              </span>
             </Badge>
-            {layer.archetype !== undefined && (
-              <Badge
-                variant={
-                  layer.archetype === 'persona' || layer.archetype === 'recipe' ? 'accent' : 'muted'
-                }
-              >
-                {formatFluentMessage(l10n, archetypeMessageId(layer.archetype))}
-              </Badge>
-            )}
           </div>
         </div>
+
+        {/* Folder & #Tag Metadata Strip */}
+        {(layer.folder !== undefined || (layer.tags !== undefined && layer.tags.length > 0)) && (
+          <div className="flex flex-wrap items-center gap-1.5 pt-1">
+            {layer.folder !== undefined && (
+              <button
+                type="button"
+                data-layer-folder={layer.folder}
+                onClick={() => {
+                  if (layer.folder !== undefined) {
+                    onSelectFolder(layer.folder);
+                  }
+                }}
+                className="inline-flex items-center gap-1 rounded-md border border-border-subtle bg-surface-canvas px-1.5 py-0.5 font-mono text-[11px] text-fg-secondary transition-colors hover:border-accent-primary/60 hover:text-fg-primary cursor-pointer"
+              >
+                <Folder className="h-3 w-3 text-accent-primary" aria-hidden="true" />
+                <span>
+                  {formatFluentMessage(l10n, 'library-folder-badge', { folder: layer.folder })}
+                </span>
+              </button>
+            )}
+            {layer.tags?.map((tag) => {
+              const selected = activeTags.includes(tag);
+              return (
+                <button
+                  key={tag}
+                  type="button"
+                  data-layer-tag={tag}
+                  aria-pressed={selected}
+                  onClick={() => onToggleTag(tag)}
+                  className={cn(
+                    'inline-flex items-center rounded-md border px-1.5 py-0.5 text-[11px] transition-colors cursor-pointer',
+                    selected
+                      ? 'border-accent-primary bg-accent-primary/15 font-medium text-accent-primary'
+                      : 'border-border-subtle bg-surface-canvas text-fg-muted hover:border-border-strong hover:text-fg-primary',
+                  )}
+                >
+                  {formatFluentMessage(l10n, 'library-tag-badge', { tag })}
+                </button>
+              );
+            })}
+          </div>
+        )}
       </CardHeader>
 
       <CardContent className="space-y-3">
@@ -316,7 +338,7 @@ function LibraryLayerCard({
           <p className="line-clamp-3 text-xs leading-relaxed text-fg-secondary">{previewProse}</p>
         )}
 
-        {/* 4-Primitive Geometric Signature Strip */}
+        {/* 4-Primitive Geometric Signature Strip + Tier-1 Sandbox Badges */}
         <div data-primitive-strip={layer.id} className="flex flex-wrap items-center gap-1.5">
           {primitivePills.map((pill) => (
             <span
@@ -340,6 +362,25 @@ function LibraryLayerCard({
               {formatFluentMessage(l10n, 'library-prim-includes', {
                 count: primitives.counts.includes,
               })}
+            </Badge>
+          )}
+          {primitives.counts.scriptsUpsert > 0 && (
+            <Badge variant="accent" className="font-mono text-[11px]">
+              {formatFluentMessage(l10n, 'library-prim-scripts', {
+                count: primitives.counts.scriptsUpsert,
+              })}
+            </Badge>
+          )}
+          {primitives.counts.tablesUpsert > 0 && (
+            <Badge variant="muted" className="font-mono text-[11px]">
+              {formatFluentMessage(l10n, 'library-prim-tables', {
+                count: primitives.counts.tablesUpsert,
+              })}
+            </Badge>
+          )}
+          {primitives.hasSandboxUi && (
+            <Badge variant="accent" className="text-[11px]">
+              {formatFluentMessage(l10n, 'library-prim-sandbox-ui')}
             </Badge>
           )}
         </div>
@@ -369,7 +410,7 @@ function LibraryLayerCard({
           </p>
         )}
 
-        {playable && foldedOpenings.length > 1 && (
+        {isRecipe && foldedOpenings.length > 1 && (
           <div className="space-y-1">
             <div className="text-xs text-fg-secondary">
               {formatFluentMessage(l10n, 'library-opening-select-label')}
@@ -396,17 +437,12 @@ function LibraryLayerCard({
       <CardFooter className="flex-wrap justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1">
           <Button
-            variant={playable ? 'secondary' : 'default'}
+            variant={isRecipe ? 'secondary' : 'default'}
             size="sm"
             onClick={() => onEditLayer(layer.id)}
           >
             <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>
-              {formatFluentMessage(
-                l10n,
-                playable ? 'library-action-edit-in-studio' : 'library-action-edit-layer',
-              )}
-            </span>
+            <span>{formatFluentMessage(l10n, 'library-action-edit-layer')}</span>
           </Button>
 
           <Button variant="outline" size="sm" onClick={() => onPushToStack(layer.id)}>
@@ -417,18 +453,36 @@ function LibraryLayerCard({
           <Button
             variant="ghost"
             size="sm"
+            data-move-folder-btn={layer.id}
             disabled={busyId !== null}
-            onClick={() => {
-              void onExportLayer(layer.id, 'vtavern');
-            }}
+            onClick={() => onRequestMoveFolder(layer)}
           >
-            <Download className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>{formatFluentMessage(l10n, 'library-export-vtavern')}</span>
+            <FolderInput className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{formatFluentMessage(l10n, 'library-action-move-folder')}</span>
           </Button>
 
           <Button
             variant="ghost"
             size="sm"
+            data-export-primary={primaryExportFormat}
+            disabled={busyId !== null}
+            onClick={() => {
+              void onExportLayer(layer.id, primaryExportFormat);
+            }}
+          >
+            <Download className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>
+              {formatFluentMessage(
+                l10n,
+                isRecipe ? 'library-export-vrecipe' : 'library-export-vlayer',
+              )}
+            </span>
+          </Button>
+
+          <Button
+            variant="ghost"
+            size="sm"
+            data-export-poster={layer.id}
             disabled={busyId !== null}
             onClick={() => {
               void onExportLayer(layer.id, 'polyglot-poster');
@@ -438,25 +492,25 @@ function LibraryLayerCard({
             <span>{formatFluentMessage(l10n, 'library-export-poster')}</span>
           </Button>
 
-          {(layer.archetype === 'tweak' || layer.archetype === 'recipe') && (
-            <Button
-              variant="ghost"
-              size="icon"
-              disabled={busyId !== null}
-              aria-label={formatFluentMessage(l10n, 'common-action-delete')}
-              onClick={() => {
-                void onDeleteLayer(layer.id);
-              }}
-            >
-              <Trash2 className="h-3.5 w-3.5 text-status-danger" aria-hidden="true" />
-            </Button>
-          )}
+          <Button
+            variant="ghost"
+            size="icon"
+            data-delete-layer={layer.id}
+            disabled={busyId !== null}
+            aria-label={formatFluentMessage(l10n, 'common-action-delete')}
+            onClick={() => {
+              void onDeleteLayer(layer.id);
+            }}
+          >
+            <Trash2 className="h-3.5 w-3.5 text-status-danger" aria-hidden="true" />
+          </Button>
         </div>
 
-        {playable && (
+        {isRecipe && (
           <Button
             variant="default"
             size="sm"
+            data-launch-layer={layer.id}
             disabled={busyId !== null}
             onClick={() => {
               void onStartExperience(layer.id, currentOpeningId || undefined);
@@ -485,9 +539,18 @@ export function LibraryPage() {
 
   const [layers, setLayers] = useState<readonly PromptLayerDef[]>([]);
   const [pendingCodeTrust, setPendingCodeTrust] = useState<readonly PendingCodeTrustSummary[]>([]);
-  const [layerFilter, setLayerFilter] = useState<LayerFilterKey>('all');
+  const [customFolders, setCustomFolders] = useState<readonly string[]>([]);
+  const [folderSelection, setFolderSelection] = useState<LibraryFolderSelection>({ kind: 'all' });
+  const [kindFilter, setKindFilter] = useState<LibraryKindFilter>('all');
+  const [activeTags, setActiveTags] = useState<readonly string[]>([]);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [urlImportOpen, setUrlImportOpen] = useState(false);
+  const [moveTarget, setMoveTarget] = useState<FolderMoveTarget | null>(null);
+  const [moveError, setMoveError] = useState<string | null>(null);
+  const [movingFolder, setMovingFolder] = useState(false);
   const [loading, setLoading] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [selectedOpenings, setSelectedOpenings] = useState<Readonly<Record<string, string>>>({});
 
@@ -547,24 +610,59 @@ export function LibraryPage() {
       const folded = previewLayerFold([layer.id], byId);
       return {
         layer,
+        kind: resolveLayerKind(layer),
         folded,
-        playable: isPlayableLayer(layer, folded.capabilities),
         primitives: inspectLayerPrimitives(layer),
       };
     });
   }, [layers]);
 
+  const folderTree = useMemo(() => buildFolderTree(layers, customFolders), [layers, customFolders]);
+
+  const catalogTags = useMemo(() => collectCatalogTags(layers), [layers]);
+
+  const scopeMatchesWithoutKind = useMemo(
+    () =>
+      indexedLayers.filter((item) =>
+        matchesKindAndFolderAndTags(item.layer, {
+          folder: folderSelection,
+          tags: activeTags,
+          searchQuery,
+        }),
+      ),
+    [indexedLayers, folderSelection, activeTags, searchQuery],
+  );
+
+  const kindCounts = useMemo(() => {
+    let vrecipe = 0;
+    let vlayer = 0;
+    for (const item of scopeMatchesWithoutKind) {
+      if (item.kind === 'vrecipe') {
+        vrecipe += 1;
+      } else {
+        vlayer += 1;
+      }
+    }
+    return { all: scopeMatchesWithoutKind.length, vrecipe, vlayer };
+  }, [scopeMatchesWithoutKind]);
+
   const filteredItems = useMemo(
-    () => indexedLayers.filter((item) => matchesLayerFilter(item, layerFilter)),
-    [indexedLayers, layerFilter],
+    () =>
+      kindFilter === 'all'
+        ? scopeMatchesWithoutKind
+        : scopeMatchesWithoutKind.filter((item) => item.kind === kindFilter),
+    [scopeMatchesWithoutKind, kindFilter],
   );
 
-  const playableItems = useMemo(
-    () => filteredItems.filter((item) => item.playable),
-    [filteredItems],
-  );
+  const handleToggleTag = (tag: string): void => {
+    setActiveTags((prev) =>
+      prev.includes(tag) ? prev.filter((item) => item !== tag) : [...prev, tag],
+    );
+  };
 
-  const brickItems = useMemo(() => filteredItems.filter((item) => !item.playable), [filteredItems]);
+  const handleCreateCustomFolder = (folderPath: string): void => {
+    setCustomFolders((prev) => (prev.includes(folderPath) ? prev : [...prev, folderPath]));
+  };
 
   const launchLayersSession = async (
     entryLayerIds: readonly LayerId[],
@@ -632,10 +730,7 @@ export function LibraryPage() {
     }
   };
 
-  const handleExportLayer = async (
-    layerId: LayerId,
-    format: 'vtavern' | 'polyglot-poster',
-  ): Promise<void> => {
+  const handleExportLayer = async (layerId: LayerId, format: ExportBundleFormat): Promise<void> => {
     setBusyId(`${layerId}:${format}`);
     setErrorMessage(null);
     try {
@@ -653,37 +748,122 @@ export function LibraryPage() {
     }
   };
 
-  const filterOptions: readonly { readonly key: LayerFilterKey; readonly labelId: string }[] = [
-    { key: 'all', labelId: 'library-filter-all' },
-    { key: 'playable', labelId: 'library-filter-playable' },
-    { key: 'bricks', labelId: 'library-filter-bricks' },
-    { key: 'persona', labelId: 'library-filter-persona' },
-    { key: 'world-rules', labelId: 'library-filter-world-rules' },
-    { key: 'tweak-recipe', labelId: 'library-filter-tweak-recipe' },
-  ];
+  const handleConfirmMoveFolder = async (
+    target: FolderMoveTarget,
+    nextFolder: string,
+  ): Promise<void> => {
+    setMoveError(null);
+    setMovingFolder(true);
+    try {
+      let totalMoved = 0;
+      if (target.kind === 'layer') {
+        const res = await rpc.call('layers/moveFolder', {
+          layerIds: [target.layerId],
+          folder: nextFolder,
+        });
+        if (!res.ok) {
+          setMoveError(res.error.message);
+          return;
+        }
+        totalMoved = res.value.updatedCount;
+      } else {
+        const plan = planFolderSubtreeRename(
+          layers,
+          target.currentFolder,
+          nextFolder.length > 0 ? nextFolder : undefined,
+        );
+        for (const step of plan) {
+          const res = await rpc.call('layers/moveFolder', {
+            layerIds: [...step.layerIds],
+            folder: step.targetFolder,
+          });
+          if (!res.ok) {
+            setMoveError(res.error.message);
+            return;
+          }
+          totalMoved += res.value.updatedCount;
+        }
 
-  const renderCard = (item: IndexedLibraryLayer) => (
-    <LibraryLayerCard
-      key={item.layer.id}
-      item={item}
-      busyId={busyId}
-      selectedOpeningId={selectedOpenings[item.layer.id] ?? ''}
-      onSelectOpening={(layerId, openingId) =>
-        setSelectedOpenings((prev) => ({ ...prev, [layerId]: openingId }))
+        // Update local custom empty folders & active selection cleanly
+        const oldPrefix = `${target.currentFolder}/`;
+        setCustomFolders((prev) => {
+          const updated: string[] = [];
+          for (const path of prev) {
+            if (path === target.currentFolder) {
+              if (nextFolder.length > 0 && !updated.includes(nextFolder)) {
+                updated.push(nextFolder);
+              }
+            } else if (path.startsWith(oldPrefix)) {
+              const suffix = path.slice(oldPrefix.length);
+              const renamed = nextFolder.length > 0 ? `${nextFolder}/${suffix}` : suffix;
+              if (!updated.includes(renamed)) {
+                updated.push(renamed);
+              }
+            } else if (!updated.includes(path)) {
+              updated.push(path);
+            }
+          }
+          return updated;
+        });
+
+        setFolderSelection(
+          nextFolder.length > 0 ? { kind: 'folder', path: nextFolder } : { kind: 'root' },
+        );
       }
-      onStartExperience={async (layerId, openingId) => {
-        await launchLayersSession([layerId], layerId, openingId);
-      }}
-      onEditLayer={handleEditLayer}
-      onPushToStack={handlePushToStack}
-      onExportLayer={handleExportLayer}
-      onDeleteLayer={handleDeleteLayer}
-    />
-  );
+
+      if (nextFolder.length > 0) {
+        handleCreateCustomFolder(nextFolder);
+      }
+      setMoveTarget(null);
+      setStatusNotice(
+        formatFluentMessage(l10n, 'library-folder-moved-notice', {
+          count: totalMoved,
+          folder:
+            nextFolder.length > 0
+              ? nextFolder
+              : formatFluentMessage(l10n, 'library-folder-root-name'),
+        }),
+      );
+      await loadCatalog();
+    } finally {
+      setMovingFolder(false);
+    }
+  };
+
+  const handleUrlImported = (info: Readonly<UrlImportSuccessInfo>): void => {
+    setStatusNotice(
+      info.resolvedRemoteInputsCount > 0
+        ? formatFluentMessage(l10n, 'library-url-import-success-with-deps', {
+            pkgName: info.packageName,
+            version: info.version,
+            layers: info.layerCount,
+            deps: info.resolvedRemoteInputsCount,
+          })
+        : formatFluentMessage(l10n, 'library-url-import-success', {
+            pkgName: info.packageName,
+            version: info.version,
+            layers: info.layerCount,
+          }),
+    );
+    void loadCatalog();
+  };
+
+  const activeFolderPath = folderSelection.kind === 'folder' ? folderSelection.path : undefined;
+  const activeFolderSegments = activeFolderPath !== undefined ? activeFolderPath.split('/') : [];
+
+  const kindOptions: readonly {
+    readonly key: LibraryKindFilter;
+    readonly labelId: string;
+    readonly count: number;
+  }[] = [
+    { key: 'all', labelId: 'library-kind-filter-all', count: kindCounts.all },
+    { key: 'vrecipe', labelId: 'library-kind-filter-vrecipe', count: kindCounts.vrecipe },
+    { key: 'vlayer', labelId: 'library-kind-filter-vlayer', count: kindCounts.vlayer },
+  ];
 
   return (
     <div className="flex h-full min-h-0 flex-col overflow-y-auto bg-surface-canvas p-6 text-fg-primary">
-      <div className="mx-auto flex w-full max-w-6xl flex-col gap-5">
+      <div className="mx-auto flex w-full max-w-7xl flex-col gap-5">
         <header className="flex flex-wrap items-start justify-between gap-4 border-b border-border-subtle pb-4">
           <div className="space-y-1">
             <h1 className="text-xl font-semibold tracking-tight text-fg-primary">
@@ -697,6 +877,16 @@ export function LibraryPage() {
             <Button variant="default" size="sm" onClick={handleCreateNewLayer}>
               <Plus className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{formatFluentMessage(l10n, 'library-action-new-layer')}</span>
+            </Button>
+
+            <Button
+              variant="secondary"
+              size="sm"
+              data-open-url-import="true"
+              onClick={() => setUrlImportOpen(true)}
+            >
+              <CloudDownload className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{formatFluentMessage(l10n, 'library-action-url-import')}</span>
             </Button>
 
             <Button
@@ -739,6 +929,23 @@ export function LibraryPage() {
           </div>
         </header>
 
+        {statusNotice !== null && (
+          <div
+            data-library-status-notice="true"
+            className="flex items-center justify-between gap-2 rounded-lg border border-status-success/40 bg-status-success/10 px-3 py-2 text-xs text-status-success"
+          >
+            <span>{statusNotice}</span>
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-6 px-2"
+              onClick={() => setStatusNotice(null)}
+            >
+              {formatFluentMessage(l10n, 'common-action-close')}
+            </Button>
+          </div>
+        )}
+
         {errorMessage !== null && (
           <Badge variant="danger">
             {formatFluentMessage(l10n, 'library-error-banner', { message: errorMessage })}
@@ -747,6 +954,33 @@ export function LibraryPage() {
 
         <BundleDropzone store={importStore} />
         <CodeTrustDialog store={importStore} />
+
+        <UrlImportDialog
+          open={urlImportOpen}
+          onOpenChange={setUrlImportOpen}
+          rpc={rpc}
+          {...(activeFolderPath !== undefined ? { defaultTargetFolder: activeFolderPath } : {})}
+          existingFolders={folderTree.allFolderPaths}
+          onImported={handleUrlImported}
+          onRequiresCodeTrust={(pending) => {
+            importStore.presentPendingTrust(pending);
+            void loadCatalog();
+          }}
+        />
+
+        <MoveFolderDialog
+          target={moveTarget}
+          existingFolders={folderTree.allFolderPaths}
+          busy={movingFolder}
+          errorMessage={moveError}
+          onOpenChange={(open) => {
+            if (!open) {
+              setMoveTarget(null);
+              setMoveError(null);
+            }
+          }}
+          onConfirm={handleConfirmMoveFolder}
+        />
 
         {pendingCodeTrust.length > 0 && (
           <Card className="border-status-warning/50">
@@ -775,81 +1009,211 @@ export function LibraryPage() {
           </Card>
         )}
 
-        <div className="flex flex-wrap items-center gap-1.5">
-          {filterOptions.map((opt) => {
-            const count = indexedLayers.filter((item) => matchesLayerFilter(item, opt.key)).length;
-            const active = layerFilter === opt.key;
-            return (
-              <Button
-                key={opt.key}
-                variant={active ? 'default' : 'secondary'}
-                size="sm"
-                aria-pressed={active}
-                onClick={() => setLayerFilter(opt.key)}
-              >
-                <span>{formatFluentMessage(l10n, opt.labelId, { count })}</span>
-              </Button>
-            );
-          })}
-        </div>
+        {/* 2-Column IDE File Explorer Layout */}
+        <div
+          data-library-explorer-grid="true"
+          className="grid items-start gap-5 lg:grid-cols-[240px_minmax(0,1fr)]"
+        >
+          <FolderTreeSidebar
+            tree={folderTree}
+            selection={folderSelection}
+            onSelect={setFolderSelection}
+            onCreateFolder={handleCreateCustomFolder}
+          />
 
-        {filteredItems.length === 0 ? (
-          <p className="rounded-xl border border-border-subtle bg-surface-panel p-6 text-center text-sm text-fg-muted">
-            {formatFluentMessage(l10n, 'library-empty-layers')}
-          </p>
-        ) : layerFilter === 'all' ? (
-          <div className="flex flex-col gap-6">
-            {playableItems.length > 0 && (
-              <section data-library-section="playable" className="space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle pb-2">
-                  <div className="space-y-0.5">
-                    <div className="flex items-center gap-2">
-                      <Sparkles className="h-4 w-4 text-accent-primary" aria-hidden="true" />
-                      <h2 className="text-base font-semibold text-fg-primary">
-                        {formatFluentMessage(l10n, 'library-section-playable-title')}
-                      </h2>
-                      <Badge variant="accent">
-                        {formatFluentMessage(l10n, 'library-section-count', {
-                          count: playableItems.length,
-                        })}
-                      </Badge>
-                    </div>
-                    <p className="text-xs text-fg-secondary">
-                      {formatFluentMessage(l10n, 'library-section-playable-desc')}
-                    </p>
-                  </div>
+          <div className="flex min-w-0 flex-col gap-4">
+            {/* Folder Breadcrumb + Rename Action */}
+            {activeFolderPath !== undefined && (
+              <div
+                data-library-folder-breadcrumb="true"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border-subtle bg-surface-panel px-3 py-2 text-xs"
+              >
+                <div className="flex flex-wrap items-center gap-1 text-fg-secondary">
+                  <button
+                    type="button"
+                    onClick={() => setFolderSelection({ kind: 'all' })}
+                    className="hover:text-fg-primary cursor-pointer"
+                  >
+                    {formatFluentMessage(l10n, 'library-folder-all')}
+                  </button>
+                  {activeFolderSegments.map((seg, idx) => {
+                    const segPath = activeFolderSegments.slice(0, idx + 1).join('/');
+                    const isLast = idx === activeFolderSegments.length - 1;
+                    return (
+                      <span key={segPath} className="inline-flex items-center gap-1">
+                        <ChevronRight className="h-3 w-3 text-fg-muted" aria-hidden="true" />
+                        <button
+                          type="button"
+                          onClick={() => setFolderSelection({ kind: 'folder', path: segPath })}
+                          className={cn(
+                            'cursor-pointer',
+                            isLast
+                              ? 'font-semibold text-fg-primary'
+                              : 'text-fg-secondary hover:text-fg-primary',
+                          )}
+                        >
+                          {seg}
+                        </button>
+                      </span>
+                    );
+                  })}
                 </div>
-                <div className="grid gap-4 md:grid-cols-2">{playableItems.map(renderCard)}</div>
-              </section>
+
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-7 px-2.5 text-xs"
+                  data-rename-folder-btn="true"
+                  onClick={() => {
+                    const subtreeCount = planFolderSubtreeRename(
+                      layers,
+                      activeFolderPath,
+                      activeFolderPath,
+                    ).reduce((sum, item) => sum + item.layerIds.length, 0);
+                    setMoveError(null);
+                    setMoveTarget({
+                      kind: 'rename-folder',
+                      currentFolder: activeFolderPath,
+                      itemCount: subtreeCount,
+                    });
+                  }}
+                >
+                  <FolderPen className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{formatFluentMessage(l10n, 'library-folder-rename-btn')}</span>
+                </Button>
+              </div>
             )}
 
-            {brickItems.length > 0 && (
-              <section data-library-section="bricks" className="space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle pb-2">
-                  <div className="space-y-0.5">
-                    <div className="flex items-center gap-2">
-                      <Blocks className="h-4 w-4 text-fg-secondary" aria-hidden="true" />
-                      <h2 className="text-base font-semibold text-fg-primary">
-                        {formatFluentMessage(l10n, 'library-section-bricks-title')}
-                      </h2>
-                      <Badge variant="muted">
-                        {formatFluentMessage(l10n, 'library-section-count', {
-                          count: brickItems.length,
-                        })}
-                      </Badge>
-                    </div>
-                    <p className="text-xs text-fg-secondary">
-                      {formatFluentMessage(l10n, 'library-section-bricks-desc')}
-                    </p>
-                  </div>
-                </div>
-                <div className="grid gap-4 md:grid-cols-2">{brickItems.map(renderCard)}</div>
-              </section>
+            {/* Top Toolbar: Kind Segmented Filter + Search */}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div data-library-kind-filter="true" className="flex flex-wrap items-center gap-1.5">
+                {kindOptions.map((opt) => {
+                  const active = kindFilter === opt.key;
+                  return (
+                    <Button
+                      key={opt.key}
+                      variant={active ? 'default' : 'secondary'}
+                      size="sm"
+                      data-library-kind-option={opt.key}
+                      aria-pressed={active}
+                      onClick={() => setKindFilter(opt.key)}
+                    >
+                      {opt.key === 'vrecipe' && <Play className="h-3.5 w-3.5" aria-hidden="true" />}
+                      {opt.key === 'vlayer' && (
+                        <Package className="h-3.5 w-3.5" aria-hidden="true" />
+                      )}
+                      <span>{formatFluentMessage(l10n, opt.labelId, { count: opt.count })}</span>
+                    </Button>
+                  );
+                })}
+              </div>
+
+              <div className="relative w-full sm:w-64">
+                <Search
+                  className="pointer-events-none absolute top-2.5 left-2.5 h-3.5 w-3.5 text-fg-muted"
+                  aria-hidden="true"
+                />
+                <Input
+                  value={searchQuery}
+                  data-library-search-input="true"
+                  onChange={(event) => setSearchQuery(event.target.value)}
+                  placeholder={formatFluentAttribute(l10n, 'library-search-input', 'placeholder')}
+                  aria-label={formatFluentAttribute(l10n, 'library-search-input', 'aria-label')}
+                  className="h-9 pl-8 text-xs"
+                />
+              </div>
+            </div>
+
+            {/* Dynamic #Tag Multi-Filter Bar */}
+            {catalogTags.length > 0 && (
+              <div
+                data-library-tag-bar="true"
+                className="flex flex-wrap items-center gap-1.5 rounded-lg border border-border-subtle bg-surface-panel px-3 py-2 text-xs"
+              >
+                <span className="inline-flex items-center gap-1 pr-1 text-[11px] font-medium text-fg-muted">
+                  <Hash className="h-3 w-3" aria-hidden="true" />
+                  <span>{formatFluentMessage(l10n, 'library-tag-bar-heading')}</span>
+                </span>
+                {catalogTags.map((entry) => {
+                  const active = activeTags.includes(entry.tag);
+                  return (
+                    <button
+                      key={entry.tag}
+                      type="button"
+                      data-library-tag={entry.tag}
+                      aria-pressed={active}
+                      onClick={() => handleToggleTag(entry.tag)}
+                      className={cn(
+                        'inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] transition-colors cursor-pointer',
+                        active
+                          ? 'border-accent-primary bg-accent-primary text-accent-foreground font-medium'
+                          : 'border-border-subtle bg-surface-canvas text-fg-secondary hover:border-border-strong hover:text-fg-primary',
+                      )}
+                    >
+                      {formatFluentMessage(l10n, 'library-tag-chip', {
+                        tag: entry.tag,
+                        count: entry.count,
+                      })}
+                    </button>
+                  );
+                })}
+                {activeTags.length > 0 && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="ml-auto h-6 px-2 text-[11px]"
+                    onClick={() => setActiveTags([])}
+                  >
+                    <X className="h-3 w-3" aria-hidden="true" />
+                    <span>{formatFluentMessage(l10n, 'library-tag-clear-all')}</span>
+                  </Button>
+                )}
+              </div>
+            )}
+
+            {/* Filtered Cards Grid */}
+            {filteredItems.length === 0 ? (
+              <p className="rounded-xl border border-border-subtle bg-surface-panel p-6 text-center text-sm text-fg-muted">
+                {formatFluentMessage(l10n, 'library-empty-layers')}
+              </p>
+            ) : (
+              <div className="grid gap-4 md:grid-cols-2">
+                {filteredItems.map((item) => (
+                  <LibraryLayerCard
+                    key={item.layer.id}
+                    item={item}
+                    busyId={busyId}
+                    selectedOpeningId={selectedOpenings[item.layer.id] ?? ''}
+                    activeTags={activeTags}
+                    onToggleTag={handleToggleTag}
+                    onSelectFolder={(folderPath) =>
+                      setFolderSelection({ kind: 'folder', path: folderPath })
+                    }
+                    onSelectOpening={(layerId, openingId) =>
+                      setSelectedOpenings((prev) => ({ ...prev, [layerId]: openingId }))
+                    }
+                    onStartExperience={async (layerId, openingId) => {
+                      await launchLayersSession([layerId], layerId, openingId);
+                    }}
+                    onEditLayer={handleEditLayer}
+                    onPushToStack={handlePushToStack}
+                    onRequestMoveFolder={(layer) => {
+                      setMoveError(null);
+                      setMoveTarget({
+                        kind: 'layer',
+                        layerId: layer.id,
+                        layerTitle: layer.title,
+                        ...(layer.folder !== undefined ? { currentFolder: layer.folder } : {}),
+                      });
+                    }}
+                    onExportLayer={handleExportLayer}
+                    onDeleteLayer={handleDeleteLayer}
+                  />
+                ))}
+              </div>
             )}
           </div>
-        ) : (
-          <div className="grid gap-4 md:grid-cols-2">{filteredItems.map(renderCard)}</div>
-        )}
+        </div>
       </div>
     </div>
   );

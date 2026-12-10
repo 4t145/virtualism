@@ -1,6 +1,15 @@
 import { useLocalization } from '@fluent/react';
 import type { LayerOpeningDef } from '@virtualism/shared';
-import { CopyPlus, FileCode2, FilePlus2, FolderOpen, Play, Save } from 'lucide-react';
+import {
+  CopyPlus,
+  FileCode2,
+  FilePlus2,
+  Folder,
+  FolderOpen,
+  Package,
+  Play,
+  Save,
+} from 'lucide-react';
 import { formatFluentMessage } from '../../../shared/i18n.ts';
 import {
   Badge,
@@ -11,6 +20,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '../../../shared/ui.ts';
+import { resolveLayerKind } from '../model/folder-tags.ts';
 import type { ActiveLayerEditorState } from '../model/layer-algebra-store.ts';
 
 export interface StudioHeaderBarProps {
@@ -50,6 +60,8 @@ export function StudioHeaderBar({
 }: StudioHeaderBarProps) {
   const { l10n } = useLocalization();
   const { draft, isNew, isDirty } = activeWork;
+  const kind = resolveLayerKind(draft);
+  const isRecipe = kind === 'vrecipe';
 
   const displayTitle =
     draft.title.trim().length > 0
@@ -84,12 +96,26 @@ export function StudioHeaderBar({
           </span>
         </div>
 
-        <Badge variant={draft.playable === true ? 'success' : 'muted'}>
-          {formatFluentMessage(
-            l10n,
-            draft.playable === true ? 'lanes-studio-badge-playable' : 'lanes-studio-badge-brick',
+        <Badge variant={isRecipe ? 'success' : 'muted'} data-studio-kind={kind} className="gap-1">
+          {isRecipe ? (
+            <Play className="h-3 w-3" aria-hidden="true" />
+          ) : (
+            <Package className="h-3 w-3" aria-hidden="true" />
           )}
+          <span>
+            {formatFluentMessage(
+              l10n,
+              isRecipe ? 'lanes-studio-badge-vrecipe' : 'lanes-studio-badge-vlayer',
+            )}
+          </span>
         </Badge>
+
+        {draft.folder !== undefined && (
+          <Badge variant="muted" data-studio-folder={draft.folder} className="gap-1 font-mono">
+            <Folder className="h-3 w-3 text-accent-primary" aria-hidden="true" />
+            <span>{draft.folder}</span>
+          </Badge>
+        )}
 
         <Badge
           variant={statusVariant}

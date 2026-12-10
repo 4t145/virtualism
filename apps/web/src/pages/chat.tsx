@@ -18,14 +18,13 @@ import {
   Bug,
   CircleSlash,
   Cpu,
-  Heart,
-  Layers,
+  Folder,
   PanelLeft,
   Play,
   Plus,
   RefreshCw,
-  Sparkles,
   Swords,
+  Users,
 } from 'lucide-react';
 import {
   type ReactNode,
@@ -63,6 +62,7 @@ const MAX_QUICK_START_LAYERS = 4;
 interface QuickStartLayerEntry {
   readonly layer: PromptLayerDef;
   readonly hasMechanicsCapability: boolean;
+  readonly hasMultiActorCapability: boolean;
 }
 
 function layerHasCapability(
@@ -75,7 +75,8 @@ function layerHasCapability(
     return false;
   }
   visited.add(layer.id);
-  if (layer.capabilities?.[capabilityId] === true) {
+  const capVal = layer.capabilities?.[capabilityId];
+  if (capVal !== undefined && capVal !== false && capVal !== null) {
     return true;
   }
   for (const incId of layer.includes ?? []) {
@@ -99,7 +100,9 @@ function selectQuickStartLayers(
     }
   }
 
-  const launchable = availableLayers.filter((layer) => isPlayableLayer(layer));
+  const launchable = availableLayers.filter(
+    (layer) => layer.kind === 'vrecipe' || (layer.kind === undefined && isPlayableLayer(layer)),
+  );
 
   const primary: PromptLayerDef[] = [];
   const secondary: PromptLayerDef[] = [];
@@ -114,36 +117,25 @@ function selectQuickStartLayers(
 
   return [...primary, ...secondary].slice(0, MAX_QUICK_START_LAYERS).map((layer) => ({
     layer,
-    hasMechanicsCapability: layerHasCapability(layer, BUILTIN_CAPABILITY_IDS.mechanics, layerById),
+    hasMechanicsCapability:
+      layerHasCapability(layer, BUILTIN_CAPABILITY_IDS.mechanics, layerById) ||
+      (layer.scripts !== undefined && Object.keys(layer.scripts).length > 0),
+    hasMultiActorCapability: layerHasCapability(
+      layer,
+      BUILTIN_CAPABILITY_IDS.multiActor,
+      layerById,
+    ),
   }));
 }
 
 function renderQuickStartIcon(entry: QuickStartLayerEntry): ReactNode {
-  if (entry.layer.archetype === 'persona') {
-    return <Heart className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />;
+  if (entry.hasMechanicsCapability) {
+    return <Swords className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />;
   }
-  if (entry.layer.archetype === 'recipe') {
-    return entry.hasMechanicsCapability ? (
-      <Swords className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-    ) : (
-      <Layers className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-    );
+  if (entry.hasMultiActorCapability) {
+    return <Users className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />;
   }
-  if (entry.layer.archetype === 'story') {
-    return <Play className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />;
-  }
-  return <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />;
-}
-
-function quickStartMessageId(layer: PromptLayerDef): string {
-  switch (layer.archetype) {
-    case 'persona':
-      return 'chat-page-launch-companion';
-    case 'recipe':
-      return 'chat-page-launch-recipe';
-    default:
-      return 'chat-page-launch-default-scenario';
-  }
+  return <Play className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />;
 }
 
 const a2uiSurfacesMapSchema = z.record(z.string(), a2uiSurfaceSnapshotSchema);
@@ -391,6 +383,7 @@ export function ChatPage() {
       worldState,
       hudSurfaces,
       a2uiSurfaces,
+      ...(timeline.sandboxUi !== undefined ? { sandboxUi: timeline.sandboxUi } : {}),
     }),
     [
       activeSessionId,
@@ -402,6 +395,7 @@ export function ChatPage() {
       timeline.turns,
       timeline.dramaXmlEnabled,
       timeline.characters,
+      timeline.sandboxUi,
       isStreaming,
       streamError,
       worldState,
@@ -833,25 +827,49 @@ export function ChatPage() {
                   {formatFluentMessage(l10n, 'chat-page-sessions-empty')}
                 </p>
                 {quickStartLayers.map((entry, idx) => (
-                  <Button
+                  <div
                     key={entry.layer.id}
-                    variant={idx === 0 ? 'default' : 'secondary'}
-                    size="sm"
-                    className="w-full"
-                    disabled={launchingId !== null}
-                    onClick={() => {
-                      void handleQuickStartLayer(entry.layer);
-                    }}
+                    data-quick-start-layer={entry.layer.id}
+                    className="space-y-1 text-left"
                   >
-                    {renderQuickStartIcon(entry)}
-                    <span className="truncate">
-                      {launchingId === entry.layer.id
-                        ? formatFluentMessage(l10n, 'chat-page-launching-scenario')
-                        : formatFluentMessage(l10n, quickStartMessageId(entry.layer), {
-                            title: entry.layer.title,
-                          })}
-                    </span>
-                  </Button>
+                    <Button
+                      variant={idx === 0 ? 'default' : 'secondary'}
+                      size="sm"
+                      className="w-full justify-start"
+                      disabled={launchingId !== null}
+                      onClick={() => {
+                        void handleQuickStartLayer(entry.layer);
+                      }}
+                    >
+                      {renderQuickStartIcon(entry)}
+                      <span className="truncate">
+                        {launchingId === entry.layer.id
+                          ? formatFluentMessage(l10n, 'chat-page-launching-scenario')
+                          : formatFluentMessage(l10n, 'chat-page-launch-recipe', {
+                              title: entry.layer.title,
+                            })}
+                      </span>
+                    </Button>
+                    {(entry.layer.folder !== undefined ||
+                      (entry.layer.tags !== undefined && entry.layer.tags.length > 0)) && (
+                      <div className="flex flex-wrap items-center gap-1 px-1 text-[10px] text-fg-muted">
+                        {entry.layer.folder !== undefined && (
+                          <span className="inline-flex items-center gap-0.5 font-mono">
+                            <Folder
+                              className="h-2.5 w-2.5 text-accent-primary"
+                              aria-hidden="true"
+                            />
+                            <span>{entry.layer.folder}</span>
+                          </span>
+                        )}
+                        {entry.layer.tags?.slice(0, 3).map((tag) => (
+                          <span key={tag}>
+                            {formatFluentMessage(l10n, 'chat-page-quick-start-tag', { tag })}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 ))}
                 <Button
                   variant="secondary"

@@ -5,16 +5,21 @@ import {
   type CastActorProfile,
   casAssetUriSchema,
   characterIdSchema,
+  type FoldedLayerComposition,
   type JsonObject,
   jsonObjectSchema,
   type LayerId,
   type LayerOpeningDef,
   type NarrativeSegment,
   type PromptLayerDef,
+  type RemoteLayerInputLock,
   readCastCapability,
   readOpeningsCapability,
+  type SandboxMechanicScriptDef,
+  type SandboxPermissionsDef,
+  type SandboxUiSurfaceDef,
 } from '@virtualism/shared';
-import { Ban, BookOpen, GitCompare, Pencil, Plus, Trash2, Users, X } from 'lucide-react';
+import { Ban, BookOpen, GitCompare, Pencil, Play, Plus, Trash2, Users, X } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { formatFluentAttribute, formatFluentMessage } from '../../../../shared/i18n.ts';
 import {
@@ -42,16 +47,29 @@ import {
   upsertCastActorInConfig,
   upsertOpeningInConfig,
 } from '../../model/capability-editors.ts';
+import { resolveLayerKind } from '../../model/folder-tags.ts';
 import { type CapabilityDiffEntry, resolveLayerDisplayTitle } from '../../model/tree-diff.ts';
 import { StateTreeDiffExplorer } from '../state-tree-diff-explorer.tsx';
+import { SandboxAuthoringPanel } from './sandbox-authoring-panel.tsx';
 
 export interface CapabilitiesEditorProps {
   readonly draft: PromptLayerDef;
   readonly inheritedCapabilities: Readonly<Record<string, true | JsonObject>>;
+  readonly effectiveFolded: FoldedLayerComposition;
   readonly capabilityDiffs?: readonly CapabilityDiffEntry[];
   readonly layerTitles?: ReadonlyMap<LayerId, string>;
   readonly onSetCapabilityMode: (capId: string, mode: CapabilityTriState) => void;
   readonly onSetCapabilityConfig: (capId: string, value: CapabilityConfigValue | null) => void;
+  readonly onPromoteToRecipe: () => void;
+  readonly onUpsertScript: (scriptId: string, script: Readonly<SandboxMechanicScriptDef>) => void;
+  readonly onMaskScript: (scriptId: string) => void;
+  readonly onRemoveScriptKey: (scriptId: string) => void;
+  readonly onUpsertTable: (tableKey: string, data: JsonObject) => void;
+  readonly onMaskTable: (tableKey: string) => void;
+  readonly onRemoveTableKey: (tableKey: string) => void;
+  readonly onSetSandboxUi: (surface: SandboxUiSurfaceDef | null | undefined) => void;
+  readonly onSetPermissions: (permissions: SandboxPermissionsDef | null | undefined) => void;
+  readonly onSetRemoteInput: (layerId: LayerId, lock: RemoteLayerInputLock | undefined) => void;
 }
 
 const BUILTIN_CAPABILITY_CARDS = [
@@ -146,12 +164,25 @@ function makeDefaultOpeningForm(nextIndex: number): OpeningFormState {
 export function CapabilitiesEditor({
   draft,
   inheritedCapabilities,
+  effectiveFolded,
   capabilityDiffs,
   layerTitles,
   onSetCapabilityMode,
   onSetCapabilityConfig,
+  onPromoteToRecipe,
+  onUpsertScript,
+  onMaskScript,
+  onRemoveScriptKey,
+  onUpsertTable,
+  onMaskTable,
+  onRemoveTableKey,
+  onSetSandboxUi,
+  onSetPermissions,
+  onSetRemoteInput,
 }: CapabilitiesEditorProps) {
   const { l10n } = useLocalization();
+  const draftKind = resolveLayerKind(draft);
+  const isVlayerOpeningsGated = draftKind === 'vlayer';
 
   // Cast editor local state
   const [addingActor, setAddingActor] = useState(false);
@@ -491,43 +522,66 @@ export function CapabilitiesEditor({
                     </p>
                   </div>
 
-                  {/* 3-State Selector: Inherit (·) | Enable (●) | Disable (✕) */}
-                  <fieldset
-                    aria-label={formatFluentMessage(l10n, cap.labelKey)}
-                    className="m-0 inline-flex shrink-0 items-center rounded-md border border-border-subtle bg-surface-panel p-0.5"
-                  >
-                    {(
-                      [
-                        { mode: 'inherit' as const, labelKey: 'lanes-cap-tri-inherit' },
-                        { mode: 'enable' as const, labelKey: 'lanes-cap-tri-enable' },
-                        { mode: 'disable' as const, labelKey: 'lanes-cap-tri-disable' },
-                      ] as const
-                    ).map((opt) => {
-                      const selected = triState === opt.mode;
-                      return (
-                        <button
-                          key={opt.mode}
-                          type="button"
-                          data-cap-tri={`${cap.id}:${opt.mode}`}
-                          aria-pressed={selected}
-                          onClick={() => onSetCapabilityMode(cap.id, opt.mode)}
-                          className={cn(
-                            'rounded px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer',
-                            selected
-                              ? opt.mode === 'enable'
-                                ? 'bg-accent-primary text-accent-foreground'
-                                : opt.mode === 'disable'
-                                  ? 'bg-status-danger/20 text-status-danger'
-                                  : 'bg-surface-elevated text-fg-primary'
-                              : 'text-fg-muted hover:text-fg-primary',
-                          )}
-                        >
-                          {formatFluentMessage(l10n, opt.labelKey)}
-                        </button>
-                      );
-                    })}
-                  </fieldset>
+                  {/* 3-State Selector: Inherit (·) | Enable (●) | Disable (✕) — gated for openings on vlayer */}
+                  {!(cap.id === BUILTIN_CAPABILITY_IDS.openings && isVlayerOpeningsGated) && (
+                    <fieldset
+                      aria-label={formatFluentMessage(l10n, cap.labelKey)}
+                      className="m-0 inline-flex shrink-0 items-center rounded-md border border-border-subtle bg-surface-panel p-0.5"
+                    >
+                      {(
+                        [
+                          { mode: 'inherit' as const, labelKey: 'lanes-cap-tri-inherit' },
+                          { mode: 'enable' as const, labelKey: 'lanes-cap-tri-enable' },
+                          { mode: 'disable' as const, labelKey: 'lanes-cap-tri-disable' },
+                        ] as const
+                      ).map((opt) => {
+                        const selected = triState === opt.mode;
+                        return (
+                          <button
+                            key={opt.mode}
+                            type="button"
+                            data-cap-tri={`${cap.id}:${opt.mode}`}
+                            aria-pressed={selected}
+                            onClick={() => onSetCapabilityMode(cap.id, opt.mode)}
+                            className={cn(
+                              'rounded px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer',
+                              selected
+                                ? opt.mode === 'enable'
+                                  ? 'bg-accent-primary text-accent-foreground'
+                                  : opt.mode === 'disable'
+                                    ? 'bg-status-danger/20 text-status-danger'
+                                    : 'bg-surface-elevated text-fg-primary'
+                                : 'text-fg-muted hover:text-fg-primary',
+                            )}
+                          >
+                            {formatFluentMessage(l10n, opt.labelKey)}
+                          </button>
+                        );
+                      })}
+                    </fieldset>
+                  )}
                 </div>
+
+                {/* Openings vrecipe Gate Callout when editing a modular vlayer */}
+                {cap.id === BUILTIN_CAPABILITY_IDS.openings && isVlayerOpeningsGated && (
+                  <div
+                    data-openings-vrecipe-gate="true"
+                    className="flex flex-wrap items-center justify-between gap-2.5 rounded-md border border-accent-primary/35 bg-accent-primary/10 px-3 py-2.5"
+                  >
+                    <p className="min-w-0 flex-1 text-[11px] leading-relaxed text-fg-secondary">
+                      {formatFluentMessage(l10n, 'lanes-openings-vrecipe-gate-desc')}
+                    </p>
+                    <Button
+                      variant="default"
+                      size="sm"
+                      data-promote-to-vrecipe-openings="true"
+                      onClick={onPromoteToRecipe}
+                    >
+                      <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>{formatFluentMessage(l10n, 'lanes-openings-vrecipe-gate-btn')}</span>
+                    </Button>
+                  </div>
+                )}
 
                 {/* Dynamic Panel A: Multi-Actor maxActorsPerTurn (1..4) */}
                 {cap.id === BUILTIN_CAPABILITY_IDS.multiActor && multiActorMode === 'enable' && (
@@ -873,379 +927,411 @@ export function CapabilitiesEditor({
                   </div>
                 )}
 
-                {/* Dynamic Panel C: Openings Branches & Segments */}
-                {cap.id === BUILTIN_CAPABILITY_IDS.openings && openingsMode === 'enable' && (
-                  <div
-                    data-capability-panel="openings"
-                    className="space-y-3 border-t border-border-subtle pt-3"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5 font-semibold text-fg-primary">
-                        <BookOpen className="h-3.5 w-3.5 text-accent-primary" aria-hidden="true" />
-                        <span>{formatFluentMessage(l10n, 'lanes-openings-panel-heading')}</span>
-                      </div>
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        onClick={() => {
-                          setEditingOpeningId(null);
-                          setOpeningError(null);
-                          setOpeningForm(makeDefaultOpeningForm(openingsList.length + 1));
-                          setAddingOpening(true);
-                        }}
-                      >
-                        <Plus className="h-3 w-3" aria-hidden="true" />
-                        <span>{formatFluentMessage(l10n, 'lanes-openings-add-btn')}</span>
-                      </Button>
-                    </div>
-
-                    {(addingOpening || editingOpeningId !== null) && (
-                      <div
-                        data-opening-editor-form="true"
-                        className="space-y-2.5 rounded-md border border-accent-primary/40 bg-surface-panel p-2.5"
-                      >
-                        <div className="grid gap-2 sm:grid-cols-3">
-                          <Input
-                            value={openingForm.id}
-                            disabled={editingOpeningId !== null}
-                            onChange={(event) =>
-                              setOpeningForm((prev) => ({ ...prev, id: event.target.value }))
-                            }
-                            placeholder={formatFluentAttribute(
-                              l10n,
-                              'lanes-openings-id-input',
-                              'placeholder',
-                            )}
-                            aria-label={formatFluentAttribute(
-                              l10n,
-                              'lanes-openings-id-input',
-                              'aria-label',
-                            )}
-                            className="font-mono text-xs"
+                {/* Dynamic Panel C: Openings Branches & Segments (vrecipe only) */}
+                {cap.id === BUILTIN_CAPABILITY_IDS.openings &&
+                  !isVlayerOpeningsGated &&
+                  openingsMode === 'enable' && (
+                    <div
+                      data-capability-panel="openings"
+                      className="space-y-3 border-t border-border-subtle pt-3"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 font-semibold text-fg-primary">
+                          <BookOpen
+                            className="h-3.5 w-3.5 text-accent-primary"
+                            aria-hidden="true"
                           />
-                          <Input
-                            value={openingForm.title}
-                            onChange={(event) =>
-                              setOpeningForm((prev) => ({ ...prev, title: event.target.value }))
-                            }
-                            placeholder={formatFluentAttribute(
-                              l10n,
-                              'lanes-openings-title-input',
-                              'placeholder',
-                            )}
-                            aria-label={formatFluentAttribute(
-                              l10n,
-                              'lanes-openings-title-input',
-                              'aria-label',
-                            )}
-                            className="text-xs"
-                          />
-                          <Input
-                            type="number"
-                            value={openingForm.order}
-                            onChange={(event) =>
-                              setOpeningForm((prev) => ({ ...prev, order: event.target.value }))
-                            }
-                            placeholder={formatFluentAttribute(
-                              l10n,
-                              'lanes-editor-order-input',
-                              'placeholder',
-                            )}
-                            aria-label={formatFluentAttribute(
-                              l10n,
-                              'lanes-editor-order-input',
-                              'aria-label',
-                            )}
-                            className="font-mono text-xs"
-                          />
+                          <span>{formatFluentMessage(l10n, 'lanes-openings-panel-heading')}</span>
                         </div>
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => {
+                            setEditingOpeningId(null);
+                            setOpeningError(null);
+                            setOpeningForm(makeDefaultOpeningForm(openingsList.length + 1));
+                            setAddingOpening(true);
+                          }}
+                        >
+                          <Plus className="h-3 w-3" aria-hidden="true" />
+                          <span>{formatFluentMessage(l10n, 'lanes-openings-add-btn')}</span>
+                        </Button>
+                      </div>
 
-                        {/* Segments Builder */}
-                        <div className="space-y-2">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="font-medium text-fg-secondary">
-                              {formatFluentMessage(l10n, 'lanes-openings-segments-heading')}
-                            </span>
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              className="h-6 px-2 text-[11px]"
-                              onClick={() =>
-                                setOpeningForm((prev) => ({
-                                  ...prev,
-                                  segments: [
-                                    ...prev.segments,
-                                    {
-                                      id: `seg-${prev.segments.length + 1}`,
-                                      kind: 'narration',
-                                      characterId: '',
-                                      emotion: '',
-                                      markdown: '',
-                                    },
-                                  ],
-                                }))
+                      {(addingOpening || editingOpeningId !== null) && (
+                        <div
+                          data-opening-editor-form="true"
+                          className="space-y-2.5 rounded-md border border-accent-primary/40 bg-surface-panel p-2.5"
+                        >
+                          <div className="grid gap-2 sm:grid-cols-3">
+                            <Input
+                              value={openingForm.id}
+                              disabled={editingOpeningId !== null}
+                              onChange={(event) =>
+                                setOpeningForm((prev) => ({ ...prev, id: event.target.value }))
                               }
-                            >
-                              <Plus className="h-3 w-3" aria-hidden="true" />
-                              <span>{formatFluentMessage(l10n, 'lanes-openings-add-segment')}</span>
-                            </Button>
+                              placeholder={formatFluentAttribute(
+                                l10n,
+                                'lanes-openings-id-input',
+                                'placeholder',
+                              )}
+                              aria-label={formatFluentAttribute(
+                                l10n,
+                                'lanes-openings-id-input',
+                                'aria-label',
+                              )}
+                              className="font-mono text-xs"
+                            />
+                            <Input
+                              value={openingForm.title}
+                              onChange={(event) =>
+                                setOpeningForm((prev) => ({ ...prev, title: event.target.value }))
+                              }
+                              placeholder={formatFluentAttribute(
+                                l10n,
+                                'lanes-openings-title-input',
+                                'placeholder',
+                              )}
+                              aria-label={formatFluentAttribute(
+                                l10n,
+                                'lanes-openings-title-input',
+                                'aria-label',
+                              )}
+                              className="text-xs"
+                            />
+                            <Input
+                              type="number"
+                              value={openingForm.order}
+                              onChange={(event) =>
+                                setOpeningForm((prev) => ({ ...prev, order: event.target.value }))
+                              }
+                              placeholder={formatFluentAttribute(
+                                l10n,
+                                'lanes-editor-order-input',
+                                'placeholder',
+                              )}
+                              aria-label={formatFluentAttribute(
+                                l10n,
+                                'lanes-editor-order-input',
+                                'aria-label',
+                              )}
+                              className="font-mono text-xs"
+                            />
                           </div>
 
-                          {openingForm.segments.map((seg, idx) => (
-                            <div
-                              key={`${seg.id}-${idx}`}
-                              className="space-y-1.5 rounded border border-border-subtle bg-surface-canvas p-2"
-                            >
-                              <div className="flex flex-wrap items-center gap-2">
-                                <Select
-                                  value={seg.kind}
-                                  onValueChange={(next) => {
-                                    if (next !== 'narration' && next !== 'speech') {
-                                      return;
-                                    }
+                          {/* Segments Builder */}
+                          <div className="space-y-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-medium text-fg-secondary">
+                                {formatFluentMessage(l10n, 'lanes-openings-segments-heading')}
+                              </span>
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                className="h-6 px-2 text-[11px]"
+                                onClick={() =>
+                                  setOpeningForm((prev) => ({
+                                    ...prev,
+                                    segments: [
+                                      ...prev.segments,
+                                      {
+                                        id: `seg-${prev.segments.length + 1}`,
+                                        kind: 'narration',
+                                        characterId: '',
+                                        emotion: '',
+                                        markdown: '',
+                                      },
+                                    ],
+                                  }))
+                                }
+                              >
+                                <Plus className="h-3 w-3" aria-hidden="true" />
+                                <span>
+                                  {formatFluentMessage(l10n, 'lanes-openings-add-segment')}
+                                </span>
+                              </Button>
+                            </div>
+
+                            {openingForm.segments.map((seg, idx) => (
+                              <div
+                                key={`${seg.id}-${idx}`}
+                                className="space-y-1.5 rounded border border-border-subtle bg-surface-canvas p-2"
+                              >
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <Select
+                                    value={seg.kind}
+                                    onValueChange={(next) => {
+                                      if (next !== 'narration' && next !== 'speech') {
+                                        return;
+                                      }
+                                      setOpeningForm((prev) => ({
+                                        ...prev,
+                                        segments: prev.segments.map((item, i) =>
+                                          i === idx ? { ...item, kind: next } : item,
+                                        ),
+                                      }));
+                                    }}
+                                  >
+                                    <SelectTrigger
+                                      aria-label={formatFluentMessage(
+                                        l10n,
+                                        'lanes-openings-segment-kind-label',
+                                      )}
+                                      className="h-7 w-36 text-xs"
+                                    >
+                                      <SelectValue />
+                                    </SelectTrigger>
+                                    <SelectContent>
+                                      <SelectItem value="narration">
+                                        {formatFluentMessage(
+                                          l10n,
+                                          'lanes-openings-segment-narration',
+                                        )}
+                                      </SelectItem>
+                                      <SelectItem value="speech">
+                                        {formatFluentMessage(l10n, 'lanes-openings-segment-speech')}
+                                      </SelectItem>
+                                    </SelectContent>
+                                  </Select>
+
+                                  {seg.kind === 'speech' && (
+                                    <>
+                                      <Input
+                                        value={seg.characterId}
+                                        onChange={(event) =>
+                                          setOpeningForm((prev) => ({
+                                            ...prev,
+                                            segments: prev.segments.map((item, i) =>
+                                              i === idx
+                                                ? { ...item, characterId: event.target.value }
+                                                : item,
+                                            ),
+                                          }))
+                                        }
+                                        placeholder={formatFluentAttribute(
+                                          l10n,
+                                          'lanes-openings-segment-char-input',
+                                          'placeholder',
+                                        )}
+                                        aria-label={formatFluentAttribute(
+                                          l10n,
+                                          'lanes-openings-segment-char-input',
+                                          'aria-label',
+                                        )}
+                                        className="h-7 w-28 font-mono text-xs"
+                                      />
+                                      <Input
+                                        value={seg.emotion}
+                                        onChange={(event) =>
+                                          setOpeningForm((prev) => ({
+                                            ...prev,
+                                            segments: prev.segments.map((item, i) =>
+                                              i === idx
+                                                ? { ...item, emotion: event.target.value }
+                                                : item,
+                                            ),
+                                          }))
+                                        }
+                                        placeholder={formatFluentAttribute(
+                                          l10n,
+                                          'lanes-openings-segment-emotion-input',
+                                          'placeholder',
+                                        )}
+                                        aria-label={formatFluentAttribute(
+                                          l10n,
+                                          'lanes-openings-segment-emotion-input',
+                                          'aria-label',
+                                        )}
+                                        className="h-7 w-24 text-xs"
+                                      />
+                                    </>
+                                  )}
+
+                                  {openingForm.segments.length > 1 && (
+                                    <Button
+                                      variant="ghost"
+                                      size="icon"
+                                      className="ml-auto h-6 w-6"
+                                      aria-label={formatFluentMessage(l10n, 'common-action-remove')}
+                                      onClick={() =>
+                                        setOpeningForm((prev) => ({
+                                          ...prev,
+                                          segments: prev.segments.filter((_, i) => i !== idx),
+                                        }))
+                                      }
+                                    >
+                                      <X
+                                        className="h-3 w-3 text-status-danger"
+                                        aria-hidden="true"
+                                      />
+                                    </Button>
+                                  )}
+                                </div>
+
+                                <Textarea
+                                  value={seg.markdown}
+                                  onChange={(event) =>
                                     setOpeningForm((prev) => ({
                                       ...prev,
                                       segments: prev.segments.map((item, i) =>
-                                        i === idx ? { ...item, kind: next } : item,
+                                        i === idx
+                                          ? { ...item, markdown: event.target.value }
+                                          : item,
                                       ),
-                                    }));
-                                  }}
-                                >
-                                  <SelectTrigger
-                                    aria-label={formatFluentMessage(
-                                      l10n,
-                                      'lanes-openings-segment-kind-label',
-                                    )}
-                                    className="h-7 w-36 text-xs"
-                                  >
-                                    <SelectValue />
-                                  </SelectTrigger>
-                                  <SelectContent>
-                                    <SelectItem value="narration">
-                                      {formatFluentMessage(
-                                        l10n,
-                                        'lanes-openings-segment-narration',
-                                      )}
-                                    </SelectItem>
-                                    <SelectItem value="speech">
-                                      {formatFluentMessage(l10n, 'lanes-openings-segment-speech')}
-                                    </SelectItem>
-                                  </SelectContent>
-                                </Select>
-
-                                {seg.kind === 'speech' && (
-                                  <>
-                                    <Input
-                                      value={seg.characterId}
-                                      onChange={(event) =>
-                                        setOpeningForm((prev) => ({
-                                          ...prev,
-                                          segments: prev.segments.map((item, i) =>
-                                            i === idx
-                                              ? { ...item, characterId: event.target.value }
-                                              : item,
-                                          ),
-                                        }))
-                                      }
-                                      placeholder={formatFluentAttribute(
-                                        l10n,
-                                        'lanes-openings-segment-char-input',
-                                        'placeholder',
-                                      )}
-                                      aria-label={formatFluentAttribute(
-                                        l10n,
-                                        'lanes-openings-segment-char-input',
-                                        'aria-label',
-                                      )}
-                                      className="h-7 w-28 font-mono text-xs"
-                                    />
-                                    <Input
-                                      value={seg.emotion}
-                                      onChange={(event) =>
-                                        setOpeningForm((prev) => ({
-                                          ...prev,
-                                          segments: prev.segments.map((item, i) =>
-                                            i === idx
-                                              ? { ...item, emotion: event.target.value }
-                                              : item,
-                                          ),
-                                        }))
-                                      }
-                                      placeholder={formatFluentAttribute(
-                                        l10n,
-                                        'lanes-openings-segment-emotion-input',
-                                        'placeholder',
-                                      )}
-                                      aria-label={formatFluentAttribute(
-                                        l10n,
-                                        'lanes-openings-segment-emotion-input',
-                                        'aria-label',
-                                      )}
-                                      className="h-7 w-24 text-xs"
-                                    />
-                                  </>
-                                )}
-
-                                {openingForm.segments.length > 1 && (
-                                  <Button
-                                    variant="ghost"
-                                    size="icon"
-                                    className="ml-auto h-6 w-6"
-                                    aria-label={formatFluentMessage(l10n, 'common-action-remove')}
-                                    onClick={() =>
-                                      setOpeningForm((prev) => ({
-                                        ...prev,
-                                        segments: prev.segments.filter((_, i) => i !== idx),
-                                      }))
-                                    }
-                                  >
-                                    <X className="h-3 w-3 text-status-danger" aria-hidden="true" />
-                                  </Button>
-                                )}
+                                    }))
+                                  }
+                                  placeholder={formatFluentAttribute(
+                                    l10n,
+                                    'lanes-openings-segment-text-input',
+                                    'placeholder',
+                                  )}
+                                  aria-label={formatFluentAttribute(
+                                    l10n,
+                                    'lanes-openings-segment-text-input',
+                                    'aria-label',
+                                  )}
+                                  rows={2}
+                                />
                               </div>
+                            ))}
+                          </div>
 
-                              <Textarea
-                                value={seg.markdown}
-                                onChange={(event) =>
-                                  setOpeningForm((prev) => ({
-                                    ...prev,
-                                    segments: prev.segments.map((item, i) =>
-                                      i === idx ? { ...item, markdown: event.target.value } : item,
-                                    ),
-                                  }))
-                                }
-                                placeholder={formatFluentAttribute(
-                                  l10n,
-                                  'lanes-openings-segment-text-input',
-                                  'placeholder',
-                                )}
-                                aria-label={formatFluentAttribute(
-                                  l10n,
-                                  'lanes-openings-segment-text-input',
-                                  'aria-label',
-                                )}
-                                rows={2}
-                              />
-                            </div>
-                          ))}
-                        </div>
-
-                        <Textarea
-                          value={openingForm.stateOverridesJson}
-                          onChange={(event) =>
-                            setOpeningForm((prev) => ({
-                              ...prev,
-                              stateOverridesJson: event.target.value,
-                            }))
-                          }
-                          placeholder={formatFluentAttribute(
-                            l10n,
-                            'lanes-openings-overrides-input',
-                            'placeholder',
-                          )}
-                          aria-label={formatFluentAttribute(
-                            l10n,
-                            'lanes-openings-overrides-input',
-                            'aria-label',
-                          )}
-                          className="font-mono text-[11px]"
-                          rows={2}
-                        />
-
-                        {openingError !== null && <Badge variant="danger">{openingError}</Badge>}
-
-                        <div className="flex justify-end gap-1.5">
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => {
-                              setAddingOpening(false);
-                              setEditingOpeningId(null);
-                              setOpeningError(null);
-                            }}
-                          >
-                            {formatFluentMessage(l10n, 'common-action-cancel')}
-                          </Button>
-                          <Button
-                            variant="default"
-                            size="sm"
-                            disabled={
-                              openingForm.id.trim().length === 0 ||
-                              openingForm.title.trim().length === 0
+                          <Textarea
+                            value={openingForm.stateOverridesJson}
+                            onChange={(event) =>
+                              setOpeningForm((prev) => ({
+                                ...prev,
+                                stateOverridesJson: event.target.value,
+                              }))
                             }
-                            onClick={handleSaveOpening}
-                          >
-                            {formatFluentMessage(l10n, 'common-action-save')}
-                          </Button>
-                        </div>
-                      </div>
-                    )}
+                            placeholder={formatFluentAttribute(
+                              l10n,
+                              'lanes-openings-overrides-input',
+                              'placeholder',
+                            )}
+                            aria-label={formatFluentAttribute(
+                              l10n,
+                              'lanes-openings-overrides-input',
+                              'aria-label',
+                            )}
+                            className="font-mono text-[11px]"
+                            rows={2}
+                          />
 
-                    {openingsList.length === 0 ? (
-                      <p className="text-[11px] text-fg-muted">
-                        {formatFluentMessage(l10n, 'lanes-openings-empty')}
-                      </p>
-                    ) : (
-                      <ul className="space-y-1.5">
-                        {openingsList.map((opening) => (
-                          <li
-                            key={opening.id}
-                            data-opening-row={opening.id}
-                            className="flex items-start justify-between gap-2 rounded-md border border-border-subtle bg-surface-panel px-2.5 py-2"
-                          >
-                            <div className="min-w-0 space-y-0.5">
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <span className="font-medium text-fg-primary">{opening.title}</span>
-                                <Badge variant="muted" className="font-mono text-[10px]">
-                                  {opening.id}
-                                </Badge>
-                                <Badge variant="muted" className="font-mono text-[10px]">
-                                  #{opening.order ?? 500}
-                                </Badge>
+                          {openingError !== null && <Badge variant="danger">{openingError}</Badge>}
+
+                          <div className="flex justify-end gap-1.5">
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => {
+                                setAddingOpening(false);
+                                setEditingOpeningId(null);
+                                setOpeningError(null);
+                              }}
+                            >
+                              {formatFluentMessage(l10n, 'common-action-cancel')}
+                            </Button>
+                            <Button
+                              variant="default"
+                              size="sm"
+                              disabled={
+                                openingForm.id.trim().length === 0 ||
+                                openingForm.title.trim().length === 0
+                              }
+                              onClick={handleSaveOpening}
+                            >
+                              {formatFluentMessage(l10n, 'common-action-save')}
+                            </Button>
+                          </div>
+                        </div>
+                      )}
+
+                      {openingsList.length === 0 ? (
+                        <p className="text-[11px] text-fg-muted">
+                          {formatFluentMessage(l10n, 'lanes-openings-empty')}
+                        </p>
+                      ) : (
+                        <ul className="space-y-1.5">
+                          {openingsList.map((opening) => (
+                            <li
+                              key={opening.id}
+                              data-opening-row={opening.id}
+                              className="flex items-start justify-between gap-2 rounded-md border border-border-subtle bg-surface-panel px-2.5 py-2"
+                            >
+                              <div className="min-w-0 space-y-0.5">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="font-medium text-fg-primary">
+                                    {opening.title}
+                                  </span>
+                                  <Badge variant="muted" className="font-mono text-[10px]">
+                                    {opening.id}
+                                  </Badge>
+                                  <Badge variant="muted" className="font-mono text-[10px]">
+                                    #{opening.order ?? 500}
+                                  </Badge>
+                                </div>
+                                <p className="line-clamp-2 text-[11px] text-fg-muted">
+                                  {opening.segments.map((seg) => seg.markdown).join(' ')}
+                                </p>
                               </div>
-                              <p className="line-clamp-2 text-[11px] text-fg-muted">
-                                {opening.segments.map((seg) => seg.markdown).join(' ')}
-                              </p>
-                            </div>
-                            <div className="flex shrink-0 items-center gap-0.5">
-                              <Button
-                                variant="ghost"
-                                size="icon"
-                                className="h-6 w-6"
-                                aria-label={formatFluentMessage(l10n, 'common-action-edit')}
-                                onClick={() => openEditOpening(opening)}
-                              >
-                                <Pencil className="h-3 w-3" aria-hidden="true" />
-                              </Button>
-                              <Button
-                                variant="ghost"
-                                size="icon"
-                                className="h-6 w-6"
-                                aria-label={formatFluentMessage(l10n, 'common-action-remove')}
-                                onClick={() =>
-                                  onSetCapabilityConfig(
-                                    BUILTIN_CAPABILITY_IDS.openings,
-                                    removeOpeningFromConfig(
-                                      draft.capabilities?.[BUILTIN_CAPABILITY_IDS.openings],
-                                      opening.id,
-                                    ),
-                                  )
-                                }
-                              >
-                                <Trash2 className="h-3 w-3 text-status-danger" aria-hidden="true" />
-                              </Button>
-                            </div>
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                  </div>
-                )}
+                              <div className="flex shrink-0 items-center gap-0.5">
+                                <Button
+                                  variant="ghost"
+                                  size="icon"
+                                  className="h-6 w-6"
+                                  aria-label={formatFluentMessage(l10n, 'common-action-edit')}
+                                  onClick={() => openEditOpening(opening)}
+                                >
+                                  <Pencil className="h-3 w-3" aria-hidden="true" />
+                                </Button>
+                                <Button
+                                  variant="ghost"
+                                  size="icon"
+                                  className="h-6 w-6"
+                                  aria-label={formatFluentMessage(l10n, 'common-action-remove')}
+                                  onClick={() =>
+                                    onSetCapabilityConfig(
+                                      BUILTIN_CAPABILITY_IDS.openings,
+                                      removeOpeningFromConfig(
+                                        draft.capabilities?.[BUILTIN_CAPABILITY_IDS.openings],
+                                        opening.id,
+                                      ),
+                                    )
+                                  }
+                                >
+                                  <Trash2
+                                    className="h-3 w-3 text-status-danger"
+                                    aria-hidden="true"
+                                  />
+                                </Button>
+                              </div>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  )}
               </div>
             );
           })}
         </div>
       </section>
+
+      {/* 3. Tier-1 Sandbox Authoring (Scripts + Live Tester, Tables, Sandbox HUD, Permissions, Remote Locks) */}
+      <SandboxAuthoringPanel
+        draft={draft}
+        effectiveFolded={effectiveFolded}
+        onUpsertScript={onUpsertScript}
+        onMaskScript={onMaskScript}
+        onRemoveScriptKey={onRemoveScriptKey}
+        onUpsertTable={onUpsertTable}
+        onMaskTable={onMaskTable}
+        onRemoveTableKey={onRemoveTableKey}
+        onSetSandboxUi={onSetSandboxUi}
+        onSetPermissions={onSetPermissions}
+        onSetRemoteInput={onSetRemoteInput}
+      />
     </div>
   );
 }

@@ -3,34 +3,45 @@ import {
   type CapabilityConfigValue,
   type FoldedLayerComposition,
   type JsonObject,
-  type LayerArchetype,
   type LayerId,
   type LayerSectionPatch,
   type LayerTriggerPatch,
+  normalizeFolderPath,
+  normalizeLayerTags,
   parseLayerId,
+  type RemoteLayerInputLock,
+  type SandboxMechanicScriptDef,
+  type SandboxPermissionsDef,
+  type SandboxUiSurfaceDef,
   type StateFieldSchema,
 } from '@virtualism/shared';
-import { Anchor, Cpu, Database, RotateCcw, Save, Sparkles } from 'lucide-react';
+import {
+  Anchor,
+  Cpu,
+  Database,
+  Package,
+  Play,
+  Plus,
+  RotateCcw,
+  Save,
+  Sparkles,
+  X,
+} from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { formatFluentAttribute, formatFluentMessage } from '../../../shared/i18n.ts';
 import {
   Badge,
   Button,
+  cn,
   Input,
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-  Switch,
   Tabs,
   TabsContent,
   TabsList,
   TabsTrigger,
   Textarea,
 } from '../../../shared/ui.ts';
-import { ALL_LAYER_ARCHETYPES, archetypeLabelId } from '../model/archetypes.ts';
 import type { CapabilityTriState } from '../model/capability-editors.ts';
+import { resolveLayerKind } from '../model/folder-tags.ts';
 import type { StudioPrimitiveKey } from '../model/geometric-matrix.ts';
 import type { ActiveLayerEditorState, DraftLayerMetaPatch } from '../model/layer-algebra-store.ts';
 import type {
@@ -53,6 +64,7 @@ export interface LayerEditorViewProps {
   readonly capabilityDiffs: readonly CapabilityDiffEntry[];
   readonly sectionDiffs: Readonly<Record<string, SectionDiffEntry>>;
   readonly triggerDiffs: Readonly<Record<string, TriggerDiffEntry>>;
+  readonly existingFolders: readonly string[];
   readonly layerTitles?: ReadonlyMap<LayerId, string>;
   readonly saving: boolean;
   readonly onTabChange: (tab: StudioPrimitiveKey) => void;
@@ -68,12 +80,18 @@ export interface LayerEditorViewProps {
   readonly onSetInitialStateMerge: (initialStateMerge: JsonObject | undefined) => void;
   readonly onSetCapabilityMode: (capId: string, mode: CapabilityTriState) => void;
   readonly onSetCapabilityConfig: (capId: string, value: CapabilityConfigValue | null) => void;
+  readonly onPromoteToRecipe: () => void;
+  readonly onUpsertScript: (scriptId: string, script: Readonly<SandboxMechanicScriptDef>) => void;
+  readonly onMaskScript: (scriptId: string) => void;
+  readonly onRemoveScriptKey: (scriptId: string) => void;
+  readonly onUpsertTable: (tableKey: string, data: JsonObject) => void;
+  readonly onMaskTable: (tableKey: string) => void;
+  readonly onRemoveTableKey: (tableKey: string) => void;
+  readonly onSetSandboxUi: (surface: SandboxUiSurfaceDef | null | undefined) => void;
+  readonly onSetPermissions: (permissions: SandboxPermissionsDef | null | undefined) => void;
+  readonly onSetRemoteInput: (layerId: LayerId, lock: RemoteLayerInputLock | undefined) => void;
   readonly onSaveLayer: () => void;
   readonly onResetDraft: () => void;
-}
-
-function isLayerArchetype(value: string): value is LayerArchetype {
-  return (ALL_LAYER_ARCHETYPES as readonly string[]).includes(value);
 }
 
 export function LayerEditorView({
@@ -85,6 +103,7 @@ export function LayerEditorView({
   capabilityDiffs,
   sectionDiffs,
   triggerDiffs,
+  existingFolders,
   layerTitles,
   saving,
   onTabChange,
@@ -100,26 +119,49 @@ export function LayerEditorView({
   onSetInitialStateMerge,
   onSetCapabilityMode,
   onSetCapabilityConfig,
+  onPromoteToRecipe,
+  onUpsertScript,
+  onMaskScript,
+  onRemoveScriptKey,
+  onUpsertTable,
+  onMaskTable,
+  onRemoveTableKey,
+  onSetSandboxUi,
+  onSetPermissions,
+  onSetRemoteInput,
   onSaveLayer,
   onResetDraft,
 }: LayerEditorViewProps) {
   const { l10n } = useLocalization();
   const { draft, isNew, isDirty } = editor;
+  const kind = resolveLayerKind(draft);
 
   const [idInputText, setIdInputText] = useState<string>(draft.id);
   const [idInputError, setIdInputError] = useState<string | null>(null);
+  const [folderInputText, setFolderInputText] = useState<string>(draft.folder ?? '');
+  const [folderInputError, setFolderInputError] = useState<string | null>(null);
+  const [tagDraft, setTagDraft] = useState<string>('');
 
   useEffect(() => {
     setIdInputText(draft.id);
     setIdInputError(null);
   }, [draft.id]);
 
+  useEffect(() => {
+    setFolderInputText(draft.folder ?? '');
+    setFolderInputError(null);
+  }, [draft.id, draft.folder]);
+
   const sectionCount = Object.keys(draft.sections ?? {}).length;
   const triggerCount = Object.keys(draft.triggers ?? {}).length;
   const stateCount =
     Object.keys(draft.state?.fieldsPatch ?? {}).length +
     Object.keys(draft.state?.initialStateMerge ?? {}).length;
-  const capCount = Object.keys(draft.capabilities ?? {}).length;
+  const capCount =
+    Object.keys(draft.capabilities ?? {}).length +
+    Object.keys(draft.scripts ?? {}).length +
+    Object.keys(draft.tables ?? {}).length +
+    (draft.sandboxUi !== undefined && draft.sandboxUi !== null ? 1 : 0);
 
   const handleIdChange = (raw: string): void => {
     setIdInputText(raw);
@@ -135,6 +177,41 @@ export function LayerEditorView({
     } catch {
       setIdInputError(formatFluentMessage(l10n, 'lanes-editor-invalid-layer-id'));
     }
+  };
+
+  const handleFolderChange = (raw: string): void => {
+    setFolderInputText(raw);
+    const trimmed = raw.trim();
+    if (trimmed.length === 0) {
+      setFolderInputError(null);
+      onUpdateMeta({ folder: '' });
+      return;
+    }
+    try {
+      const normalized = normalizeFolderPath(trimmed);
+      setFolderInputError(null);
+      onUpdateMeta({ folder: normalized ?? '' });
+    } catch {
+      setFolderInputError(formatFluentMessage(l10n, 'lanes-editor-invalid-folder'));
+    }
+  };
+
+  const handleAddTags = (raw: string): void => {
+    const pieces = raw
+      .split(',')
+      .map((item) => item.trim())
+      .filter((item) => item.length > 0);
+    if (pieces.length === 0) {
+      return;
+    }
+    const next = normalizeLayerTags([...(draft.tags ?? []), ...pieces]) ?? [];
+    onUpdateMeta({ tags: next });
+    setTagDraft('');
+  };
+
+  const handleRemoveTag = (tagToRemove: string): void => {
+    const next = (draft.tags ?? []).filter((tag) => tag !== tagToRemove);
+    onUpdateMeta({ tags: next });
   };
 
   return (
@@ -169,7 +246,7 @@ export function LayerEditorView({
             <Button
               variant="default"
               size="sm"
-              disabled={saving || idInputError !== null}
+              disabled={saving || idInputError !== null || folderInputError !== null}
               onClick={onSaveLayer}
             >
               <Save className="h-3.5 w-3.5" aria-hidden="true" />
@@ -235,49 +312,135 @@ export function LayerEditorView({
 
         {idInputError !== null && <Badge variant="danger">{idInputError}</Badge>}
 
-        <div className="grid items-center gap-2.5 sm:grid-cols-2">
+        {/* Kind Segmented Toggle (`vlayer` | `vrecipe`) + Folder Path */}
+        <div className="grid items-start gap-2.5 sm:grid-cols-2">
           <div className="space-y-1">
             <span className="block text-[11px] text-fg-secondary">
-              {formatFluentMessage(l10n, 'lanes-editor-archetype-label')}
+              {formatFluentMessage(l10n, 'lanes-editor-kind-label')}
             </span>
-            <Select
-              value={draft.archetype ?? 'persona'}
-              onValueChange={(next) => {
-                if (isLayerArchetype(next)) {
-                  onUpdateMeta({ archetype: next });
-                }
-              }}
+            <fieldset
+              data-layer-kind-toggle="true"
+              aria-label={formatFluentMessage(l10n, 'lanes-editor-kind-label')}
+              className="m-0 grid grid-cols-2 gap-1 rounded-lg border border-border-subtle bg-surface-canvas p-0.5"
             >
-              <SelectTrigger
-                aria-label={formatFluentMessage(l10n, 'lanes-editor-archetype-label')}
-                className="h-8 text-xs"
+              <button
+                type="button"
+                data-kind-option="vlayer"
+                aria-pressed={kind === 'vlayer'}
+                onClick={() => onUpdateMeta({ kind: 'vlayer' })}
+                className={cn(
+                  'flex h-7 items-center justify-center gap-1.5 rounded-md px-2 text-xs font-medium transition-colors cursor-pointer',
+                  kind === 'vlayer'
+                    ? 'bg-accent-primary text-accent-foreground shadow-xs'
+                    : 'text-fg-secondary hover:text-fg-primary',
+                )}
               >
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {ALL_LAYER_ARCHETYPES.map((arch) => (
-                  <SelectItem key={arch} value={arch}>
-                    {formatFluentMessage(l10n, archetypeLabelId(arch))}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+                <Package className="h-3.5 w-3.5" aria-hidden="true" />
+                <span className="truncate">
+                  {formatFluentMessage(l10n, 'lanes-editor-kind-vlayer')}
+                </span>
+              </button>
+              <button
+                type="button"
+                data-kind-option="vrecipe"
+                aria-pressed={kind === 'vrecipe'}
+                onClick={() => onUpdateMeta({ kind: 'vrecipe' })}
+                className={cn(
+                  'flex h-7 items-center justify-center gap-1.5 rounded-md px-2 text-xs font-medium transition-colors cursor-pointer',
+                  kind === 'vrecipe'
+                    ? 'bg-status-success text-accent-foreground shadow-xs'
+                    : 'text-fg-secondary hover:text-fg-primary',
+                )}
+              >
+                <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                <span className="truncate">
+                  {formatFluentMessage(l10n, 'lanes-editor-kind-vrecipe')}
+                </span>
+              </button>
+            </fieldset>
           </div>
 
-          <div className="flex items-center justify-between gap-2 rounded-lg border border-border-subtle bg-surface-canvas px-3 py-2">
-            <div className="min-w-0">
-              <div className="font-medium text-fg-primary">
-                {formatFluentMessage(l10n, 'lanes-editor-playable-label')}
-              </div>
-              <div className="text-[10px] text-fg-muted">
-                {formatFluentMessage(l10n, 'lanes-editor-playable-desc')}
-              </div>
-            </div>
-            <Switch
-              checked={draft.playable === true}
-              aria-label={formatFluentMessage(l10n, 'lanes-editor-playable-label')}
-              onCheckedChange={(checked) => onUpdateMeta({ playable: checked })}
+          <div className="space-y-1">
+            <label htmlFor="studio-layer-folder" className="block text-[11px] text-fg-secondary">
+              {formatFluentMessage(l10n, 'lanes-editor-folder-label')}
+            </label>
+            <Input
+              id="studio-layer-folder"
+              data-layer-folder-input="true"
+              list="studio-folder-suggestions"
+              value={folderInputText}
+              onChange={(event) => handleFolderChange(event.target.value)}
+              placeholder={formatFluentAttribute(l10n, 'lanes-editor-folder-input', 'placeholder')}
+              aria-label={formatFluentAttribute(l10n, 'lanes-editor-folder-input', 'aria-label')}
+              className="h-8 text-xs"
             />
+            <datalist id="studio-folder-suggestions">
+              {existingFolders.map((path) => (
+                <option key={path} value={path} />
+              ))}
+            </datalist>
+            {folderInputError !== null && <Badge variant="danger">{folderInputError}</Badge>}
+          </div>
+        </div>
+
+        {/* Interactive #Tags Chip Editor */}
+        <div data-layer-tags-editor="true" className="space-y-1.5">
+          <label htmlFor="studio-layer-tags" className="block text-[11px] text-fg-secondary">
+            {formatFluentMessage(l10n, 'lanes-editor-tags-label')}
+          </label>
+          <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-border-subtle bg-surface-canvas px-2 py-1.5">
+            {draft.tags?.map((tag) => (
+              <Badge
+                key={tag}
+                variant="muted"
+                data-draft-tag-chip={tag}
+                className="gap-1 pr-1 text-[11px]"
+              >
+                <span>{formatFluentMessage(l10n, 'lanes-editor-tag-pill', { tag })}</span>
+                <button
+                  type="button"
+                  data-remove-tag={tag}
+                  aria-label={formatFluentAttribute(
+                    l10n,
+                    'lanes-editor-tag-remove-aria',
+                    'aria-label',
+                    { tag },
+                  )}
+                  onClick={() => handleRemoveTag(tag)}
+                  className="rounded p-0.5 hover:bg-surface-elevated cursor-pointer"
+                >
+                  <X className="h-2.5 w-2.5" aria-hidden="true" />
+                </button>
+              </Badge>
+            ))}
+            <div className="flex min-w-[160px] flex-1 items-center gap-1">
+              <Input
+                id="studio-layer-tags"
+                data-tag-draft-input="true"
+                value={tagDraft}
+                onChange={(event) => setTagDraft(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' || event.key === ',') {
+                    event.preventDefault();
+                    handleAddTags(tagDraft);
+                  }
+                }}
+                placeholder={formatFluentAttribute(l10n, 'lanes-editor-tags-input', 'placeholder')}
+                aria-label={formatFluentAttribute(l10n, 'lanes-editor-tags-input', 'aria-label')}
+                className="h-7 border-0 bg-transparent px-1 text-xs shadow-none focus-visible:ring-0"
+              />
+              <Button
+                variant="ghost"
+                size="icon"
+                className="h-6 w-6 shrink-0"
+                data-add-tag-btn="true"
+                aria-label={formatFluentMessage(l10n, 'lanes-editor-tags-add-aria')}
+                disabled={tagDraft.trim().length === 0}
+                onClick={() => handleAddTags(tagDraft)}
+              >
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              </Button>
+            </div>
           </div>
         </div>
 
@@ -380,10 +543,21 @@ export function LayerEditorView({
             <CapabilitiesEditor
               draft={draft}
               inheritedCapabilities={inheritedFolded.capabilities}
+              effectiveFolded={effectiveFolded}
               capabilityDiffs={capabilityDiffs}
               {...(layerTitles !== undefined ? { layerTitles } : {})}
               onSetCapabilityMode={onSetCapabilityMode}
               onSetCapabilityConfig={onSetCapabilityConfig}
+              onPromoteToRecipe={onPromoteToRecipe}
+              onUpsertScript={onUpsertScript}
+              onMaskScript={onMaskScript}
+              onRemoveScriptKey={onRemoveScriptKey}
+              onUpsertTable={onUpsertTable}
+              onMaskTable={onMaskTable}
+              onRemoveTableKey={onRemoveTableKey}
+              onSetSandboxUi={onSetSandboxUi}
+              onSetPermissions={onSetPermissions}
+              onSetRemoteInput={onSetRemoteInput}
             />
           </TabsContent>
         </Tabs>
