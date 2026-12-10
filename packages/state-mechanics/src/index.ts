@@ -15,6 +15,7 @@ import {
   type WorldStateProjectionState,
 } from './projection.ts';
 import { registerStateMechanicsRpcHandlers } from './rpc-handlers.ts';
+import { SandboxRuntime } from './sandbox.ts';
 import { createVirtualismTools } from './tools.ts';
 
 export {
@@ -54,7 +55,63 @@ export {
   type PublicWorldStateView,
   type WorldStateProjectionState,
 } from './projection.ts';
-export { registerStateMechanicsRpcHandlers } from './rpc-handlers.ts';
+export {
+  registerSandboxRpcHandlers,
+  registerStateMechanicsRpcHandlers,
+} from './rpc-handlers.ts';
+export {
+  computeEffectiveSandboxCapabilities,
+  createSandboxDice,
+  createSandboxRng,
+  DEFAULT_SANDBOX_TIMEOUT_MS,
+  type DiceRollResult,
+  type EffectiveSandboxCapabilities,
+  executeWorkerSandboxScript,
+  extractSandboxActors,
+  extractSandboxMemoryEntries,
+  extractSandboxStatePatch,
+  MAX_DICE_EXPRESSION_LENGTH,
+  MAX_DICE_TERMS,
+  MAX_SANDBOX_DICE_COUNT,
+  MAX_SANDBOX_DICE_SIDES,
+  MAX_SANDBOX_KV_KEY_LENGTH,
+  MAX_SANDBOX_KV_KEYS_PER_NAMESPACE,
+  MAX_SANDBOX_KV_VALUE_BYTES,
+  MAX_SANDBOX_MEMORY_ENTRIES,
+  MAX_SANDBOX_MEMORY_TEXT_LENGTH,
+  MAX_SANDBOX_NAMESPACE_LENGTH,
+  MAX_SANDBOX_NET_REDIRECTS,
+  MAX_SANDBOX_NET_RESPONSE_BYTES,
+  MIN_SANDBOX_DICE_COUNT,
+  MIN_SANDBOX_DICE_SIDES,
+  normalizeSandboxHostname,
+  normalizeSandboxOutputData,
+  normalizeSandboxPermissions,
+  parseDiceExpression,
+  SANDBOX_DICE_WORKER_RUNTIME_JS,
+  SANDBOX_MAX_OLD_GENERATION_MB,
+  SANDBOX_MAX_YOUNG_GENERATION_MB,
+  SANDBOX_MIGRATION_MODULE_ID,
+  SANDBOX_MIGRATION_VERSION,
+  SANDBOX_SCHEMA_V1_SQL,
+  type SandboxActorSnapshot,
+  type SandboxDice,
+  type SandboxExecutionInput,
+  type SandboxExecutionResult,
+  type SandboxHarnessHostDeps,
+  type SandboxKvStoreFace,
+  type SandboxMemoryEntry,
+  type SandboxPermissionsReader,
+  SandboxPermissionsStore,
+  type SandboxRng,
+  SandboxRuntime,
+  type SandboxRuntimeOptions,
+  SandboxScriptRunner,
+  type SandboxTurnContext,
+  STUDIO_TEST_PREVIEW_NAMESPACE,
+  STUDIO_TEST_PREVIEW_SEED,
+  WORKER_BOOTSTRAP_SOURCE,
+} from './sandbox.ts';
 export {
   COMMIT_TURN_EFFECTS_TOOL_NAME,
   createVirtualismTools,
@@ -106,6 +163,7 @@ export class VirtualismStateService extends Service {
   private worldStateHandle: ProjectionHandle<WorldStateProjectionState> | undefined;
   private mechanicsRegistry: VirtualismMechanicsRegistry | undefined;
   private branchOrchestrator: VirtualismBranchOrchestrator | undefined;
+  private sandboxRuntime: SandboxRuntime | undefined;
 
   constructor(ctx: Context, config: Config = {}) {
     super(ctx, 'virtualismState');
@@ -132,11 +190,18 @@ export class VirtualismStateService extends Service {
     const mechanics = new VirtualismMechanicsRegistry(this.ctx);
     this.mechanicsRegistry = mechanics;
 
+    const sandbox = new SandboxRuntime({
+      db: this.ctx.virtualismDb,
+    });
+    this.sandboxRuntime = sandbox;
+
     const tools = createVirtualismTools({
       sessions: this.ctx.sessions,
       prompts: this.ctx.virtualismPrompts,
       mechanics,
       worldStateHandle,
+      sandboxRunner: sandbox.runner,
+      sandboxPermissions: sandbox.permissionsStore,
     });
 
     this.ctx.effect(() => this.ctx.tools.include(tools.toolRegistry));
@@ -169,7 +234,9 @@ export class VirtualismStateService extends Service {
     });
     this.branchOrchestrator = orchestrator;
 
-    this.ctx.effect(() => registerStateMechanicsRpcHandlers(this.ctx.virtualismRpc, orchestrator));
+    this.ctx.effect(() =>
+      registerStateMechanicsRpcHandlers(this.ctx.virtualismRpc, orchestrator, sandbox),
+    );
   }
 
   worldStateOf(session: Session): WorldStateProjectionState {
@@ -200,6 +267,16 @@ export class VirtualismStateService extends Service {
       );
     }
     return this.branchOrchestrator;
+  }
+
+  get sandbox(): SandboxRuntime {
+    if (this.sandboxRuntime === undefined) {
+      throw new DomainError(
+        'STATE_NOT_INITIALIZED',
+        'VirtualismStateService sandbox runtime is not initialized',
+      );
+    }
+    return this.sandboxRuntime;
   }
 }
 

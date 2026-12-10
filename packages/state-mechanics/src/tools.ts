@@ -22,9 +22,19 @@ import {
   jsonObjectSchema,
   mergeWorldState,
   PLUGIN_RECORD_TYPES,
+  parseLayerId,
+  type SandboxMechanicScriptDef,
+  type SandboxPermissionsDef,
 } from '@virtualism/shared';
 import type { VirtualismMechanicsRegistry } from './mechanics.ts';
 import type { WorldStateProjectionState } from './projection.ts';
+import {
+  extractSandboxActors,
+  extractSandboxMemoryEntries,
+  extractSandboxStatePatch,
+  type SandboxPermissionsReader,
+  SandboxScriptRunner,
+} from './sandbox.ts';
 
 export const MAX_EMPTY_PROSE_CONTINUATIONS = 1;
 
@@ -72,6 +82,8 @@ export interface VirtualismToolsDeps {
   readonly prompts: VirtualismPromptsService;
   readonly mechanics: VirtualismMechanicsRegistry;
   readonly worldStateHandle: ProjectionHandle<WorldStateProjectionState>;
+  readonly sandboxRunner?: SandboxScriptRunner;
+  readonly sandboxPermissions?: SandboxPermissionsReader;
 }
 
 export interface VirtualismToolsBundle {
@@ -331,6 +343,7 @@ const COMMIT_OUTPUT_SPEC = {
  */
 export function createVirtualismTools(deps: Readonly<VirtualismToolsDeps>): VirtualismToolsBundle {
   const emptyProseContinuations = new WeakMap<Session, { turn: number; count: number }>();
+  const sandboxRunner = deps.sandboxRunner ?? new SandboxScriptRunner();
 
   async function executeCommitTurnEffects(
     args: {
@@ -563,6 +576,91 @@ export function createVirtualismTools(deps: Readonly<VirtualismToolsDeps>): Virt
       const worldStateState = deps.worldStateHandle.stateOf(stateSession);
       const scenarioLock = deps.prompts.scenarioStateOf(stateSession);
       const stateContract = worldStateState.contract ?? scenarioLock?.mergedStateContract;
+
+      const scriptsSnapshot = scenarioLock?.scriptsSnapshot;
+      let scriptDef: SandboxMechanicScriptDef | undefined;
+      if (scriptsSnapshot !== undefined) {
+        if (Object.hasOwn(scriptsSnapshot, args.mechanicId)) {
+          scriptDef = scriptsSnapshot[args.mechanicId];
+        } else {
+          scriptDef = Object.values(scriptsSnapshot).find((entry) => entry.id === args.mechanicId);
+        }
+      }
+
+      if (scriptDef !== undefined && scenarioLock !== null) {
+        let grantedPermissions: SandboxPermissionsDef = {};
+        if (deps.sandboxPermissions !== undefined) {
+          try {
+            grantedPermissions = deps.sandboxPermissions.getPermissions(
+              parseLayerId(scenarioLock.scenarioId),
+            );
+          } catch {
+            grantedPermissions = {};
+          }
+        }
+
+        const stateEvents = await stateSession.readEvents();
+        exec.signal.throwIfAborted();
+
+        const seed = `${stateSession.id}:${openTurn}:${openStep}:${callIndex}:${args.mechanicId}`;
+        const scriptOutcome = await sandboxRunner.run({
+          code: scriptDef.code,
+          args: parsedParams.data,
+          worldState: worldStateState.worldState,
+          ...(stateContract !== undefined ? { stateContract } : {}),
+          tables: scenarioLock.tablesSnapshot ?? {},
+          seed,
+          turn: { turn: openTurn, step: openStep, callId: exec.callId },
+          actors: extractSandboxActors(scenarioLock.characterSnapshots),
+          memoryEntries: extractSandboxMemoryEntries(stateEvents),
+          ...(scenarioLock.permissionsSnapshot !== undefined
+            ? { declaredPermissions: scenarioLock.permissionsSnapshot }
+            : {}),
+          grantedPermissions,
+          storageNamespace: scenarioLock.scenarioId,
+          signal: exec.signal,
+        });
+
+        if (!scriptOutcome.ok) {
+          exec.signal.throwIfAborted();
+          return {
+            ok: false,
+            mechanicId: args.mechanicId,
+            code: scriptOutcome.code,
+            message: scriptOutcome.message,
+            errorCode: scriptOutcome.code,
+            error: scriptOutcome.message,
+          };
+        }
+
+        exec.signal.throwIfAborted();
+        const statePatch = extractSandboxStatePatch(scriptOutcome.data);
+        if (statePatch !== undefined) {
+          const latestState = deps.worldStateHandle.stateOf(stateSession);
+          const mergeContract = latestState.contract ?? scenarioLock.mergedStateContract;
+          const merged = mergeWorldState(latestState.worldState, statePatch, mergeContract, {
+            allowSecretWrites: true,
+          });
+          appendPluginRecord(stateSession, PLUGIN_RECORD_TYPES.turnEffects, {
+            turn: openTurn,
+            step: openStep,
+            callId: exec.callId,
+            deltaApplied: statePatch,
+            ...(merged.reconciledNotes.length > 0
+              ? { reconciledNotes: [...merged.reconciledNotes] }
+              : {}),
+            worldState: merged.nextState,
+            a2uiSurfaces: latestState.a2uiSurfaces,
+            pendingSummaries: latestState.pendingSummaries,
+          });
+        }
+
+        return {
+          ok: true,
+          mechanicId: args.mechanicId,
+          data: toMutableJsonObject(scriptOutcome.data),
+        };
+      }
 
       const outcome = await deps.mechanics.invoke(args.mechanicId, parsedParams.data, {
         session,

@@ -1,13 +1,52 @@
 import { VIRTUALISM_RPC_SCHEMAS, type VirtualismRpcRegistryFace } from '@virtualism/shared';
 import type { VirtualismBranchOrchestrator } from './branches.ts';
+import type { SandboxRuntime } from './sandbox.ts';
 
 /**
- * Reversibly registers all Phase 2 session, branch, and diagnostics endpoints
- * onto `ctx.virtualismRpc` (`/virtualism` authenticated RPC channel).
+ * Reversibly registers Tier-1 sandbox permissions and script test endpoints
+ * (`sandbox/getPermissions`, `sandbox/setPermissions`, `sandbox/testScript`)
+ * onto `ctx.virtualismRpc`.
+ */
+export function registerSandboxRpcHandlers(
+  rpc: VirtualismRpcRegistryFace,
+  sandbox: SandboxRuntime,
+): () => void {
+  const disposers: Array<() => void> = [
+    rpc.register(
+      'sandbox/getPermissions',
+      VIRTUALISM_RPC_SCHEMAS['sandbox/getPermissions'].request,
+      VIRTUALISM_RPC_SCHEMAS['sandbox/getPermissions'].response,
+      (req, signal) => sandbox.handleGetPermissions(req, signal),
+    ),
+    rpc.register(
+      'sandbox/setPermissions',
+      VIRTUALISM_RPC_SCHEMAS['sandbox/setPermissions'].request,
+      VIRTUALISM_RPC_SCHEMAS['sandbox/setPermissions'].response,
+      (req, signal) => sandbox.handleSetPermissions(req, signal),
+    ),
+    rpc.register(
+      'sandbox/testScript',
+      VIRTUALISM_RPC_SCHEMAS['sandbox/testScript'].request,
+      VIRTUALISM_RPC_SCHEMAS['sandbox/testScript'].response,
+      (req, signal) => sandbox.handleTestScript(req, signal),
+    ),
+  ];
+
+  return () => {
+    for (let i = disposers.length - 1; i >= 0; i -= 1) {
+      disposers[i]?.();
+    }
+  };
+}
+
+/**
+ * Reversibly registers all Phase 2 session, branch, diagnostics, and optional
+ * Tier-1 sandbox endpoints onto `ctx.virtualismRpc` (`/virtualism` authenticated RPC channel).
  */
 export function registerStateMechanicsRpcHandlers(
   rpc: VirtualismRpcRegistryFace,
   orchestrator: VirtualismBranchOrchestrator,
+  sandbox?: SandboxRuntime,
 ): () => void {
   const disposers: Array<() => void> = [
     rpc.register(
@@ -65,6 +104,10 @@ export function registerStateMechanicsRpcHandlers(
       (req, signal) => orchestrator.setDefaultModel(req, signal),
     ),
   ];
+
+  if (sandbox !== undefined) {
+    disposers.push(registerSandboxRpcHandlers(rpc, sandbox));
+  }
 
   return () => {
     for (let i = disposers.length - 1; i >= 0; i -= 1) {
