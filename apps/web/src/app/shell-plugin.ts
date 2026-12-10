@@ -10,7 +10,6 @@ import { createElement } from 'react';
 import { createTavernA2UIService, registerBuiltInA2UICatalog } from '../entities/a2ui-surface.ts';
 import { CanvasPage } from '../pages/canvas.tsx';
 import { ChatPage } from '../pages/chat.tsx';
-import { LibraryPage } from '../pages/library.tsx';
 import { MarketPage } from '../pages/market.tsx';
 import { SettingsPage } from '../pages/settings.tsx';
 import { createTavernI18nService } from '../shared/i18n.ts';
@@ -100,7 +99,7 @@ function readClientConnectionRpc(ctx: Context): ClientConnectionRpc {
  * - Provides `ctx.tavernTheme` and `ctx.tavernI18n` with reversible Cordis fiber cleanup
  * - Registers all slice Fluent `.ftl` bundles
  * - Claims DSH's `'root'` slot and declares all 9 `tavern.*` child slots
- * - Mounts the 5 built-in workspace pages into `tavern.main.panel`
+ * - Mounts the 4 built-in workspace pages into `tavern.main.panel`
  */
 export function apply(ctx: Context): void {
   const themeController = createTavernThemeService({
@@ -175,9 +174,6 @@ export function apply(ctx: Context): void {
   );
 
   ctx.slots.register({ name: 'tavern.main.panel', key: 'chat' }, () => createElement(ChatPage));
-  ctx.slots.register({ name: 'tavern.main.panel', key: 'library' }, () =>
-    createElement(LibraryPage),
-  );
   ctx.slots.register({ name: 'tavern.main.panel', key: 'canvas' }, () => createElement(CanvasPage));
   ctx.slots.register({ name: 'tavern.main.panel', key: 'market' }, () => createElement(MarketPage));
   ctx.slots.register({ name: 'tavern.main.panel', key: 'settings' }, () =>

@@ -1,5 +1,5 @@
 import { useLocalization } from '@fluent/react';
-import { Flame, LayoutGrid, Library, MessageSquareText, Settings } from 'lucide-react';
+import { Flame, LayoutGrid, MessageSquareText, Settings } from 'lucide-react';
 import { formatFluentAttribute, formatFluentMessage } from '../shared/i18n.ts';
 import type { TavernMainPanelId } from '../shared/slots.ts';
 import { Button, cn, Separator, useTavernShell } from '../shared/ui.ts';
@@ -12,7 +12,6 @@ interface NavDestination {
 
 const WORKSPACE_NAV_ITEMS: readonly NavDestination[] = [
   { id: 'chat', labelId: 'nav-item-chat', icon: MessageSquareText },
-  { id: 'library', labelId: 'nav-item-library', icon: Library },
   { id: 'canvas', labelId: 'nav-item-canvas', icon: LayoutGrid },
 ];
 

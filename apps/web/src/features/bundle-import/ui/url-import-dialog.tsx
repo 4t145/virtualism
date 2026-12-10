@@ -76,12 +76,12 @@ export function UrlImportDialog({
     try {
       const parsedUrl = new URL(trimmedUrl);
       if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
-        setErrorMessage(formatFluentMessage(l10n, 'library-url-import-invalid-url'));
+        setErrorMessage(formatFluentMessage(l10n, 'bundle-url-import-invalid-url'));
         return;
       }
       validUrl = parsedUrl.toString();
     } catch {
-      setErrorMessage(formatFluentMessage(l10n, 'library-url-import-invalid-url'));
+      setErrorMessage(formatFluentMessage(l10n, 'bundle-url-import-invalid-url'));
       return;
     }
 
@@ -90,7 +90,7 @@ export function UrlImportDialog({
     if (trimmedSha.length > 0) {
       const parsedSha = casSha256Schema.safeParse(trimmedSha);
       if (!parsedSha.success) {
-        setErrorMessage(formatFluentMessage(l10n, 'library-url-import-invalid-sha256'));
+        setErrorMessage(formatFluentMessage(l10n, 'bundle-url-import-invalid-sha256'));
         return;
       }
       expectedSha256 = parsedSha.data;
@@ -102,7 +102,7 @@ export function UrlImportDialog({
       try {
         normalizedFolder = normalizeFolderPath(trimmedFolder);
       } catch {
-        setErrorMessage(formatFluentMessage(l10n, 'library-folder-invalid-error'));
+        setErrorMessage(formatFluentMessage(l10n, 'bundle-url-import-invalid-folder'));
         return;
       }
     }
@@ -139,7 +139,7 @@ export function UrlImportDialog({
 
         case 'rejected':
           setErrorMessage(
-            formatFluentMessage(l10n, 'library-url-import-rejected', {
+            formatFluentMessage(l10n, 'bundle-url-import-rejected', {
               code: outcome.reason.code,
               message: outcome.reason.message,
             }),
@@ -158,19 +158,19 @@ export function UrlImportDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent data-url-import-dialog="true" className="max-w-lg">
         <DialogHeader>
-          <DialogTitle>{formatFluentMessage(l10n, 'library-url-import-title')}</DialogTitle>
+          <DialogTitle>{formatFluentMessage(l10n, 'bundle-url-import-title')}</DialogTitle>
           <DialogDescription>
-            {formatFluentMessage(l10n, 'library-url-import-desc')}
+            {formatFluentMessage(l10n, 'bundle-url-import-desc')}
           </DialogDescription>
         </DialogHeader>
 
         <div className="space-y-3.5 text-xs">
           <div className="space-y-1">
-            <label htmlFor="library-url-import-url" className="block font-medium text-fg-primary">
-              {formatFluentMessage(l10n, 'library-url-import-url-label')}
+            <label htmlFor="bundle-url-import-url" className="block font-medium text-fg-primary">
+              {formatFluentMessage(l10n, 'bundle-url-import-url-label')}
             </label>
             <Input
-              id="library-url-import-url"
+              id="bundle-url-import-url"
               data-url-import-url="true"
               type="url"
               value={urlInput}
@@ -180,23 +180,23 @@ export function UrlImportDialog({
               }}
               placeholder={formatFluentAttribute(
                 l10n,
-                'library-url-import-url-input',
+                'bundle-url-import-url-input',
                 'placeholder',
               )}
-              aria-label={formatFluentAttribute(l10n, 'library-url-import-url-input', 'aria-label')}
+              aria-label={formatFluentAttribute(l10n, 'bundle-url-import-url-input', 'aria-label')}
               className="font-mono text-xs"
             />
           </div>
 
           <div className="space-y-1">
             <label
-              htmlFor="library-url-import-sha256"
+              htmlFor="bundle-url-import-sha256"
               className="block font-medium text-fg-secondary"
             >
-              {formatFluentMessage(l10n, 'library-url-import-sha256-label')}
+              {formatFluentMessage(l10n, 'bundle-url-import-sha256-label')}
             </label>
             <Input
-              id="library-url-import-sha256"
+              id="bundle-url-import-sha256"
               data-url-import-sha256="true"
               value={sha256Input}
               onChange={(event) => {
@@ -205,12 +205,12 @@ export function UrlImportDialog({
               }}
               placeholder={formatFluentAttribute(
                 l10n,
-                'library-url-import-sha256-input',
+                'bundle-url-import-sha256-input',
                 'placeholder',
               )}
               aria-label={formatFluentAttribute(
                 l10n,
-                'library-url-import-sha256-input',
+                'bundle-url-import-sha256-input',
                 'aria-label',
               )}
               className="font-mono text-xs"
@@ -219,15 +219,15 @@ export function UrlImportDialog({
 
           <div className="space-y-1">
             <label
-              htmlFor="library-url-import-folder"
+              htmlFor="bundle-url-import-folder"
               className="block font-medium text-fg-secondary"
             >
-              {formatFluentMessage(l10n, 'library-url-import-folder-label')}
+              {formatFluentMessage(l10n, 'bundle-url-import-folder-label')}
             </label>
             <Input
-              id="library-url-import-folder"
+              id="bundle-url-import-folder"
               data-url-import-folder="true"
-              list="library-url-folder-suggestions"
+              list="bundle-url-folder-suggestions"
               value={targetFolderInput}
               onChange={(event) => {
                 setTargetFolderInput(event.target.value);
@@ -235,17 +235,17 @@ export function UrlImportDialog({
               }}
               placeholder={formatFluentAttribute(
                 l10n,
-                'library-url-import-folder-input',
+                'bundle-url-import-folder-input',
                 'placeholder',
               )}
               aria-label={formatFluentAttribute(
                 l10n,
-                'library-url-import-folder-input',
+                'bundle-url-import-folder-input',
                 'aria-label',
               )}
               className="text-xs"
             />
-            <datalist id="library-url-folder-suggestions">
+            <datalist id="bundle-url-folder-suggestions">
               {existingFolders.map((folder) => (
                 <option key={folder} value={folder} />
               ))}
@@ -279,8 +279,8 @@ export function UrlImportDialog({
             )}
             <span>
               {submitting
-                ? formatFluentMessage(l10n, 'library-url-import-submitting')
-                : formatFluentMessage(l10n, 'library-url-import-submit')}
+                ? formatFluentMessage(l10n, 'bundle-url-import-submitting')
+                : formatFluentMessage(l10n, 'bundle-url-import-submit')}
             </span>
           </Button>
         </DialogFooter>

@@ -8,8 +8,15 @@ lanes-studio-doc-title = ★ { $title }
 lanes-studio-badge-vrecipe = Playable Recipe (vrecipe)
 lanes-studio-badge-vlayer = Modular Layer (vlayer)
 lanes-studio-status-draft = Unsaved Draft
+lanes-studio-status-unsaved = Unsaved
 lanes-studio-unsaved-badge = Unsaved Edits
 lanes-studio-saved-badge = Saved
+lanes-studio-toggle-explorer =
+    .aria-label = Toggle left resource explorer
+    .title = Explorer
+lanes-studio-kind-short-vlayer = Module
+lanes-studio-kind-short-vrecipe = Recipe
+lanes-studio-doc-props-btn = Properties
 lanes-studio-new-doc-btn = New Blank
 lanes-studio-open-doc-btn = Open Layer…
 lanes-studio-identity-title = Pure Native Chat
@@ -67,15 +74,15 @@ lanes-save-submitting = Saving…
 
 # Left Column: Unified Work Structure Stack
 lanes-stack-launching = Starting session…
-lanes-stack-work-heading = Work Layer Stack
-lanes-stack-merged-selector = Merged Overview (Final)
+lanes-stack-work-heading = Layer Stack
+lanes-stack-merged-selector = Merged Overview
 lanes-stack-merged-desc = View final merged content and diffs across base + self
-lanes-stack-self-badge = Self · Top
+lanes-stack-self-badge = Self
 lanes-stack-self-subtitle-with-base = Additions & overrides atop base layers
 lanes-stack-self-subtitle-standalone = The standalone layer you are editing
-lanes-stack-base-heading = ↓ Base Layers (Top Overrides Lower)
+lanes-stack-base-heading = ↓ Base Layers
 lanes-stack-clear-base-btn = Clear Bases
-lanes-stack-base-empty-hint = No base layers (standalone layer). Click below to stack reusable bricks or recipes underneath.
+lanes-stack-base-empty-hint = No base layers (standalone). Click below to stack reusable bricks underneath.
 lanes-stack-add-base-btn = Add Base Layer
 lanes-stack-move-higher =
     .aria-label = Raise stack precedence (move higher)
@@ -136,7 +143,9 @@ lanes-overrides-heading = Cross-Layer Overrides ({ $count })
 lanes-overrides-clean = No conflicts across layers (no shared items overridden or suppressed)
 lanes-overrides-category-sections = System Prompt
 lanes-overrides-category-triggers = Trigger
-lanes-overrides-category-state = World State
+lanes-overrides-category-state = State & Data
+lanes-overrides-category-cast = Cast & Openings
+lanes-overrides-category-advanced = Scripts & Advanced
 lanes-overrides-category-capabilities = Capability
 lanes-overrides-cap-drama-xml = Drama XML
 lanes-overrides-cap-mechanics = Mechanics
@@ -154,9 +163,11 @@ lanes-overrides-summary-replaced = modified { $count }: { $paths }
 lanes-overrides-summary-removed = removed { $count }: { $paths }
 lanes-overrides-summary-mixed = { $parts }: { $paths }
 
-lanes-prim-tab-sections = System Prompts
-lanes-prim-tab-triggers = Triggered Lore & Rules
-lanes-prim-tab-state = World State
+lanes-prim-tab-sections = Prompts
+lanes-prim-tab-triggers = Triggers
+lanes-prim-tab-state = State & Data
+lanes-prim-tab-cast = Cast & Openings
+lanes-prim-tab-advanced = Scripts & Advanced
 lanes-prim-tab-capabilities = Capabilities
 
 # Merged Overview Context & Write-Through Copy
@@ -177,8 +188,10 @@ lanes-base-readonly-open-btn = Open Layer to Edit ↗
 lanes-base-readonly-includes-label = Further includes:
 lanes-base-readonly-sections-empty = This base layer defines no system prompts.
 lanes-base-readonly-triggers-empty = This base layer defines no triggered lore or rules.
-lanes-base-readonly-state-empty = This base layer defines no world state fields or initial values.
-lanes-base-readonly-caps-empty = This base layer declares no capabilities.
+lanes-base-readonly-state-empty = This base layer defines no world state fields, initial values, or lookup tables.
+lanes-base-readonly-cast-empty = This base layer defines no cast or opening scenes.
+lanes-base-readonly-caps-empty = This base layer declares no scripts or runtime options.
+lanes-folded-cast-empty = No cast or opening scenes configured in this stack.
 lanes-base-readonly-cap-enabled = Enabled
 lanes-base-readonly-cap-disabled = Disabled / Masked
 lanes-base-readonly-schema-fields = State Field Definitions (Read-Only)
@@ -326,8 +339,10 @@ lanes-cap-openings-desc = Configures selectable opening scenes and state overrid
 
 lanes-multi-actor-max-label = Max actors responding per turn (maxActorsPerTurn)
 
-lanes-cast-panel-heading = Cast Actors & Player Persona
+lanes-cast-panel-heading = Cast & Player Persona
 lanes-cast-add-actor-btn = Add Actor
+lanes-cast-mask-inherited-btn = Mask Inherited Cast
+lanes-cast-masked-notice = Inherited cast is masked in ★ Self Layer.
 lanes-cast-actors-empty = No actors configured yet. Click "Add Actor" to define cast profiles.
 lanes-cast-actor-id-input =
     .placeholder = Actor ID (e.g. aria)
@@ -354,8 +369,10 @@ lanes-cast-player-desc-input =
     .placeholder = Player role description (optional)
     .aria-label = Player persona description
 
-lanes-openings-panel-heading = Opening Branches Editor
+lanes-openings-panel-heading = Opening Scenes
 lanes-openings-add-btn = Add Opening Branch
+lanes-openings-mask-inherited-btn = Mask Inherited Openings
+lanes-openings-masked-notice = Inherited opening scenes are masked in ★ Self Layer.
 lanes-openings-id-input =
     .placeholder = Opening ID (e.g. opening-rain)
     .aria-label = Opening branch ID
@@ -413,9 +430,11 @@ lanes-sandbox-test-error-badge = Script error [{ $code }]: { $message }
 lanes-sandbox-masked-badge = Masked (null)
 lanes-sandbox-inherited-scripts-label = Inherited scripts:
 
-lanes-sandbox-tables-heading = Static Lookup Tables (tables)
+lanes-sandbox-tables-heading = Static Lookup Tables
+lanes-sandbox-tables-short-hint = Zero-token JSON tables exposed via ctx.tables
 lanes-sandbox-tables-desc = Structured JSON reference tables exposed via ctx.tables with zero Tier 0 prompt token cost.
-lanes-sandbox-tables-add = Add Table
+lanes-sandbox-tables-add = Add Static Table
+lanes-sandbox-table-inspect-toggle = Inspect Table JSON
 lanes-sandbox-tables-empty = No static lookup tables defined on ★ Self Layer yet.
 lanes-sandbox-table-key-input =
     .placeholder = Table key (e.g. loot_table)
@@ -425,7 +444,9 @@ lanes-sandbox-table-json-input =
     .aria-label = Static table JSON object
 lanes-sandbox-inherited-tables-label = Inherited tables:
 
-lanes-sandbox-ui-heading = Isolated Custom HUD (sandboxUi)
+lanes-sandbox-ui-heading = Custom HTML HUD
+lanes-sandbox-ui-configure-btn = Configure Custom HUD
+lanes-sandbox-ui-configured = Configured
 lanes-sandbox-ui-desc = Renders inside a cross-origin-isolated iframe (sandbox="allow-scripts" only) communicating via window.Virtualism.
 lanes-sandbox-ui-title-input =
     .placeholder = HUD Title (optional)
@@ -715,3 +736,65 @@ lanes-edit-dialog-shortcut-hint = Ctrl/⌘ + Enter to save
 lanes-stack-drag-handle =
     .aria-label = Drag to reorder base layer "{ $title }"
     .title = Drag to reorder base layer precedence
+
+# Advanced Runtime Card
+lanes-advanced-runtime-heading = Runtime Protocols & Options
+
+# IDE Left Resource Explorer
+lanes-explorer-heading = Explorer
+lanes-explorer-new-btn = New
+lanes-explorer-import-btn = Import
+lanes-explorer-import-local = Upload Local Pack / Poster…
+lanes-explorer-import-url = Import from URL…
+lanes-explorer-new-folder = New Folder…
+lanes-explorer-refresh = Refresh Explorer
+lanes-explorer-new-folder-input =
+    .placeholder = e.g. fantasy/characters
+    .aria-label = New folder path
+lanes-explorer-create-folder-confirm = Create Folder
+lanes-explorer-search-input =
+    .placeholder = Search files or #tags…
+    .aria-label = Search explorer
+lanes-explorer-clear-tags = Clear
+lanes-explorer-empty = No matching items. Click New or drop a pack here.
+lanes-explorer-root-name = Root (/)
+lanes-explorer-folder-toggle-aria =
+    .aria-label = Expand or collapse folder { $name }
+lanes-explorer-rename-folder-aria =
+    .aria-label = Rename folder { $folder }
+    .title = Rename folder
+lanes-explorer-file-menu-aria =
+    .aria-label = More actions for "{ $title }"
+    .title = More actions
+lanes-explorer-action-add-base = Stack as Base
+lanes-explorer-action-move = Move to Folder…
+lanes-explorer-action-export-vrecipe = Export .vrecipe
+lanes-explorer-action-export-vlayer = Export .vlayer
+lanes-explorer-action-export-poster = Export Poster PNG
+lanes-explorer-pending-trust =
+    { $count ->
+        [one] 1 pending plugin
+       *[other] { $count } pending plugins
+    }
+lanes-explorer-review-trust = Review
+lanes-folder-moved-notice =
+    Moved { $count ->
+        [one] 1 item
+       *[other] { $count } items
+    } to { $folder }
+
+# Move / Rename Folder Dialog
+lanes-move-folder-title = Move "{ $title }" to Folder
+lanes-move-folder-desc = Virtual folders only organize your workspace. Layer IDs and cross-layer includes stay untouched.
+lanes-rename-folder-title = Rename Folder "{ $folder }"
+lanes-rename-folder-desc =
+    Moves { $count ->
+        [one] 1 layer
+       *[other] { $count } layers
+    } in this folder subtree to the new path without changing any layer ID.
+lanes-move-folder-input-label = Target Folder Path
+lanes-move-folder-input =
+    .placeholder = e.g. fantasy/characters (leave blank for Root)
+    .aria-label = Target folder path
+lanes-move-folder-hint = Use "/" for nested directories, or leave blank to move to Root (/).
+lanes-move-folder-confirm = Move

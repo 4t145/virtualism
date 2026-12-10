@@ -12,7 +12,18 @@ import {
   readCastCapability,
   readOpeningsCapability,
 } from '@virtualism/shared';
-import { Anchor, Ban, Cpu, Database, Info, Plus, Sparkles, Wrench } from 'lucide-react';
+import {
+  Anchor,
+  Ban,
+  Code2,
+  Database,
+  Info,
+  Plus,
+  Sparkles,
+  Table2,
+  Users,
+  Wrench,
+} from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { formatFluentMessage } from '../../../shared/i18n.ts';
 import {
@@ -90,6 +101,16 @@ const FOLDED_CAPABILITY_TOGGLES = [
 const TOGGLE_CAPABILITY_IDS: ReadonlySet<string> = new Set(
   FOLDED_CAPABILITY_TOGGLES.map((cap) => cap.id),
 );
+
+function isStudioPrimitiveKey(value: string): value is StudioPrimitiveKey {
+  return (
+    value === 'sections' ||
+    value === 'triggers' ||
+    value === 'state' ||
+    value === 'cast' ||
+    value === 'advanced'
+  );
+}
 
 function resolveCapabilityDisplayName(l10n: ReactLocalization, capId: string): string {
   switch (capId) {
@@ -261,26 +282,34 @@ export function FoldedPrimitivesView({
     [capabilityDiffs],
   );
 
-  const removedNonToggleCapDiffs = useMemo(
+  const removedAdvancedCapDiffs = useMemo(
     () =>
       capabilityDiffs.filter(
-        (item) => !item.active && !TOGGLE_CAPABILITY_IDS.has(item.capabilityId),
+        (item) =>
+          !item.active &&
+          !TOGGLE_CAPABILITY_IDS.has(item.capabilityId) &&
+          item.capabilityId !== BUILTIN_CAPABILITY_IDS.cast &&
+          item.capabilityId !== BUILTIN_CAPABILITY_IDS.openings,
       ),
     [capabilityDiffs],
   );
 
   const castDiff = capDiffById.get(BUILTIN_CAPABILITY_IDS.cast);
   const openingsDiff = capDiffById.get(BUILTIN_CAPABILITY_IDS.openings);
-  const stateRootCount = stateTreeDiff.roots.length;
-  const actorProfiles = Object.values(readCastCapability(folded.capabilities).actors);
+  const castInfo = readCastCapability(folded.capabilities);
+  const actorProfiles = Object.values(castInfo.actors);
   const foldedOpenings = readOpeningsCapability(folded.capabilities);
   const foldedScripts = Object.values(folded.scripts);
   const foldedTables = Object.entries(folded.tables);
-  const capCount =
-    Object.keys(folded.capabilities).length +
-    foldedScripts.length +
-    foldedTables.length +
-    (folded.sandboxUi !== undefined ? 1 : 0);
+
+  const stateTabCount = stateTreeDiff.roots.length + foldedTables.length;
+  const castTabCount =
+    actorProfiles.length + foldedOpenings.length + (castInfo.playerPersona !== undefined ? 1 : 0);
+  const advancedCapCount = Object.keys(folded.capabilities).filter(
+    (id) => id !== BUILTIN_CAPABILITY_IDS.cast && id !== BUILTIN_CAPABILITY_IDS.openings,
+  ).length;
+  const advancedTabCount =
+    advancedCapCount + foldedScripts.length + (folded.sandboxUi !== undefined ? 1 : 0);
 
   return (
     <section
@@ -299,12 +328,7 @@ export function FoldedPrimitivesView({
       <Tabs
         value={activeTab}
         onValueChange={(next) => {
-          if (
-            next === 'sections' ||
-            next === 'triggers' ||
-            next === 'state' ||
-            next === 'capabilities'
-          ) {
+          if (isStudioPrimitiveKey(next)) {
             onTabChange(next);
           }
         }}
@@ -313,35 +337,52 @@ export function FoldedPrimitivesView({
           <TabsTrigger value="sections" data-primitive-tab="sections">
             <Anchor className="h-3.5 w-3.5 text-lane-pinned" aria-hidden="true" />
             <span>{formatFluentMessage(l10n, 'lanes-prim-tab-sections')}</span>
-            <Badge variant="muted" className="ml-0.5 font-mono text-[10px]">
-              {folded.sections.length}
-            </Badge>
+            {folded.sections.length > 0 && (
+              <Badge variant="muted" className="ml-0.5 font-mono text-[10px]">
+                {folded.sections.length}
+              </Badge>
+            )}
           </TabsTrigger>
           <TabsTrigger value="triggers" data-primitive-tab="triggers">
             <Sparkles className="h-3.5 w-3.5 text-lane-ephemeral" aria-hidden="true" />
             <span>{formatFluentMessage(l10n, 'lanes-prim-tab-triggers')}</span>
-            <Badge variant="muted" className="ml-0.5 font-mono text-[10px]">
-              {folded.triggers.length}
-            </Badge>
+            {folded.triggers.length > 0 && (
+              <Badge variant="muted" className="ml-0.5 font-mono text-[10px]">
+                {folded.triggers.length}
+              </Badge>
+            )}
           </TabsTrigger>
           <TabsTrigger value="state" data-primitive-tab="state">
             <Database className="h-3.5 w-3.5 text-lane-ledger" aria-hidden="true" />
             <span>{formatFluentMessage(l10n, 'lanes-prim-tab-state')}</span>
-            <Badge variant="muted" className="ml-0.5 font-mono text-[10px]">
-              {stateRootCount}
-            </Badge>
+            {stateTabCount > 0 && (
+              <Badge variant="muted" className="ml-0.5 font-mono text-[10px]">
+                {stateTabCount}
+              </Badge>
+            )}
           </TabsTrigger>
-          <TabsTrigger value="capabilities" data-primitive-tab="capabilities">
-            <Cpu className="h-3.5 w-3.5 text-accent-primary" aria-hidden="true" />
-            <span>{formatFluentMessage(l10n, 'lanes-prim-tab-capabilities')}</span>
-            <Badge variant="muted" className="ml-0.5 font-mono text-[10px]">
-              {capCount}
-            </Badge>
+          <TabsTrigger value="cast" data-primitive-tab="cast">
+            <Users className="h-3.5 w-3.5 text-accent-primary" aria-hidden="true" />
+            <span>{formatFluentMessage(l10n, 'lanes-prim-tab-cast')}</span>
+            {castTabCount > 0 && (
+              <Badge variant="muted" className="ml-0.5 font-mono text-[10px]">
+                {castTabCount}
+              </Badge>
+            )}
+          </TabsTrigger>
+          <TabsTrigger value="advanced" data-primitive-tab="advanced">
+            <Code2 className="h-3.5 w-3.5 text-fg-secondary" aria-hidden="true" />
+            <span>{formatFluentMessage(l10n, 'lanes-prim-tab-advanced')}</span>
+            {advancedTabCount > 0 && (
+              <Badge variant="muted" className="ml-0.5 font-mono text-[10px]">
+                {advancedTabCount}
+              </Badge>
+            )}
           </TabsTrigger>
         </TabsList>
 
-        {/* Tab 1: Folded Sections + Inline Git Diffs + Deleted Section Diff Cards */}
-        <TabsContent value="sections" className="space-y-3 pt-2">
+        {/* Tab 1: Folded Sections */}
+        <TabsContent value="sections" className="space-y-3 pt-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <span className="text-fg-secondary">
               {formatFluentMessage(l10n, 'lanes-tier0-hint')}
@@ -415,8 +456,8 @@ export function FoldedPrimitivesView({
           )}
         </TabsContent>
 
-        {/* Tab 2: Folded Triggers + Inline Git Field/Text Diffs + Deleted Trigger Diff Cards */}
-        <TabsContent value="triggers" className="space-y-3 pt-2">
+        {/* Tab 2: Folded Triggers */}
+        <TabsContent value="triggers" className="space-y-3 pt-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <span className="text-fg-secondary">
               {formatFluentMessage(l10n, 'lanes-tier2-hint')}
@@ -503,8 +544,8 @@ export function FoldedPrimitivesView({
           )}
         </TabsContent>
 
-        {/* Tab 3: Interactive Recursive World State Tree Diff Explorer */}
-        <TabsContent value="state" className="space-y-3 pt-2 text-xs">
+        {/* Tab 3: State & Static Lookup Tables */}
+        <TabsContent value="state" className="space-y-3 pt-2.5 text-xs">
           <div
             className={
               folded.hasStateTracking
@@ -563,11 +604,174 @@ export function FoldedPrimitivesView({
               </div>
             </CollapsiblePanel>
           )}
+
+          {foldedTables.length > 0 && (
+            <div className="space-y-2 border-t border-border-subtle pt-3">
+              <div className="flex items-center gap-1.5 font-semibold text-fg-primary">
+                <Table2 className="h-3.5 w-3.5 text-lane-ledger" aria-hidden="true" />
+                <span>{formatFluentMessage(l10n, 'lanes-sandbox-tables-heading')}</span>
+                <Badge variant="muted" className="font-mono text-[10px]">
+                  {foldedTables.length}
+                </Badge>
+              </div>
+              <div className="space-y-2">
+                {foldedTables.map(([tableKey, tableData]) => (
+                  <CollapsiblePanel key={tableKey} title={tableKey} defaultOpen={false}>
+                    <div className="max-h-48 overflow-auto">
+                      <TavernJsonTree
+                        data={tableData}
+                        label={tableKey}
+                        copyable={true}
+                        expandTopLevel={true}
+                      />
+                    </div>
+                  </CollapsiblePanel>
+                ))}
+              </div>
+            </div>
+          )}
         </TabsContent>
 
-        {/* Tab 4: Folded Capabilities, Tree Diffs, Emergent Tools, Cast & Openings */}
-        <TabsContent value="capabilities" className="space-y-3 pt-2 text-xs">
-          <div className="space-y-2">
+        {/* Tab 4: Cast & Openings */}
+        <TabsContent value="cast" className="space-y-3 pt-2.5 text-xs">
+          {actorProfiles.length === 0 &&
+          castInfo.playerPersona === undefined &&
+          foldedOpenings.length === 0 &&
+          castDiff?.active !== true &&
+          openingsDiff?.active !== true ? (
+            <p className="rounded-lg border border-dashed border-border-subtle bg-surface-canvas/50 p-4 text-center text-fg-muted">
+              {formatFluentMessage(l10n, 'lanes-folded-cast-empty')}
+            </p>
+          ) : (
+            <>
+              {(actorProfiles.length > 0 ||
+                castInfo.playerPersona !== undefined ||
+                castDiff?.active === true) && (
+                <div
+                  data-capability-diff-card="cast"
+                  className="space-y-2 rounded-lg border border-border-subtle bg-surface-canvas p-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 font-semibold text-fg-primary">
+                    <span>
+                      {formatFluentMessage(l10n, 'lanes-actors-heading', {
+                        count: actorProfiles.length,
+                      })}
+                    </span>
+                    {folded.provenance.capabilities[BUILTIN_CAPABILITY_IDS.cast] !== undefined && (
+                      <ProvenanceBadge
+                        entry={folded.provenance.capabilities[BUILTIN_CAPABILITY_IDS.cast]}
+                        {...(layerTitles !== undefined ? { layerTitles } : {})}
+                      />
+                    )}
+                  </div>
+                  {actorProfiles.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {actorProfiles.map((actor) => (
+                        <Badge key={actor.id} variant="muted">
+                          {actor.name}
+                        </Badge>
+                      ))}
+                    </div>
+                  )}
+                  {castInfo.playerPersona !== undefined && (
+                    <div className="text-[11px] text-fg-secondary">
+                      {formatFluentMessage(l10n, 'lanes-base-readonly-player-persona', {
+                        name: castInfo.playerPersona.name,
+                      })}
+                    </div>
+                  )}
+                  {castDiff?.configTreeDiff !== undefined && (
+                    <StateTreeDiffExplorer
+                      diff={castDiff.configTreeDiff}
+                      {...(layerTitles !== undefined ? { layerTitles } : {})}
+                      scope="capability:cast"
+                    />
+                  )}
+                </div>
+              )}
+
+              {(foldedOpenings.length > 0 || openingsDiff?.active === true) && (
+                <div
+                  data-capability-diff-card="openings"
+                  className="space-y-2 rounded-lg border border-border-subtle bg-surface-canvas p-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 font-semibold text-fg-primary">
+                    <div className="flex items-center gap-1.5">
+                      <span>{formatFluentMessage(l10n, 'lanes-openings-heading')}</span>
+                      <Badge variant="muted">{foldedOpenings.length}</Badge>
+                    </div>
+                    {folded.provenance.capabilities[BUILTIN_CAPABILITY_IDS.openings] !==
+                      undefined && (
+                      <ProvenanceBadge
+                        entry={folded.provenance.capabilities[BUILTIN_CAPABILITY_IDS.openings]}
+                        {...(layerTitles !== undefined ? { layerTitles } : {})}
+                      />
+                    )}
+                  </div>
+                  {foldedOpenings.length > 0 && (
+                    <ul className="space-y-1.5">
+                      {foldedOpenings.map((opening) => (
+                        <li
+                          key={opening.id}
+                          className="rounded border border-border-subtle bg-surface-panel px-2.5 py-1.5"
+                        >
+                          <div className="font-medium text-fg-primary">{opening.title}</div>
+                          <p className="line-clamp-2 text-[11px] text-fg-muted">
+                            {opening.segments.map((seg) => seg.markdown).join(' ')}
+                          </p>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {openingsDiff?.configTreeDiff !== undefined &&
+                    openingsDiff.configTreeDiff.counts.totalChanges > 0 && (
+                      <StateTreeDiffExplorer
+                        diff={openingsDiff.configTreeDiff}
+                        {...(layerTitles !== undefined ? { layerTitles } : {})}
+                        scope="capability:openings"
+                      />
+                    )}
+                </div>
+              )}
+            </>
+          )}
+        </TabsContent>
+
+        {/* Tab 5: Scripts, Runtime Protocols & Advanced */}
+        <TabsContent value="advanced" className="space-y-3 pt-2.5 text-xs">
+          {/* Active Sandbox Scripts & Custom HUD */}
+          {foldedScripts.length > 0 && (
+            <div className="space-y-1.5 rounded-lg border border-border-subtle bg-surface-canvas p-3">
+              <div className="flex items-center gap-1.5 font-semibold text-fg-primary">
+                <Code2 className="h-3.5 w-3.5 text-accent-primary" aria-hidden="true" />
+                <span>{formatFluentMessage(l10n, 'lanes-sandbox-scripts-heading')}</span>
+                <Badge variant="muted" className="font-mono text-[10px]">
+                  {foldedScripts.length}
+                </Badge>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {foldedScripts.map((script) => (
+                  <Badge key={script.id} variant="accent" className="font-mono text-[11px]">
+                    {script.id}
+                  </Badge>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {folded.sandboxUi !== undefined && (
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-border-subtle bg-surface-canvas px-3 py-2">
+              <span className="font-semibold text-fg-primary">
+                {formatFluentMessage(l10n, 'lanes-sandbox-ui-heading')}
+              </span>
+              <Badge variant="accent" className="text-[10px]">
+                {folded.sandboxUi.title ?? formatFluentMessage(l10n, 'lanes-sandbox-ui-configured')}
+              </Badge>
+            </div>
+          )}
+
+          {/* Compact Runtime Protocol Toggles (write-through to ★ Self Layer) */}
+          <div className="divide-y divide-border-subtle rounded-lg border border-border-subtle bg-surface-canvas">
             {FOLDED_CAPABILITY_TOGGLES.map((cap) => {
               const enabled = Object.hasOwn(folded.capabilities, cap.id);
               const prov = folded.provenance.capabilities[cap.id];
@@ -601,9 +805,7 @@ export function FoldedPrimitivesView({
                   key={cap.id}
                   data-capability-row={cap.id}
                   className={
-                    isDisabledDiff
-                      ? 'space-y-2 rounded-lg border border-status-danger/45 bg-status-danger/10 p-2.5'
-                      : 'space-y-2 rounded-lg border border-border-subtle bg-surface-canvas p-2.5'
+                    isDisabledDiff ? 'space-y-1.5 bg-status-danger/10 p-2.5' : 'space-y-1.5 p-2.5'
                   }
                 >
                   <div className="flex items-center justify-between gap-2">
@@ -655,6 +857,7 @@ export function FoldedPrimitivesView({
             })}
           </div>
 
+          {/* Emergent Tools Summary */}
           <div className="space-y-1.5 rounded-lg border border-border-subtle bg-surface-canvas p-3">
             <div className="flex items-center gap-1.5 font-semibold text-fg-primary">
               <Wrench className="h-3.5 w-3.5 text-lane-ledger" aria-hidden="true" />
@@ -673,89 +876,6 @@ export function FoldedPrimitivesView({
             )}
           </div>
 
-          {/* Cast Capability Summary + Config Tree Diff */}
-          {(actorProfiles.length > 0 || castDiff?.active === true) && (
-            <div
-              data-capability-diff-card="cast"
-              className="space-y-2 rounded-lg border border-border-subtle bg-surface-canvas p-3"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2 font-semibold text-fg-primary">
-                <span>
-                  {formatFluentMessage(l10n, 'lanes-actors-heading', {
-                    count: actorProfiles.length,
-                  })}
-                </span>
-                {folded.provenance.capabilities[BUILTIN_CAPABILITY_IDS.cast] !== undefined && (
-                  <ProvenanceBadge
-                    entry={folded.provenance.capabilities[BUILTIN_CAPABILITY_IDS.cast]}
-                    {...(layerTitles !== undefined ? { layerTitles } : {})}
-                  />
-                )}
-              </div>
-              {actorProfiles.length > 0 && (
-                <div className="flex flex-wrap gap-1.5">
-                  {actorProfiles.map((actor) => (
-                    <Badge key={actor.id} variant="muted">
-                      {actor.name}
-                    </Badge>
-                  ))}
-                </div>
-              )}
-              {castDiff?.configTreeDiff !== undefined && (
-                <StateTreeDiffExplorer
-                  diff={castDiff.configTreeDiff}
-                  {...(layerTitles !== undefined ? { layerTitles } : {})}
-                  scope="capability:cast"
-                />
-              )}
-            </div>
-          )}
-
-          {/* Openings Capability Summary + Config Tree Diff */}
-          {(foldedOpenings.length > 0 || openingsDiff?.active === true) && (
-            <div
-              data-capability-diff-card="openings"
-              className="space-y-2 rounded-lg border border-border-subtle bg-surface-canvas p-3"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2 font-semibold text-fg-primary">
-                <div className="flex items-center gap-1.5">
-                  <span>{formatFluentMessage(l10n, 'lanes-openings-heading')}</span>
-                  <Badge variant="muted">{foldedOpenings.length}</Badge>
-                </div>
-                {folded.provenance.capabilities[BUILTIN_CAPABILITY_IDS.openings] !== undefined && (
-                  <ProvenanceBadge
-                    entry={folded.provenance.capabilities[BUILTIN_CAPABILITY_IDS.openings]}
-                    {...(layerTitles !== undefined ? { layerTitles } : {})}
-                  />
-                )}
-              </div>
-              {foldedOpenings.length > 0 && (
-                <ul className="space-y-1.5">
-                  {foldedOpenings.map((opening) => (
-                    <li
-                      key={opening.id}
-                      className="rounded border border-border-subtle bg-surface-panel px-2.5 py-1.5"
-                    >
-                      <div className="font-medium text-fg-primary">{opening.title}</div>
-                      <p className="line-clamp-2 text-[11px] text-fg-muted">
-                        {opening.segments.map((seg) => seg.markdown).join(' ')}
-                      </p>
-                    </li>
-                  ))}
-                </ul>
-              )}
-              {openingsDiff?.configTreeDiff !== undefined &&
-                openingsDiff.configTreeDiff.counts.totalChanges > 0 && (
-                  <StateTreeDiffExplorer
-                    diff={openingsDiff.configTreeDiff}
-                    {...(layerTitles !== undefined ? { layerTitles } : {})}
-                    scope="capability:openings"
-                  />
-                )}
-            </div>
-          )}
-
-          {/* Custom Structured JSON Capabilities */}
           {customStructuredCapDiffs.map((capDiff) => (
             <div
               key={capDiff.capabilityId}
@@ -781,15 +901,14 @@ export function FoldedPrimitivesView({
             </div>
           ))}
 
-          {/* Non-Toggle Capabilities Disabled (`false`) by Higher Layers */}
-          {removedNonToggleCapDiffs.length > 0 && (
+          {removedAdvancedCapDiffs.length > 0 && (
             <div className="space-y-2">
               <div className="font-semibold text-status-danger">
                 {formatFluentMessage(l10n, 'lanes-diff-cap-removed-heading', {
-                  count: removedNonToggleCapDiffs.length,
+                  count: removedAdvancedCapDiffs.length,
                 })}
               </div>
-              {removedNonToggleCapDiffs.map((capDiff) => {
+              {removedAdvancedCapDiffs.map((capDiff) => {
                 const removerTitle = resolveLayerDisplayTitle(
                   capDiff.removedByLayerId ?? capDiff.winningLayerId,
                   layerTitles,
@@ -804,108 +923,37 @@ export function FoldedPrimitivesView({
                   <div
                     key={capDiff.capabilityId}
                     data-capability-disabled-diff={capDiff.capabilityId}
-                    className="space-y-2 rounded-lg border border-status-danger/45 bg-status-danger/10 p-3"
+                    className="space-y-1.5 rounded-lg border border-status-danger/45 bg-status-danger/10 p-2.5"
                   >
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <Badge variant="danger" className="font-mono text-[10px]">
-                        {formatFluentMessage(l10n, 'lanes-diff-status-removed')}
+                      <Badge variant="danger" className="font-mono">
+                        ✕
                       </Badge>
-                      <span className="font-semibold text-status-danger line-through">
+                      <span className="font-semibold text-fg-primary line-through">
                         {resolveCapabilityDisplayName(l10n, capDiff.capabilityId)}
                       </span>
+                      <span className="text-[11px] text-status-danger">
+                        {formatFluentMessage(l10n, 'lanes-diff-cap-disabled-notice', {
+                          remover: removerTitle,
+                          origin: prevTitle,
+                        })}
+                      </span>
                     </div>
-                    <p className="text-[11px] text-status-danger">
-                      {formatFluentMessage(l10n, 'lanes-diff-cap-disabled-notice', {
-                        remover: removerTitle,
-                        origin: prevTitle,
-                      })}
-                    </p>
-                    {capDiff.configTreeDiff !== undefined && (
-                      <StateTreeDiffExplorer
-                        diff={capDiff.configTreeDiff}
-                        {...(layerTitles !== undefined ? { layerTitles } : {})}
-                        scope={`capability-removed:${capDiff.capabilityId}`}
-                        compact={true}
-                      />
-                    )}
                   </div>
                 );
               })}
             </div>
           )}
-
-          {/* Folded Tier-1 Sandbox Scripts, Tables & Isolated Story UI Summary */}
-          {(foldedScripts.length > 0 ||
-            foldedTables.length > 0 ||
-            folded.sandboxUi !== undefined) && (
-            <div
-              data-folded-sandbox-summary="true"
-              className="space-y-2.5 rounded-lg border border-border-subtle bg-surface-canvas p-3"
-            >
-              <div className="font-semibold text-fg-primary">
-                {formatFluentMessage(l10n, 'lanes-sandbox-panel-heading')}
-              </div>
-
-              {foldedScripts.length > 0 && (
-                <div className="space-y-1">
-                  <div className="text-[11px] text-fg-secondary">
-                    {formatFluentMessage(l10n, 'lanes-sandbox-scripts-heading')}
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {foldedScripts.map((script) => (
-                      <Badge key={script.id} variant="accent" className="font-mono text-[10px]">
-                        {script.id}
-                      </Badge>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {foldedTables.length > 0 && (
-                <div className="space-y-1.5">
-                  <div className="text-[11px] text-fg-secondary">
-                    {formatFluentMessage(l10n, 'lanes-sandbox-tables-heading')}
-                  </div>
-                  <div className="space-y-1.5">
-                    {foldedTables.map(([tableKey, tableData]) => (
-                      <div
-                        key={tableKey}
-                        className="max-h-40 overflow-auto rounded border border-border-subtle bg-surface-panel p-2"
-                      >
-                        <TavernJsonTree
-                          data={tableData}
-                          label={tableKey}
-                          copyable={true}
-                          expandTopLevel={false}
-                        />
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {folded.sandboxUi !== undefined && (
-                <div className="flex items-center gap-2 text-[11px]">
-                  <span className="text-fg-secondary">
-                    {formatFluentMessage(l10n, 'lanes-sandbox-ui-heading')}
-                  </span>
-                  <Badge variant="accent" className="text-[10px]">
-                    {folded.sandboxUi.title ??
-                      formatFluentMessage(l10n, 'lanes-sandbox-ui-heading')}
-                  </Badge>
-                </div>
-              )}
-            </div>
-          )}
         </TabsContent>
       </Tabs>
 
+      {/* Dedicated Modal Dialogs for Merged Overview Write-Through */}
       <SectionEditDialog
         open={sectionDialogInitial !== null}
         scope="stack-override"
         initial={sectionDialogInitial}
-        onOpenChange={(nextOpen) => {
-          if (!nextOpen) {
+        onOpenChange={(open) => {
+          if (!open) {
             setSectionDialogInitial(null);
           }
         }}
@@ -916,8 +964,8 @@ export function FoldedPrimitivesView({
         open={triggerDialogInitial !== null}
         scope="stack-override"
         initial={triggerDialogInitial}
-        onOpenChange={(nextOpen) => {
-          if (!nextOpen) {
+        onOpenChange={(open) => {
+          if (!open) {
             setTriggerDialogInitial(null);
           }
         }}

@@ -45,10 +45,14 @@ export interface CreateShellNavigationStoreOptions {
  * so `<SessionProvider session={activeSessionScopeTarget}>` always receives a live binding on
  * first render without `<StrictMode>` double-invocation leaks.
  */
+function normalizePanelId(panel: TavernMainPanelId): TavernMainPanelId {
+  return panel === 'library' ? 'canvas' : panel;
+}
+
 export function createShellNavigationStore(
   options?: Readonly<CreateShellNavigationStoreOptions>,
 ): ShellNavigationStore {
-  const initialPanel: TavernMainPanelId = options?.initialPanel ?? 'chat';
+  const initialPanel: TavernMainPanelId = normalizePanelId(options?.initialPanel ?? 'chat');
   const initialPreviousWorkspacePanel: TavernMainPanelId =
     initialPanel === 'settings' ? 'chat' : initialPanel;
   const initialSettingsSection: TavernSettingsSectionId =
@@ -84,19 +88,20 @@ export function createShellNavigationStore(
       if (disposed) {
         return;
       }
+      const normalizedPanel = normalizePanelId(panel);
       const prev = store.getSnapshot();
-      if (prev.activePanel === panel) {
+      if (prev.activePanel === normalizedPanel) {
         return;
       }
       const nextPreviousWorkspacePanel =
-        panel !== 'settings'
-          ? panel
+        normalizedPanel !== 'settings'
+          ? normalizedPanel
           : prev.activePanel !== 'settings'
             ? prev.activePanel
             : prev.previousWorkspacePanel;
       store.set({
         ...prev,
-        activePanel: panel,
+        activePanel: normalizedPanel,
         previousWorkspacePanel: nextPreviousWorkspacePanel,
       });
     },

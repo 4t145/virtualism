@@ -1,7 +1,9 @@
 import { useLocalization } from '@fluent/react';
 import {
   assertNever,
+  type ExportBundleFormat,
   type LayerId,
+  type PendingCodeTrustSummary,
   type PromptLayerDef,
   promptLayerDefSchema,
   readOpeningsCapability,
@@ -9,6 +11,7 @@ import {
 } from '@virtualism/shared';
 import { ShieldAlert } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { createBundleImportApi, createBundleImportFlowStore } from '../features/bundle-import.ts';
 import { formatFluentMessage } from '../shared/i18n.ts';
 import { Badge, Button, type CanvasNavigationIntent, useTavernShell } from '../shared/ui.ts';
 import {
@@ -34,6 +37,7 @@ import { buildLayerTitleMap } from './prompt-lanes-board/model/tree-diff.ts';
 import { BaseLayerReadonlyView } from './prompt-lanes-board/ui/base-layer-readonly-view.tsx';
 import { CompilePreviewDialog } from './prompt-lanes-board/ui/compile-preview-dialog.tsx';
 import { CrossLayerOverridesBar } from './prompt-lanes-board/ui/cross-layer-overrides-bar.tsx';
+import { DocPropertiesDrawer } from './prompt-lanes-board/ui/doc-properties-drawer.tsx';
 import { FoldedPrimitivesView } from './prompt-lanes-board/ui/folded-primitives-view.tsx';
 import { LayerEditorView } from './prompt-lanes-board/ui/layer-editor-view.tsx';
 import {
@@ -41,6 +45,7 @@ import {
   type LayerPickerMode,
 } from './prompt-lanes-board/ui/layer-picker-dialog.tsx';
 import { StackWorkbenchPane } from './prompt-lanes-board/ui/stack-workbench-pane.tsx';
+import { StudioExplorerPane } from './prompt-lanes-board/ui/studio-explorer-pane.tsx';
 import { StudioHeaderBar } from './prompt-lanes-board/ui/studio-header-bar.tsx';
 import {
   WorkSaveDialog,
@@ -57,6 +62,7 @@ export {
   type FourDotOccupancy,
   type GeometricOperator,
   type OverrideDiffSummary,
+  resolveCapabilityPrimitiveTab,
   type StackTreeNode,
   type StudioPrimitiveKey,
   wouldCreateIncludeCycle,
@@ -117,12 +123,33 @@ export {
   tryNormalizeFolderPath,
 };
 
+function triggerBase64Download(fileName: string, mimeType: string, bytesBase64: string): void {
+  if (typeof document === 'undefined' || typeof atob !== 'function') {
+    return;
+  }
+  const binary = atob(bytesBase64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  const blob = new Blob([bytes], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = fileName;
+  anchor.click();
+  URL.revokeObjectURL(url);
+}
+
 export interface PromptLanesBoardWidgetProps {
   readonly layers: readonly PromptLayerDef[];
+  readonly pendingCodeTrust?: readonly PendingCodeTrustSummary[];
+  readonly loadingCatalog?: boolean;
   readonly navigationIntent?: CanvasNavigationIntent;
   readonly initialEntryStack?: readonly LayerId[];
   readonly initialRecipeId?: LayerId;
   readonly algebraStore?: LayerAlgebraWorkbenchStore;
+  readonly onRefreshCatalog?: () => void;
   readonly onSavedLayer?: (layer: PromptLayerDef) => void;
   readonly onDeletedLayer?: (layerId: LayerId) => void;
   readonly onLaunchSession?: (sessionId: SessionId) => void;
@@ -130,10 +157,13 @@ export interface PromptLanesBoardWidgetProps {
 
 export function PromptLanesBoardWidget({
   layers,
+  pendingCodeTrust = [],
+  loadingCatalog = false,
   navigationIntent,
   initialEntryStack,
   initialRecipeId,
   algebraStore: externalAlgebraStore,
+  onRefreshCatalog,
   onSavedLayer,
   onDeletedLayer,
   onLaunchSession,
@@ -146,6 +176,22 @@ export function PromptLanesBoardWidget({
   );
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
 
+  const onRefreshCatalogRef = useRef(onRefreshCatalog);
+  onRefreshCatalogRef.current = onRefreshCatalog;
+
+  const importStore = useMemo(
+    () =>
+      createBundleImportFlowStore({
+        api: createBundleImportApi(rpc),
+        onImported: () => {
+          onRefreshCatalogRef.current?.();
+        },
+      }),
+    [rpc],
+  );
+
+  const [explorerOpen, setExplorerOpen] = useState(true);
+  const [docPropsOpen, setDocPropsOpen] = useState(false);
   const [layerPickerMode, setLayerPickerMode] = useState<LayerPickerMode | null>(null);
   const [compilePreviewOpen, setCompilePreviewOpen] = useState(false);
   const [workSaveMode, setWorkSaveMode] = useState<WorkSaveMode | null>(null);
@@ -354,6 +400,19 @@ export function PromptLanesBoardWidget({
     }
   };
 
+  const handleExportLayer = async (layerId: LayerId, format: ExportBundleFormat): Promise<void> => {
+    setActionError(null);
+    const res = await rpc.call('assets/exportBundle', {
+      format,
+      targetId: layerId,
+    });
+    if (res.ok) {
+      triggerBase64Download(res.value.fileName, res.value.mimeType, res.value.bytesBase64);
+    } else {
+      setActionError(res.error.message);
+    }
+  };
+
   const handleDeleteLayer = async (layer: PromptLayerDef): Promise<void> => {
     setActionError(null);
     setStatusNotice(null);
@@ -425,11 +484,8 @@ export function PromptLanesBoardWidget({
             capabilityDiffs={state.selfCapabilityDiffs}
             sectionDiffs={state.selfSectionDiffs}
             triggerDiffs={state.selfTriggerDiffs}
-            existingFolders={existingFolders}
             layerTitles={layerTitles}
-            saving={savingWork}
             onTabChange={(tab) => store.setActivePrimitiveTab(tab)}
-            onUpdateMeta={(patch) => store.updateDraftMeta(patch)}
             onUpsertSection={(sectionId, patch) => store.upsertDraftSection(sectionId, patch)}
             onMaskSection={(sectionId) => store.maskDraftSection(sectionId)}
             onRemoveSectionKey={(sectionId) => store.removeDraftSectionKey(sectionId)}
@@ -453,8 +509,6 @@ export function PromptLanesBoardWidget({
             onSetSandboxUi={(surface) => store.setDraftSandboxUi(surface)}
             onSetPermissions={(permissions) => store.setDraftPermissions(permissions)}
             onSetRemoteInput={(layerId, lock) => store.setDraftRemoteInput(layerId, lock)}
-            onSaveLayer={handleSaveWork}
-            onResetDraft={() => store.resetActiveWorkDraft()}
           />
         );
 
@@ -523,31 +577,168 @@ export function PromptLanesBoardWidget({
   };
 
   return (
-    <div className="flex flex-col gap-3.5" data-layer-algebra-workbench="true">
-      {/* Area 1: Top Document Bar */}
+    <div
+      className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-surface-canvas"
+      data-layer-algebra-workbench="true"
+    >
+      {/* ① Single Sleek 48px Top IDE Bar */}
       <StudioHeaderBar
         activeWork={state.activeWork}
-        totalLayerCount={state.totalLayerCount}
-        estimatedPrefixTokens={state.estimatedPrefixTokens}
-        activeToolCount={state.folded.activeToolNames.length}
+        explorerOpen={explorerOpen}
+        docPropsOpen={docPropsOpen}
         saving={savingWork}
         launchingSession={launchingSession}
         availableOpenings={activeOpenings}
         selectedOpeningId={effectiveOpeningId}
+        onToggleExplorer={() => setExplorerOpen((prev) => !prev)}
+        onToggleDocProps={() => setDocPropsOpen((prev) => !prev)}
+        onUpdateTitle={(title) => store.updateDraftMeta({ title })}
+        onUpdateKind={(kind) => store.updateDraftMeta({ kind })}
         onSelectOpeningId={setSelectedOpeningId}
-        onCreateNewWork={() => {
-          setStatusNotice(null);
-          setActionError(null);
-          store.startCreateNewLayer();
-        }}
-        onOpenExistingWork={() => setLayerPickerMode('open-doc')}
         onOpenCompilePreview={() => setCompilePreviewOpen(true)}
         onSaveWork={handleSaveWork}
-        onSaveWorkAsCopy={handleSaveWorkAsCopy}
         onStartSession={handleStartSession}
       />
 
-      {/* Single-Purpose Layer Picker Dialog ('add-base' vs 'open-doc') */}
+      {/* Unified Full-Height 3-Pane IDE Body */}
+      <div data-geometric-studio-grid="true" className="flex min-h-0 flex-1 overflow-hidden">
+        {/* ② Column 1: Collapsible IDE Resource Explorer */}
+        {explorerOpen && (
+          <StudioExplorerPane
+            catalog={state.catalog}
+            activeWork={state.activeWork}
+            baseEntryIds={state.baseEntryIds}
+            pendingCodeTrust={pendingCodeTrust}
+            loadingCatalog={loadingCatalog}
+            deletingLayerId={deletingLayerId}
+            rpc={rpc}
+            importStore={importStore}
+            onCreateNewWork={(folder) => {
+              setStatusNotice(null);
+              setActionError(null);
+              store.startCreateNewLayer(folder !== undefined ? { folder } : undefined);
+            }}
+            onOpenLayer={(layerId) => {
+              setStatusNotice(null);
+              setActionError(null);
+              store.openLayerForEditing(layerId);
+            }}
+            onAddBaseLayer={(layerId) => {
+              store.addBaseLayer(layerId);
+            }}
+            onExportLayer={handleExportLayer}
+            onDeleteLayer={handleDeleteLayer}
+            onRefreshCatalog={() => {
+              onRefreshCatalog?.();
+            }}
+            onStatusNotice={(msg) => setStatusNotice(msg)}
+          />
+        )}
+
+        {/* ③ Column 2: Compact Layer Structure Stack */}
+        <StackWorkbenchPane
+          draft={state.activeWork.draft}
+          selfOccupancy={state.selfOccupancy}
+          baseEntryIds={state.baseEntryIds}
+          stackTree={state.stackTree}
+          totalLayerCount={state.totalLayerCount}
+          focus={state.focus}
+          onSelectMergedOverview={() => store.selectMergedOverview()}
+          onSelectSelfLayer={() => store.selectSelfLayer()}
+          onSelectBaseLayer={(layerId) => store.selectBaseLayer(layerId)}
+          onRemoveBaseLayer={(layerId) => store.removeBaseLayer(layerId)}
+          onMoveBaseLayer={(layerId, direction) => store.moveBaseLayer(layerId, direction)}
+          onReorderBaseLayer={(sourceLayerId, targetIndex) =>
+            store.reorderBaseLayer(sourceLayerId, targetIndex)
+          }
+          onClearBaseLayers={() => store.clearBaseLayers()}
+          onOpenBasePicker={() => setLayerPickerMode('add-base')}
+        />
+
+        {/* ④ Column 3: Spacious Content Canvas */}
+        <section
+          data-composer-detail-stage="true"
+          className="flex min-w-0 flex-1 flex-col gap-3 overflow-y-auto p-4"
+        >
+          {state.foldError !== undefined && (
+            <div
+              role="alert"
+              className="flex items-center gap-2 rounded-xl border border-status-danger/50 bg-status-danger/10 px-4 py-3 text-xs text-status-danger"
+            >
+              <ShieldAlert className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>
+                {formatFluentMessage(l10n, 'lanes-fold-error', {
+                  code: state.foldError.code,
+                  message: state.foldError.message,
+                })}
+              </span>
+            </div>
+          )}
+
+          {state.gateRejection !== undefined && (
+            <div
+              role="alert"
+              className="flex items-center justify-between gap-3 rounded-xl border border-status-warning/50 bg-status-warning/10 px-4 py-3 text-xs text-status-warning"
+            >
+              <div className="flex items-center gap-2">
+                <ShieldAlert className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>
+                  {state.gateRejection.kind === 'has-when-predicate'
+                    ? formatFluentMessage(l10n, 'lanes-gate-when-blocked', {
+                        blockId: state.gateRejection.blockId,
+                        when: state.gateRejection.when,
+                      })
+                    : formatFluentMessage(l10n, 'lanes-gate-macro-blocked', {
+                        blockId: state.gateRejection.blockId,
+                        macro: state.gateRejection.matchedMacro,
+                      })}
+                </span>
+              </div>
+              <Button variant="ghost" size="sm" onClick={() => store.clearGateRejection()}>
+                {formatFluentMessage(l10n, 'common-action-close')}
+              </Button>
+            </div>
+          )}
+
+          {statusNotice !== null && (
+            <div
+              data-studio-status-notice="true"
+              className="flex items-center justify-between gap-2 rounded-lg border border-status-success/40 bg-status-success/10 px-3 py-2 text-xs text-status-success"
+            >
+              <span>{statusNotice}</span>
+              <Button
+                variant="ghost"
+                size="sm"
+                className="h-6 px-2"
+                onClick={() => setStatusNotice(null)}
+              >
+                {formatFluentMessage(l10n, 'common-action-close')}
+              </Button>
+            </div>
+          )}
+
+          {actionError !== null && (
+            <Badge variant="danger">
+              {formatFluentMessage(l10n, 'lanes-board-save-error', { message: actionError })}
+            </Badge>
+          )}
+
+          {docPropsOpen && (
+            <DocPropertiesDrawer
+              activeWork={state.activeWork}
+              existingFolders={existingFolders}
+              saving={savingWork}
+              onUpdateMeta={(patch) => store.updateDraftMeta(patch)}
+              onResetDraft={() => store.resetActiveWorkDraft()}
+              onSaveWorkAsCopy={handleSaveWorkAsCopy}
+            />
+          )}
+
+          {renderRightDetailPane()}
+        </section>
+      </div>
+
+      {/* Single-Purpose Layer Picker Dialog ('add-base' / 'open-doc') */}
       <LayerPickerDialog
         open={layerPickerMode !== null}
         mode={layerPickerMode ?? 'add-base'}
@@ -576,6 +767,7 @@ export function PromptLanesBoardWidget({
         open={compilePreviewOpen}
         onOpenChange={setCompilePreviewOpen}
         folded={state.folded}
+        totalLayerCount={state.totalLayerCount}
         estimatedPrefixTokens={state.estimatedPrefixTokens}
         {...(state.hostCompiledTier0 !== undefined
           ? { hostCompiledTier0: state.hostCompiledTier0 }
@@ -601,97 +793,6 @@ export function PromptLanesBoardWidget({
         }}
         onSubmit={handleWorkSaveDialogSubmit}
       />
-
-      {state.foldError !== undefined && (
-        <div
-          role="alert"
-          className="flex items-center gap-2 rounded-xl border border-status-danger/50 bg-status-danger/10 px-4 py-3 text-xs text-status-danger"
-        >
-          <ShieldAlert className="h-4 w-4 shrink-0" aria-hidden="true" />
-          <span>
-            {formatFluentMessage(l10n, 'lanes-fold-error', {
-              code: state.foldError.code,
-              message: state.foldError.message,
-            })}
-          </span>
-        </div>
-      )}
-
-      {state.gateRejection !== undefined && (
-        <div
-          role="alert"
-          className="flex items-center justify-between gap-3 rounded-xl border border-status-warning/50 bg-status-warning/10 px-4 py-3 text-xs text-status-warning"
-        >
-          <div className="flex items-center gap-2">
-            <ShieldAlert className="h-4 w-4 shrink-0" aria-hidden="true" />
-            <span>
-              {state.gateRejection.kind === 'has-when-predicate'
-                ? formatFluentMessage(l10n, 'lanes-gate-when-blocked', {
-                    blockId: state.gateRejection.blockId,
-                    when: state.gateRejection.when,
-                  })
-                : formatFluentMessage(l10n, 'lanes-gate-macro-blocked', {
-                    blockId: state.gateRejection.blockId,
-                    macro: state.gateRejection.matchedMacro,
-                  })}
-            </span>
-          </div>
-          <Button variant="ghost" size="sm" onClick={() => store.clearGateRejection()}>
-            {formatFluentMessage(l10n, 'common-action-close')}
-          </Button>
-        </div>
-      )}
-
-      {statusNotice !== null && (
-        <div className="flex items-center justify-between gap-2 rounded-lg border border-status-success/40 bg-status-success/10 px-3 py-2 text-xs text-status-success">
-          <span>{statusNotice}</span>
-          <Button
-            variant="ghost"
-            size="sm"
-            className="h-6 px-2"
-            onClick={() => setStatusNotice(null)}
-          >
-            {formatFluentMessage(l10n, 'common-action-close')}
-          </Button>
-        </div>
-      )}
-
-      {actionError !== null && (
-        <Badge variant="danger">
-          {formatFluentMessage(l10n, 'lanes-board-save-error', { message: actionError })}
-        </Badge>
-      )}
-
-      {/* Focused 2-Column Master-Detail Layout (Left: Work Structure Stack | Right: Active Detail Pane) */}
-      <div
-        data-geometric-studio-grid="true"
-        className="grid items-start gap-4 lg:grid-cols-[280px_minmax(0,1fr)]"
-      >
-        {/* Area 2: Left Work Structure Stack (Pinned ★ Self Layer + Underneath Base Stack) */}
-        <StackWorkbenchPane
-          draft={state.activeWork.draft}
-          selfOccupancy={state.selfOccupancy}
-          baseEntryIds={state.baseEntryIds}
-          stackTree={state.stackTree}
-          totalLayerCount={state.totalLayerCount}
-          focus={state.focus}
-          onSelectMergedOverview={() => store.selectMergedOverview()}
-          onSelectSelfLayer={() => store.selectSelfLayer()}
-          onSelectBaseLayer={(layerId) => store.selectBaseLayer(layerId)}
-          onRemoveBaseLayer={(layerId) => store.removeBaseLayer(layerId)}
-          onMoveBaseLayer={(layerId, direction) => store.moveBaseLayer(layerId, direction)}
-          onReorderBaseLayer={(sourceLayerId, targetIndex) =>
-            store.reorderBaseLayer(sourceLayerId, targetIndex)
-          }
-          onClearBaseLayers={() => store.clearBaseLayers()}
-          onOpenBasePicker={() => setLayerPickerMode('add-base')}
-        />
-
-        {/* Area 3: Right Detail Pane (Self Layer Editor / Merged Overview / Read-Only Base Inspector) */}
-        <section data-composer-detail-stage="true" className="flex min-w-0 flex-col gap-3.5">
-          {renderRightDetailPane()}
-        </section>
-      </div>
     </div>
   );
 }

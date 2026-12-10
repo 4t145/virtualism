@@ -18,8 +18,6 @@ import canvasPageEnUs from '../pages/canvas/i18n/en-US.ftl';
 import canvasPageZhCn from '../pages/canvas/i18n/zh-CN.ftl';
 import chatPageEnUs from '../pages/chat/i18n/en-US.ftl';
 import chatPageZhCn from '../pages/chat/i18n/zh-CN.ftl';
-import libraryPageEnUs from '../pages/library/i18n/en-US.ftl';
-import libraryPageZhCn from '../pages/library/i18n/zh-CN.ftl';
 import marketPageEnUs from '../pages/market/i18n/en-US.ftl';
 import marketPageZhCn from '../pages/market/i18n/zh-CN.ftl';
 import settingsPageEnUs from '../pages/settings/i18n/en-US.ftl';
@@ -98,10 +96,6 @@ export const BUILT_IN_SLICE_I18N_CONTRIBUTIONS: readonly FluentResourceContribut
   {
     namespace: 'pages.chat',
     resources: { 'zh-CN': chatPageZhCn, 'en-US': chatPageEnUs },
-  },
-  {
-    namespace: 'pages.library',
-    resources: { 'zh-CN': libraryPageZhCn, 'en-US': libraryPageEnUs },
   },
   {
     namespace: 'pages.canvas',

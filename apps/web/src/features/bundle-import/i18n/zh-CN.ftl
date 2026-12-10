@@ -20,3 +20,27 @@ bundle-trust-deps-heading = 外部可执行依赖
 bundle-trust-deps-empty = 无外部依赖
 bundle-trust-approve = 信任并安装插件
 bundle-trust-reject = 拒绝并清理暂存
+
+# Remote URL Import Dialog
+bundle-url-import-title = 从网络 URL 引入资源包
+bundle-url-import-desc = 输入 .vrecipe、.vlayer、.vtavern、.json 或双栖海报 PNG 的远程链接；若配方锁定了远程依赖（remoteInputs），将自动递归拉取并校验。
+bundle-url-import-url-label = 远程资源 URL
+bundle-url-import-url-input =
+    .placeholder = https://example.com/pack.vrecipe
+    .aria-label = 远程资源链接
+bundle-url-import-sha256-label = SHA-256 校验锁（可选）
+bundle-url-import-sha256-input =
+    .placeholder = 64 位小写十六进制哈希（可选）
+    .aria-label = 预期 SHA-256 哈希
+bundle-url-import-folder-label = 目标目录（可选）
+bundle-url-import-folder-input =
+    .placeholder = 留空则沿用包内目录或放至根目录
+    .aria-label = 目标目录路径
+bundle-url-import-invalid-url = 请输入合法的 http:// 或 https:// 链接。
+bundle-url-import-invalid-sha256 = SHA-256 必须是精确的 64 位小写十六进制字符串。
+bundle-url-import-invalid-folder = 目录路径不可包含 "."、".." 或控制字符，且不超过 128 个字符。
+bundle-url-import-rejected = 引入被拒绝（{ $code }）：{ $message }
+bundle-url-import-submit = 拉取并导入
+bundle-url-import-submitting = 正在拉取…
+bundle-url-import-success = 已引入「{ $pkgName }」（v{ $version }，共 { $layers } 层）
+bundle-url-import-success-with-deps = 已引入「{ $pkgName }」（v{ $version }，共 { $layers } 层）· 自动拉取 { $deps } 个远程依赖

@@ -530,7 +530,7 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
         isSelfWinner: false,
       },
       {
-        primitive: 'capabilities',
+        primitive: 'advanced',
         key: BUILTIN_CAPABILITY_IDS.mechanics,
         originLayerId: baseLayer.id,
         originLayerTitle: 'World Base',
@@ -542,7 +542,7 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
         isSelfWinner: false,
       },
       {
-        primitive: 'capabilities',
+        primitive: 'cast',
         key: BUILTIN_CAPABILITY_IDS.cast,
         originLayerId: baseLayer.id,
         originLayerTitle: 'World Base',
@@ -992,7 +992,7 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
     const castOverride = store
       .getSnapshot()
       .crossLayerOverrides.find(
-        (item) => item.primitive === 'capabilities' && item.key === BUILTIN_CAPABILITY_IDS.cast,
+        (item) => item.primitive === 'cast' && item.key === BUILTIN_CAPABILITY_IDS.cast,
       );
     expect(castOverride?.diffSummary).toEqual({
       added: 1,
@@ -1094,8 +1094,10 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
       { targetFolder: 'harbor-pack/world', layerIds: [loreLayer.id] },
     ]);
 
-    // Store Tier-1 Sandbox authoring & promoteToRecipeAndEnableOpenings
+    // Store Tier-1 Sandbox authoring, Explorer folder pre-fill & promoteToRecipeAndEnableOpenings
     const store = createLayerAlgebraStore();
+    store.startCreateNewLayer({ folder: 'mistport/characters' });
+    expect(store.getSnapshot().activeWork.draft.folder).toBe('mistport/characters');
     expect(store.getSnapshot().activeWork.draft.kind).toBe('vlayer');
     store.promoteToRecipeAndEnableOpenings();
     expect(store.getSnapshot().activeWork.draft.kind).toBe('vrecipe');

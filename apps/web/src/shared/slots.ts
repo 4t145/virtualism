@@ -36,7 +36,7 @@ declare module '@deepseek-ai/dsh-client-ui-slots/client' {
       kind: 'list';
       scope: 'root';
     };
-    /** Center main workspace view keyed by panelId ('chat' | 'library' | 'canvas' | 'market' | 'settings' or plugin panels). */
+    /** Center main workspace view keyed by panelId ('chat' | 'canvas' | 'market' | 'settings' or plugin panels). */
     'tavern.main.panel': {
       kind: 'keyed';
       scope: 'root';

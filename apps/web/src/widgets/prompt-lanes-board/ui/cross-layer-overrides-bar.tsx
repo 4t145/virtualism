@@ -30,8 +30,10 @@ function categoryMessageId(primitive: StudioPrimitiveKey): string {
       return 'lanes-overrides-category-triggers';
     case 'state':
       return 'lanes-overrides-category-state';
-    case 'capabilities':
-      return 'lanes-overrides-category-capabilities';
+    case 'cast':
+      return 'lanes-overrides-category-cast';
+    case 'advanced':
+      return 'lanes-overrides-category-advanced';
     default:
       return assertNever(primitive);
   }
@@ -82,7 +84,7 @@ function resolveItemDisplayLabel(
   if (item.itemTitle !== undefined) {
     return item.itemTitle;
   }
-  if (item.primitive === 'capabilities') {
+  if (item.primitive === 'cast' || item.primitive === 'advanced') {
     const labelId = capabilityShortLabelId(item.key);
     if (labelId !== undefined) {
       return formatFluentMessage(l10n, labelId);

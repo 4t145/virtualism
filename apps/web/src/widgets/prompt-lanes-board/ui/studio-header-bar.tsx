@@ -1,19 +1,20 @@
 import { useLocalization } from '@fluent/react';
-import type { LayerOpeningDef } from '@virtualism/shared';
+import type { LayerKind, LayerOpeningDef } from '@virtualism/shared';
 import {
-  CopyPlus,
+  ChevronDown,
   FileCode2,
-  FilePlus2,
-  Folder,
-  FolderOpen,
   Package,
+  PanelLeft,
   Play,
   Save,
+  SlidersHorizontal,
 } from 'lucide-react';
-import { formatFluentMessage } from '../../../shared/i18n.ts';
+import { formatFluentAttribute, formatFluentMessage } from '../../../shared/i18n.ts';
 import {
   Badge,
   Button,
+  cn,
+  Input,
   Select,
   SelectContent,
   SelectItem,
@@ -25,55 +26,51 @@ import type { ActiveLayerEditorState } from '../model/layer-algebra-store.ts';
 
 export interface StudioHeaderBarProps {
   readonly activeWork: ActiveLayerEditorState;
-  readonly totalLayerCount: number;
-  readonly estimatedPrefixTokens: number;
-  readonly activeToolCount: number;
+  readonly explorerOpen: boolean;
+  readonly docPropsOpen: boolean;
   readonly saving: boolean;
   readonly launchingSession: boolean;
   readonly availableOpenings: readonly LayerOpeningDef[];
   readonly selectedOpeningId: string;
+  readonly onToggleExplorer: () => void;
+  readonly onToggleDocProps: () => void;
+  readonly onUpdateTitle: (title: string) => void;
+  readonly onUpdateKind: (kind: LayerKind) => void;
   readonly onSelectOpeningId: (openingId: string) => void;
-  readonly onCreateNewWork: () => void;
-  readonly onOpenExistingWork: () => void;
   readonly onOpenCompilePreview: () => void;
   readonly onSaveWork: () => void;
-  readonly onSaveWorkAsCopy: () => void;
   readonly onStartSession: () => Promise<void>;
 }
 
+/**
+ * Single sleek 48px IDE top bar: Explorer toggle, compact vlayer/vrecipe switcher,
+ * inline editable document title, dirty/saved badge, collapsible Document Properties toggle,
+ * and calm 3-action bar (Compile Preview, Save, Test Play).
+ */
 export function StudioHeaderBar({
   activeWork,
-  totalLayerCount,
-  estimatedPrefixTokens,
-  activeToolCount,
+  explorerOpen,
+  docPropsOpen,
   saving,
   launchingSession,
   availableOpenings,
   selectedOpeningId,
+  onToggleExplorer,
+  onToggleDocProps,
+  onUpdateTitle,
+  onUpdateKind,
   onSelectOpeningId,
-  onCreateNewWork,
-  onOpenExistingWork,
   onOpenCompilePreview,
   onSaveWork,
-  onSaveWorkAsCopy,
   onStartSession,
 }: StudioHeaderBarProps) {
   const { l10n } = useLocalization();
   const { draft, isNew, isDirty } = activeWork;
   const kind = resolveLayerKind(draft);
-  const isRecipe = kind === 'vrecipe';
 
-  const displayTitle =
-    draft.title.trim().length > 0
-      ? draft.title.trim()
-      : formatFluentMessage(l10n, 'lanes-studio-untitled-layer');
-
-  const statusKey = isNew
-    ? 'lanes-studio-status-draft'
-    : isDirty
-      ? 'lanes-studio-unsaved-badge'
-      : 'lanes-studio-saved-badge';
-  const statusVariant = isNew || isDirty ? 'warning' : 'success';
+  const isUnsaved = isNew || isDirty;
+  const statusKey = isUnsaved ? 'lanes-studio-status-unsaved' : 'lanes-studio-saved-badge';
+  const statusVariant = isUnsaved ? 'warning' : 'success';
 
   const effectiveOpeningId =
     selectedOpeningId.length > 0 && availableOpenings.some((o) => o.id === selectedOpeningId)
@@ -81,100 +78,102 @@ export function StudioHeaderBar({
       : (availableOpenings[0]?.id ?? '');
 
   return (
-    <section
+    <header
       data-studio-header-bar="true"
-      className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border-subtle bg-surface-panel px-4 py-3 shadow-xs"
+      className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border-subtle bg-surface-panel px-3"
     >
-      {/* Left: Active Work Identity, Playable/Status Badges & Document Switchers */}
-      <div className="flex min-w-0 flex-wrap items-center gap-2">
-        <div
-          data-studio-doc-title="true"
-          className="flex min-w-0 max-w-[280px] items-center gap-1.5 rounded-lg border border-accent-primary/40 bg-accent-primary/10 px-2.5 py-1 text-xs"
+      {/* Left: Explorer toggle, Kind switcher, Inline title input, Dirty/Saved pill, Properties toggle */}
+      <div className="flex min-w-0 flex-1 items-center gap-2">
+        <Button
+          variant={explorerOpen ? 'secondary' : 'ghost'}
+          size="icon"
+          className="h-8 w-8 shrink-0"
+          data-toggle-studio-explorer="true"
+          aria-pressed={explorerOpen}
+          aria-label={formatFluentAttribute(l10n, 'lanes-studio-toggle-explorer', 'aria-label')}
+          title={formatFluentAttribute(l10n, 'lanes-studio-toggle-explorer', 'title')}
+          onClick={onToggleExplorer}
         >
-          <span className="truncate font-semibold text-fg-primary">
-            {formatFluentMessage(l10n, 'lanes-studio-doc-title', { title: displayTitle })}
-          </span>
-        </div>
+          <PanelLeft className="h-4 w-4" aria-hidden="true" />
+        </Button>
 
-        <Badge variant={isRecipe ? 'success' : 'muted'} data-studio-kind={kind} className="gap-1">
-          {isRecipe ? (
-            <Play className="h-3 w-3" aria-hidden="true" />
-          ) : (
-            <Package className="h-3 w-3" aria-hidden="true" />
-          )}
-          <span>
-            {formatFluentMessage(
-              l10n,
-              isRecipe ? 'lanes-studio-badge-vrecipe' : 'lanes-studio-badge-vlayer',
+        <fieldset
+          data-layer-kind-toggle="true"
+          aria-label={formatFluentMessage(l10n, 'lanes-editor-kind-label')}
+          className="m-0 inline-flex shrink-0 items-center rounded-lg border border-border-subtle bg-surface-canvas p-0.5"
+        >
+          <button
+            type="button"
+            data-kind-option="vlayer"
+            aria-pressed={kind === 'vlayer'}
+            onClick={() => onUpdateKind('vlayer')}
+            className={cn(
+              'flex h-6 items-center gap-1 rounded-md px-2 text-[11px] font-medium transition-colors cursor-pointer',
+              kind === 'vlayer'
+                ? 'bg-accent-primary text-accent-foreground shadow-xs'
+                : 'text-fg-secondary hover:text-fg-primary',
             )}
-          </span>
-        </Badge>
+          >
+            <Package className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <span>{formatFluentMessage(l10n, 'lanes-studio-kind-short-vlayer')}</span>
+          </button>
+          <button
+            type="button"
+            data-kind-option="vrecipe"
+            aria-pressed={kind === 'vrecipe'}
+            onClick={() => onUpdateKind('vrecipe')}
+            className={cn(
+              'flex h-6 items-center gap-1 rounded-md px-2 text-[11px] font-medium transition-colors cursor-pointer',
+              kind === 'vrecipe'
+                ? 'bg-status-success text-accent-foreground shadow-xs'
+                : 'text-fg-secondary hover:text-fg-primary',
+            )}
+          >
+            <Play className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <span>{formatFluentMessage(l10n, 'lanes-studio-kind-short-vrecipe')}</span>
+          </button>
+        </fieldset>
 
-        {draft.folder !== undefined && (
-          <Badge variant="muted" data-studio-folder={draft.folder} className="gap-1 font-mono">
-            <Folder className="h-3 w-3 text-accent-primary" aria-hidden="true" />
-            <span>{draft.folder}</span>
-          </Badge>
-        )}
+        <Input
+          data-studio-inline-title="true"
+          value={draft.title}
+          onChange={(event) => onUpdateTitle(event.target.value)}
+          placeholder={formatFluentAttribute(l10n, 'lanes-editor-title-input', 'placeholder')}
+          aria-label={formatFluentAttribute(l10n, 'lanes-editor-title-input', 'aria-label')}
+          className="h-8 min-w-[140px] max-w-[280px] flex-1 border-transparent bg-transparent px-2 text-sm font-semibold text-fg-primary shadow-none hover:border-border-subtle focus-visible:border-accent-primary focus-visible:bg-surface-canvas"
+        />
 
         <Badge
           variant={statusVariant}
           data-studio-doc-status={isNew ? 'draft' : isDirty ? 'dirty' : 'saved'}
+          className="shrink-0 text-[10px]"
         >
           {formatFluentMessage(l10n, statusKey)}
         </Badge>
 
-        <div className="flex items-center gap-1 border-border-subtle pl-1 sm:border-l sm:pl-2">
-          <Button
-            variant="ghost"
-            size="sm"
-            className="h-7 px-2 text-xs"
-            data-studio-new-doc="true"
-            onClick={onCreateNewWork}
-          >
-            <FilePlus2 className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>{formatFluentMessage(l10n, 'lanes-studio-new-doc-btn')}</span>
-          </Button>
-
-          <Button
-            variant="ghost"
-            size="sm"
-            className="h-7 px-2 text-xs"
-            data-studio-open-doc="true"
-            onClick={onOpenExistingWork}
-          >
-            <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>{formatFluentMessage(l10n, 'lanes-studio-open-doc-btn')}</span>
-          </Button>
-        </div>
+        <Button
+          variant={docPropsOpen ? 'secondary' : 'ghost'}
+          size="sm"
+          className="h-7 shrink-0 gap-1 px-2 text-xs text-fg-secondary hover:text-fg-primary"
+          data-toggle-doc-properties="true"
+          aria-expanded={docPropsOpen}
+          onClick={onToggleDocProps}
+        >
+          <SlidersHorizontal className="h-3 w-3" aria-hidden="true" />
+          <span>{formatFluentMessage(l10n, 'lanes-studio-doc-props-btn')}</span>
+          <ChevronDown
+            className={cn('h-3 w-3 transition-transform', docPropsOpen && 'rotate-180')}
+            aria-hidden="true"
+          />
+        </Button>
       </div>
 
-      {/* Right: Telemetry + Compile Preview + Unified Save / Save Copy + Direct Test Play */}
-      <div className="flex flex-wrap items-center gap-2">
-        <div
-          data-studio-telemetry="true"
-          className="flex flex-wrap items-center gap-1.5 border-border-subtle pr-1 sm:border-r sm:pr-2.5"
-        >
-          <Badge variant="muted" className="font-mono" data-telemetry-layers={totalLayerCount}>
-            {formatFluentMessage(l10n, 'lanes-studio-telemetry-layers', {
-              count: totalLayerCount,
-            })}
-          </Badge>
-          <Badge variant="accent" className="font-mono">
-            {formatFluentMessage(l10n, 'lanes-studio-telemetry-tokens', {
-              tokens: estimatedPrefixTokens,
-            })}
-          </Badge>
-          <Badge variant={activeToolCount === 0 ? 'success' : 'muted'} className="font-mono">
-            {formatFluentMessage(l10n, 'lanes-studio-telemetry-tools', {
-              count: activeToolCount,
-            })}
-          </Badge>
-        </div>
-
+      {/* Right: Calm 3-action bar (Compile Preview, Save, Opening + Test Play) */}
+      <div className="flex shrink-0 items-center gap-1.5">
         <Button
-          variant="outline"
+          variant="ghost"
           size="sm"
+          className="h-8 px-2.5 text-xs"
           data-open-compile-preview="true"
           onClick={onOpenCompilePreview}
         >
@@ -183,8 +182,9 @@ export function StudioHeaderBar({
         </Button>
 
         <Button
-          variant={isNew || isDirty ? 'secondary' : 'outline'}
+          variant={isUnsaved ? 'secondary' : 'outline'}
           size="sm"
+          className="h-8 px-2.5 text-xs"
           disabled={saving}
           data-studio-save-btn="true"
           onClick={onSaveWork}
@@ -197,21 +197,8 @@ export function StudioHeaderBar({
           </span>
         </Button>
 
-        {!isNew && (
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={saving}
-            data-studio-save-copy-btn="true"
-            onClick={onSaveWorkAsCopy}
-          >
-            <CopyPlus className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>{formatFluentMessage(l10n, 'lanes-studio-save-copy-btn')}</span>
-          </Button>
-        )}
-
         {availableOpenings.length > 1 && (
-          <div className="w-44">
+          <div className="w-36">
             <Select value={effectiveOpeningId} onValueChange={onSelectOpeningId}>
               <SelectTrigger
                 aria-label={formatFluentMessage(l10n, 'lanes-studio-opening-select-aria')}
@@ -233,6 +220,7 @@ export function StudioHeaderBar({
         <Button
           variant="default"
           size="sm"
+          className="h-8 px-3 text-xs"
           disabled={launchingSession}
           data-studio-test-play="true"
           onClick={() => {
@@ -247,6 +235,6 @@ export function StudioHeaderBar({
           </span>
         </Button>
       </div>
-    </section>
+    </header>
   );
 }

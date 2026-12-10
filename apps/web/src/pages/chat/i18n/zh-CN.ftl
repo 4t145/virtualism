@@ -1,20 +1,29 @@
 # Chat page localization (zh-CN)
-chat-page-sessions-title = 会话列表
-chat-page-sessions-empty = 尚无进行中的会话，可一键开启 1v1 陪伴对话、复合剧本，或前往资产书架自由叠层。
-chat-page-launch-companion = 一键陪伴「{ $title }」
-chat-page-launch-recipe = 一键启动《{ $title }》
-chat-page-launch-default-scenario = 一键剧场《{ $title }》
-chat-page-launch-identity = 纯净原生对话
-chat-page-launching-scenario = 正在初始化会话...
-chat-page-new-from-library = 前往层包书架自由组合
+chat-page-sessions-title = 故事记录
+chat-page-sessions-empty = 还没有进行中的故事，在右侧挑选一部剧本即可开始。
+chat-page-new-story =
+    .aria-label = 新故事
+    .title = 新故事
+chat-page-launching-scenario = 正在入戏…
 chat-page-configure-models = 配置模型
 chat-page-toggle-debug-observability =
     .aria-label = 展开或收起调试与缓存可观测性抽屉
     .title = 调试观测（KV Cache 与触发遥测）
 chat-page-toggle-sessions =
-    .aria-label = 展开或收起左侧会话列表
-    .title = 会话列表
+    .aria-label = 展开或收起左侧故事列表
+    .title = 故事记录
 chat-page-session-running = 进行中
-chat-page-session-untitled = 未命名会话
+chat-page-session-untitled = 未命名故事
 chat-page-stream-error = 会话流同步异常：{ $message }
-chat-page-quick-start-tag = #{ $tag }
+
+# Pure Theater Story Launcher
+chat-theater-launcher-title = 选择一个故事开始
+chat-theater-launcher-subtitle = 挑选一部剧本即刻入戏，或开启一段纯净无预设的自由对话。
+chat-theater-goto-studio = 前往创作工坊 →
+chat-theater-tag-all = 全部
+chat-theater-tag-item = #{ $tag }
+chat-theater-opening-aria = 选择开场白
+chat-theater-start-story = 开始游玩
+chat-theater-pure-chat-title = 纯净对话
+chat-theater-pure-chat-desc = 无预设剧本、无状态规则束缚，直接开始一段自然流畅的自由对话。
+chat-theater-start-pure-chat = 开始对话

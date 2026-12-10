@@ -262,7 +262,7 @@ export interface LayerAlgebraWorkbenchStore extends ObservableSnapshot<LayerAlge
   loadCatalog(layers: readonly PromptLayerDef[], initialBaseStack?: readonly LayerId[]): void;
 
   // Document Lifecycle & Navigation Intents
-  startCreateNewLayer(): void;
+  startCreateNewLayer(options?: Readonly<{ readonly folder?: string }>): void;
   openLayerForEditing(layerId: LayerId, tab?: StudioPrimitiveKey): boolean;
   openWorkWithBaseStack(layerIds: readonly LayerId[]): void;
   pushToWorkBaseStack(layerId: LayerId): boolean;
@@ -478,11 +478,13 @@ function createBlankWork(
   options?: Readonly<{
     readonly includes?: readonly LayerId[];
     readonly kind?: LayerKind;
+    readonly folder?: string;
   }>,
 ): ActiveLayerEditorState {
   const includes = options?.includes !== undefined ? [...options.includes] : [];
   const hasBases = includes.length > 0;
   const kind: LayerKind = options?.kind ?? (hasBases ? 'vrecipe' : 'vlayer');
+  const normalizedFolder = tryNormalizeFolderPath(options?.folder);
   const id = deriveLayerSlugId('', kind === 'vrecipe' ? 'recipe' : 'layer', existingIds);
 
   const draft: PromptLayerDef = normalizePromptLayer({
@@ -490,6 +492,7 @@ function createBlankWork(
     version: '1.0.0',
     title: '',
     kind,
+    ...(normalizedFolder !== undefined ? { folder: normalizedFolder } : {}),
     ...(hasBases ? { includes } : {}),
   });
 
@@ -865,9 +868,12 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
       });
     },
 
-    startCreateNewLayer(): void {
+    startCreateNewLayer(options?: Readonly<{ readonly folder?: string }>): void {
       const prev = store.getSnapshot();
-      const blankWork = createBlankWork(prev.catalog.map((l) => l.id));
+      const blankWork = createBlankWork(
+        prev.catalog.map((l) => l.id),
+        options?.folder !== undefined ? { folder: options.folder } : undefined,
+      );
       recompute({
         activeWork: blankWork,
         focus: { kind: 'self' },

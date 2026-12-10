@@ -3,39 +3,26 @@ import { useLocalization } from '@fluent/react';
 import {
   type A2UISurfaceSnapshot,
   a2uiSurfaceSnapshotSchema,
-  BUILTIN_CAPABILITY_IDS,
+  type CastActorProfile,
+  type FoldedLayerComposition,
+  foldLayerStack,
   isPlainObject,
-  isPlayableLayer,
+  type LayerId,
+  type LayerOpeningDef,
   type LocalActionPayload,
+  linearizeLayerIncludes,
   PLUGIN_RECORD_TYPES,
   type PromptLayerDef,
+  readCastCapability,
   readOpeningsCapability,
   type ScenarioLockPayload,
   type SessionId,
   type TurnEffectsPayload,
 } from '@virtualism/shared';
-import {
-  Bug,
-  CircleSlash,
-  Cpu,
-  Folder,
-  PanelLeft,
-  Play,
-  Plus,
-  RefreshCw,
-  Swords,
-  Users,
-} from 'lucide-react';
-import {
-  type ReactNode,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from 'react';
+import { Bug, Cpu, MessageSquareText, PanelLeft, Play, Plus, RefreshCw } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { z } from 'zod';
+import { CharacterAvatarBadge } from '../entities/character-card.ts';
 import { createTurnStreamStore } from '../entities/narrative-turn.ts';
 import { createWorldStateDiffStore } from '../entities/world-state.ts';
 import {
@@ -51,91 +38,78 @@ import type {
   StoryRenderData,
   StorySendTurnOptions,
 } from '../shared/story-ui.ts';
-import { Badge, Button, cn, useTavernShell } from '../shared/ui.ts';
+import {
+  Badge,
+  Button,
+  Card,
+  CardContent,
+  CardFooter,
+  CardHeader,
+  CardTitle,
+  cn,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+  useTavernShell,
+} from '../shared/ui.ts';
 import { DebugObservabilityPanel } from '../widgets/cache-diagnostics.tsx';
 import { ChatComposerWidget } from '../widgets/chat-composer.tsx';
 import { ChatConversationStream } from '../widgets/chat-thread.tsx';
+import { collectCatalogTags, resolveLayerKind } from '../widgets/prompt-lanes-board.tsx';
 import { StoryStageWidget } from '../widgets/story-stage.tsx';
 
-const MAX_QUICK_START_LAYERS = 4;
-
-interface QuickStartLayerEntry {
+interface PlayableStoryCardEntry {
   readonly layer: PromptLayerDef;
-  readonly hasMechanicsCapability: boolean;
-  readonly hasMultiActorCapability: boolean;
+  readonly actors: readonly CastActorProfile[];
+  readonly openings: readonly LayerOpeningDef[];
+  readonly summaryProse?: string;
+  readonly tags: readonly string[];
 }
 
-function layerHasCapability(
+function previewStoryFold(
   layer: PromptLayerDef,
-  capabilityId: string,
-  layerById: ReadonlyMap<string, PromptLayerDef>,
-  visited: Set<string> = new Set(),
-): boolean {
-  if (visited.has(layer.id)) {
-    return false;
+  layerById: ReadonlyMap<LayerId, PromptLayerDef>,
+): FoldedLayerComposition {
+  try {
+    const ordered = linearizeLayerIncludes([layer.id], (id) => layerById.get(id));
+    return foldLayerStack(ordered);
+  } catch {
+    return foldLayerStack([layer]);
   }
-  visited.add(layer.id);
-  const capVal = layer.capabilities?.[capabilityId];
-  if (capVal !== undefined && capVal !== false && capVal !== null) {
-    return true;
-  }
-  for (const incId of layer.includes ?? []) {
-    const child = layerById.get(incId);
-    if (child !== undefined && layerHasCapability(child, capabilityId, layerById, visited)) {
-      return true;
-    }
-  }
-  return false;
 }
 
-function selectQuickStartLayers(
+function buildPlayableStoryCards(
   availableLayers: readonly PromptLayerDef[],
-): readonly QuickStartLayerEntry[] {
-  const layerById = new Map<string, PromptLayerDef>();
-  const includedIds = new Set<string>();
+): readonly PlayableStoryCardEntry[] {
+  const layerById = new Map<LayerId, PromptLayerDef>();
   for (const layer of availableLayers) {
     layerById.set(layer.id, layer);
-    for (const incId of layer.includes ?? []) {
-      includedIds.add(incId);
-    }
   }
 
-  const launchable = availableLayers.filter(
-    (layer) => layer.kind === 'vrecipe' || (layer.kind === undefined && isPlayableLayer(layer)),
-  );
-
-  const primary: PromptLayerDef[] = [];
-  const secondary: PromptLayerDef[] = [];
-  for (const layer of launchable) {
-    const hasOpenings = readOpeningsCapability(layer.capabilities).length > 0;
-    if (hasOpenings || !includedIds.has(layer.id)) {
-      primary.push(layer);
-    } else {
-      secondary.push(layer);
-    }
-  }
-
-  return [...primary, ...secondary].slice(0, MAX_QUICK_START_LAYERS).map((layer) => ({
-    layer,
-    hasMechanicsCapability:
-      layerHasCapability(layer, BUILTIN_CAPABILITY_IDS.mechanics, layerById) ||
-      (layer.scripts !== undefined && Object.keys(layer.scripts).length > 0),
-    hasMultiActorCapability: layerHasCapability(
-      layer,
-      BUILTIN_CAPABILITY_IDS.multiActor,
-      layerById,
-    ),
-  }));
-}
-
-function renderQuickStartIcon(entry: QuickStartLayerEntry): ReactNode {
-  if (entry.hasMechanicsCapability) {
-    return <Swords className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />;
-  }
-  if (entry.hasMultiActorCapability) {
-    return <Users className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />;
-  }
-  return <Play className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />;
+  return availableLayers
+    .filter((layer) => resolveLayerKind(layer) === 'vrecipe')
+    .map((layer) => {
+      const folded = previewStoryFold(layer, layerById);
+      const actors = Object.values(readCastCapability(folded.capabilities).actors);
+      const openings = readOpeningsCapability(folded.capabilities);
+      const rawSummary = layer.summary?.trim();
+      const fallbackSnippet = folded.sections[0]?.content.trim().slice(0, 140);
+      const summaryProse =
+        rawSummary !== undefined && rawSummary.length > 0
+          ? rawSummary
+          : fallbackSnippet !== undefined && fallbackSnippet.length > 0
+            ? fallbackSnippet
+            : undefined;
+      return {
+        layer,
+        actors,
+        openings,
+        ...(summaryProse !== undefined ? { summaryProse } : {}),
+        tags: layer.tags ?? [],
+      };
+    });
 }
 
 const a2uiSurfacesMapSchema = z.record(z.string(), a2uiSurfaceSnapshotSchema);
@@ -200,7 +174,9 @@ export function ChatPage() {
   const [sessions, setSessions] = useState<readonly SessionSummary[]>([]);
   const [loadingSessions, setLoadingSessions] = useState(false);
   const [launchingId, setLaunchingId] = useState<string | null>(null);
-  const [quickStartLayers, setQuickStartLayers] = useState<readonly QuickStartLayerEntry[]>([]);
+  const [availableLayers, setAvailableLayers] = useState<readonly PromptLayerDef[]>([]);
+  const [selectedTag, setSelectedTag] = useState<string | null>(null);
+  const [selectedOpenings, setSelectedOpenings] = useState<Readonly<Record<string, string>>>({});
   const [modelCatalog, setModelCatalog] = useState<ChatModelCatalogSnapshot | null>(null);
   const [showSessions, setShowSessions] = useState(true);
   const [showDebugObservability, setShowDebugObservability] = useState(false);
@@ -212,6 +188,7 @@ export function ChatPage() {
 
   const activeSessionIdRef = useRef(activeSessionId);
   activeSessionIdRef.current = activeSessionId;
+  const userChoseLauncherRef = useRef(false);
 
   const turnStore = useMemo(() => createTurnStreamStore(), []);
   const worldStateStore = useMemo(() => createWorldStateDiffStore(), []);
@@ -231,6 +208,7 @@ export function ChatPage() {
       createBranchNavigationStore({
         api: createBranchRpcAdapter(rpc),
         onSwitchSession: (nextSessionId) => {
+          userChoseLauncherRef.current = false;
           setActiveSessionId(nextSessionId);
         },
       }),
@@ -253,6 +231,23 @@ export function ChatPage() {
     [timeline.turns],
   );
 
+  const playableStories = useMemo(
+    () => buildPlayableStoryCards(availableLayers),
+    [availableLayers],
+  );
+
+  const storyTags = useMemo(
+    () => collectCatalogTags(playableStories.map((entry) => entry.layer)),
+    [playableStories],
+  );
+
+  const visibleStories = useMemo(() => {
+    if (selectedTag === null) {
+      return playableStories;
+    }
+    return playableStories.filter((entry) => entry.tags.includes(selectedTag));
+  }, [playableStories, selectedTag]);
+
   const refreshSessions = useCallback(
     async (signal?: AbortSignal): Promise<void> => {
       setLoadingSessions(true);
@@ -260,7 +255,11 @@ export function ChatPage() {
         const res = await remote.session.list({}, signal);
         if (res.ok) {
           setSessions(res.value.items);
-          if (activeSessionIdRef.current === undefined && res.value.items[0] !== undefined) {
+          if (
+            !userChoseLauncherRef.current &&
+            activeSessionIdRef.current === undefined &&
+            res.value.items[0] !== undefined
+          ) {
             setActiveSessionId(res.value.items[0].sessionId);
           }
         }
@@ -297,14 +296,14 @@ export function ChatPage() {
         });
       }
 
-      const availableLayers =
+      const loadedLayers =
         layersRes.ok && layersRes.value.layers.length > 0
           ? layersRes.value.layers
           : assetsRes.ok
             ? assetsRes.value.layers
             : [];
 
-      setQuickStartLayers(selectQuickStartLayers(availableLayers));
+      setAvailableLayers(loadedLayers);
     },
     [remote, rpc],
   );
@@ -663,15 +662,21 @@ export function ChatPage() {
     return modelCatalog.groups[0]?.models[0]?.name ?? null;
   }, [timeline.selectedModel, modelCatalog]);
 
-  const handleQuickStartLayer = async (layer: PromptLayerDef): Promise<void> => {
-    setLaunchingId(layer.id);
+  const handleLaunchStory = async (
+    entry: Readonly<PlayableStoryCardEntry>,
+    openingId?: string,
+  ): Promise<void> => {
+    setLaunchingId(entry.layer.id);
     try {
-      const openingId = readOpeningsCapability(layer.capabilities)[0]?.id;
+      const resolvedOpening = openingId ?? entry.openings[0]?.id;
       const res = await rpc.call('sessions/createFromLayers', {
-        entryLayerIds: [layer.id],
-        ...(openingId !== undefined ? { openingId } : {}),
+        entryLayerIds: [entry.layer.id],
+        ...(resolvedOpening !== undefined && resolvedOpening.length > 0
+          ? { openingId: resolvedOpening }
+          : {}),
       });
       if (res.ok) {
+        userChoseLauncherRef.current = false;
         setActiveSessionId(res.value.sessionId);
         await refreshSessions();
       }
@@ -680,13 +685,14 @@ export function ChatPage() {
     }
   };
 
-  const handleQuickStartIdentity = async (): Promise<void> => {
-    setLaunchingId('identity');
+  const handleLaunchPureChat = async (): Promise<void> => {
+    setLaunchingId('pure-chat');
     try {
       const res = await rpc.call('sessions/createFromLayers', {
         entryLayerIds: [],
       });
       if (res.ok) {
+        userChoseLauncherRef.current = false;
         setActiveSessionId(res.value.sessionId);
         await refreshSessions();
       }
@@ -694,6 +700,251 @@ export function ChatPage() {
       setLaunchingId(null);
     }
   };
+
+  const storyLauncherContent = (
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-surface-canvas">
+      <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border-subtle px-4">
+        <div className="flex items-center gap-2">
+          <Button
+            variant={showSessions ? 'secondary' : 'ghost'}
+            size="icon"
+            aria-pressed={showSessions}
+            aria-label={formatFluentAttribute(l10n, 'chat-page-toggle-sessions', 'aria-label')}
+            title={formatFluentAttribute(l10n, 'chat-page-toggle-sessions', 'title')}
+            onClick={() => setShowSessions((prev) => !prev)}
+          >
+            <PanelLeft className="h-4 w-4" aria-hidden="true" />
+          </Button>
+        </div>
+
+        <div className="flex items-center gap-2">
+          {hasRoutableModels && activeModelLabel !== null && (
+            <Badge
+              variant="muted"
+              className="hidden max-w-44 truncate font-normal text-fg-muted sm:inline-flex"
+            >
+              {activeModelLabel}
+            </Badge>
+          )}
+          {modelCatalog !== null && !hasRoutableModels && (
+            <Button variant="outline" size="sm" onClick={() => openSettings('models')}>
+              <Cpu className="h-3.5 w-3.5 text-accent-primary" aria-hidden="true" />
+              <span>{formatFluentMessage(l10n, 'chat-page-configure-models')}</span>
+            </Button>
+          )}
+        </div>
+      </header>
+
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        <div data-theater-story-launcher="true" className="mx-auto max-w-4xl space-y-5 p-6">
+          {/* Calm Header */}
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="space-y-1">
+              <h1 className="text-xl font-semibold tracking-tight text-fg-primary">
+                {formatFluentMessage(l10n, 'chat-theater-launcher-title')}
+              </h1>
+              <p className="text-sm text-fg-secondary">
+                {formatFluentMessage(l10n, 'chat-theater-launcher-subtitle')}
+              </p>
+            </div>
+
+            <Button
+              variant="ghost"
+              size="sm"
+              data-theater-goto-studio="true"
+              className="text-fg-secondary hover:text-fg-primary"
+              onClick={() => setActivePanel('canvas')}
+            >
+              <span>{formatFluentMessage(l10n, 'chat-theater-goto-studio')}</span>
+            </Button>
+          </div>
+
+          {/* Optional Single-Row #Tag Filter Pills */}
+          {storyTags.length > 0 && (
+            <div data-theater-tag-bar="true" className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                data-theater-tag="all"
+                aria-pressed={selectedTag === null}
+                onClick={() => setSelectedTag(null)}
+                className={cn(
+                  'rounded-full border px-3 py-1 text-xs transition-colors cursor-pointer',
+                  selectedTag === null
+                    ? 'border-accent-primary bg-accent-primary/15 font-medium text-accent-primary'
+                    : 'border-border-subtle bg-surface-panel text-fg-secondary hover:border-border-strong hover:text-fg-primary',
+                )}
+              >
+                {formatFluentMessage(l10n, 'chat-theater-tag-all')}
+              </button>
+              {storyTags.map((entry) => {
+                const active = selectedTag === entry.tag;
+                return (
+                  <button
+                    key={entry.tag}
+                    type="button"
+                    data-theater-tag={entry.tag}
+                    aria-pressed={active}
+                    onClick={() =>
+                      setSelectedTag((prev) => (prev === entry.tag ? null : entry.tag))
+                    }
+                    className={cn(
+                      'rounded-full border px-3 py-1 text-xs transition-colors cursor-pointer',
+                      active
+                        ? 'border-accent-primary bg-accent-primary/15 font-medium text-accent-primary'
+                        : 'border-border-subtle bg-surface-panel text-fg-secondary hover:border-border-strong hover:text-fg-primary',
+                    )}
+                  >
+                    {formatFluentMessage(l10n, 'chat-theater-tag-item', { tag: entry.tag })}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Pure Playable Story Cards + Pure Native Chat */}
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {visibleStories.map((entry) => {
+              const { layer, actors, openings, summaryProse, tags } = entry;
+              const currentOpeningId = selectedOpenings[layer.id] ?? openings[0]?.id ?? '';
+              const isLaunching = launchingId === layer.id;
+
+              return (
+                <Card
+                  key={layer.id}
+                  data-theater-story-card={layer.id}
+                  className="flex flex-col justify-between transition-colors hover:border-border-strong"
+                >
+                  <CardHeader className="pb-2">
+                    <div className="flex items-center gap-3">
+                      {actors.length > 0 && (
+                        <div className="flex shrink-0 -space-x-2">
+                          {actors.slice(0, 3).map((actor) => (
+                            <CharacterAvatarBadge
+                              key={actor.id}
+                              character={actor}
+                              alt={formatFluentMessage(l10n, 'narrative-avatar-alt', {
+                                name: actor.name,
+                              })}
+                              size="md"
+                            />
+                          ))}
+                        </div>
+                      )}
+                      <CardTitle className="line-clamp-2 text-base leading-snug">
+                        {layer.title}
+                      </CardTitle>
+                    </div>
+                  </CardHeader>
+
+                  <CardContent className="space-y-3">
+                    {summaryProse !== undefined && (
+                      <p className="line-clamp-2 text-xs leading-relaxed text-fg-secondary">
+                        {summaryProse}
+                      </p>
+                    )}
+
+                    {tags.length > 0 && (
+                      <p className="truncate text-[11px] text-fg-muted">
+                        {tags
+                          .map((tag) => formatFluentMessage(l10n, 'chat-theater-tag-item', { tag }))
+                          .join(' · ')}
+                      </p>
+                    )}
+
+                    {openings.length > 1 && (
+                      <Select
+                        value={currentOpeningId}
+                        onValueChange={(val) =>
+                          setSelectedOpenings((prev) => ({ ...prev, [layer.id]: val }))
+                        }
+                      >
+                        <SelectTrigger
+                          aria-label={formatFluentMessage(l10n, 'chat-theater-opening-aria')}
+                          className="h-8 text-xs"
+                        >
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {openings.map((opening) => (
+                            <SelectItem key={opening.id} value={opening.id}>
+                              {opening.title}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    )}
+                  </CardContent>
+
+                  <CardFooter className="pt-2">
+                    <Button
+                      variant="default"
+                      size="sm"
+                      className="w-full"
+                      data-theater-start-story={layer.id}
+                      disabled={launchingId !== null}
+                      onClick={() => {
+                        void handleLaunchStory(entry, currentOpeningId || undefined);
+                      }}
+                    >
+                      <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>
+                        {isLaunching
+                          ? formatFluentMessage(l10n, 'chat-page-launching-scenario')
+                          : formatFluentMessage(l10n, 'chat-theater-start-story')}
+                      </span>
+                    </Button>
+                  </CardFooter>
+                </Card>
+              );
+            })}
+
+            {/* Pure Native Chat Card */}
+            <Card
+              data-theater-pure-chat-card="true"
+              className="flex flex-col justify-between border-dashed transition-colors hover:border-border-strong"
+            >
+              <CardHeader className="pb-2">
+                <div className="flex items-center gap-2.5">
+                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-surface-elevated text-fg-secondary">
+                    <MessageSquareText className="h-4 w-4" aria-hidden="true" />
+                  </span>
+                  <CardTitle className="text-base leading-snug">
+                    {formatFluentMessage(l10n, 'chat-theater-pure-chat-title')}
+                  </CardTitle>
+                </div>
+              </CardHeader>
+
+              <CardContent>
+                <p className="line-clamp-2 text-xs leading-relaxed text-fg-secondary">
+                  {formatFluentMessage(l10n, 'chat-theater-pure-chat-desc')}
+                </p>
+              </CardContent>
+
+              <CardFooter className="pt-2">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  className="w-full"
+                  data-theater-start-pure-chat="true"
+                  disabled={launchingId !== null}
+                  onClick={() => {
+                    void handleLaunchPureChat();
+                  }}
+                >
+                  <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>
+                    {launchingId === 'pure-chat'
+                      ? formatFluentMessage(l10n, 'chat-page-launching-scenario')
+                      : formatFluentMessage(l10n, 'chat-theater-start-pure-chat')}
+                  </span>
+                </Button>
+              </CardFooter>
+            </Card>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
 
   const stageContent = (
     <div className="flex min-h-0 flex-1 overflow-hidden">
@@ -810,10 +1061,15 @@ export function ChatPage() {
                 />
               </Button>
               <Button
-                variant="secondary"
+                variant={activeSessionId === undefined ? 'default' : 'secondary'}
                 size="icon"
-                aria-label={formatFluentMessage(l10n, 'chat-page-new-from-library')}
-                onClick={() => setActivePanel('library')}
+                data-theater-new-story="true"
+                aria-label={formatFluentAttribute(l10n, 'chat-page-new-story', 'aria-label')}
+                title={formatFluentAttribute(l10n, 'chat-page-new-story', 'title')}
+                onClick={() => {
+                  userChoseLauncherRef.current = true;
+                  setActiveSessionId(undefined);
+                }}
               >
                 <Plus className="h-3.5 w-3.5" aria-hidden="true" />
               </Button>
@@ -822,80 +1078,9 @@ export function ChatPage() {
 
           <div className="min-h-0 flex-1 overflow-y-auto p-2">
             {sessions.length === 0 ? (
-              <div className="space-y-2.5 rounded-lg border border-border-subtle bg-surface-canvas p-4 text-center">
-                <p className="text-xs text-fg-muted">
-                  {formatFluentMessage(l10n, 'chat-page-sessions-empty')}
-                </p>
-                {quickStartLayers.map((entry, idx) => (
-                  <div
-                    key={entry.layer.id}
-                    data-quick-start-layer={entry.layer.id}
-                    className="space-y-1 text-left"
-                  >
-                    <Button
-                      variant={idx === 0 ? 'default' : 'secondary'}
-                      size="sm"
-                      className="w-full justify-start"
-                      disabled={launchingId !== null}
-                      onClick={() => {
-                        void handleQuickStartLayer(entry.layer);
-                      }}
-                    >
-                      {renderQuickStartIcon(entry)}
-                      <span className="truncate">
-                        {launchingId === entry.layer.id
-                          ? formatFluentMessage(l10n, 'chat-page-launching-scenario')
-                          : formatFluentMessage(l10n, 'chat-page-launch-recipe', {
-                              title: entry.layer.title,
-                            })}
-                      </span>
-                    </Button>
-                    {(entry.layer.folder !== undefined ||
-                      (entry.layer.tags !== undefined && entry.layer.tags.length > 0)) && (
-                      <div className="flex flex-wrap items-center gap-1 px-1 text-[10px] text-fg-muted">
-                        {entry.layer.folder !== undefined && (
-                          <span className="inline-flex items-center gap-0.5 font-mono">
-                            <Folder
-                              className="h-2.5 w-2.5 text-accent-primary"
-                              aria-hidden="true"
-                            />
-                            <span>{entry.layer.folder}</span>
-                          </span>
-                        )}
-                        {entry.layer.tags?.slice(0, 3).map((tag) => (
-                          <span key={tag}>
-                            {formatFluentMessage(l10n, 'chat-page-quick-start-tag', { tag })}
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                ))}
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  className="w-full"
-                  disabled={launchingId !== null}
-                  onClick={() => {
-                    void handleQuickStartIdentity();
-                  }}
-                >
-                  <CircleSlash className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  <span className="truncate">
-                    {launchingId === 'identity'
-                      ? formatFluentMessage(l10n, 'chat-page-launching-scenario')
-                      : formatFluentMessage(l10n, 'chat-page-launch-identity')}
-                  </span>
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="w-full"
-                  onClick={() => setActivePanel('library')}
-                >
-                  {formatFluentMessage(l10n, 'chat-page-new-from-library')}
-                </Button>
-              </div>
+              <p className="rounded-lg border border-dashed border-border-subtle bg-surface-canvas/60 p-4 text-center text-xs leading-relaxed text-fg-muted">
+                {formatFluentMessage(l10n, 'chat-page-sessions-empty')}
+              </p>
             ) : (
               <ul className="space-y-1">
                 {sessions.map((item) => {
@@ -909,7 +1094,10 @@ export function ChatPage() {
                     <li key={item.sessionId}>
                       <button
                         type="button"
-                        onClick={() => setActiveSessionId(item.sessionId)}
+                        onClick={() => {
+                          userChoseLauncherRef.current = false;
+                          setActiveSessionId(item.sessionId);
+                        }}
                         className={cn(
                           'flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition-colors cursor-pointer',
                           selected
@@ -940,7 +1128,7 @@ export function ChatPage() {
           {stageContent}
         </SessionProvider>
       ) : (
-        stageContent
+        storyLauncherContent
       )}
     </div>
   );

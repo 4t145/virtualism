@@ -25,16 +25,21 @@ import {
 } from '../../../../shared/ui.ts';
 import type { TreeDiffResult } from '../../model/tree-diff.ts';
 import { StateTreeDiffExplorer } from '../state-tree-diff-explorer.tsx';
+import { StaticTablesEditor } from './static-tables-editor.tsx';
 
 export interface StateEditorProps {
   readonly draft: PromptLayerDef;
   readonly hasEffectiveState: boolean;
+  readonly effectiveTables: Readonly<Record<string, JsonObject>>;
   readonly stateTreeDiff?: TreeDiffResult;
   readonly layerTitles?: ReadonlyMap<LayerId, string>;
   readonly inheritedStateContract?: StateContractDef;
   readonly onUpsertStateField: (fieldKey: string, schema: StateFieldSchema | null) => void;
   readonly onRemoveStateFieldKey: (fieldKey: string) => void;
   readonly onSetInitialStateMerge: (initialStateMerge: JsonObject | undefined) => void;
+  readonly onUpsertTable: (tableKey: string, data: JsonObject) => void;
+  readonly onMaskTable: (tableKey: string) => void;
+  readonly onRemoveTableKey: (tableKey: string) => void;
 }
 
 type FieldKind = StateFieldSchema['kind'];
@@ -64,12 +69,16 @@ const nestedFieldsRecordSchema = z.record(z.string().min(1), stateFieldSchema);
 export function StateEditor({
   draft,
   hasEffectiveState,
+  effectiveTables,
   stateTreeDiff,
   layerTitles,
   inheritedStateContract,
   onUpsertStateField,
   onRemoveStateFieldKey,
   onSetInitialStateMerge,
+  onUpsertTable,
+  onMaskTable,
+  onRemoveTableKey,
 }: StateEditorProps) {
   const { l10n } = useLocalization();
   const [addingField, setAddingField] = useState(false);
@@ -601,6 +610,15 @@ export function StateEditor({
           </Badge>
         )}
       </div>
+
+      {/* Static Lookup Tables (`tables`, zero prompt tokens) */}
+      <StaticTablesEditor
+        draft={draft}
+        effectiveTables={effectiveTables}
+        onUpsertTable={onUpsertTable}
+        onMaskTable={onMaskTable}
+        onRemoveTableKey={onRemoveTableKey}
+      />
     </div>
   );
 }

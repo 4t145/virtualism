@@ -7,12 +7,23 @@ import {
   readCastCapability,
   readOpeningsCapability,
 } from '@virtualism/shared';
-import { Anchor, Cpu, Database, ExternalLink, Folder, Lock, Sparkles } from 'lucide-react';
+import {
+  Anchor,
+  Code2,
+  Database,
+  ExternalLink,
+  Folder,
+  Lock,
+  Sparkles,
+  Table2,
+  Users,
+} from 'lucide-react';
 import { useMemo } from 'react';
 import { formatFluentMessage } from '../../../shared/i18n.ts';
 import {
   Badge,
   Button,
+  CollapsiblePanel,
   Tabs,
   TabsContent,
   TabsList,
@@ -31,6 +42,16 @@ export interface BaseLayerReadonlyViewProps {
   readonly layerTitles?: ReadonlyMap<LayerId, string>;
   readonly onTabChange: (tab: StudioPrimitiveKey) => void;
   readonly onOpenStandalone: (layerId: LayerId) => void;
+}
+
+function isStudioPrimitiveKey(value: string): value is StudioPrimitiveKey {
+  return (
+    value === 'sections' ||
+    value === 'triggers' ||
+    value === 'state' ||
+    value === 'cast' ||
+    value === 'advanced'
+  );
 }
 
 function resolveCapabilityLabel(l10n: ReactLocalization, capId: string): string {
@@ -54,9 +75,8 @@ function resolveCapabilityLabel(l10n: ReactLocalization, capId: string): string 
 
 /**
  * Read-only inspector for underneath base stack layers (`focus.kind === 'base'`).
- * Prevents accidental mutation of shared bricks while letting creators inspect full
- * prompts, triggers, world state, and capabilities — or explicitly open the layer
- * standalone to edit it.
+ * Mirrors the exact 5-tab layout (`提示词 | 触发词 | 状态与数据 | 角色与开场 | 脚本与高级`)
+ * while protecting shared bricks from accidental edits.
  */
 export function BaseLayerReadonlyView({
   layer,
@@ -73,12 +93,16 @@ export function BaseLayerReadonlyView({
   const initialStateMerge = layer.state?.initialStateMerge;
   const hasInitialState =
     initialStateMerge !== undefined && Object.keys(initialStateMerge).length > 0;
-  const stateCount =
-    stateFieldEntries.length +
-    (initialStateMerge !== undefined ? Object.keys(initialStateMerge).length : 0);
-  const capabilityEntries = Object.entries(layer.capabilities ?? {});
-  const scriptEntries = Object.entries(layer.scripts ?? {});
   const tableEntries = Object.entries(layer.tables ?? {});
+  const stateTabCount =
+    stateFieldEntries.length +
+    (initialStateMerge !== undefined ? Object.keys(initialStateMerge).length : 0) +
+    tableEntries.length;
+
+  const advancedCapEntries = Object.entries(layer.capabilities ?? {}).filter(
+    ([capId]) => capId !== BUILTIN_CAPABILITY_IDS.cast && capId !== BUILTIN_CAPABILITY_IDS.openings,
+  );
+  const scriptEntries = Object.entries(layer.scripts ?? {});
   const kind = resolveLayerKind(layer);
   const isRecipe = kind === 'vrecipe';
 
@@ -90,12 +114,19 @@ export function BaseLayerReadonlyView({
   );
   const multiActorMax = readMultiActorMaxTurns(layer.capabilities);
 
+  const castTabCount =
+    castActors.length + openingsList.length + (castData.playerPersona !== undefined ? 1 : 0);
+  const advancedTabCount =
+    advancedCapEntries.length +
+    scriptEntries.length +
+    (layer.sandboxUi !== undefined && layer.sandboxUi !== null ? 1 : 0);
+
   return (
     <div data-base-layer-readonly-view={layer.id} className="flex flex-col gap-3">
       {/* Top Read-Only Protection Banner */}
       <section
         data-base-readonly-banner={layer.id}
-        className="space-y-2.5 rounded-xl border border-status-warning/50 bg-status-warning/10 p-3.5 text-xs"
+        className="space-y-2 rounded-xl border border-status-warning/50 bg-status-warning/10 p-3.5 text-xs"
       >
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0 flex-1 space-y-1.5">
@@ -109,7 +140,7 @@ export function BaseLayerReadonlyView({
               <Badge variant={isRecipe ? 'success' : 'muted'} className="px-1.5 py-0 text-[10px]">
                 {formatFluentMessage(
                   l10n,
-                  isRecipe ? 'lanes-studio-badge-vrecipe' : 'lanes-studio-badge-vlayer',
+                  isRecipe ? 'lanes-studio-kind-short-vrecipe' : 'lanes-studio-kind-short-vlayer',
                 )}
               </Badge>
               {layer.folder !== undefined && (
@@ -123,12 +154,6 @@ export function BaseLayerReadonlyView({
                   {formatFluentMessage(l10n, 'lanes-editor-tag-pill', { tag })}
                 </Badge>
               ))}
-              <Badge variant="muted" className="font-mono text-[10px]">
-                {layer.id}
-              </Badge>
-              <Badge variant="muted" className="font-mono text-[10px]">
-                {layer.version}
-              </Badge>
             </div>
 
             <p className="text-[11px] leading-relaxed text-fg-secondary">
@@ -166,17 +191,12 @@ export function BaseLayerReadonlyView({
         </div>
       </section>
 
-      {/* 4 Read-Only Primitive Tabs (Preserving activeTab across focus switches) */}
+      {/* 5 Read-Only Content Tabs */}
       <section className="rounded-xl border border-border-subtle bg-surface-panel p-3.5">
         <Tabs
           value={activeTab}
           onValueChange={(next) => {
-            if (
-              next === 'sections' ||
-              next === 'triggers' ||
-              next === 'state' ||
-              next === 'capabilities'
-            ) {
+            if (isStudioPrimitiveKey(next)) {
               onTabChange(next);
             }
           }}
@@ -185,35 +205,52 @@ export function BaseLayerReadonlyView({
             <TabsTrigger value="sections" data-primitive-tab="sections">
               <Anchor className="h-3.5 w-3.5 text-lane-pinned" aria-hidden="true" />
               <span>{formatFluentMessage(l10n, 'lanes-prim-tab-sections')}</span>
-              <Badge variant="muted" className="ml-0.5 font-mono text-[10px]">
-                {sectionEntries.length}
-              </Badge>
+              {sectionEntries.length > 0 && (
+                <Badge variant="muted" className="ml-0.5 font-mono text-[10px]">
+                  {sectionEntries.length}
+                </Badge>
+              )}
             </TabsTrigger>
             <TabsTrigger value="triggers" data-primitive-tab="triggers">
               <Sparkles className="h-3.5 w-3.5 text-lane-ephemeral" aria-hidden="true" />
               <span>{formatFluentMessage(l10n, 'lanes-prim-tab-triggers')}</span>
-              <Badge variant="muted" className="ml-0.5 font-mono text-[10px]">
-                {triggerEntries.length}
-              </Badge>
+              {triggerEntries.length > 0 && (
+                <Badge variant="muted" className="ml-0.5 font-mono text-[10px]">
+                  {triggerEntries.length}
+                </Badge>
+              )}
             </TabsTrigger>
             <TabsTrigger value="state" data-primitive-tab="state">
               <Database className="h-3.5 w-3.5 text-lane-ledger" aria-hidden="true" />
               <span>{formatFluentMessage(l10n, 'lanes-prim-tab-state')}</span>
-              <Badge variant="muted" className="ml-0.5 font-mono text-[10px]">
-                {stateCount}
-              </Badge>
+              {stateTabCount > 0 && (
+                <Badge variant="muted" className="ml-0.5 font-mono text-[10px]">
+                  {stateTabCount}
+                </Badge>
+              )}
             </TabsTrigger>
-            <TabsTrigger value="capabilities" data-primitive-tab="capabilities">
-              <Cpu className="h-3.5 w-3.5 text-accent-primary" aria-hidden="true" />
-              <span>{formatFluentMessage(l10n, 'lanes-prim-tab-capabilities')}</span>
-              <Badge variant="muted" className="ml-0.5 font-mono text-[10px]">
-                {capabilityEntries.length}
-              </Badge>
+            <TabsTrigger value="cast" data-primitive-tab="cast">
+              <Users className="h-3.5 w-3.5 text-accent-primary" aria-hidden="true" />
+              <span>{formatFluentMessage(l10n, 'lanes-prim-tab-cast')}</span>
+              {castTabCount > 0 && (
+                <Badge variant="muted" className="ml-0.5 font-mono text-[10px]">
+                  {castTabCount}
+                </Badge>
+              )}
+            </TabsTrigger>
+            <TabsTrigger value="advanced" data-primitive-tab="advanced">
+              <Code2 className="h-3.5 w-3.5 text-fg-secondary" aria-hidden="true" />
+              <span>{formatFluentMessage(l10n, 'lanes-prim-tab-advanced')}</span>
+              {advancedTabCount > 0 && (
+                <Badge variant="muted" className="ml-0.5 font-mono text-[10px]">
+                  {advancedTabCount}
+                </Badge>
+              )}
             </TabsTrigger>
           </TabsList>
 
-          {/* Tab 1: Read-Only System Prompts */}
-          <TabsContent value="sections" className="space-y-2 pt-2 text-xs">
+          {/* Tab 1: Read-Only Prompts */}
+          <TabsContent value="sections" className="space-y-2 pt-2.5 text-xs">
             {sectionEntries.length === 0 ? (
               <p className="rounded-lg border border-dashed border-border-subtle bg-surface-canvas/50 p-4 text-center text-fg-muted">
                 {formatFluentMessage(l10n, 'lanes-base-readonly-sections-empty')}
@@ -284,8 +321,8 @@ export function BaseLayerReadonlyView({
             )}
           </TabsContent>
 
-          {/* Tab 2: Read-Only Triggered Lore & Rules */}
-          <TabsContent value="triggers" className="space-y-2 pt-2 text-xs">
+          {/* Tab 2: Read-Only Triggers */}
+          <TabsContent value="triggers" className="space-y-2 pt-2.5 text-xs">
             {triggerEntries.length === 0 ? (
               <p className="rounded-lg border border-dashed border-border-subtle bg-surface-canvas/50 p-4 text-center text-fg-muted">
                 {formatFluentMessage(l10n, 'lanes-base-readonly-triggers-empty')}
@@ -390,9 +427,9 @@ export function BaseLayerReadonlyView({
             )}
           </TabsContent>
 
-          {/* Tab 3: Read-Only World State Schema & Initial JSON */}
-          <TabsContent value="state" className="space-y-3 pt-2 text-xs">
-            {stateFieldEntries.length === 0 && !hasInitialState ? (
+          {/* Tab 3: Read-Only State & Static Tables */}
+          <TabsContent value="state" className="space-y-3 pt-2.5 text-xs">
+            {stateFieldEntries.length === 0 && !hasInitialState && tableEntries.length === 0 ? (
               <p className="rounded-lg border border-dashed border-border-subtle bg-surface-canvas/50 p-4 text-center text-fg-muted">
                 {formatFluentMessage(l10n, 'lanes-base-readonly-state-empty')}
               </p>
@@ -477,22 +514,151 @@ export function BaseLayerReadonlyView({
                     </div>
                   </div>
                 )}
+
+                {tableEntries.length > 0 && (
+                  <div className="space-y-1.5 border-t border-border-subtle pt-3">
+                    <div className="flex items-center gap-1.5 font-semibold text-fg-primary">
+                      <Table2 className="h-3.5 w-3.5 text-lane-ledger" aria-hidden="true" />
+                      <span>{formatFluentMessage(l10n, 'lanes-sandbox-tables-heading')}</span>
+                    </div>
+                    <div className="space-y-2">
+                      {tableEntries.map(([tableKey, val]) =>
+                        val === null ? (
+                          <div
+                            key={tableKey}
+                            className="flex items-center gap-2 rounded-lg border border-status-danger/40 bg-status-danger/10 px-3 py-2"
+                          >
+                            <Badge variant="danger" className="font-mono">
+                              ✕
+                            </Badge>
+                            <span className="font-mono line-through">{tableKey}</span>
+                          </div>
+                        ) : (
+                          <CollapsiblePanel key={tableKey} title={tableKey} defaultOpen={false}>
+                            <div className="max-h-48 overflow-auto">
+                              <TavernJsonTree
+                                data={val}
+                                label={tableKey}
+                                copyable={true}
+                                expandTopLevel={true}
+                              />
+                            </div>
+                          </CollapsiblePanel>
+                        ),
+                      )}
+                    </div>
+                  </div>
+                )}
               </>
             )}
           </TabsContent>
 
-          {/* Tab 4: Read-Only Capabilities, Cast, Openings & Tier-1 Sandbox */}
-          <TabsContent value="capabilities" className="space-y-2.5 pt-2 text-xs">
-            {capabilityEntries.length === 0 &&
+          {/* Tab 4: Read-Only Cast & Openings */}
+          <TabsContent value="cast" className="space-y-2.5 pt-2.5 text-xs">
+            {castActors.length === 0 &&
+            castData.playerPersona === undefined &&
+            openingsList.length === 0 ? (
+              <p className="rounded-lg border border-dashed border-border-subtle bg-surface-canvas/50 p-4 text-center text-fg-muted">
+                {formatFluentMessage(l10n, 'lanes-base-readonly-cast-empty')}
+              </p>
+            ) : (
+              <div className="space-y-2.5">
+                {(castActors.length > 0 || castData.playerPersona !== undefined) && (
+                  <div
+                    data-readonly-capability="cast"
+                    className="space-y-2 rounded-lg border border-border-subtle bg-surface-canvas p-3"
+                  >
+                    <div className="font-semibold text-fg-primary">
+                      {formatFluentMessage(l10n, 'lanes-cast-panel-heading')}
+                    </div>
+                    {castActors.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {castActors.map((actor) => (
+                          <Badge key={actor.id} variant="muted">
+                            {actor.name}
+                          </Badge>
+                        ))}
+                      </div>
+                    )}
+                    {castData.playerPersona !== undefined && (
+                      <div className="text-[11px] text-fg-secondary">
+                        {formatFluentMessage(l10n, 'lanes-base-readonly-player-persona', {
+                          name: castData.playerPersona.name,
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {openingsList.length > 0 && (
+                  <div
+                    data-readonly-capability="openings"
+                    className="space-y-2 rounded-lg border border-border-subtle bg-surface-canvas p-3"
+                  >
+                    <div className="font-semibold text-fg-primary">
+                      {formatFluentMessage(l10n, 'lanes-openings-panel-heading')}
+                    </div>
+                    <ul className="space-y-1.5">
+                      {openingsList.map((opening) => (
+                        <li
+                          key={opening.id}
+                          className="rounded border border-border-subtle bg-surface-panel px-2.5 py-1.5"
+                        >
+                          <div className="font-medium text-fg-primary">{opening.title}</div>
+                          <p className="line-clamp-2 text-[11px] text-fg-muted">
+                            {opening.segments.map((seg) => seg.markdown).join(' ')}
+                          </p>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
+            )}
+          </TabsContent>
+
+          {/* Tab 5: Read-Only Scripts, Sandbox UI & Runtime Options */}
+          <TabsContent value="advanced" className="space-y-2.5 pt-2.5 text-xs">
+            {advancedCapEntries.length === 0 &&
             scriptEntries.length === 0 &&
-            tableEntries.length === 0 &&
             layer.sandboxUi === undefined ? (
               <p className="rounded-lg border border-dashed border-border-subtle bg-surface-canvas/50 p-4 text-center text-fg-muted">
                 {formatFluentMessage(l10n, 'lanes-base-readonly-caps-empty')}
               </p>
             ) : (
               <div className="space-y-2">
-                {capabilityEntries.map(([capId, capVal]) => {
+                {scriptEntries.length > 0 && (
+                  <div className="space-y-1.5 rounded-lg border border-border-subtle bg-surface-canvas p-3">
+                    <div className="font-semibold text-fg-primary">
+                      {formatFluentMessage(l10n, 'lanes-sandbox-scripts-heading')}
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {scriptEntries.map(([scriptId, def]) => (
+                        <Badge
+                          key={scriptId}
+                          variant={def === null ? 'danger' : 'accent'}
+                          className="font-mono text-[10px]"
+                        >
+                          {scriptId}
+                        </Badge>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {layer.sandboxUi !== undefined && layer.sandboxUi !== null && (
+                  <div className="flex items-center justify-between gap-2 rounded-lg border border-border-subtle bg-surface-canvas px-3 py-2">
+                    <span className="font-semibold text-fg-primary">
+                      {formatFluentMessage(l10n, 'lanes-sandbox-ui-heading')}
+                    </span>
+                    <Badge variant="accent" className="text-[10px]">
+                      {layer.sandboxUi.title ??
+                        formatFluentMessage(l10n, 'lanes-sandbox-ui-configured')}
+                    </Badge>
+                  </div>
+                )}
+
+                {advancedCapEntries.map(([capId, capVal]) => {
                   const isDisabled = capVal === false || capVal === null;
                   return (
                     <div
@@ -526,48 +692,7 @@ export function BaseLayerReadonlyView({
                         </Badge>
                       )}
 
-                      {!isDisabled && capId === BUILTIN_CAPABILITY_IDS.cast && (
-                        <div className="space-y-1.5">
-                          {castActors.length > 0 && (
-                            <div className="flex flex-wrap gap-1.5">
-                              {castActors.map((actor) => (
-                                <Badge key={actor.id} variant="muted">
-                                  {actor.name}
-                                </Badge>
-                              ))}
-                            </div>
-                          )}
-                          {castData.playerPersona !== undefined && (
-                            <div className="text-[11px] text-fg-secondary">
-                              {formatFluentMessage(l10n, 'lanes-base-readonly-player-persona', {
-                                name: castData.playerPersona.name,
-                              })}
-                            </div>
-                          )}
-                        </div>
-                      )}
-
                       {!isDisabled &&
-                        capId === BUILTIN_CAPABILITY_IDS.openings &&
-                        openingsList.length > 0 && (
-                          <ul className="space-y-1.5">
-                            {openingsList.map((opening) => (
-                              <li
-                                key={opening.id}
-                                className="rounded border border-border-subtle bg-surface-panel px-2.5 py-1.5"
-                              >
-                                <div className="font-medium text-fg-primary">{opening.title}</div>
-                                <p className="line-clamp-2 text-[11px] text-fg-muted">
-                                  {opening.segments.map((seg) => seg.markdown).join(' ')}
-                                </p>
-                              </li>
-                            ))}
-                          </ul>
-                        )}
-
-                      {!isDisabled &&
-                        capId !== BUILTIN_CAPABILITY_IDS.cast &&
-                        capId !== BUILTIN_CAPABILITY_IDS.openings &&
                         capId !== BUILTIN_CAPABILITY_IDS.multiActor &&
                         isPlainObject(capVal) && (
                           <div className="max-h-52 overflow-auto">
@@ -582,44 +707,6 @@ export function BaseLayerReadonlyView({
                     </div>
                   );
                 })}
-
-                {scriptEntries.length > 0 && (
-                  <div className="space-y-1.5 rounded-lg border border-border-subtle bg-surface-canvas p-3">
-                    <div className="font-semibold text-fg-primary">
-                      {formatFluentMessage(l10n, 'lanes-sandbox-scripts-heading')}
-                    </div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {scriptEntries.map(([scriptId, def]) => (
-                        <Badge
-                          key={scriptId}
-                          variant={def === null ? 'danger' : 'accent'}
-                          className="font-mono text-[10px]"
-                        >
-                          {scriptId}
-                        </Badge>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {tableEntries.length > 0 && (
-                  <div className="space-y-1.5 rounded-lg border border-border-subtle bg-surface-canvas p-3">
-                    <div className="font-semibold text-fg-primary">
-                      {formatFluentMessage(l10n, 'lanes-sandbox-tables-heading')}
-                    </div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {tableEntries.map(([tableKey, val]) => (
-                        <Badge
-                          key={tableKey}
-                          variant={val === null ? 'danger' : 'muted'}
-                          className="font-mono text-[10px]"
-                        >
-                          {tableKey}
-                        </Badge>
-                      ))}
-                    </div>
-                  </div>
-                )}
               </div>
             )}
           </TabsContent>

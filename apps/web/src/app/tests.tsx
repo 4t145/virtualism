@@ -42,7 +42,6 @@ import { SpeechBubble } from '../entities/narrative-turn.ts';
 import { CodeTrustDialog, createBundleImportFlowStore } from '../features/bundle-import.ts';
 import { CanvasPage } from '../pages/canvas.tsx';
 import { ChatPage } from '../pages/chat.tsx';
-import { LibraryPage } from '../pages/library.tsx';
 import { SettingsPage } from '../pages/settings.tsx';
 import {
   createTavernI18nService,
@@ -92,13 +91,16 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       formatFluentAttribute(zh, 'branch-switcher-status', 'aria-label', { current: 2, total: 5 }),
     ).toContain('2');
     expect(formatFluentMessage(zh, 'bundle-trust-dialog-title')).toContain('安全确认');
-    expect(formatFluentMessage(zh, 'library-title')).toContain('图层书架');
+    expect(formatFluentMessage(zh, 'bundle-url-import-title')).toContain('URL');
+    expect(formatFluentMessage(zh, 'chat-theater-launcher-title')).toContain('选择一个故事开始');
     expect(formatFluentMessage(zh, 'settings-title')).toContain('设置');
     expect(formatFluentMessage(zh, 'market-title')).toContain('市场');
     expect(formatFluentMessage(zh, 'canvas-title')).toBe('图层工坊');
     expect(formatFluentMessage(zh, 'a2ui-modal-title')).toContain('交互');
     expect(formatFluentMessage(zh, 'lanes-tier0-heading')).toBe('常驻提示词');
-    expect(formatFluentMessage(zh, 'lanes-prim-tab-capabilities')).toBe('功能开关');
+    expect(formatFluentMessage(zh, 'lanes-prim-tab-cast')).toBe('角色与开场');
+    expect(formatFluentMessage(zh, 'lanes-prim-tab-advanced')).toBe('脚本与高级');
+    expect(formatFluentMessage(zh, 'lanes-explorer-heading')).toBe('资源目录');
     expect(formatFluentMessage(zh, 'lanes-tools-heading')).toBe('自动挂载工具');
     expect(formatFluentMessage(zh, 'lanes-studio-identity-title')).toBe('纯净原生对话');
     expect(formatFluentMessage(zh, 'cache-diag-title')).toContain('水位线');
@@ -108,8 +110,11 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
     expect(formatFluentAttribute(en, 'chat-composer-input', 'placeholder')).toContain(
       'Describe your action',
     );
+    expect(formatFluentMessage(en, 'chat-theater-launcher-title')).toBe('Choose a Story to Begin');
     expect(formatFluentMessage(en, 'lanes-tier0-heading')).toBe('System Prompts');
-    expect(formatFluentMessage(en, 'lanes-prim-tab-capabilities')).toBe('Capabilities');
+    expect(formatFluentMessage(en, 'lanes-prim-tab-cast')).toBe('Cast & Openings');
+    expect(formatFluentMessage(en, 'lanes-prim-tab-advanced')).toBe('Scripts & Advanced');
+    expect(formatFluentMessage(en, 'lanes-explorer-heading')).toBe('Explorer');
     expect(formatFluentMessage(en, 'lanes-tools-heading')).toBe('Auto-Mounted Tools');
     expect(formatFluentMessage(en, 'lanes-studio-identity-title')).toBe('Pure Native Chat');
     expect(formatFluentMessage(en, 'cache-diag-title')).toContain('KV Cache');
@@ -510,7 +515,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
     }
   });
 
-  it('activates app/shell-plugin on Cordis Context, mounts all 9 slots & 5 pages, and cleanly tears down', async () => {
+  it('activates app/shell-plugin on Cordis Context, mounts all 9 slots & 4 pages, and cleanly tears down', async () => {
     const rootCtx = new Context();
     const slotCore = new RawSlotCore() as unknown as ClientSlotCore;
     let overrideDisposed = 0;
@@ -574,7 +579,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
     expect(storyUI?.listRendererIds()).toEqual([]);
     expect(storyUI?.getSnapshot().mechanicCardIds).toEqual([]);
     expect(slotCore.entries('root')).toHaveLength(1);
-    expect(slotCore.entries('tavern.main.panel')).toHaveLength(5);
+    expect(slotCore.entries('tavern.main.panel')).toHaveLength(4);
     expect(slotCore.entries('tavern.message.inline')).toHaveLength(1);
     expect(slotCore.entries('tavern.sidebar.right')).toHaveLength(1);
     expect(slotCore.entries('tavern.overlay.modal')).toHaveLength(1);
@@ -1164,7 +1169,6 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       if (slotName === 'tavern.main.panel') {
         const key = options?.entryKey;
         if (key === 'chat') return <ChatPage />;
-        if (key === 'library') return <LibraryPage />;
         if (key === 'canvas') return <CanvasPage />;
         if (key === 'settings') return <SettingsPage />;
       }
@@ -1187,15 +1191,15 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       );
 
       try {
-        // 1. NavRail holds strictly the 3 creative workspaces + bottom-left Settings entry (no market, no theme/locale toggles).
+        // 1. NavRail holds strictly the 2 pure spaces (Theater & Studio) + bottom Settings entry.
         const nav = screen.getByRole('navigation', { name: 'Primary navigation' });
         const navButtons = within(nav).getAllByRole('button');
         expect(navButtons.map((btn) => btn.getAttribute('aria-label'))).toEqual([
-          'Narrative Tavern',
-          'Layer Shelf',
-          'Prompt Canvas',
+          'Theater',
+          'Studio',
           'Settings',
         ]);
+        expect(within(nav).queryByRole('button', { name: /Layer Shelf/i })).toBeNull();
         expect(within(nav).queryByRole('button', { name: /Market/i })).toBeNull();
         expect(within(nav).queryByRole('button', { name: /color scheme/i })).toBeNull();
         expect(within(nav).queryByRole('button', { name: /interface language/i })).toBeNull();
@@ -1206,11 +1210,22 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         });
         expect(screen.queryByRole('combobox')).toBeNull();
 
-        // 3. Switch workspace chat -> library -> enter Settings -> NavRail disappears.
-        fireEvent.click(within(nav).getByRole('button', { name: 'Layer Shelf' }));
+        // 2b. Legacy 'library' navigation normalizes smoothly to 'canvas' (IDE Studio).
+        navStore.setActivePanel('library');
         await waitFor(() => {
-          expect(navStore.getSnapshot().activePanel).toBe('library');
-          expect(navStore.getSnapshot().previousWorkspacePanel).toBe('library');
+          expect(navStore.getSnapshot().activePanel).toBe('canvas');
+          expect(navStore.getSnapshot().previousWorkspacePanel).toBe('canvas');
+        });
+
+        // Switch back to chat, then click Studio -> enter Settings -> NavRail disappears.
+        fireEvent.click(within(nav).getByRole('button', { name: 'Theater' }));
+        await waitFor(() => {
+          expect(navStore.getSnapshot().activePanel).toBe('chat');
+        });
+        fireEvent.click(within(nav).getByRole('button', { name: 'Studio' }));
+        await waitFor(() => {
+          expect(navStore.getSnapshot().activePanel).toBe('canvas');
+          expect(navStore.getSnapshot().previousWorkspacePanel).toBe('canvas');
         });
 
         fireEvent.click(within(nav).getByRole('button', { name: 'Settings' }));
@@ -1219,11 +1234,11 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         });
         expect(screen.queryByRole('navigation', { name: 'Primary navigation' })).toBeNull();
 
-        // 4. Clicking top-left Back returns cleanly to 'library' (previous workspace panel) and restores NavRail.
+        // 4. Clicking top-left Back returns cleanly to 'canvas' (previous workspace panel) and restores NavRail.
         const backBtn = screen.getByRole('button', { name: 'Back to Workspace' });
         fireEvent.click(backBtn);
         await waitFor(() => {
-          expect(navStore.getSnapshot().activePanel).toBe('library');
+          expect(navStore.getSnapshot().activePanel).toBe('canvas');
         });
         expect(screen.getByRole('navigation', { name: 'Primary navigation' })).toBeTruthy();
 
@@ -1235,7 +1250,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
 
         fireEvent.keyDown(window, { key: 'Escape' });
         await waitFor(() => {
-          expect(navStore.getSnapshot().activePanel).toBe('library');
+          expect(navStore.getSnapshot().activePanel).toBe('canvas');
         });
       } finally {
         view.unmount();
@@ -1614,38 +1629,24 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       );
 
       await waitFor(() => {
-        expect(screen.getByText('Layer Studio')).toBeTruthy();
-        expect(container.querySelector('[data-studio-doc-title="true"]')?.textContent).toContain(
-          'Untitled Layer',
-        );
+        expect(container.querySelector('[data-studio-explorer="true"]')).not.toBeNull();
+        expect(container.querySelector('[data-studio-inline-title="true"]')).not.toBeNull();
         expect(container.querySelector('[data-stack-total-layers="1"]')).not.toBeNull();
       });
 
-      // Open `mistport-dm-chronicle` via Top Document Bar [Open Layer…] (`mode="open-doc"`)
-      const openDocBtn = container.querySelector('[data-studio-open-doc="true"]');
-      expect(openDocBtn).not.toBeNull();
-      if (openDocBtn instanceof HTMLElement) {
-        fireEvent.click(openDocBtn);
-      }
-      const openDialog = await waitFor(() => {
-        const el = document.querySelector('[data-layer-picker-mode="open-doc"]');
+      // Open `mistport-dm-chronicle` directly from Left IDE Resource Explorer
+      const explorerStoryBtn = await waitFor(() => {
+        const el = container.querySelector('[data-explorer-file="mistport-dm-chronicle"]');
         expect(el).not.toBeNull();
         return el;
       });
-      if (openDialog instanceof HTMLElement) {
-        const openStoryBtn = openDialog.querySelector(
-          '[data-picker-open-doc="mistport-dm-chronicle"]',
-        );
-        expect(openStoryBtn).not.toBeNull();
-        if (openStoryBtn instanceof HTMLElement) {
-          fireEvent.click(openStoryBtn);
-        }
+      if (explorerStoryBtn instanceof HTMLElement) {
+        fireEvent.click(explorerStoryBtn);
       }
 
       await waitFor(() => {
-        expect(container.querySelector('[data-studio-doc-title="true"]')?.textContent).toContain(
-          'Mistport Chronicle',
-        );
+        const titleEl = container.querySelector('[data-studio-inline-title="true"]');
+        expect(titleEl instanceof HTMLInputElement ? titleEl.value : '').toBe('Mistport Chronicle');
         expect(container.querySelector('[data-stack-total-layers="2"]')).not.toBeNull();
       });
 
@@ -2231,7 +2232,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
     }
   });
 
-  it('provides IDE-style folder explorer, #tag filtering, layers/moveFolder, .vrecipe/.vlayer export, and UrlImportDialog on LibraryPage', async () => {
+  it('provides unified 3-pane IDE Studio Explorer with nested folders, #tag filtering, UrlImportDialog, layers/moveFolder, .vrecipe/.vlayer export, stack injection, and delete', async () => {
     const i18nCtrl = createTavernI18nService({ initialLocale: 'en-US' });
     const disposeSlices = registerBuiltInSliceI18nResources(i18nCtrl.service);
     const themeCtrl = createTavernThemeService({ initialPreference: 'dark' });
@@ -2292,11 +2293,11 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
     };
 
     let catalogLayers: PromptLayerDef[] = [companionLayer, brickElena, brickSrdRules];
-    const createCalls: unknown[] = [];
     const moveFolderCalls: unknown[] = [];
     const exportCalls: unknown[] = [];
     const urlImportCalls: unknown[] = [];
-    const navStore = createShellNavigationStore({ initialPanel: 'library' });
+    const deleteCalls: string[] = [];
+    const navStore = createShellNavigationStore({ initialPanel: 'canvas' });
 
     const rpc = createTavernRpcClient({
       async call(_channel, endpoint, payload) {
@@ -2310,6 +2311,17 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
               packages: [],
               layers: [...catalogLayers],
               pendingCodeTrust: [],
+            },
+          };
+        }
+        if (endpoint === 'layers/previewStack') {
+          return {
+            ok: true,
+            value: {
+              linearizedLayers: [companionLayer],
+              folded: foldLayerStack([companionLayer]),
+              compiledTier0: 'Compiled preview',
+              estimatedPrefixTokens: 20,
             },
           };
         }
@@ -2331,6 +2343,12 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
               ...(nextFolder !== undefined ? { folder: nextFolder } : {}),
             },
           };
+        }
+        if (endpoint === 'layers/delete') {
+          const parsed = VIRTUALISM_RPC_SCHEMAS['layers/delete'].request.parse(payload);
+          deleteCalls.push(parsed.layerId);
+          catalogLayers = catalogLayers.filter((item) => item.id !== parsed.layerId);
+          return { ok: true, value: { deleted: true, layerId: parsed.layerId } };
         }
         if (endpoint === 'assets/exportBundle') {
           const parsed = VIRTUALISM_RPC_SCHEMAS['assets/exportBundle'].request.parse(payload);
@@ -2371,19 +2389,6 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
             },
           };
         }
-        if (endpoint === 'sessions/createFromLayers') {
-          createCalls.push(payload);
-          return {
-            ok: true,
-            value: {
-              sessionId: SessionId('sess-lin-wan-1'),
-              primaryLayerId: companionLayer.id,
-              layerOrder: [companionLayer.id],
-              mode: 'dm',
-              activeToolNames: [],
-            },
-          };
-        }
         return { ok: false, error: { code: 'UNKNOWN', message: endpoint, details: {} } };
       },
     });
@@ -2395,8 +2400,8 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       liveSession,
       rpc,
       remote: {} as TavernShellContextValue['remote'],
-      activePanel: 'library',
-      previousWorkspacePanel: 'library',
+      activePanel: 'canvas',
+      previousWorkspacePanel: 'canvas',
       activeSettingsSection: 'appearance',
       setActivePanel: navStore.setActivePanel,
       openSettings: navStore.openSettings,
@@ -2417,47 +2422,98 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       const { container } = render(
         <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
           <TavernShellProvider value={shellValue}>
-            <LibraryPage />
+            <CanvasPage />
           </TavernShellProvider>
         </LocalizationProvider>,
       );
 
+      // Left Explorer opens by default with nested folders & files (no giant dropzone card)
       await waitFor(() => {
-        expect(screen.getByText('Lin Wan · Late-Night Cocoa')).toBeTruthy();
-        expect(screen.getByText('Elena · Innkeeper Brick')).toBeTruthy();
-        expect(screen.getByText('SRD Rules Engine')).toBeTruthy();
+        expect(container.querySelector('[data-studio-explorer="true"]')).not.toBeNull();
+        expect(
+          container.querySelector('[data-explorer-folder="mistport/characters"]'),
+        ).not.toBeNull();
+        expect(container.querySelector('[data-explorer-file="lin-wan-companion"]')).not.toBeNull();
+        expect(container.querySelector('[data-explorer-file="elena"]')).not.toBeNull();
+        expect(container.querySelector('[data-explorer-file="dnd-5e-srd-rules"]')).not.toBeNull();
       });
 
-      // Left folder tree & tag bar rendered cleanly
-      const folderTree = container.querySelector('[data-library-folder-tree="true"]');
-      expect(folderTree).not.toBeNull();
-      expect(folderTree?.querySelector('[data-folder-node="all"]')).not.toBeNull();
-      expect(folderTree?.querySelector('[data-folder-node="root"]')).not.toBeNull();
-      expect(folderTree?.querySelector('[data-folder-node="mistport/characters"]')).not.toBeNull();
-      expect(container.querySelector('[data-library-tag-bar="true"]')).not.toBeNull();
+      // Toggle Explorer collapsed & expanded cleanly via the 48px IDE top bar
+      const toggleExplorerBtn = container.querySelector('[data-toggle-studio-explorer="true"]');
+      expect(toggleExplorerBtn).not.toBeNull();
+      if (toggleExplorerBtn instanceof HTMLElement) {
+        fireEvent.click(toggleExplorerBtn);
+        expect(container.querySelector('[data-studio-explorer="true"]')).toBeNull();
+        fireEvent.click(toggleExplorerBtn);
+        expect(container.querySelector('[data-studio-explorer="true"]')).not.toBeNull();
+      }
 
-      // vrecipe card has Play Now + .vrecipe export; vlayer cards have NO Play Now + .vlayer export
-      const companionCard = container.querySelector('[data-layer-card="lin-wan-companion"]');
-      expect(companionCard?.getAttribute('data-layer-kind')).toBe('vrecipe');
-      if (companionCard instanceof HTMLElement) {
-        expect(
-          companionCard.querySelector('[data-launch-layer="lin-wan-companion"]'),
-        ).not.toBeNull();
-        expect(companionCard.querySelector('[data-export-primary="vrecipe"]')).not.toBeNull();
-        fireEvent.click(
-          companionCard.querySelector('[data-export-primary="vrecipe"]') as HTMLElement,
+      // Clicking a folder selects it, and clicking `+ New` pre-fills that folder inside the collapsible DocPropertiesDrawer
+      const mistportCharsFolder = container.querySelector(
+        '[data-explorer-folder="mistport/characters"]',
+      );
+      if (mistportCharsFolder instanceof HTMLElement) {
+        fireEvent.click(mistportCharsFolder);
+      }
+      const explorerNewBtn = container.querySelector('[data-explorer-new-btn="true"]');
+      if (explorerNewBtn instanceof HTMLElement) {
+        fireEvent.click(explorerNewBtn);
+      }
+      expect(container.querySelector('[data-doc-properties-drawer="true"]')).toBeNull();
+      const docPropsToggle = container.querySelector('[data-toggle-doc-properties="true"]');
+      if (docPropsToggle instanceof HTMLElement) {
+        fireEvent.click(docPropsToggle);
+      }
+      await waitFor(() => {
+        const folderField = container.querySelector('[data-layer-folder-input="true"]');
+        expect(folderField instanceof HTMLInputElement ? folderField.value : '').toBe(
+          'mistport/characters',
         );
+      });
+      if (docPropsToggle instanceof HTMLElement) {
+        fireEvent.click(docPropsToggle);
+      }
+
+      // Per-file `⋯` menu: Add to Base Stack, Export .vrecipe / .vlayer, Move to Folder…, and Delete
+      const elenaMenuBtn = container.querySelector('[data-explorer-file-menu="elena"]');
+      if (elenaMenuBtn instanceof HTMLElement) {
+        fireEvent.click(elenaMenuBtn);
+      }
+      const addElenaBaseBtn = container.querySelector('[data-file-action-add-base="elena"]');
+      expect(addElenaBaseBtn).not.toBeNull();
+      if (addElenaBaseBtn instanceof HTMLElement) {
+        fireEvent.click(addElenaBaseBtn);
+      }
+      await waitFor(() => {
+        expect(container.querySelector('[data-stack-layer-id="elena"]')).not.toBeNull();
+      });
+
+      // Export `.vrecipe` from `lin-wan-companion` and `.vlayer` from `elena`
+      const companionMenuBtn = container.querySelector(
+        '[data-explorer-file-menu="lin-wan-companion"]',
+      );
+      if (companionMenuBtn instanceof HTMLElement) {
+        fireEvent.click(companionMenuBtn);
+      }
+      const exportRecipeBtn = container.querySelector(
+        '[data-file-action-export="lin-wan-companion"]',
+      );
+      expect(exportRecipeBtn?.getAttribute('data-export-format')).toBe('vrecipe');
+      if (exportRecipeBtn instanceof HTMLElement) {
+        fireEvent.click(exportRecipeBtn);
       }
       await waitFor(() => {
         expect(exportCalls).toEqual([{ format: 'vrecipe', targetId: 'lin-wan-companion' }]);
       });
 
-      const elenaCard = container.querySelector('[data-layer-card="elena"]');
-      expect(elenaCard?.getAttribute('data-layer-kind')).toBe('vlayer');
-      if (elenaCard instanceof HTMLElement) {
-        expect(elenaCard.querySelector('[data-launch-layer]')).toBeNull();
-        expect(elenaCard.querySelector('[data-export-primary="vlayer"]')).not.toBeNull();
-        fireEvent.click(elenaCard.querySelector('[data-export-primary="vlayer"]') as HTMLElement);
+      const elenaMenuBtn2 = container.querySelector('[data-explorer-file-menu="elena"]');
+      if (elenaMenuBtn2 instanceof HTMLElement) {
+        fireEvent.click(elenaMenuBtn2);
+      }
+      const exportLayerBtn = container.querySelector('[data-file-action-export="elena"]');
+      expect(exportLayerBtn?.getAttribute('data-export-format')).toBe('vlayer');
+      if (exportLayerBtn instanceof HTMLElement) {
+        fireEvent.click(exportLayerBtn);
       }
       await waitFor(() => {
         expect(exportCalls).toEqual([
@@ -2466,20 +2522,12 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         ]);
       });
 
-      // Filter by nested folder `mistport/characters` -> shows only Elena
-      const mistportCharsNode = folderTree?.querySelector(
-        '[data-folder-node="mistport/characters"]',
-      );
-      if (mistportCharsNode instanceof HTMLElement) {
-        fireEvent.click(mistportCharsNode);
+      // Move Elena into `archive/npcs` via `layers/moveFolder`
+      const elenaMenuBtn3 = container.querySelector('[data-explorer-file-menu="elena"]');
+      if (elenaMenuBtn3 instanceof HTMLElement) {
+        fireEvent.click(elenaMenuBtn3);
       }
-      await waitFor(() => {
-        expect(container.querySelector('[data-layer-card="elena"]')).not.toBeNull();
-        expect(container.querySelector('[data-layer-card="lin-wan-companion"]')).toBeNull();
-      });
-
-      // Move Elena into `archive/npcs` via `layers/moveFolder` (preserving `elena` ID!)
-      const moveElenaBtn = container.querySelector('[data-move-folder-btn="elena"]');
+      const moveElenaBtn = container.querySelector('[data-file-action-move="elena"]');
       expect(moveElenaBtn).not.toBeNull();
       if (moveElenaBtn instanceof HTMLElement) {
         fireEvent.click(moveElenaBtn);
@@ -2503,25 +2551,26 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         expect(moveFolderCalls).toEqual([{ layerIds: ['elena'], folder: 'archive/npcs' }]);
       });
 
-      // Reset to All Items and filter by `#trpg` tag -> shows only SRD Rules Engine
-      const allFolderNode = folderTree?.querySelector('[data-folder-node="all"]');
-      if (allFolderNode instanceof HTMLElement) {
-        fireEvent.click(allFolderNode);
-      }
-      const trpgTagChip = container.querySelector('[data-library-tag="trpg"]');
+      // Filter Explorer tree by `#trpg` tag -> shows only SRD Rules Engine
+      const trpgTagChip = container.querySelector('[data-explorer-tag="trpg"]');
       expect(trpgTagChip).not.toBeNull();
       if (trpgTagChip instanceof HTMLElement) {
         fireEvent.click(trpgTagChip);
       }
       await waitFor(() => {
-        expect(container.querySelector('[data-layer-card="dnd-5e-srd-rules"]')).not.toBeNull();
-        expect(container.querySelector('[data-layer-card="lin-wan-companion"]')).toBeNull();
+        expect(container.querySelector('[data-explorer-file="dnd-5e-srd-rules"]')).not.toBeNull();
+        expect(container.querySelector('[data-explorer-file="lin-wan-companion"]')).toBeNull();
       });
       if (trpgTagChip instanceof HTMLElement) {
         fireEvent.click(trpgTagChip);
       }
 
-      // Open UrlImportDialog and pull a remote `.vrecipe` flake URL
+      // Open `Import ▾` popover -> `From Remote URL…` -> UrlImportDialog pulls a remote `.vrecipe`
+      const importMenuBtn = container.querySelector('[data-explorer-import-btn="true"]');
+      expect(importMenuBtn).not.toBeNull();
+      if (importMenuBtn instanceof HTMLElement) {
+        fireEvent.click(importMenuBtn);
+      }
       const openUrlImportBtn = container.querySelector('[data-open-url-import="true"]');
       expect(openUrlImportBtn).not.toBeNull();
       if (openUrlImportBtn instanceof HTMLElement) {
@@ -2550,36 +2599,24 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         expect(urlImportCalls).toEqual([
           { url: 'https://example.org/harbor.vrecipe', targetFolder: 'imported/harbor' },
         ]);
-        expect(screen.getByText('Remote Harbor Pack')).toBeTruthy();
+        expect(container.querySelector('[data-explorer-file="remote-harbor-pack"]')).not.toBeNull();
         expect(
-          container.querySelector('[data-library-status-notice="true"]')?.textContent,
+          container.querySelector('[data-studio-status-notice="true"]')?.textContent,
         ).toContain('2 remote dependencies');
       });
 
-      // Launching Playable Recipe calls sessions/createFromLayers directly
-      const launchCompanionBtn = container.querySelector('[data-launch-layer="lin-wan-companion"]');
-      if (launchCompanionBtn instanceof HTMLElement) {
-        fireEvent.click(launchCompanionBtn);
+      // Delete `dnd-5e-srd-rules` via Explorer file `⋯` menu
+      const srdMenuBtn = container.querySelector('[data-explorer-file-menu="dnd-5e-srd-rules"]');
+      if (srdMenuBtn instanceof HTMLElement) {
+        fireEvent.click(srdMenuBtn);
+      }
+      const deleteSrdBtn = container.querySelector('[data-file-action-delete="dnd-5e-srd-rules"]');
+      if (deleteSrdBtn instanceof HTMLElement) {
+        fireEvent.click(deleteSrdBtn);
       }
       await waitFor(() => {
-        expect(createCalls).toEqual([{ entryLayerIds: ['lin-wan-companion'] }]);
-        expect(navStore.getSnapshot().activeSessionId).toBe(SessionId('sess-lin-wan-1'));
-        expect(navStore.getSnapshot().activePanel).toBe('chat');
+        expect(deleteCalls).toEqual(['dnd-5e-srd-rules']);
       });
-
-      // Clicking Edit on a modular layer navigates to Canvas with edit-layer intent
-      const elenaCardAgain = container.querySelector('[data-layer-card="elena"]');
-      if (elenaCardAgain instanceof HTMLElement) {
-        fireEvent.click(within(elenaCardAgain).getByRole('button', { name: 'Edit' }));
-      }
-      expect(navStore.getSnapshot().activePanel).toBe('canvas');
-      expect(navStore.getSnapshot().canvasIntent).toMatchObject({
-        kind: 'edit-layer',
-        layerId: parseLayerId('elena'),
-      });
-
-      fireEvent.click(screen.getByRole('button', { name: 'New Layer' }));
-      expect(navStore.getSnapshot().canvasIntent?.kind).toBe('create-layer');
     } finally {
       navStore.dispose();
       disposeSlices();
@@ -2588,7 +2625,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
     }
   });
 
-  it('supports 2-pane Layer Studio with on-demand LayerPickerDialog, CompilePreviewDialog, recursive StateTreeDiffExplorer (- old -> + new / - deleted), and full 4-primitive layer authoring', async () => {
+  it('supports unified 3-pane IDE Studio with 48px inline title bar, collapsible DocPropertiesDrawer, on-demand CompilePreviewDialog, recursive StateTreeDiffExplorer, and full 5-tab layer authoring', async () => {
     const i18nCtrl = createTavernI18nService({ initialLocale: 'en-US' });
     const disposeSlices = registerBuiltInSliceI18nResources(i18nCtrl.service);
     const themeCtrl = createTavernThemeService({ initialPreference: 'dark' });
@@ -2778,25 +2815,34 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         </LocalizationProvider>,
       );
 
-      // 1. Unified Cold-Start Blank Work: 1 layer (never 0!), pinned ★ Untitled Layer, zero left-pane New Blank button, zero duplicate Tab 4 includes editor
+      // 1. Unified Cold-Start Blank Work: 1 layer (never 0!), sleek 48px inline title bar,
+      // hidden-by-default DocPropertiesDrawer, zero permanent telemetry badges in top bar
       await waitFor(() => {
+        expect(view.container.querySelector('[data-studio-header-bar="true"]')).not.toBeNull();
+        expect(view.container.querySelector('[data-studio-explorer="true"]')).not.toBeNull();
         expect(view.container.querySelector('[data-active-stack-section="true"]')).not.toBeNull();
         expect(view.container.querySelector('[data-stack-total-layers="1"]')).not.toBeNull();
         expect(
           view.container.querySelector('[data-select-self-layer="true"]')?.textContent,
         ).toContain('Untitled Layer');
       });
+      expect(view.container.querySelector('[data-doc-properties-drawer="true"]')).toBeNull();
+      expect(view.container.querySelector('[data-studio-telemetry="true"]')).toBeNull();
       expect(view.container.querySelector('[data-stack-identity="true"]')).toBeNull();
       expect(view.container.querySelector('[data-create-blank-layer="true"]')).toBeNull();
-      expect(view.container.querySelector('[data-layer-catalog-section="true"]')).toBeNull();
       expect(view.container.querySelector('[data-runtime-projection-pane="true"]')).toBeNull();
       expect(view.container.querySelector('[data-base-stack-empty="true"]')).not.toBeNull();
 
-      // Verify Tab 4 (Capabilities) has ZERO duplicate `includes` editor
-      const initialCapsTab = view.container.querySelector('[data-primitive-tab="capabilities"]');
-      if (initialCapsTab instanceof HTMLElement) {
-        fireEvent.mouseDown(initialCapsTab);
-        fireEvent.click(initialCapsTab);
+      // Verify all 5 clean progressive-disclosure tabs exist (and zero duplicate `includes` editor)
+      expect(view.container.querySelector('[data-primitive-tab="sections"]')).not.toBeNull();
+      expect(view.container.querySelector('[data-primitive-tab="triggers"]')).not.toBeNull();
+      expect(view.container.querySelector('[data-primitive-tab="state"]')).not.toBeNull();
+      expect(view.container.querySelector('[data-primitive-tab="cast"]')).not.toBeNull();
+      const initialAdvTab = view.container.querySelector('[data-primitive-tab="advanced"]');
+      expect(initialAdvTab).not.toBeNull();
+      if (initialAdvTab instanceof HTMLElement) {
+        fireEvent.mouseDown(initialAdvTab);
+        fireEvent.click(initialAdvTab);
       }
       expect(view.container.querySelector('[data-includes-editor="true"]')).toBeNull();
 
@@ -2943,9 +2989,8 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         expect(savedLayers[0]?.title).toBe('Rainy Cafe Mix');
         expect(savedLayers[0]?.kind).toBe('vrecipe');
         expect(savedLayers[0]?.includes).toEqual(['saved-noir-mix', 'cozy-rain']);
-        expect(
-          view.container.querySelector('[data-studio-doc-title="true"]')?.textContent,
-        ).toContain('Rainy Cafe Mix');
+        const titleEl = view.container.querySelector('[data-studio-inline-title="true"]');
+        expect(titleEl instanceof HTMLInputElement ? titleEl.value : '').toBe('Rainy Cafe Mix');
       });
 
       // 3c. Click base layer row `cozy-rain` -> BaseLayerReadonlyView (zero edit buttons) -> [Open Layer to Edit ↗] switches activeWork!
@@ -2971,9 +3016,8 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         }
       }
       await waitFor(() => {
-        expect(
-          view.container.querySelector('[data-studio-doc-title="true"]')?.textContent,
-        ).toContain('Cozy Rain');
+        const titleEl = view.container.querySelector('[data-studio-inline-title="true"]');
+        expect(titleEl instanceof HTMLInputElement ? titleEl.value : '').toBe('Cozy Rain');
         expect(view.container.querySelector('[data-studio-doc-status="saved"]')).not.toBeNull();
       });
 
@@ -2992,18 +3036,30 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         }
       }
 
-      // 4. Create a brand-new work from scratch via Top Document Bar [New Blank] across all 4 primitives + dynamic `cast` & `openings` panels!
-      const newBlankBtn = view.container.querySelector('[data-studio-new-doc="true"]');
+      // 4. Create a brand-new work via Explorer [+ New] across all 5 clean tabs!
+      const newBlankBtn = view.container.querySelector('[data-explorer-new-btn="true"]');
       expect(newBlankBtn).not.toBeNull();
       if (newBlankBtn instanceof HTMLElement) {
         fireEvent.click(newBlankBtn);
       }
-      const titleInput = await screen.findByRole('textbox', { name: 'Layer title' });
-      fireEvent.change(titleInput, { target: { value: 'Moonlit Teahouse' } });
+      // Inline editable document title directly in the 48px IDE top bar
+      const inlineTitleInput = view.container.querySelector('[data-studio-inline-title="true"]');
+      expect(inlineTitleInput).not.toBeNull();
+      if (inlineTitleInput instanceof HTMLInputElement) {
+        fireEvent.change(inlineTitleInput, { target: { value: 'Moonlit Teahouse' } });
+      }
 
-      // Author folder & #tags metadata while still a modular `vlayer`
-      const folderInput = view.container.querySelector('[data-layer-folder-input="true"]');
-      expect(folderInput).not.toBeNull();
+      // Open collapsible Document Properties drawer (`Properties ▾`) to edit folder & `#tags`
+      const toggleDocPropsBtn = view.container.querySelector('[data-toggle-doc-properties="true"]');
+      expect(toggleDocPropsBtn).not.toBeNull();
+      if (toggleDocPropsBtn instanceof HTMLElement) {
+        fireEvent.click(toggleDocPropsBtn);
+      }
+      const folderInput = await waitFor(() => {
+        const el = view.container.querySelector('[data-layer-folder-input="true"]');
+        expect(el).not.toBeNull();
+        return el;
+      });
       if (folderInput instanceof HTMLInputElement) {
         fireEvent.change(folderInput, { target: { value: 'scifi/teahouse' } });
       }
@@ -3018,7 +3074,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         expect(view.container.querySelector('[data-draft-tag-chip="orbital"]')).not.toBeNull();
       });
 
-      // Primitive 1: System Prompts (opens dedicated modal dialog, zero inline card shift)
+      // Tab 1: System Prompts (opens dedicated modal dialog, zero inline card shift)
       fireEvent.click(screen.getByRole('button', { name: 'Add System Prompt' }));
       const secDialog = await waitFor(() => {
         const el = document.querySelector('[data-section-editor-dialog="true"]');
@@ -3043,7 +3099,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         ).not.toBeNull();
       });
 
-      // Primitive 2: Triggers (opens dedicated modal dialog)
+      // Tab 2: Triggers (opens dedicated modal dialog)
       const triggersTab = view.container.querySelector('[data-primitive-tab="triggers"]');
       if (triggersTab instanceof HTMLElement) {
         fireEvent.mouseDown(triggersTab);
@@ -3071,7 +3127,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         expect(view.container.querySelector('[data-draft-trigger="mem-oolong"]')).not.toBeNull();
       });
 
-      // Primitive 3: State Contract (emergent law flips zero-state -> active)
+      // Tab 3: State & Data (Dynamic World State + progressive-disclosure Static Tables)
       const stateTab = view.container.querySelector('[data-primitive-tab="state"]');
       if (stateTab instanceof HTMLElement) {
         fireEvent.mouseDown(stateTab);
@@ -3096,26 +3152,43 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         ).not.toBeNull();
       });
 
-      // Primitive 4: Capabilities (zero duplicate `includes` list, dynamic extension panels intact)
-      const capsTab = view.container.querySelector('[data-primitive-tab="capabilities"]');
-      if (capsTab instanceof HTMLElement) {
-        fireEvent.mouseDown(capsTab);
-        fireEvent.click(capsTab);
+      // Add a Static Lookup Table from the quiet divider bar in Tab 3
+      const addTableBtn = view.container.querySelector('[data-add-sandbox-table="true"]');
+      expect(addTableBtn).not.toBeNull();
+      if (addTableBtn instanceof HTMLElement) {
+        fireEvent.click(addTableBtn);
       }
-      expect(view.container.querySelector('[data-includes-editor="true"]')).toBeNull();
-
-      expect(view.container.querySelector('[data-capability-panel="cast"]')).toBeNull();
-      expect(view.container.querySelector('[data-capability-panel="openings"]')).toBeNull();
-      expect(view.container.querySelector('[data-capability-panel="multi-actor"]')).toBeNull();
-
-      const enableCastBtn = view.container.querySelector('[data-cap-tri="cast:enable"]');
-      if (enableCastBtn instanceof HTMLElement) {
-        fireEvent.click(enableCastBtn);
+      const tableEditor = await waitFor(() => {
+        const el = view.container.querySelector('[data-sandbox-table-editor="true"]');
+        expect(el).not.toBeNull();
+        return el;
+      });
+      if (tableEditor instanceof HTMLElement) {
+        const keyInput = tableEditor.querySelector('[data-sandbox-table-key="true"]');
+        const jsonInput = tableEditor.querySelector('[data-sandbox-table-json="true"]');
+        if (keyInput instanceof HTMLInputElement) {
+          fireEvent.change(keyInput, { target: { value: 'tea_menu' } });
+        }
+        if (jsonInput instanceof HTMLTextAreaElement) {
+          fireEvent.change(jsonInput, { target: { value: '{"oolong": 5}' } });
+        }
+        const saveTableBtn = tableEditor.querySelector('[data-save-sandbox-table="true"]');
+        if (saveTableBtn instanceof HTMLElement) {
+          fireEvent.click(saveTableBtn);
+        }
       }
       await waitFor(() => {
-        expect(view.container.querySelector('[data-capability-panel="cast"]')).not.toBeNull();
+        expect(view.container.querySelector('[data-sandbox-table-row="tea_menu"]')).not.toBeNull();
       });
-      fireEvent.click(screen.getByRole('button', { name: 'Add Actor' }));
+
+      // Tab 4: Cast & Openings (direct narrative authoring — no tri-state toggle card!)
+      const castTab = view.container.querySelector('[data-primitive-tab="cast"]');
+      expect(castTab).not.toBeNull();
+      if (castTab instanceof HTMLElement) {
+        fireEvent.mouseDown(castTab);
+        fireEvent.click(castTab);
+      }
+      fireEvent.click(await screen.findByRole('button', { name: 'Add Actor' }));
       fireEvent.change(screen.getByRole('textbox', { name: 'Actor character ID' }), {
         target: { value: 'aria' },
       });
@@ -3155,9 +3228,18 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         fireEvent.click(within(openFormEl).getByRole('button', { name: 'Save' }));
       }
 
-      // Author a Tier-1 Sandbox Script and run live preview via `sandbox/testScript`
-      const addScriptBtn = view.container.querySelector('[data-add-sandbox-script="true"]');
-      expect(addScriptBtn).not.toBeNull();
+      // Tab 5: Scripts & Advanced (Sandbox Rule Script + live test + compact 4-switch Runtime Protocol card)
+      const advTab = view.container.querySelector('[data-primitive-tab="advanced"]');
+      expect(advTab).not.toBeNull();
+      if (advTab instanceof HTMLElement) {
+        fireEvent.mouseDown(advTab);
+        fireEvent.click(advTab);
+      }
+      const addScriptBtn = await waitFor(() => {
+        const el = view.container.querySelector('[data-add-sandbox-script="true"]');
+        expect(el).not.toBeNull();
+        return el;
+      });
       if (addScriptBtn instanceof HTMLElement) {
         fireEvent.click(addScriptBtn);
       }
@@ -3207,7 +3289,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         fireEvent.click(within(multiPanel).getByRole('button', { name: '3' }));
       }
 
-      // 1-click Save via Top Document Bar (titled work saves directly without modal!)
+      // 1-click Save via Top IDE Bar (titled work saves directly without modal!)
       const saveDirectBtn = view.container.querySelector('[data-studio-save-btn="true"]');
       expect(saveDirectBtn).not.toBeNull();
       if (saveDirectBtn instanceof HTMLElement) {
@@ -3221,6 +3303,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         expect(saved?.kind).toBe('vrecipe');
         expect(saved?.folder).toBe('scifi/teahouse');
         expect(saved?.tags).toEqual(['cozy', 'orbital']);
+        expect(saved?.tables?.['tea_menu']).toEqual({ oolong: 5 });
         expect(saved?.scripts?.['brew_tea']?.id).toBe('brew_tea');
         expect(saved?.sections?.['teahouse:premise']?.content).toContain('orbital teahouse');
         expect(saved?.triggers?.['mem-oolong']?.anchors).toEqual(['oolong', 'kettle']);
@@ -3232,7 +3315,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         expect(saved?.capabilities?.[BUILTIN_CAPABILITY_IDS.openings]).toBeDefined();
       });
 
-      // Save As Copy… button appears for saved work and forks under a fresh ID
+      // Save As Copy… button lives inside the DocPropertiesDrawer and forks under a fresh ID
       const saveCopyBtn = await waitFor(() => {
         const el = view.container.querySelector('[data-studio-save-copy-btn="true"]');
         expect(el).not.toBeNull();
@@ -3269,30 +3352,17 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         expect(launch.entryLayerIds).toEqual([savedLayers[2]?.id]);
       });
 
-      // Delete the saved recipe from Top Document Bar [Open Layer…] (`mode="open-doc"`)
-      const openDocPicker = view.container.querySelector('[data-studio-open-doc="true"]');
-      if (openDocPicker instanceof HTMLElement) {
-        fireEvent.click(openDocPicker);
-      }
-      const pickerForCycleCheck = await waitFor(() => {
-        const el = document.querySelector('[data-layer-picker-mode="open-doc"]');
-        expect(el).not.toBeNull();
-        return el;
-      });
-      // First open `lin-wan-companion`, then verify cycle guard blocks adding `saved-noir-mix` (which includes `lin-wan-companion`)
-      if (pickerForCycleCheck instanceof HTMLElement) {
-        const openLinWan = pickerForCycleCheck.querySelector(
-          '[data-picker-open-doc="lin-wan-companion"]',
-        );
-        expect(openLinWan).not.toBeNull();
-        if (openLinWan instanceof HTMLElement) {
-          fireEvent.click(openLinWan);
-        }
+      // Open `lin-wan-companion` from Left IDE Explorer, then verify cycle guard blocks `saved-noir-mix`
+      const openLinWanExplorer = view.container.querySelector(
+        '[data-explorer-file="lin-wan-companion"]',
+      );
+      expect(openLinWanExplorer).not.toBeNull();
+      if (openLinWanExplorer instanceof HTMLElement) {
+        fireEvent.click(openLinWanExplorer);
       }
       await waitFor(() => {
-        expect(
-          view.container.querySelector('[data-studio-doc-title="true"]')?.textContent,
-        ).toContain('Lin Wan');
+        const titleEl = view.container.querySelector('[data-studio-inline-title="true"]');
+        expect(titleEl instanceof HTMLInputElement ? titleEl.value : '').toBe('Lin Wan');
       });
       const basePickerForCycle = view.container.querySelector('[data-open-base-picker="true"]');
       if (basePickerForCycle instanceof HTMLElement) {
@@ -3315,20 +3385,20 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         }
       }
 
-      // Now open [Open Layer…] (`mode="open-doc"`) and delete `Saved Noir Mix`
-      const openDocPickerForDelete = view.container.querySelector('[data-studio-open-doc="true"]');
-      if (openDocPickerForDelete instanceof HTMLElement) {
-        fireEvent.click(openDocPickerForDelete);
+      // Delete `Saved Noir Mix` cleanly via Explorer per-file `⋯` menu
+      const noirMenuBtn = view.container.querySelector(
+        '[data-explorer-file-menu="saved-noir-mix"]',
+      );
+      expect(noirMenuBtn).not.toBeNull();
+      if (noirMenuBtn instanceof HTMLElement) {
+        fireEvent.click(noirMenuBtn);
       }
-      const pickerForDelete = await waitFor(() => {
-        const el = document.querySelector('[data-layer-picker-mode="open-doc"]');
-        expect(el).not.toBeNull();
-        return el;
-      });
-      if (pickerForDelete instanceof HTMLElement) {
-        fireEvent.click(
-          within(pickerForDelete).getByRole('button', { name: 'Delete layer "Saved Noir Mix"' }),
-        );
+      const deleteNoirBtn = view.container.querySelector(
+        '[data-file-action-delete="saved-noir-mix"]',
+      );
+      expect(deleteNoirBtn).not.toBeNull();
+      if (deleteNoirBtn instanceof HTMLElement) {
+        fireEvent.click(deleteNoirBtn);
       }
       await waitFor(() => {
         expect(deletedLayerIds).toEqual(['saved-noir-mix']);
@@ -3484,21 +3554,71 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       );
 
       await waitFor(() => {
-        expect(screen.getByText('Launch "Aria Quiet Tea"')).toBeTruthy();
-        expect(screen.getByText('Launch "Clockwork Spire"')).toBeTruthy();
-        expect(screen.getByText('Launch "Starlight Crossing"')).toBeTruthy();
+        expect(view.container.querySelector('[data-theater-story-launcher="true"]')).not.toBeNull();
+        expect(
+          view.container.querySelector('[data-theater-story-card="custom-persona-aria"]'),
+        ).not.toBeNull();
+        expect(
+          view.container.querySelector('[data-theater-story-card="custom-campaign-recipe"]'),
+        ).not.toBeNull();
+        expect(
+          view.container.querySelector('[data-theater-story-card="custom-story-voyage"]'),
+        ).not.toBeNull();
+        expect(view.container.querySelector('[data-theater-pure-chat-card="true"]')).not.toBeNull();
         expect(screen.getByText('Pure Native Chat')).toBeTruthy();
-        expect(screen.getByText('campaigns/clockwork')).toBeTruthy();
-        expect(screen.getByText('#tactical')).toBeTruthy();
+        expect(view.container.querySelector('[data-theater-tag="tactical"]')).not.toBeNull();
       });
 
-      // Pure rules-only layer without openings is not offered as a standalone quick-start entry
+      // Strict Pure Theater Anti-Clutter: ZERO vlayer bricks, ZERO folder paths, ZERO raw IDs/versions!
       expect(screen.queryByText(/Generic Tactical Rules/)).toBeNull();
+      expect(screen.queryByText(/campaigns\/clockwork/)).toBeNull();
+      expect(screen.queryByText(/custom-campaign-recipe/)).toBeNull();
 
-      fireEvent.click(screen.getByText('Launch "Clockwork Spire"'));
+      // Single-row #tag filter pill narrows playable stories cleanly
+      const tacticalTagBtn = view.container.querySelector('[data-theater-tag="tactical"]');
+      if (tacticalTagBtn instanceof HTMLElement) {
+        fireEvent.click(tacticalTagBtn);
+      }
+      await waitFor(() => {
+        expect(
+          view.container.querySelector('[data-theater-story-card="custom-campaign-recipe"]'),
+        ).not.toBeNull();
+        expect(
+          view.container.querySelector('[data-theater-story-card="custom-story-voyage"]'),
+        ).toBeNull();
+      });
+
+      // Clicking Start on a story card launches a new session via sessions/createFromLayers
+      const startCampaignBtn = view.container.querySelector(
+        '[data-theater-start-story="custom-campaign-recipe"]',
+      );
+      expect(startCampaignBtn).not.toBeNull();
+      if (startCampaignBtn instanceof HTMLElement) {
+        fireEvent.click(startCampaignBtn);
+      }
       await waitFor(() => {
         expect(createdPayloads).toEqual([{ entryLayerIds: ['custom-campaign-recipe'] }]);
+        expect(navStore.getSnapshot().activeSessionId).toBe(SessionId('sess-quick-1'));
       });
+
+      // Clicking `+` (New Story) in the left session sidebar returns to the Pure Story Launcher
+      const newStoryBtn = view.container.querySelector('[data-theater-new-story="true"]');
+      expect(newStoryBtn).not.toBeNull();
+      if (newStoryBtn instanceof HTMLElement) {
+        fireEvent.click(newStoryBtn);
+      }
+      await waitFor(() => {
+        expect(navStore.getSnapshot().activeSessionId).toBeUndefined();
+        expect(view.container.querySelector('[data-theater-story-launcher="true"]')).not.toBeNull();
+      });
+
+      // Subtle `Open Studio →` button navigates cleanly to IDE Studio (`canvas`)
+      const gotoStudioBtn = view.container.querySelector('[data-theater-goto-studio="true"]');
+      expect(gotoStudioBtn).not.toBeNull();
+      if (gotoStudioBtn instanceof HTMLElement) {
+        fireEvent.click(gotoStudioBtn);
+      }
+      expect(navStore.getSnapshot().activePanel).toBe('canvas');
 
       view.unmount();
     } finally {
@@ -3852,9 +3972,8 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       }
 
       await waitFor(() => {
-        expect(container.querySelector('[data-studio-doc-title="true"]')?.textContent).toContain(
-          '港口底层',
-        );
+        const titleEl = container.querySelector('[data-studio-inline-title="true"]');
+        expect(titleEl instanceof HTMLInputElement ? titleEl.value : '').toContain('港口底层');
       });
 
       const draftSectionLi = await waitFor(() => {

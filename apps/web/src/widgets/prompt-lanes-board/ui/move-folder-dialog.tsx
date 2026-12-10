@@ -68,7 +68,7 @@ export function MoveFolderDialog({
       try {
         normalized = normalizeFolderPath(trimmed) ?? '';
       } catch {
-        setValidationError(formatFluentMessage(l10n, 'library-folder-invalid-error'));
+        setValidationError(formatFluentMessage(l10n, 'lanes-editor-invalid-folder'));
         return;
       }
     }
@@ -87,34 +87,31 @@ export function MoveFolderDialog({
         <DialogHeader>
           <DialogTitle>
             {isRename
-              ? formatFluentMessage(l10n, 'library-rename-folder-title', {
+              ? formatFluentMessage(l10n, 'lanes-rename-folder-title', {
                   folder: target.currentFolder,
                 })
-              : formatFluentMessage(l10n, 'library-move-folder-title', {
+              : formatFluentMessage(l10n, 'lanes-move-folder-title', {
                   title: target?.layerTitle ?? '',
                 })}
           </DialogTitle>
           <DialogDescription>
             {isRename
-              ? formatFluentMessage(l10n, 'library-rename-folder-desc', {
+              ? formatFluentMessage(l10n, 'lanes-rename-folder-desc', {
                   count: target.itemCount,
                 })
-              : formatFluentMessage(l10n, 'library-move-folder-desc')}
+              : formatFluentMessage(l10n, 'lanes-move-folder-desc')}
           </DialogDescription>
         </DialogHeader>
 
         <div className="space-y-3 text-xs">
           <div className="space-y-1">
-            <label
-              htmlFor="library-move-folder-input"
-              className="block font-medium text-fg-primary"
-            >
-              {formatFluentMessage(l10n, 'library-move-folder-input-label')}
+            <label htmlFor="studio-move-folder-input" className="block font-medium text-fg-primary">
+              {formatFluentMessage(l10n, 'lanes-move-folder-input-label')}
             </label>
             <Input
-              id="library-move-folder-input"
+              id="studio-move-folder-input"
               data-move-folder-input="true"
-              list="library-move-folder-suggestions"
+              list="studio-move-folder-suggestions"
               value={folderInput}
               onChange={(event) => {
                 setFolderInput(event.target.value);
@@ -126,17 +123,17 @@ export function MoveFolderDialog({
                   void handleConfirm();
                 }
               }}
-              placeholder={formatFluentAttribute(l10n, 'library-move-folder-input', 'placeholder')}
-              aria-label={formatFluentAttribute(l10n, 'library-move-folder-input', 'aria-label')}
+              placeholder={formatFluentAttribute(l10n, 'lanes-move-folder-input', 'placeholder')}
+              aria-label={formatFluentAttribute(l10n, 'lanes-move-folder-input', 'aria-label')}
               className="text-xs"
             />
-            <datalist id="library-move-folder-suggestions">
+            <datalist id="studio-move-folder-suggestions">
               {existingFolders.map((folder) => (
                 <option key={folder} value={folder} />
               ))}
             </datalist>
             <p className="text-[11px] text-fg-muted">
-              {formatFluentMessage(l10n, 'library-move-folder-hint')}
+              {formatFluentMessage(l10n, 'lanes-move-folder-hint')}
             </p>
           </div>
 
@@ -163,7 +160,7 @@ export function MoveFolderDialog({
             ) : (
               <FolderInput className="h-3.5 w-3.5" aria-hidden="true" />
             )}
-            <span>{formatFluentMessage(l10n, 'library-move-folder-confirm')}</span>
+            <span>{formatFluentMessage(l10n, 'lanes-move-folder-confirm')}</span>
           </Button>
         </DialogFooter>
       </DialogContent>

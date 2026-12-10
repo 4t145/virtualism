@@ -513,13 +513,16 @@ export function StackWorkbenchPane({
   const hasBaseLayers = baseEntryIds.length > 0;
 
   return (
-    <aside data-stack-workbench-pane="true" className="flex min-h-0 flex-col gap-3">
+    <aside
+      data-stack-workbench-pane="true"
+      className="flex min-h-0 w-56 shrink-0 flex-col border-r border-border-subtle bg-surface-canvas/50"
+    >
       <section
         data-active-stack-section="true"
-        className="flex flex-col gap-2.5 rounded-xl border border-border-subtle bg-surface-panel p-3"
+        className="flex min-h-0 flex-1 flex-col gap-2.5 p-2.5"
       >
         {/* Header: Work Layer Stack + Total Count (always >= 1) */}
-        <div className="flex items-center justify-between gap-2 text-xs">
+        <div className="flex shrink-0 items-center justify-between gap-2 text-xs">
           <div className="flex min-w-0 items-center gap-1.5 font-semibold text-fg-primary">
             <Layers className="h-3.5 w-3.5 shrink-0 text-accent-primary" aria-hidden="true" />
             <span className="truncate">
@@ -544,39 +547,34 @@ export function StackWorkbenchPane({
           aria-pressed={focus.kind === 'merged'}
           onClick={onSelectMergedOverview}
           className={cn(
-            'flex w-full items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-left text-xs transition-colors cursor-pointer',
+            'flex w-full shrink-0 items-center justify-between gap-2 rounded-lg border px-2 py-1.5 text-left text-xs transition-colors cursor-pointer',
             focus.kind === 'merged'
               ? 'border-accent-primary bg-accent-primary/15 text-fg-primary'
-              : 'border-border-subtle bg-surface-canvas text-fg-secondary hover:border-border-strong hover:text-fg-primary',
+              : 'border-border-subtle bg-surface-panel text-fg-secondary hover:border-border-strong hover:text-fg-primary',
           )}
         >
-          <div className="flex min-w-0 items-center gap-2">
+          <div className="flex min-w-0 items-center gap-1.5">
             <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded bg-accent-primary/20 text-accent-primary">
-              <Layers className="h-3.5 w-3.5" aria-hidden="true" />
+              <Layers className="h-3 w-3" aria-hidden="true" />
             </span>
-            <div className="min-w-0">
-              <div className="truncate font-semibold">
-                {formatFluentMessage(l10n, 'lanes-stack-merged-selector')}
-              </div>
-              <div className="truncate text-[10px] text-fg-muted">
-                {formatFluentMessage(l10n, 'lanes-stack-merged-desc')}
-              </div>
-            </div>
+            <span className="truncate font-semibold">
+              {formatFluentMessage(l10n, 'lanes-stack-merged-selector')}
+            </span>
           </div>
           <Badge variant="muted" className="shrink-0 font-mono text-[10px]">
             {totalLayerCount}
           </Badge>
         </button>
 
-        {/* Divider + Pinned Top Row: ★ Self Layer */}
-        <div className="border-t border-border-subtle pt-2.5">
+        {/* Pinned Top Row: ★ Self Layer */}
+        <div className="shrink-0 border-t border-border-subtle pt-2">
           <button
             type="button"
             data-select-self-layer="true"
             aria-current={focus.kind === 'self' ? 'true' : undefined}
             onClick={onSelectSelfLayer}
             className={cn(
-              'flex w-full flex-col gap-1 rounded-lg border px-2.5 py-2 text-left text-xs transition-colors cursor-pointer',
+              'flex w-full flex-col gap-1 rounded-lg border px-2 py-1.5 text-left text-xs transition-colors cursor-pointer',
               focus.kind === 'self'
                 ? 'border-accent-primary bg-accent-primary/15 text-fg-primary shadow-xs'
                 : 'border-accent-primary/35 bg-accent-primary/5 text-fg-primary hover:border-accent-primary/70',
@@ -586,11 +584,11 @@ export function StackWorkbenchPane({
               <span className="truncate font-semibold">
                 {formatFluentMessage(l10n, 'lanes-studio-doc-title', { title: selfDisplayTitle })}
               </span>
-              <Badge variant="accent" className="shrink-0 px-1.5 py-0 text-[10px]">
+              <Badge variant="accent" className="shrink-0 px-1 py-0 text-[10px]">
                 {formatFluentMessage(l10n, 'lanes-stack-self-badge')}
               </Badge>
             </div>
-            <div className="flex w-full items-center justify-between gap-2">
+            <div className="flex w-full items-center justify-between gap-1.5">
               <span className="truncate text-[10px] text-fg-muted">
                 {formatFluentMessage(
                   l10n,
@@ -604,9 +602,9 @@ export function StackWorkbenchPane({
           </button>
         </div>
 
-        {/* Underneath Base Stack (`includes`, top-to-bottom override order) */}
-        <div className="space-y-2 border-t border-border-subtle pt-2.5">
-          <div className="flex items-center justify-between gap-2 text-[11px]">
+        {/* Underneath Base Stack (`includes`, scrollable middle region) */}
+        <div className="flex min-h-0 flex-1 flex-col gap-2 border-t border-border-subtle pt-2">
+          <div className="flex shrink-0 items-center justify-between gap-2 text-[11px]">
             <span className="font-medium text-fg-secondary">
               {formatFluentMessage(l10n, 'lanes-stack-base-heading')}
             </span>
@@ -614,7 +612,7 @@ export function StackWorkbenchPane({
               <Button
                 variant="ghost"
                 size="sm"
-                className="h-6 shrink-0 px-1.5 text-[11px]"
+                className="h-5 shrink-0 px-1.5 text-[10px]"
                 data-clear-base-layers="true"
                 onClick={onClearBaseLayers}
               >
@@ -624,40 +622,42 @@ export function StackWorkbenchPane({
             )}
           </div>
 
-          {!hasBaseLayers ? (
-            <div
-              data-base-stack-empty="true"
-              className="rounded-lg border border-dashed border-border-strong bg-surface-canvas/65 p-3 text-[11px] leading-relaxed text-fg-muted"
-            >
-              {formatFluentMessage(l10n, 'lanes-stack-base-empty-hint')}
-            </div>
-          ) : (
-            <ul className="space-y-1.5" data-layer-stack-list="true">
-              {stackTree.map((node) => (
-                <StackTreeBranch
-                  key={node.treeKey}
-                  node={node}
-                  baseEntryIds={baseEntryIds}
-                  focus={focus}
-                  expandedRecipeKeys={expandedRecipeKeys}
-                  collapsedLayerKeys={collapsedLayerKeys}
-                  onToggleCollapse={handleToggleCollapse}
-                  onSelectBaseLayer={onSelectBaseLayer}
-                  onMoveBaseLayer={onMoveBaseLayer}
-                  onReorderBaseLayer={onReorderBaseLayer}
-                  onRemoveBaseLayer={onRemoveBaseLayer}
-                />
-              ))}
-            </ul>
-          )}
+          <div className="min-h-0 flex-1 overflow-y-auto pr-0.5">
+            {!hasBaseLayers ? (
+              <div
+                data-base-stack-empty="true"
+                className="rounded-lg border border-dashed border-border-subtle bg-surface-panel/60 p-2.5 text-[11px] leading-relaxed text-fg-muted"
+              >
+                {formatFluentMessage(l10n, 'lanes-stack-base-empty-hint')}
+              </div>
+            ) : (
+              <ul className="space-y-1.5" data-layer-stack-list="true">
+                {stackTree.map((node) => (
+                  <StackTreeBranch
+                    key={node.treeKey}
+                    node={node}
+                    baseEntryIds={baseEntryIds}
+                    focus={focus}
+                    expandedRecipeKeys={expandedRecipeKeys}
+                    collapsedLayerKeys={collapsedLayerKeys}
+                    onToggleCollapse={handleToggleCollapse}
+                    onSelectBaseLayer={onSelectBaseLayer}
+                    onMoveBaseLayer={onMoveBaseLayer}
+                    onReorderBaseLayer={onReorderBaseLayer}
+                    onRemoveBaseLayer={onRemoveBaseLayer}
+                  />
+                ))}
+              </ul>
+            )}
+          </div>
         </div>
 
         {/* Bottom Single Action: + Add Base Layer */}
-        <div className="border-t border-border-subtle pt-2.5">
+        <div className="shrink-0 border-t border-border-subtle pt-2">
           <Button
             variant="secondary"
             size="sm"
-            className="w-full justify-center"
+            className="h-8 w-full justify-center text-xs"
             data-open-base-picker="true"
             onClick={onOpenBasePicker}
           >

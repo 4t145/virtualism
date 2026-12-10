@@ -18,3 +18,8 @@ export {
   type CodeTrustDialogProps,
 } from './bundle-import/ui/code-trust-dialog.tsx';
 export { BundleDropzone, type BundleDropzoneProps } from './bundle-import/ui/dropzone.tsx';
+export {
+  UrlImportDialog,
+  type UrlImportDialogProps,
+  type UrlImportSuccessInfo,
+} from './bundle-import/ui/url-import-dialog.tsx';

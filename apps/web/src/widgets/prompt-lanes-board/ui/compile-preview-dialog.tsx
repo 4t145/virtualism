@@ -17,6 +17,7 @@ export interface CompilePreviewDialogProps {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly folded: FoldedLayerComposition;
+  readonly totalLayerCount: number;
   readonly estimatedPrefixTokens: number;
   readonly hostCompiledTier0?: string;
   readonly targetLabel: string;
@@ -26,6 +27,7 @@ export function CompilePreviewDialog({
   open,
   onOpenChange,
   folded,
+  totalLayerCount,
   estimatedPrefixTokens,
   hostCompiledTier0,
   targetLabel,
@@ -43,6 +45,24 @@ export function CompilePreviewDialog({
             <DialogTitle>{formatFluentMessage(l10n, 'lanes-compile-dialog-title')}</DialogTitle>
             <Badge variant="muted" className="max-w-[240px] truncate text-[11px]">
               {targetLabel}
+            </Badge>
+            <Badge variant="muted" className="font-mono text-[10px]">
+              {formatFluentMessage(l10n, 'lanes-studio-telemetry-layers', {
+                count: totalLayerCount,
+              })}
+            </Badge>
+            <Badge variant="accent" className="font-mono text-[10px]">
+              {formatFluentMessage(l10n, 'lanes-studio-telemetry-tokens', {
+                tokens: estimatedPrefixTokens,
+              })}
+            </Badge>
+            <Badge
+              variant={folded.activeToolNames.length === 0 ? 'success' : 'muted'}
+              className="font-mono text-[10px]"
+            >
+              {formatFluentMessage(l10n, 'lanes-studio-telemetry-tools', {
+                count: folded.activeToolNames.length,
+              })}
             </Badge>
           </div>
           <DialogDescription>

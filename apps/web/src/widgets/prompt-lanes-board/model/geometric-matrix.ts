@@ -1,4 +1,5 @@
 import {
+  BUILTIN_CAPABILITY_IDS,
   type FoldedLayerComposition,
   isPlainObject,
   type LayerId,
@@ -13,7 +14,14 @@ import type {
   TriggerDiffEntry,
 } from './tree-diff.ts';
 
-export type StudioPrimitiveKey = 'sections' | 'triggers' | 'state' | 'capabilities';
+export type StudioPrimitiveKey = 'sections' | 'triggers' | 'state' | 'cast' | 'advanced';
+
+export function resolveCapabilityPrimitiveTab(capabilityKey: string): 'cast' | 'advanced' {
+  return capabilityKey === BUILTIN_CAPABILITY_IDS.cast ||
+    capabilityKey === BUILTIN_CAPABILITY_IDS.openings
+    ? 'cast'
+    : 'advanced';
+}
 
 /**
  * The 4 algebraic sheet operators applied by any layer on a primitive plane:
@@ -309,7 +317,7 @@ function resolveOverrideDiffSummary(
     const rootNode = options.stateTreeDiff.roots.find((node) => node.key === key);
     return rootNode !== undefined ? summarizeTreeRoot(rootNode) : undefined;
   }
-  if (primitive === 'capabilities' && options.capabilityDiffs !== undefined) {
+  if ((primitive === 'cast' || primitive === 'advanced') && options.capabilityDiffs !== undefined) {
     const capDiff = options.capabilityDiffs.find((entry) => entry.capabilityId === key);
     if (capDiff?.configTreeDiff !== undefined && capDiff.active) {
       return summarizeTreeResult(capDiff.configTreeDiff);
@@ -369,7 +377,7 @@ export function extractCrossLayerOverrides(
   const results: CrossLayerOverrideItem[] = [];
 
   const collect = (
-    primitive: StudioPrimitiveKey,
+    primitiveResolver: StudioPrimitiveKey | ((key: string) => StudioPrimitiveKey),
     entries: Readonly<Record<string, LayerProvenanceEntry>>,
   ): void => {
     for (const [key, entry] of Object.entries(entries)) {
@@ -379,6 +387,8 @@ export function extractCrossLayerOverrides(
       if (entry.steps.length <= 1 && entry.active) {
         continue;
       }
+      const primitive =
+        typeof primitiveResolver === 'function' ? primitiveResolver(key) : primitiveResolver;
       const lastStep = entry.steps[entry.steps.length - 1];
       const action: LayerProvenanceAction =
         lastStep?.action ?? (entry.active ? 'insert' : 'remove');
@@ -410,7 +420,7 @@ export function extractCrossLayerOverrides(
   collect('sections', folded.provenance.sections);
   collect('triggers', folded.provenance.triggers);
   collect('state', folded.provenance.stateFields);
-  collect('capabilities', folded.provenance.capabilities);
+  collect(resolveCapabilityPrimitiveTab, folded.provenance.capabilities);
 
   return results;
 }
