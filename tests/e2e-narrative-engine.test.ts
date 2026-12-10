@@ -929,6 +929,7 @@ describe('Virtualism full-stack Cordis + SQLite E2E narrative engine', () => {
           'layers/moveFolder',
           'layers/previewStack',
           'layers/save',
+          'layers/saveBatch',
           'models/setDefault',
           'rooms/sendTurn',
           'sandbox/getPermissions',

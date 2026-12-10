@@ -111,6 +111,7 @@ export {
   ASSETS_SCHEMA_MODULE_ID,
   ASSETS_SCHEMA_V1_SQL,
   ASSETS_SCHEMA_V2_SQL,
+  ASSETS_SCHEMA_V3_SQL,
   DEFAULT_SQLITE_BUSY_TIMEOUT_MS,
   defaultVirtualismDbPath,
   defaultVirtualismRootDir,
@@ -119,7 +120,12 @@ export {
   type VirtualismDatabaseOptions,
   VirtualismDbService,
 } from './db.ts';
-export { LayerStore, type SaveLayerOptions } from './layer-store.ts';
+export {
+  type DeleteLayerOptions,
+  type DeleteLayerResult,
+  LayerStore,
+  type SaveLayerOptions,
+} from './layer-store.ts';
 export {
   type FetchRemoteBytesOptions,
   type FetchRemoteBytesResult,

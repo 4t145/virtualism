@@ -7,6 +7,9 @@ import {
   foldLayerStack,
   inspectLayerPrimitives,
   isPlayableLayer,
+  isProjectLocalLayer,
+  isSharedLibraryLayer,
+  isTopLevelProject,
   linearizeLayerIncludes,
   normalizeFolderPath,
   normalizeLayerTags,
@@ -636,5 +639,121 @@ describe('Pure 4-Primitive PromptLayerDef Monoid & Universal RFC-7396 Capability
     expect(inspected.counts.tablesRemove).toBe(1);
     expect(inspected.counts.scriptsUpsert).toBe(1);
     expect(inspected.counts.scriptsRemove).toBe(1);
+  });
+
+  it('validates ownerProjectId ownership semantics, classification helpers, and saveBatch / cascade delete RPC schemas', () => {
+    const projectAlphaId = parseLayerId('project-alpha');
+    const projectBetaId = parseLayerId('project-beta');
+
+    const topProject = parsePromptLayerDef({
+      id: projectAlphaId,
+      version: '1.0.0',
+      title: 'Project Alpha',
+      kind: 'vrecipe',
+      // Self-referencing ownerProjectId is normalized away so a project cannot own itself
+      ownerProjectId: projectAlphaId,
+    });
+    expect('ownerProjectId' in topProject).toBe(false);
+    expect(isTopLevelProject(topProject)).toBe(true);
+    expect(isSharedLibraryLayer(topProject)).toBe(false);
+    expect(isProjectLocalLayer(topProject)).toBe(false);
+
+    const sharedModule = parsePromptLayerDef({
+      id: 'shared-rules',
+      version: '1.0.0',
+      title: 'Shared Rules',
+      kind: 'vlayer',
+      folder: 'core/rules',
+    });
+    expect('ownerProjectId' in sharedModule).toBe(false);
+    expect(isSharedLibraryLayer(sharedModule)).toBe(true);
+    expect(isTopLevelProject(sharedModule)).toBe(false);
+    expect(isProjectLocalLayer(sharedModule)).toBe(false);
+
+    const localWorld = parsePromptLayerDef({
+      id: 'alpha-world',
+      version: '1.0.0',
+      title: 'Alpha Private World',
+      kind: 'vlayer',
+      ownerProjectId: projectAlphaId,
+    });
+    expect(localWorld.ownerProjectId).toBe(projectAlphaId);
+    expect(isProjectLocalLayer(localWorld)).toBe(true);
+    expect(isProjectLocalLayer(localWorld, projectAlphaId)).toBe(true);
+    expect(isProjectLocalLayer(localWorld, projectBetaId)).toBe(false);
+    expect(isSharedLibraryLayer(localWorld)).toBe(false);
+    expect(isTopLevelProject(localWorld)).toBe(false);
+
+    const localPlayableSubLayer = parsePromptLayerDef({
+      id: 'alpha-side-episode',
+      version: '1.0.0',
+      title: 'Alpha Side Episode',
+      kind: 'vrecipe',
+      ownerProjectId: projectAlphaId,
+    });
+    expect(isProjectLocalLayer(localPlayableSubLayer, projectAlphaId)).toBe(true);
+    expect(isTopLevelProject(localPlayableSubLayer)).toBe(false);
+    expect(isSharedLibraryLayer(localPlayableSubLayer)).toBe(false);
+
+    expect(() =>
+      parsePromptLayerDef({
+        id: 'bad-owner-layer',
+        version: '1.0.0',
+        title: 'Bad Owner',
+        ownerProjectId: 'INVALID OWNER ID!',
+      }),
+    ).toThrowError(DomainError);
+
+    // layers/saveBatch schema bounds (1..64)
+    const batchReq = VIRTUALISM_RPC_SCHEMAS['layers/saveBatch'].request.parse({
+      layers: [topProject, localWorld],
+    });
+    expect(batchReq.layers.map((l) => l.id)).toEqual([projectAlphaId, parseLayerId('alpha-world')]);
+    expect(() =>
+      VIRTUALISM_RPC_SCHEMAS['layers/saveBatch'].request.parse({ layers: [] }),
+    ).toThrow();
+    expect(() =>
+      VIRTUALISM_RPC_SCHEMAS['layers/saveBatch'].request.parse({
+        layers: Array.from({ length: 65 }, (_, i) => ({
+          id: `batch-item-${i}`,
+          version: '1.0.0',
+          title: `Item ${i}`,
+        })),
+      }),
+    ).toThrow();
+
+    // layers/delete cascadeProjectLocal & deletedLocalLayerIds optional exactOptionalPropertyTypes hygiene
+    const simpleDeleteReq = VIRTUALISM_RPC_SCHEMAS['layers/delete'].request.parse({
+      layerId: projectAlphaId,
+    });
+    expect(simpleDeleteReq).toEqual({ layerId: projectAlphaId });
+    expect('cascadeProjectLocal' in simpleDeleteReq).toBe(false);
+
+    const cascadeDeleteReq = VIRTUALISM_RPC_SCHEMAS['layers/delete'].request.parse({
+      layerId: projectAlphaId,
+      cascadeProjectLocal: true,
+    });
+    expect(cascadeDeleteReq).toEqual({
+      layerId: projectAlphaId,
+      cascadeProjectLocal: true,
+    });
+
+    const simpleDeleteRes = VIRTUALISM_RPC_SCHEMAS['layers/delete'].response.parse({
+      deleted: true,
+      layerId: projectAlphaId,
+    });
+    expect(simpleDeleteRes).toEqual({ deleted: true, layerId: projectAlphaId });
+    expect('deletedLocalLayerIds' in simpleDeleteRes).toBe(false);
+
+    const cascadeDeleteRes = VIRTUALISM_RPC_SCHEMAS['layers/delete'].response.parse({
+      deleted: true,
+      layerId: projectAlphaId,
+      deletedLocalLayerIds: ['alpha-world'],
+    });
+    expect(cascadeDeleteRes).toEqual({
+      deleted: true,
+      layerId: projectAlphaId,
+      deletedLocalLayerIds: [parseLayerId('alpha-world')],
+    });
   });
 });

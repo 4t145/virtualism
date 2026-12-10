@@ -26,8 +26,8 @@ describe('rpc contracts and structural service faces', () => {
     ]);
   });
 
-  it('validates all 21 /virtualism RPC request and response schemas', () => {
-    expect(Object.keys(VIRTUALISM_RPC_SCHEMAS)).toHaveLength(21);
+  it('validates all 22 /virtualism RPC request and response schemas', () => {
+    expect(Object.keys(VIRTUALISM_RPC_SCHEMAS)).toHaveLength(22);
 
     expect(
       VIRTUALISM_RPC_SCHEMAS['models/setDefault'].request.parse({
@@ -245,6 +245,47 @@ describe('rpc contracts and structural service faces', () => {
     ).toEqual({
       kind: 'rejected',
       reason: { code: 'SSRF_BLOCKED_URL', message: 'Blocked private host' },
+    });
+
+    expect(
+      VIRTUALISM_RPC_SCHEMAS['layers/saveBatch'].request.parse({
+        layers: [
+          { id: 'proj-a', version: '1.0.0', title: 'Project A', kind: 'vrecipe' },
+          {
+            id: 'proj-a-local',
+            version: '1.0.0',
+            title: 'Local Brick',
+            kind: 'vlayer',
+            ownerProjectId: 'proj-a',
+          },
+        ],
+      }).layers,
+    ).toHaveLength(2);
+    expect(
+      VIRTUALISM_RPC_SCHEMAS['layers/saveBatch'].response.parse({
+        layers: [{ id: 'proj-a', version: '1.0.0', title: 'Project A', kind: 'vrecipe' }],
+      }).layers[0]?.id,
+    ).toBe(parseLayerId('proj-a'));
+
+    expect(
+      VIRTUALISM_RPC_SCHEMAS['layers/delete'].request.parse({
+        layerId: 'proj-a',
+        cascadeProjectLocal: true,
+      }),
+    ).toEqual({
+      layerId: parseLayerId('proj-a'),
+      cascadeProjectLocal: true,
+    });
+    expect(
+      VIRTUALISM_RPC_SCHEMAS['layers/delete'].response.parse({
+        deleted: true,
+        layerId: 'proj-a',
+        deletedLocalLayerIds: ['proj-a-local'],
+      }),
+    ).toEqual({
+      deleted: true,
+      layerId: parseLayerId('proj-a'),
+      deletedLocalLayerIds: [parseLayerId('proj-a-local')],
     });
 
     expect(

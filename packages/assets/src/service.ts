@@ -37,7 +37,7 @@ import { parseSafeStructuredText } from './classifier/yaml-loader.ts';
 import { unpackSafeZip, type ZipGuardOptions } from './classifier/zip-guard.ts';
 import { BundleImportFlow, type SecurityViolation } from './classifier.ts';
 import { defaultVirtualismRootDir } from './db.ts';
-import { LayerStore } from './layer-store.ts';
+import { type DeleteLayerOptions, type DeleteLayerResult, LayerStore } from './layer-store.ts';
 import {
   fetchRemoteBytesSafe,
   MAX_REMOTE_INPUT_DEPTH,
@@ -280,8 +280,16 @@ export class VirtualismAssetsService extends Service implements VirtualismAssets
     return this.layers.save(layer);
   }
 
+  saveLayersBatch(layers: readonly PromptLayerDef[]): readonly PromptLayerDef[] {
+    return this.layers.saveBatch(layers);
+  }
+
   deleteLayer(id: LayerId): boolean {
     return this.layers.delete(id);
+  }
+
+  deleteLayerWithOptions(id: LayerId, options?: Readonly<DeleteLayerOptions>): DeleteLayerResult {
+    return this.layers.deleteWithOptions(id, options);
   }
 
   moveFolder(layerIds: readonly LayerId[], folder: string): MoveLayersFolderResponse {
@@ -930,10 +938,25 @@ export class VirtualismAssetsService extends Service implements VirtualismAssets
       return archivePath;
     };
 
-    const rewriteLayerForExport = async (layer: PromptLayerDef): Promise<PromptLayerDef> => {
-      const rawCast = layer.capabilities?.[BUILTIN_CAPABILITY_IDS.cast];
-      if (!isPlainObject(rawCast) || !isPlainObject(rawCast['actors'])) {
+    const applyExportOwnershipHygiene = (layer: PromptLayerDef): PromptLayerDef => {
+      if (layer.ownerProjectId === undefined) {
         return layer;
+      }
+      // Standalone `.vlayer` exports always strip `ownerProjectId` so imported bricks land in the
+      // Shared Public Library; multi-layer `.vrecipe`/`.vtavern`/poster exports keep `ownerProjectId`
+      // strictly for sub-layers owned by the exported root project.
+      if (request.format !== 'vlayer' && layer.ownerProjectId === rootLayerId) {
+        return layer;
+      }
+      const { ownerProjectId: _strippedOwner, ...withoutOwner } = layer;
+      return withoutOwner;
+    };
+
+    const rewriteLayerForExport = async (layer: PromptLayerDef): Promise<PromptLayerDef> => {
+      const scopedLayer = applyExportOwnershipHygiene(layer);
+      const rawCast = scopedLayer.capabilities?.[BUILTIN_CAPABILITY_IDS.cast];
+      if (!isPlainObject(rawCast) || !isPlainObject(rawCast['actors'])) {
+        return scopedLayer;
       }
 
       const rawActors = rawCast['actors'];
@@ -991,9 +1014,9 @@ export class VirtualismAssetsService extends Service implements VirtualismAssets
         actors: exportedActors,
       };
       return {
-        ...layer,
+        ...scopedLayer,
         capabilities: {
-          ...layer.capabilities,
+          ...scopedLayer.capabilities,
           [BUILTIN_CAPABILITY_IDS.cast]: nextCast,
         },
       };

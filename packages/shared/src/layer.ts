@@ -252,6 +252,12 @@ export interface PromptLayerDef {
   readonly title: string;
   readonly summary?: string;
   readonly kind?: LayerKind;
+  /**
+   * Optional owning project (`vrecipe`) ID. When omitted, the layer is a top-level workspace
+   * entity (either a playable Project or a Shared Public Library module). When set, the layer
+   * is a Project-Local Layer scoped to that owning project.
+   */
+  readonly ownerProjectId?: LayerId;
   readonly folder?: string;
   readonly tags?: readonly string[];
   /** @deprecated Transitional Wave 1 shim — use `kind`, `folder`, and `tags`. */
@@ -1015,6 +1021,31 @@ export function isPlayableLayer(
     return true;
   }
   return readOpeningsCapability(foldedCapabilities ?? layer.capabilities).length > 0;
+}
+
+/**
+ * Returns `true` when `layer` is a Project-Local Layer owned by a project (and when `projectId`
+ * is specified, strictly owned by that project).
+ */
+export function isProjectLocalLayer(layer: Readonly<PromptLayerDef>, projectId?: LayerId): boolean {
+  return (
+    layer.ownerProjectId !== undefined &&
+    (projectId === undefined || layer.ownerProjectId === projectId)
+  );
+}
+
+/**
+ * Returns `true` when `layer` is an unowned Shared Public Library module (`vlayer`).
+ */
+export function isSharedLibraryLayer(layer: Readonly<PromptLayerDef>): boolean {
+  return layer.ownerProjectId === undefined && !isPlayableLayer(layer);
+}
+
+/**
+ * Returns `true` when `layer` is a top-level playable Project (`vrecipe`) without an owner project.
+ */
+export function isTopLevelProject(layer: Readonly<PromptLayerDef>): boolean {
+  return layer.ownerProjectId === undefined && isPlayableLayer(layer);
 }
 
 /**

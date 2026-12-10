@@ -445,6 +445,7 @@ export function buildDndWorldLayer(): PromptLayerDef {
     summary:
       '三段式古典奇幻地下城模组：坍塌钟塔前庭、星界符文回廊与幽影圣坛。怪物图鉴与机关线索全部置于 Tier 2 混合触发层，保持 Prefix KV Cache 精炼高效。',
     kind: 'vlayer',
+    ownerProjectId: DND5E_CAMPAIGN_RECIPE_ID,
     folder: 'dnd5e/worlds',
     tags: ['D&D 5e', '地下城', '场景'],
     sections: {

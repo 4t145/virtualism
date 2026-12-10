@@ -154,6 +154,7 @@ describe('VirtualismAssetsService & Cordis Plugin Integration', () => {
       'layers/list',
       'layers/moveFolder',
       'layers/save',
+      'layers/saveBatch',
     ]);
 
     if (!(assets instanceof VirtualismAssetsService) || rpc === undefined) {
@@ -882,5 +883,214 @@ describe('VirtualismAssetsService & Cordis Plugin Integration', () => {
 
     db.close();
     await ctx.fiber.dispose();
+  });
+
+  it('supports ownerProjectId SQLite v3 persistence, atomic layers/saveBatch, cascadeProjectLocal deletion, and .vlayer vs .vrecipe export scoping', async () => {
+    const rootDir = createTempDir();
+    const ctx = new Context();
+    const fiber = ctx.plugin(assetsPlugin, {
+      dbPath: join(rootDir, 'project-local.sqlite'),
+      rootDir,
+    });
+    await fiber;
+
+    const rpc = ctx.get('virtualismRpc');
+    const assets = ctx.get('virtualismAssets');
+    const db = ctx.get('virtualismDb');
+    if (!(assets instanceof VirtualismAssetsService) || rpc === undefined || db === undefined) {
+      throw new Error('Expected initialized assets services');
+    }
+
+    const ac = new AbortController();
+    const projectAId = parseLayerId('project-citadel');
+    const projectBId = parseLayerId('project-harbor');
+    const sharedRulesId = parseLayerId('shared-core-rules');
+    const localWorldAId = parseLayerId('citadel-local-world');
+    const localNotesAId = parseLayerId('citadel-local-notes');
+    const localHarborBId = parseLayerId('harbor-local-dock');
+
+    // 1. Atomic layers/saveBatch persists project + owned project-local layers + shared rules
+    const batchSavedRaw = await rpc.dispatch(
+      'layers/saveBatch',
+      {
+        layers: [
+          {
+            id: sharedRulesId,
+            version: '1.0.0',
+            title: 'Shared Core Rules',
+            kind: 'vlayer',
+            folder: 'shared/rules',
+          },
+          {
+            id: localWorldAId,
+            version: '1.0.0',
+            title: 'Citadel Local World',
+            kind: 'vlayer',
+            ownerProjectId: projectAId,
+            folder: 'citadel/worlds',
+            sections: { 'world:citadel': { order: 10, content: 'Sunken star stones.' } },
+          },
+          {
+            id: localNotesAId,
+            version: '1.0.0',
+            title: 'Citadel Local Notes',
+            kind: 'vlayer',
+            ownerProjectId: projectAId,
+          },
+          {
+            id: localHarborBId,
+            version: '1.0.0',
+            title: 'Harbor Local Dock',
+            kind: 'vlayer',
+            ownerProjectId: projectBId,
+          },
+          {
+            id: projectBId,
+            version: '1.0.0',
+            title: 'Harbor Project',
+            kind: 'vrecipe',
+            includes: [localHarborBId],
+          },
+          {
+            id: projectAId,
+            version: '1.0.0',
+            title: 'Citadel Project',
+            kind: 'vrecipe',
+            includes: [sharedRulesId, localWorldAId, localHarborBId],
+          },
+        ],
+      },
+      ac.signal,
+    );
+    const batchSaved = VIRTUALISM_RPC_SCHEMAS['layers/saveBatch'].response.parse(batchSavedRaw);
+    expect(batchSaved.layers).toHaveLength(6);
+
+    const localRow = db.db
+      .prepare('SELECT owner_project_id FROM prompt_layers WHERE id = ?')
+      .get(localWorldAId);
+    expect(localRow?.['owner_project_id']).toBe(projectAId);
+    const sharedRow = db.db
+      .prepare('SELECT owner_project_id FROM prompt_layers WHERE id = ?')
+      .get(sharedRulesId);
+    expect(sharedRow?.['owner_project_id']).toBeNull();
+
+    // 2. saveBatch rolls back atomically when any item fails validation (zero partial commits)
+    expect(() =>
+      assets.saveLayersBatch([
+        {
+          id: parseLayerId('should-not-persist'),
+          version: '1.0.0',
+          title: 'Transient Layer',
+          kind: 'vlayer',
+        },
+        {
+          id: parseLayerId('invalid-layer'),
+          version: '',
+          title: '',
+          kind: 'vlayer',
+        },
+      ]),
+    ).toThrow();
+    expect(assets.getLayer(parseLayerId('should-not-persist'))).toBeUndefined();
+
+    // 3. Standalone .vlayer export of a project-local layer strips ownerProjectId so re-import lands in Shared Public Library
+    const standaloneRaw = await rpc.dispatch(
+      'assets/exportBundle',
+      { format: 'vlayer', targetId: localWorldAId },
+      ac.signal,
+    );
+    const standaloneExported =
+      VIRTUALISM_RPC_SCHEMAS['assets/exportBundle'].response.parse(standaloneRaw);
+    const standaloneEntries = assetsPlugin.unpackSafeZip(
+      new Uint8Array(Buffer.from(standaloneExported.bytesBase64, 'base64')),
+    );
+    const standaloneJsonBytes = standaloneEntries.get(`layers/${localWorldAId}.json`);
+    expect(standaloneJsonBytes).toBeDefined();
+    if (standaloneJsonBytes !== undefined) {
+      const parsedJson = z
+        .record(z.string(), z.unknown())
+        .parse(JSON.parse(new TextDecoder().decode(standaloneJsonBytes)));
+      expect('ownerProjectId' in parsedJson).toBe(false);
+    }
+
+    const vlayerFreshDir = createTempDir();
+    const vlayerFreshCtx = new Context();
+    const vlayerFreshFiber = vlayerFreshCtx.plugin(assetsPlugin, {
+      dbPath: join(vlayerFreshDir, 'vlayer-import.sqlite'),
+      rootDir: vlayerFreshDir,
+    });
+    await vlayerFreshFiber;
+    const vlayerFreshAssets = vlayerFreshCtx.get('virtualismAssets');
+    if (vlayerFreshAssets instanceof VirtualismAssetsService) {
+      const reimported = await vlayerFreshAssets.importArchive(
+        new Uint8Array(Buffer.from(standaloneExported.bytesBase64, 'base64')),
+        { signal: ac.signal },
+      );
+      expect(reimported.kind).toBe('imported-fast');
+      expect(vlayerFreshAssets.getLayer(localWorldAId)?.ownerProjectId).toBeUndefined();
+    }
+    await vlayerFreshFiber.dispose();
+
+    // 4. Project .vrecipe export preserves ownerProjectId on sub-layers owned by rootLayerId,
+    // keeps shared library modules unowned, and strips foreign project ownership
+    const projectRaw = await rpc.dispatch(
+      'assets/exportBundle',
+      { format: 'vrecipe', targetId: projectAId },
+      ac.signal,
+    );
+    const projectExported =
+      VIRTUALISM_RPC_SCHEMAS['assets/exportBundle'].response.parse(projectRaw);
+
+    const vrecipeFreshDir = createTempDir();
+    const vrecipeFreshCtx = new Context();
+    const vrecipeFreshFiber = vrecipeFreshCtx.plugin(assetsPlugin, {
+      dbPath: join(vrecipeFreshDir, 'vrecipe-import.sqlite'),
+      rootDir: vrecipeFreshDir,
+    });
+    await vrecipeFreshFiber;
+    const vrecipeFreshAssets = vrecipeFreshCtx.get('virtualismAssets');
+    if (vrecipeFreshAssets instanceof VirtualismAssetsService) {
+      const reimported = await vrecipeFreshAssets.importArchive(
+        new Uint8Array(Buffer.from(projectExported.bytesBase64, 'base64')),
+        { signal: ac.signal },
+      );
+      expect(reimported.kind).toBe('imported-fast');
+      expect(vrecipeFreshAssets.getLayer(projectAId)?.ownerProjectId).toBeUndefined();
+      expect(vrecipeFreshAssets.getLayer(localWorldAId)?.ownerProjectId).toBe(projectAId);
+      expect(vrecipeFreshAssets.getLayer(sharedRulesId)?.ownerProjectId).toBeUndefined();
+      expect(vrecipeFreshAssets.getLayer(localHarborBId)?.ownerProjectId).toBeUndefined();
+    }
+    await vrecipeFreshFiber.dispose();
+
+    // 5. Non-cascading delete leaves owned project-local layers intact and omits deletedLocalLayerIds
+    const nonCascadeRaw = await rpc.dispatch(
+      'layers/delete',
+      { layerId: projectBId, cascadeProjectLocal: false },
+      ac.signal,
+    );
+    expect(nonCascadeRaw).toEqual({ deleted: true, layerId: projectBId });
+    expect(assets.getLayer(projectBId)).toBeUndefined();
+    expect(assets.getLayer(localHarborBId)?.ownerProjectId).toBe(projectBId);
+
+    // 6. Cascading delete atomically removes projectA AND all layers where owner_project_id = projectAId
+    // while keeping shared library modules and other projects' layers untouched
+    const cascadeRaw = await rpc.dispatch(
+      'layers/delete',
+      { layerId: projectAId, cascadeProjectLocal: true },
+      ac.signal,
+    );
+    const cascadeParsed = VIRTUALISM_RPC_SCHEMAS['layers/delete'].response.parse(cascadeRaw);
+    expect(cascadeParsed).toEqual({
+      deleted: true,
+      layerId: projectAId,
+      deletedLocalLayerIds: [localNotesAId, localWorldAId],
+    });
+    expect(assets.getLayer(projectAId)).toBeUndefined();
+    expect(assets.getLayer(localWorldAId)).toBeUndefined();
+    expect(assets.getLayer(localNotesAId)).toBeUndefined();
+    expect(assets.getLayer(sharedRulesId)).toBeDefined();
+    expect(assets.getLayer(localHarborBId)).toBeDefined();
+
+    await fiber.dispose();
   });
 });

@@ -343,6 +343,7 @@ export interface VirtualismAssetsServiceFace {
   getLayer(id: LayerId): PromptLayerDef | undefined;
   listLayers(): readonly PromptLayerDef[];
   saveLayer(layer: Readonly<PromptLayerDef>): PromptLayerDef;
+  saveLayersBatch?(layers: readonly PromptLayerDef[]): readonly PromptLayerDef[];
   deleteLayer(id: LayerId): boolean;
   moveFolder?(layerIds: readonly LayerId[], folder: string): MoveLayersFolderResponse;
   readCasAsset(
@@ -615,14 +616,39 @@ export const VIRTUALISM_RPC_SCHEMAS = {
       layer: promptLayerDefSchema,
     }),
   },
-  'layers/delete': {
+  'layers/saveBatch': {
     request: z.object({
-      layerId: layerIdSchema,
+      layers: z.array(promptLayerDefSchema).min(1).max(64),
     }),
     response: z.object({
-      deleted: z.boolean(),
-      layerId: layerIdSchema,
+      layers: z.array(promptLayerDefSchema),
     }),
+  },
+  'layers/delete': {
+    request: z
+      .object({
+        layerId: layerIdSchema,
+        cascadeProjectLocal: z.boolean().optional(),
+      })
+      .transform((raw) => ({
+        layerId: raw.layerId,
+        ...(raw.cascadeProjectLocal !== undefined
+          ? { cascadeProjectLocal: raw.cascadeProjectLocal }
+          : {}),
+      })),
+    response: z
+      .object({
+        deleted: z.boolean(),
+        layerId: layerIdSchema,
+        deletedLocalLayerIds: z.array(layerIdSchema).optional(),
+      })
+      .transform((raw) => ({
+        deleted: raw.deleted,
+        layerId: raw.layerId,
+        ...(raw.deletedLocalLayerIds !== undefined
+          ? { deletedLocalLayerIds: raw.deletedLocalLayerIds }
+          : {}),
+      })),
   },
   'layers/moveFolder': {
     request: z.object({

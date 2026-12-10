@@ -302,13 +302,33 @@ export function registerAssetsRpcAndFetchRoutes(
         }),
       ),
       rpc.register(
+        'layers/saveBatch',
+        VIRTUALISM_RPC_SCHEMAS['layers/saveBatch'].request,
+        VIRTUALISM_RPC_SCHEMAS['layers/saveBatch'].response,
+        (req) => ({
+          layers: [...assets.saveLayersBatch(req.layers)],
+        }),
+      ),
+      rpc.register(
         'layers/delete',
         VIRTUALISM_RPC_SCHEMAS['layers/delete'].request,
         VIRTUALISM_RPC_SCHEMAS['layers/delete'].response,
-        (req) => ({
-          deleted: assets.deleteLayer(req.layerId),
-          layerId: req.layerId,
-        }),
+        (req) => {
+          if (req.cascadeProjectLocal === true) {
+            const result = assets.deleteLayerWithOptions(req.layerId, {
+              cascadeProjectLocal: true,
+            });
+            return {
+              deleted: result.deleted,
+              layerId: req.layerId,
+              deletedLocalLayerIds: [...result.deletedLocalLayerIds],
+            };
+          }
+          return {
+            deleted: assets.deleteLayer(req.layerId),
+            layerId: req.layerId,
+          };
+        },
       ),
       rpc.register(
         'layers/moveFolder',

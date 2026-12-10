@@ -306,6 +306,7 @@ export const promptLayerDefSchema: z.ZodType<PromptLayerDef> = z
     title: z.string().min(1),
     summary: z.string().optional(),
     kind: layerKindSchema.optional(),
+    ownerProjectId: layerIdSchema.optional(),
     folder: layerFolderSchema.optional(),
     tags: z.array(z.string()).optional(),
     archetype: layerArchetypeSchema.optional(),
@@ -332,6 +333,10 @@ export const promptLayerDefSchema: z.ZodType<PromptLayerDef> = z
             readOpeningsCapability(raw.capabilities).length > 0
           ? 'vrecipe'
           : 'vlayer');
+    const resolvedOwnerProjectId =
+      raw.ownerProjectId !== undefined && raw.ownerProjectId !== raw.id
+        ? raw.ownerProjectId
+        : undefined;
     const normalizedTags = normalizeLayerTags(raw.tags);
 
     return {
@@ -340,6 +345,7 @@ export const promptLayerDefSchema: z.ZodType<PromptLayerDef> = z
       title: raw.title,
       ...(raw.summary !== undefined ? { summary: raw.summary } : {}),
       kind: resolvedKind,
+      ...(resolvedOwnerProjectId !== undefined ? { ownerProjectId: resolvedOwnerProjectId } : {}),
       ...(raw.folder !== undefined ? { folder: raw.folder } : {}),
       ...(normalizedTags !== undefined ? { tags: normalizedTags } : {}),
       ...(raw.archetype !== undefined ? { archetype: raw.archetype } : {}),
