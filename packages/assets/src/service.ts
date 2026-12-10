@@ -12,26 +12,37 @@ import {
   type ExportBundleRequest,
   type ExportBundleResponse,
   extractCasSha256,
+  type ImportFromUrlOutcome,
+  type ImportFromUrlRequest,
   type InstalledPackageSummary,
   isPlainObject,
   type JsonObject,
   type JsonValue,
   type LayerId,
+  type MoveLayersFolderResponse,
+  normalizeFolderPath,
   type PendingCodeTrustSummary,
   type PromptLayerDef,
   parseCasAssetUri,
   parseCasSha256,
   parseLayerId,
+  parsePromptLayerDef,
   type VirtualismAssetsServiceFace,
   type VirtualismDbServiceFace,
 } from '@virtualism/shared';
 import { strToU8, zipSync } from 'fflate';
 import { PNG } from 'pngjs';
 import { CasStore, computeSha256, mimeTypeToExtension } from './cas.ts';
+import { parseSafeStructuredText } from './classifier/yaml-loader.ts';
 import { unpackSafeZip, type ZipGuardOptions } from './classifier/zip-guard.ts';
 import { BundleImportFlow, type SecurityViolation } from './classifier.ts';
 import { defaultVirtualismRootDir } from './db.ts';
 import { LayerStore } from './layer-store.ts';
+import {
+  fetchRemoteBytesSafe,
+  MAX_REMOTE_INPUT_DEPTH,
+  validateRemoteFetchUrl,
+} from './net-guard.ts';
 import { isPngBytes } from './polyglot/png-chunks.ts';
 import { decodePolyglotOrFallback, encodePolyglotPoster } from './polyglot.ts';
 
@@ -62,6 +73,7 @@ export type ArchiveImportOutcome =
 
 export interface ImportArchiveOptions {
   readonly sourceUrl?: string;
+  readonly targetFolder?: string;
   readonly signal: AbortSignal;
   readonly zipGuardOptions?: ZipGuardOptions;
 }
@@ -70,6 +82,45 @@ export interface VirtualismAssetsServiceOptions {
   readonly db: VirtualismDbServiceFace;
   readonly rootDir?: string;
   readonly cas?: CasStore;
+  readonly fetchImpl?: typeof fetch;
+  readonly allowPrivateNetworkForTesting?: boolean;
+}
+
+function isZipMagicBytes(bytes: Uint8Array): boolean {
+  return bytes.byteLength >= 2 && bytes[0] === 0x50 && bytes[1] === 0x4b;
+}
+
+function startsWithJsonObjectByte(bytes: Uint8Array): boolean {
+  if (bytes.byteLength === 0 || isPngBytes(bytes) || isZipMagicBytes(bytes)) {
+    return false;
+  }
+  let offset = 0;
+  // Skip UTF-8 BOM if present
+  if (bytes.byteLength >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
+    offset = 3;
+  }
+  while (offset < bytes.byteLength) {
+    const byte = bytes[offset];
+    if (byte === 0x20 || byte === 0x09 || byte === 0x0a || byte === 0x0d) {
+      offset += 1;
+      continue;
+    }
+    return byte === 0x7b;
+  }
+  return false;
+}
+
+function applyTargetFolderIfUnset(
+  layer: PromptLayerDef,
+  normalizedTargetFolder: string | undefined,
+): PromptLayerDef {
+  if (normalizedTargetFolder === undefined || layer.folder !== undefined) {
+    return layer;
+  }
+  return {
+    ...layer,
+    folder: normalizedTargetFolder,
+  };
 }
 
 function isErrnoWithCode(error: unknown, code: string): boolean {
@@ -144,6 +195,8 @@ export class VirtualismAssetsService extends Service implements VirtualismAssets
   readonly layers: LayerStore;
   private readonly database: VirtualismDbServiceFace;
   private readonly stagingDir: string;
+  private readonly fetchImpl: typeof fetch;
+  private readonly allowPrivateNetworkForTesting: boolean;
 
   constructor(ctx: Context, options: Readonly<VirtualismAssetsServiceOptions>) {
     super(ctx, 'virtualismAssets');
@@ -152,6 +205,8 @@ export class VirtualismAssetsService extends Service implements VirtualismAssets
     this.cas = options.cas ?? new CasStore({ rootDir: this.rootDir });
     this.layers = new LayerStore(this.database);
     this.stagingDir = join(this.rootDir, 'staging');
+    this.fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
+    this.allowPrivateNetworkForTesting = options.allowPrivateNetworkForTesting === true;
   }
 
   private listInstalledPackages(): readonly InstalledPackageSummary[] {
@@ -229,6 +284,10 @@ export class VirtualismAssetsService extends Service implements VirtualismAssets
     return this.layers.delete(id);
   }
 
+  moveFolder(layerIds: readonly LayerId[], folder: string): MoveLayersFolderResponse {
+    return this.layers.moveFolder(layerIds, folder);
+  }
+
   async readCasAsset(
     sha256: CasSha256,
     signal?: AbortSignal,
@@ -237,14 +296,34 @@ export class VirtualismAssetsService extends Service implements VirtualismAssets
   }
 
   /**
-   * Imports a `.vtavern` ZIP archive or a Polyglot `PNG + ZIP` poster through the 3-tier
-   * Polyglot decoder and the Typestate dual-track classifier (`fast-data` vs `requires-code-trust`).
+   * Imports a raw JSON single-file layer/bundle, `.vlayer`/`.vrecipe`/`.vtavern` ZIP archive,
+   * or a Polyglot `PNG + ZIP` poster through the 3-tier Polyglot decoder and the Typestate
+   * dual-track classifier (`fast-data` vs `requires-code-trust`).
    */
   async importArchive(
     bytes: Uint8Array,
     options: Readonly<ImportArchiveOptions>,
   ): Promise<ArchiveImportOutcome> {
     options.signal.throwIfAborted();
+
+    let normalizedTargetFolder: string | undefined;
+    if (options.targetFolder !== undefined) {
+      try {
+        normalizedTargetFolder = normalizeFolderPath(options.targetFolder);
+      } catch (error) {
+        return {
+          kind: 'rejected',
+          reason: {
+            code: error instanceof DomainError ? error.code : 'INVALID_FOLDER_PATH',
+            message: error instanceof Error ? error.message : String(error),
+          },
+        };
+      }
+    }
+
+    if (startsWithJsonObjectByte(bytes)) {
+      return this.importRawJsonLayers(bytes, options.sourceUrl, normalizedTargetFolder);
+    }
 
     let archiveBytes = bytes;
     let resolvedSourceUrl = options.sourceUrl;
@@ -300,6 +379,9 @@ export class VirtualismAssetsService extends Service implements VirtualismAssets
 
     const packageId = `${ingested.packageName}@${ingested.version}:${ingested.archiveSha256.slice(0, 12)}`;
     const nowMs = Date.now();
+    const layersToSave = ingested.layers.map((layer) =>
+      applyTargetFolderIfUnset(layer, normalizedTargetFolder),
+    );
 
     this.database.withTransaction((txDb) => {
       txDb
@@ -323,7 +405,7 @@ export class VirtualismAssetsService extends Service implements VirtualismAssets
           nowMs,
         );
 
-      for (const layer of ingested.layers) {
+      for (const layer of layersToSave) {
         this.layers.save(layer, { packageId });
       }
     });
@@ -334,9 +416,320 @@ export class VirtualismAssetsService extends Service implements VirtualismAssets
       packageName: ingested.packageName,
       version: ingested.version,
       archiveSha256: ingested.archiveSha256,
-      layerIds: ingested.layers.map((l) => l.id),
+      layerIds: layersToSave.map((l) => l.id),
       ingestedMediaCount: ingested.ingestedMediaUris.length,
     };
+  }
+
+  /**
+   * Fetches and imports a remote `.vlayer`/`.vrecipe`/`.vtavern`/Polyglot/JSON artifact
+   * with SSRF guards, optional `expectedSha256` verification before unpacking, and
+   * recursive Nix-Flake `remoteInputs` dependency resolution.
+   */
+  async importFromUrl(
+    request: Readonly<ImportFromUrlRequest>,
+    signal: AbortSignal,
+  ): Promise<ImportFromUrlOutcome> {
+    return this.importFromUrlInternal(request, signal, 0, new Set<string>());
+  }
+
+  private async importFromUrlInternal(
+    request: Readonly<ImportFromUrlRequest>,
+    signal: AbortSignal,
+    depth: number,
+    visitedUrls: Set<string>,
+  ): Promise<ImportFromUrlOutcome> {
+    signal.throwIfAborted();
+
+    const initialGuard = validateRemoteFetchUrl(request.url, {
+      allowPrivateNetworkForTesting: this.allowPrivateNetworkForTesting,
+    });
+    if (!initialGuard.ok) {
+      return { kind: 'rejected', reason: initialGuard.reason };
+    }
+    visitedUrls.add(initialGuard.url.href);
+
+    const fetched = await fetchRemoteBytesSafe(request.url, {
+      fetchImpl: this.fetchImpl,
+      signal,
+      allowPrivateNetworkForTesting: this.allowPrivateNetworkForTesting,
+    });
+    if (!fetched.ok) {
+      return { kind: 'rejected', reason: fetched.reason };
+    }
+    visitedUrls.add(fetched.finalUrl);
+
+    const actualSha256 = computeSha256(fetched.bytes);
+    if (request.expectedSha256 !== undefined && actualSha256 !== request.expectedSha256) {
+      return {
+        kind: 'rejected',
+        reason: {
+          code: 'SHA256_MISMATCH',
+          message: `SHA-256 mismatch for "${request.url}": expected ${request.expectedSha256}, got ${actualSha256}`,
+        },
+      };
+    }
+
+    const outcome = await this.importArchive(fetched.bytes, {
+      signal,
+      sourceUrl: fetched.finalUrl,
+      ...(request.targetFolder !== undefined ? { targetFolder: request.targetFolder } : {}),
+    });
+
+    if (outcome.kind === 'rejected') {
+      return { kind: 'rejected', reason: outcome.reason };
+    }
+    if (outcome.kind === 'requires-code-trust') {
+      return { kind: 'requires-code-trust', pending: outcome.pending };
+    }
+    if (outcome.kind === 'remote-fallback-needed') {
+      if (depth + 1 > MAX_REMOTE_INPUT_DEPTH) {
+        return {
+          kind: 'rejected',
+          reason: {
+            code: 'REMOTE_INPUT_DEPTH_EXCEEDED',
+            message: `Remote poster fallback exceeded max recursion depth (${MAX_REMOTE_INPUT_DEPTH})`,
+          },
+        };
+      }
+      const fallbackGuard = validateRemoteFetchUrl(outcome.sourceUrl, {
+        allowPrivateNetworkForTesting: this.allowPrivateNetworkForTesting,
+      });
+      if (!fallbackGuard.ok) {
+        return { kind: 'rejected', reason: fallbackGuard.reason };
+      }
+      if (visitedUrls.has(fallbackGuard.url.href)) {
+        return {
+          kind: 'rejected',
+          reason: {
+            code: 'REMOTE_FALLBACK_CYCLE',
+            message: `Remote poster fallback URL "${outcome.sourceUrl}" caused a fetch cycle`,
+          },
+        };
+      }
+      return this.importFromUrlInternal(
+        {
+          url: outcome.sourceUrl,
+          ...(outcome.expectedSha256 !== undefined
+            ? { expectedSha256: outcome.expectedSha256 }
+            : {}),
+          ...(request.targetFolder !== undefined ? { targetFolder: request.targetFolder } : {}),
+        },
+        signal,
+        depth + 1,
+        visitedUrls,
+      );
+    }
+
+    // Recursive Nix-Flake remoteInputs resolution for newly imported layers
+    let resolvedRemoteInputsCount = 0;
+    for (const layerId of outcome.layerIds) {
+      signal.throwIfAborted();
+      const layer = this.layers.getNative(layerId);
+      if (layer === undefined || layer.remoteInputs === undefined) {
+        continue;
+      }
+
+      const candidateDepIds: LayerId[] = [];
+      const seenDeps = new Set<LayerId>();
+      for (const incId of layer.includes ?? []) {
+        if (!seenDeps.has(incId)) {
+          seenDeps.add(incId);
+          candidateDepIds.push(incId);
+        }
+      }
+      for (const rawKey of Object.keys(layer.remoteInputs)) {
+        const depId = parseLayerId(rawKey);
+        if (!seenDeps.has(depId)) {
+          seenDeps.add(depId);
+          candidateDepIds.push(depId);
+        }
+      }
+
+      for (const depId of candidateDepIds) {
+        signal.throwIfAborted();
+        if (this.layers.getNative(depId) !== undefined) {
+          continue;
+        }
+        const lock = layer.remoteInputs[depId];
+        if (lock === undefined) {
+          continue;
+        }
+
+        if (depth + 1 > MAX_REMOTE_INPUT_DEPTH) {
+          return {
+            kind: 'rejected',
+            reason: {
+              code: 'REMOTE_INPUT_DEPTH_EXCEEDED',
+              message: `Remote input "${depId}" exceeded max recursion depth (${MAX_REMOTE_INPUT_DEPTH})`,
+            },
+          };
+        }
+
+        const lockGuard = validateRemoteFetchUrl(lock.url, {
+          allowPrivateNetworkForTesting: this.allowPrivateNetworkForTesting,
+        });
+        if (!lockGuard.ok) {
+          return { kind: 'rejected', reason: lockGuard.reason };
+        }
+        if (visitedUrls.has(lockGuard.url.href)) {
+          continue;
+        }
+
+        const depOutcome = await this.importFromUrlInternal(
+          {
+            url: lock.url,
+            ...(lock.sha256 !== undefined ? { expectedSha256: lock.sha256 } : {}),
+            ...(request.targetFolder !== undefined ? { targetFolder: request.targetFolder } : {}),
+          },
+          signal,
+          depth + 1,
+          visitedUrls,
+        );
+
+        if (depOutcome.kind === 'rejected') {
+          return depOutcome;
+        }
+        if (depOutcome.kind === 'requires-code-trust') {
+          return depOutcome;
+        }
+        resolvedRemoteInputsCount += 1 + depOutcome.resolvedRemoteInputsCount;
+      }
+    }
+
+    return {
+      kind: 'imported-fast',
+      packageId: outcome.packageId,
+      packageName: outcome.packageName,
+      version: outcome.version,
+      archiveSha256: outcome.archiveSha256,
+      layerIds: outcome.layerIds,
+      ingestedMediaCount: outcome.ingestedMediaCount,
+      resolvedRemoteInputsCount,
+    };
+  }
+
+  private importRawJsonLayers(
+    bytes: Uint8Array,
+    sourceUrl: string | undefined,
+    normalizedTargetFolder: string | undefined,
+  ): ArchiveImportOutcome {
+    try {
+      const rawText = new TextDecoder('utf-8', { fatal: true })
+        .decode(bytes)
+        .replace(/^\uFEFF/, '');
+      const parsed = parseSafeStructuredText('layer.json', rawText);
+      if (!isPlainObject(parsed)) {
+        return {
+          kind: 'rejected',
+          reason: {
+            code: 'INVALID_JSON_LAYER_BUNDLE',
+            message: 'JSON layer import root must be an object',
+          },
+        };
+      }
+
+      let parsedLayers: PromptLayerDef[];
+      let packageName: string;
+      let version: string;
+
+      if (Array.isArray(parsed['layers'])) {
+        if (parsed['layers'].length === 0) {
+          return {
+            kind: 'rejected',
+            reason: {
+              code: 'INVALID_JSON_LAYER_BUNDLE',
+              message: 'JSON layer bundle "layers" array must not be empty',
+            },
+          };
+        }
+        parsedLayers = parsed['layers'].map((entry) =>
+          applyTargetFolderIfUnset(parsePromptLayerDef(entry), normalizedTargetFolder),
+        );
+        const firstLayer = parsedLayers[0];
+        if (firstLayer === undefined) {
+          return {
+            kind: 'rejected',
+            reason: {
+              code: 'INVALID_JSON_LAYER_BUNDLE',
+              message: 'JSON layer bundle "layers" array must not be empty',
+            },
+          };
+        }
+        const rawPkgName = parsed['name'];
+        const rawPkgVersion = parsed['version'];
+        packageName =
+          typeof rawPkgName === 'string' && rawPkgName.trim().length > 0
+            ? rawPkgName.trim()
+            : `@virtualism-json/${firstLayer.id}`;
+        version =
+          typeof rawPkgVersion === 'string' && rawPkgVersion.trim().length > 0
+            ? rawPkgVersion.trim()
+            : firstLayer.version;
+      } else {
+        const single = applyTargetFolderIfUnset(
+          parsePromptLayerDef(parsed),
+          normalizedTargetFolder,
+        );
+        parsedLayers = [single];
+        packageName = `@virtualism-json/${single.id}`;
+        version = single.version;
+      }
+
+      const archiveSha256 = computeSha256(bytes);
+      const packageId = `${packageName}@${version}:${archiveSha256.slice(0, 12)}`;
+      const nowMs = Date.now();
+      const manifestRecord = {
+        schemaVersion: 1 as const,
+        layers: parsedLayers.map((l) => `./layers/${l.id}.json`),
+        ...(sourceUrl !== undefined ? { sourceUrl } : {}),
+      };
+
+      this.database.withTransaction((txDb) => {
+        txDb
+          .prepare(
+            `INSERT INTO asset_packages
+               (package_id, package_name, version, track, archive_sha256, source_url, manifest_json, installed_at_ms)
+             VALUES (?, ?, ?, 'fast-data', ?, ?, ?, ?)
+             ON CONFLICT(package_id) DO UPDATE SET
+               archive_sha256 = excluded.archive_sha256,
+               source_url = excluded.source_url,
+               manifest_json = excluded.manifest_json,
+               installed_at_ms = excluded.installed_at_ms`,
+          )
+          .run(
+            packageId,
+            packageName,
+            version,
+            archiveSha256,
+            sourceUrl ?? null,
+            JSON.stringify(manifestRecord),
+            nowMs,
+          );
+
+        for (const layer of parsedLayers) {
+          this.layers.save(layer, { packageId });
+        }
+      });
+
+      return {
+        kind: 'imported-fast',
+        packageId,
+        packageName,
+        version,
+        archiveSha256,
+        layerIds: parsedLayers.map((l) => l.id),
+        ingestedMediaCount: 0,
+      };
+    } catch (error) {
+      return {
+        kind: 'rejected',
+        reason: {
+          code: error instanceof DomainError ? error.code : 'INVALID_JSON_LAYER_BUNDLE',
+          message: error instanceof Error ? error.message : String(error),
+        },
+      };
+    }
   }
 
   /**
@@ -486,21 +879,25 @@ export class VirtualismAssetsService extends Service implements VirtualismAssets
     }
 
     const layersToExport: PromptLayerDef[] = [];
-    const visited = new Set<LayerId>();
-    const collectLayerDeps = (layer: PromptLayerDef): void => {
-      if (visited.has(layer.id)) {
-        return;
-      }
-      visited.add(layer.id);
-      for (const depId of layer.includes ?? []) {
-        const dep = this.getLayer(depId);
-        if (dep !== undefined) {
-          collectLayerDeps(dep);
+    if (request.format === 'vlayer') {
+      layersToExport.push(rootLayer);
+    } else {
+      const visited = new Set<LayerId>();
+      const collectLayerDeps = (layer: PromptLayerDef): void => {
+        if (visited.has(layer.id)) {
+          return;
         }
-      }
-      layersToExport.push(layer);
-    };
-    collectLayerDeps(rootLayer);
+        visited.add(layer.id);
+        for (const depId of layer.includes ?? []) {
+          const dep = this.getLayer(depId);
+          if (dep !== undefined) {
+            collectLayerDeps(dep);
+          }
+        }
+        layersToExport.push(layer);
+      };
+      collectLayerDeps(rootLayer);
+    }
 
     const zipFiles: Record<string, Uint8Array> = {};
     const packedAssets = new Map<
@@ -623,10 +1020,20 @@ export class VirtualismAssetsService extends Service implements VirtualismAssets
 
     const zipBytes = zipSync(zipFiles, { level: 6 });
 
-    if (request.format === 'vtavern') {
+    if (
+      request.format === 'vlayer' ||
+      request.format === 'vrecipe' ||
+      request.format === 'vtavern'
+    ) {
       const sha256 = computeSha256(zipBytes);
+      const fileName =
+        request.format === 'vlayer'
+          ? `${rootLayerId}.vlayer`
+          : request.format === 'vrecipe'
+            ? `${rootLayerId}.vrecipe`
+            : `layer-${rootLayerId}.vtavern`;
       return {
-        fileName: `layer-${rootLayerId}.vtavern`,
+        fileName,
         mimeType: 'application/zip',
         bytesBase64: Buffer.from(zipBytes).toString('base64'),
         sha256,

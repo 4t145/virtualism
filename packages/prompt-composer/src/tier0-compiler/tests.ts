@@ -414,4 +414,101 @@ describe('tier0-compiler (compileLayerStackLock)', () => {
     expect(Object.keys(elenaCompiled.payload.characterSnapshots)).toEqual([elenaId]);
     expect(elenaCompiled.payload.mode).toBe('multi-agent');
   });
+
+  it('emits deterministic <sandbox_mechanics> XML without JS code or tables and locks Tier-1 sandbox snapshots', () => {
+    const sandboxLayer: PromptLayerDef = {
+      id: parseLayerId('sandbox-arena'),
+      version: '1.0.0',
+      title: 'Sandbox Arena',
+      kind: 'vrecipe',
+      capabilities: {
+        [BUILTIN_CAPABILITY_IDS.dramaXml]: true,
+      },
+      sections: {
+        'arena:rules': { order: 100, content: 'Fight honorably in the bronze ring.' },
+      },
+      tables: {
+        loot_table: {
+          secret_gold_formula: 'DO_NOT_LEAK_TABLE_TO_TIER0',
+          dropRate: 0.25,
+        },
+      },
+      scripts: {
+        z_calc: {
+          id: 'z_calc',
+          description: 'Compute damage with armor < 10 & shield "bonus"',
+          code: 'const SECRET_JS_CODE_SENTINEL = 42; return { data: { dmg: 7 } };',
+        },
+        a_init: {
+          id: 'a_init',
+          code: 'return { data: { init: 15 } };',
+        },
+      },
+      sandboxUi: {
+        title: 'Arena HUD',
+        html: '<section>Arena</section>',
+        heightPx: 240,
+      },
+      permissions: {
+        storage: true,
+        net: ['api.example.com'],
+      },
+    };
+
+    const folded = foldLayerStack([sandboxLayer]);
+    expect(folded.activeToolNames).toEqual(['resolve_mechanic']);
+
+    const compiled = compileLayerStackLock({
+      folded,
+      primaryScenarioId: parseScenarioId('sandbox-arena'),
+    });
+    expect(compiled.ok).toBe(true);
+    if (!compiled.ok) return;
+
+    const { payload } = compiled;
+    expect(payload.compiledTier0).toContain('resolve_mechanic');
+    expect(payload.compiledTier0).toContain('<sandbox_mechanics>');
+    expect(payload.compiledTier0).toContain('<mechanic id="a_init" />');
+    expect(payload.compiledTier0).toContain(
+      '<mechanic id="z_calc">Compute damage with armor &lt; 10 &amp; shield "bonus"</mechanic>',
+    );
+    // Deterministic sorting: a_init precedes z_calc
+    expect(payload.compiledTier0.indexOf('id="a_init"')).toBeLessThan(
+      payload.compiledTier0.indexOf('id="z_calc"'),
+    );
+    // Never leak JS code or tables into Tier 0 prompt
+    expect(payload.compiledTier0).not.toContain('SECRET_JS_CODE_SENTINEL');
+    expect(payload.compiledTier0).not.toContain('DO_NOT_LEAK_TABLE_TO_TIER0');
+
+    expect(payload.tablesSnapshot).toEqual(folded.tables);
+    expect(payload.scriptsSnapshot).toEqual(folded.scripts);
+    expect(payload.sandboxUiSnapshot).toEqual(folded.sandboxUi);
+    expect(payload.permissionsSnapshot).toEqual(folded.permissions);
+
+    // Round-trip through JSON & ScenarioLockPayload projection parser
+    const roundTripped = parseScenarioLockPayload(JSON.parse(JSON.stringify(payload)));
+    expect(roundTripped).toEqual(payload);
+
+    // Dynamic macro inside script description is rejected at Tier 0 gate
+    const macroScriptLayer: PromptLayerDef = {
+      id: parseLayerId('bad-script-desc'),
+      version: '1.0.0',
+      title: 'Bad Script',
+      scripts: {
+        clock_check: {
+          id: 'clock_check',
+          description: 'Runs at {{ time }}',
+          code: 'return { data: {} };',
+        },
+      },
+    };
+    const macroRes = compileLayerStackLock({
+      folded: foldLayerStack([macroScriptLayer]),
+      primaryScenarioId: parseScenarioId('bad-script-desc'),
+    });
+    expect(macroRes.ok).toBe(false);
+    if (!macroRes.ok) {
+      expect(macroRes.error.code).toBe('DYNAMIC_MACRO_IN_TIER0');
+    }
+  });
 });

@@ -203,11 +203,20 @@ export async function handleBundleUploadFetchRequest(
     undefined;
   const sourceUrl =
     rawSourceUrl !== undefined && rawSourceUrl.trim().length > 0 ? rawSourceUrl.trim() : undefined;
+  const rawTargetFolder =
+    url.searchParams.get('targetFolder') ??
+    request.headers.get('x-virtualism-target-folder') ??
+    undefined;
+  const targetFolder =
+    rawTargetFolder !== undefined && rawTargetFolder.trim().length > 0
+      ? rawTargetFolder.trim()
+      : undefined;
 
   try {
     const outcome = await assets.importArchive(bodyResult.bytes, {
       signal: request.signal,
       ...(sourceUrl !== undefined ? { sourceUrl } : {}),
+      ...(targetFolder !== undefined ? { targetFolder } : {}),
     });
 
     if (outcome.kind === 'rejected') {
@@ -271,6 +280,12 @@ export function registerAssetsRpcAndFetchRoutes(
         (req, signal) => assets.exportBundle(req, signal),
       ),
       rpc.register(
+        'assets/importFromUrl',
+        VIRTUALISM_RPC_SCHEMAS['assets/importFromUrl'].request,
+        VIRTUALISM_RPC_SCHEMAS['assets/importFromUrl'].response,
+        (req, signal) => assets.importFromUrl(req, signal),
+      ),
+      rpc.register(
         'layers/list',
         VIRTUALISM_RPC_SCHEMAS['layers/list'].request,
         VIRTUALISM_RPC_SCHEMAS['layers/list'].response,
@@ -294,6 +309,12 @@ export function registerAssetsRpcAndFetchRoutes(
           deleted: assets.deleteLayer(req.layerId),
           layerId: req.layerId,
         }),
+      ),
+      rpc.register(
+        'layers/moveFolder',
+        VIRTUALISM_RPC_SCHEMAS['layers/moveFolder'].request,
+        VIRTUALISM_RPC_SCHEMAS['layers/moveFolder'].response,
+        (req) => assets.moveFolder(req.layerIds, req.folder),
       ),
     ];
 

@@ -55,11 +55,24 @@ describe('@virtualism/demo-mistport-lantern', () => {
       const dmLayer = assets.getLayer(DEMO_MISTPORT_DM_SCENARIO_ID);
       const roomLayer = assets.getLayer(DEMO_MISTPORT_ROOM_SCENARIO_ID);
 
-      expect(worldLayer?.playable).toBe(false);
-      expect(elenaLayer?.playable).toBe(false);
-      expect(kesterLayer?.playable).toBe(false);
-      expect(dmLayer?.playable).toBe(true);
-      expect(roomLayer?.playable).toBe(true);
+      expect(worldLayer?.kind).toBe('vlayer');
+      expect(worldLayer?.folder).toBe('mistport/world');
+      expect(worldLayer?.tags).toEqual(['雾港', '蒸汽朋克', '世界观']);
+      expect(elenaLayer?.kind).toBe('vlayer');
+      expect(elenaLayer?.folder).toBe('mistport/characters');
+      expect(elenaLayer?.tags).toEqual(['雾港', '角色']);
+      expect(kesterLayer?.kind).toBe('vlayer');
+      expect(kesterLayer?.folder).toBe('mistport/characters');
+      expect(kesterLayer?.tags).toEqual(['雾港', '角色']);
+      expect(dmLayer?.kind).toBe('vrecipe');
+      expect(dmLayer?.folder).toBe('mistport');
+      expect(dmLayer?.tags).toEqual(['雾港', '群像剧', '悬疑']);
+      expect(roomLayer?.kind).toBe('vrecipe');
+      expect(roomLayer?.folder).toBe('mistport');
+      expect(roomLayer?.tags).toEqual(['雾港', '群像剧', '悬疑']);
+      expect(worldLayer !== undefined && isPlayableLayer(worldLayer)).toBe(false);
+      expect(elenaLayer !== undefined && isPlayableLayer(elenaLayer)).toBe(false);
+      expect(kesterLayer !== undefined && isPlayableLayer(kesterLayer)).toBe(false);
       expect(dmLayer !== undefined && isPlayableLayer(dmLayer)).toBe(true);
       expect(roomLayer !== undefined && isPlayableLayer(roomLayer)).toBe(true);
 
@@ -151,7 +164,8 @@ describe('@virtualism/demo-mistport-lantern', () => {
         }
         await new Promise((resolve) => setTimeout(resolve, 25));
       }
-      expect(assets.getLayer(DEMO_MISTPORT_DM_SCENARIO_ID)?.playable).toBe(true);
+      expect(assets.getLayer(DEMO_MISTPORT_DM_SCENARIO_ID)?.kind).toBe('vrecipe');
+      expect(assets.getLayer(DEMO_MISTPORT_DM_SCENARIO_ID)?.folder).toBe('mistport');
       expect(
         assets.getLayer(DEMO_MISTPORT_ROOM_SCENARIO_ID)?.capabilities?.[
           BUILTIN_CAPABILITY_IDS.multiActor

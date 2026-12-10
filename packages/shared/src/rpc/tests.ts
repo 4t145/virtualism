@@ -26,8 +26,8 @@ describe('rpc contracts and structural service faces', () => {
     ]);
   });
 
-  it('validates all 16 /virtualism RPC request and response schemas', () => {
-    expect(Object.keys(VIRTUALISM_RPC_SCHEMAS)).toHaveLength(16);
+  it('validates all 21 /virtualism RPC request and response schemas', () => {
+    expect(Object.keys(VIRTUALISM_RPC_SCHEMAS)).toHaveLength(21);
 
     expect(
       VIRTUALISM_RPC_SCHEMAS['models/setDefault'].request.parse({
@@ -194,6 +194,137 @@ describe('rpc contracts and structural service faces', () => {
       visibility: { whisperTo: 'elena' },
     });
     expect(roomReq.visibility).toEqual({ whisperTo: 'elena' });
+
+    expect(
+      VIRTUALISM_RPC_SCHEMAS['assets/exportBundle'].request.parse({
+        format: 'vlayer',
+        targetId: 'elena',
+      }),
+    ).toEqual({
+      format: 'vlayer',
+      targetId: parseLayerId('elena'),
+    });
+    expect(
+      VIRTUALISM_RPC_SCHEMAS['assets/exportBundle'].request.parse({
+        format: 'vrecipe',
+        targetId: 'elena',
+      }),
+    ).toEqual({
+      format: 'vrecipe',
+      targetId: parseLayerId('elena'),
+    });
+
+    expect(
+      VIRTUALISM_RPC_SCHEMAS['assets/importFromUrl'].request.parse({
+        url: 'https://example.com/pack.vrecipe.json',
+        expectedSha256: VALID_HEX,
+        targetFolder: 'community/packs',
+      }),
+    ).toEqual({
+      url: 'https://example.com/pack.vrecipe.json',
+      expectedSha256: parseCasSha256(VALID_HEX),
+      targetFolder: 'community/packs',
+    });
+    expect(
+      VIRTUALISM_RPC_SCHEMAS['assets/importFromUrl'].response.parse({
+        kind: 'imported-fast',
+        packageId: '@demo/pack@1.0.0:0123456789ab',
+        packageName: '@demo/pack',
+        version: '1.0.0',
+        archiveSha256: VALID_HEX,
+        layerIds: ['elena'],
+        ingestedMediaCount: 0,
+        resolvedRemoteInputsCount: 2,
+      }),
+    ).toMatchObject({ kind: 'imported-fast', resolvedRemoteInputsCount: 2 });
+    expect(
+      VIRTUALISM_RPC_SCHEMAS['assets/importFromUrl'].response.parse({
+        kind: 'rejected',
+        reason: { code: 'SSRF_BLOCKED_URL', message: 'Blocked private host' },
+      }),
+    ).toEqual({
+      kind: 'rejected',
+      reason: { code: 'SSRF_BLOCKED_URL', message: 'Blocked private host' },
+    });
+
+    expect(
+      VIRTUALISM_RPC_SCHEMAS['layers/moveFolder'].request.parse({
+        layerIds: ['elena'],
+        folder: 'mistport/characters',
+      }),
+    ).toEqual({
+      layerIds: [parseLayerId('elena')],
+      folder: 'mistport/characters',
+    });
+    expect(
+      VIRTUALISM_RPC_SCHEMAS['layers/moveFolder'].response.parse({
+        updatedCount: 1,
+        folder: 'mistport/characters',
+      }),
+    ).toEqual({
+      updatedCount: 1,
+      folder: 'mistport/characters',
+    });
+    expect(
+      VIRTUALISM_RPC_SCHEMAS['layers/moveFolder'].response.parse({
+        updatedCount: 1,
+      }),
+    ).toEqual({
+      updatedCount: 1,
+    });
+
+    expect(
+      VIRTUALISM_RPC_SCHEMAS['sandbox/testScript'].request.parse({
+        code: 'return { data: { ok: true } };',
+        args: { dc: 12 },
+        tables: { loot: { gold: 10 } },
+        permissions: { storage: true, net: ['API.Example.com'] },
+      }),
+    ).toEqual({
+      code: 'return { data: { ok: true } };',
+      args: { dc: 12 },
+      tables: { loot: { gold: 10 } },
+      permissions: { storage: true, net: ['api.example.com'] },
+    });
+    expect(
+      VIRTUALISM_RPC_SCHEMAS['sandbox/testScript'].response.parse({
+        ok: true,
+        data: { roll: 18 },
+        nextWorldState: { hp: 20 },
+        durationMs: 4.2,
+      }),
+    ).toEqual({
+      ok: true,
+      data: { roll: 18 },
+      nextWorldState: { hp: 20 },
+      durationMs: 4.2,
+    });
+    expect(
+      VIRTUALISM_RPC_SCHEMAS['sandbox/testScript'].response.parse({
+        ok: false,
+        code: 'SANDBOX_TIMEOUT',
+        message: 'Exceeded execution budget',
+        durationMs: 100,
+      }),
+    ).toEqual({
+      ok: false,
+      code: 'SANDBOX_TIMEOUT',
+      message: 'Exceeded execution budget',
+      durationMs: 100,
+    });
+
+    expect(
+      VIRTUALISM_RPC_SCHEMAS['sandbox/getPermissions'].request.parse({ targetId: 'elena' }),
+    ).toEqual({ targetId: parseLayerId('elena') });
+    expect(
+      VIRTUALISM_RPC_SCHEMAS['sandbox/setPermissions'].response.parse({
+        targetId: 'elena',
+        granted: { storage: true, net: ['Example.COM'], llm: false },
+      }),
+    ).toEqual({
+      targetId: parseLayerId('elena'),
+      granted: { storage: true, net: ['example.com'], llm: false },
+    });
 
     expect(() =>
       VIRTUALISM_RPC_SCHEMAS['branches/swipeTurn'].request.parse({

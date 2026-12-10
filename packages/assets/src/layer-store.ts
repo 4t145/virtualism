@@ -1,6 +1,8 @@
 import {
   DomainError,
   type LayerId,
+  type MoveLayersFolderResponse,
+  normalizeFolderPath,
   type PromptLayerDef,
   parsePromptLayerDef,
   type VirtualismDbServiceFace,
@@ -53,22 +55,76 @@ export class LayerStore {
     const defJson = JSON.stringify(validated);
     const packageId = options?.packageId ?? null;
     const archetype = validated.archetype ?? null;
+    const kind = validated.kind ?? 'vlayer';
+    const folder = validated.folder ?? null;
 
     this.database.db
       .prepare(
-        `INSERT INTO prompt_layers (id, package_id, version, title, archetype, def_json, updated_at_ms)
-         VALUES (?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO prompt_layers (id, package_id, version, title, archetype, kind, folder, def_json, updated_at_ms)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            package_id = excluded.package_id,
            version = excluded.version,
            title = excluded.title,
            archetype = excluded.archetype,
+           kind = excluded.kind,
+           folder = excluded.folder,
            def_json = excluded.def_json,
            updated_at_ms = excluded.updated_at_ms`,
       )
-      .run(validated.id, packageId, validated.version, validated.title, archetype, defJson, nowMs);
+      .run(
+        validated.id,
+        packageId,
+        validated.version,
+        validated.title,
+        archetype,
+        kind,
+        folder,
+        defJson,
+        nowMs,
+      );
 
     return validated;
+  }
+
+  /**
+   * Atomically updates the virtual folder of existing layers (`""` / `"/"` moves to root).
+   * @throws {DomainError} `INVALID_FOLDER_PATH`
+   */
+  moveFolder(layerIds: readonly LayerId[], rawFolder: string): MoveLayersFolderResponse {
+    const normalizedFolder = normalizeFolderPath(rawFolder);
+    const uniqueIds = [...new Set(layerIds)];
+    const nowMs = Date.now();
+
+    const updatedCount = this.database.withTransaction((txDb) => {
+      const selectStmt = txDb.prepare('SELECT def_json FROM prompt_layers WHERE id = ?');
+      const updateStmt = txDb.prepare(
+        'UPDATE prompt_layers SET folder = ?, def_json = ?, updated_at_ms = ? WHERE id = ?',
+      );
+      let count = 0;
+
+      for (const id of uniqueIds) {
+        const row = selectStmt.get(id);
+        if (row === undefined) {
+          continue;
+        }
+        const current = decodeLayerRow(row);
+        const { folder: _prevFolder, ...withoutFolder } = current;
+        const nextLayer = parsePromptLayerDef({
+          ...withoutFolder,
+          ...(normalizedFolder !== undefined ? { folder: normalizedFolder } : {}),
+        });
+        updateStmt.run(nextLayer.folder ?? null, JSON.stringify(nextLayer), nowMs, nextLayer.id);
+        count += 1;
+      }
+
+      return count;
+    });
+
+    return {
+      updatedCount,
+      ...(normalizedFolder !== undefined ? { folder: normalizedFolder } : {}),
+    };
   }
 
   delete(id: LayerId): boolean {

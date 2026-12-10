@@ -3,12 +3,16 @@ import {
   BUILTIN_CAPABILITY_IDS,
   createIdentityLayer,
   DomainError,
+  foldedLayerCompositionSchema,
   foldLayerStack,
   inspectLayerPrimitives,
   isPlayableLayer,
   linearizeLayerIncludes,
+  normalizeFolderPath,
+  normalizeLayerTags,
   type PromptLayerDef,
   parseCasAssetUri,
+  parseCasSha256,
   parseCharacterId,
   parseLayerId,
   parsePromptLayerDef,
@@ -366,6 +370,9 @@ describe('Pure 4-Primitive PromptLayerDef Monoid & Universal RFC-7396 Capability
       hasState: true,
       hasCapabilities: true,
       hasIncludes: true,
+      hasTables: false,
+      hasScripts: false,
+      hasSandboxUi: false,
       counts: {
         sectionsUpsert: 1,
         sectionsRemove: 1,
@@ -375,6 +382,10 @@ describe('Pure 4-Primitive PromptLayerDef Monoid & Universal RFC-7396 Capability
         capabilitiesEnable: 1,
         capabilitiesDisable: 2,
         includes: 1,
+        tablesUpsert: 0,
+        tablesRemove: 0,
+        scriptsUpsert: 0,
+        scriptsRemove: 0,
       },
     });
 
@@ -413,5 +424,217 @@ describe('Pure 4-Primitive PromptLayerDef Monoid & Universal RFC-7396 Capability
     });
     expect(parsedPreview.folded.initialWorldState).toEqual({ sanity: 80 });
     expect(parseLayerId('my-recipe')).toBe('my-recipe');
+  });
+
+  it('normalizes folder paths, tags, LayerKind inference, and remoteInputs lock table', () => {
+    expect(normalizeFolderPath(undefined)).toBeUndefined();
+    expect(normalizeFolderPath('')).toBeUndefined();
+    expect(normalizeFolderPath('  ///  ')).toBeUndefined();
+    expect(normalizeFolderPath(' \\mistport\\\\characters/ ')).toBe('mistport/characters');
+    expect(() => normalizeFolderPath('mistport/../secret')).toThrowError(DomainError);
+    expect(() => normalizeFolderPath('./local')).toThrowError(DomainError);
+    expect(() => normalizeFolderPath('bad\u0000folder')).toThrowError(DomainError);
+    expect(() => normalizeFolderPath('a'.repeat(129))).toThrowError(DomainError);
+
+    expect(normalizeLayerTags(undefined)).toBeUndefined();
+    expect(normalizeLayerTags(['', '   ', '#'])).toBeUndefined();
+    expect(normalizeLayerTags([' #角色 ', '角色', '##D&D 5e', '  规则  '])).toEqual([
+      '角色',
+      'D&D 5e',
+      '规则',
+    ]);
+    const capped = normalizeLayerTags(
+      Array.from({ length: 20 }, (_, i) => `#tag-${String(i).padStart(2, '0')}-${'x'.repeat(40)}`),
+    );
+    expect(capped).toHaveLength(16);
+    expect(capped?.[0]).toHaveLength(32);
+
+    const validSha = 'a'.repeat(64);
+    const parsedVRecipe = parsePromptLayerDef({
+      id: 'flake-campaign',
+      version: '1.0.0',
+      title: 'Flake Campaign',
+      kind: 'vrecipe',
+      folder: '/dnd5e\\campaigns//',
+      tags: ['#D&D 5e', 'D&D 5e', '跑团'],
+      includes: ['base-rules'],
+      remoteInputs: {
+        'base-rules': {
+          url: 'https://example.com/base-rules.vlayer.json',
+          sha256: validSha,
+        },
+      },
+    });
+    expect(parsedVRecipe.kind).toBe('vrecipe');
+    expect(parsedVRecipe.folder).toBe('dnd5e/campaigns');
+    expect(parsedVRecipe.tags).toEqual(['D&D 5e', '跑团']);
+    expect(parsedVRecipe.remoteInputs?.[parseLayerId('base-rules')]).toEqual({
+      url: 'https://example.com/base-rules.vlayer.json',
+      sha256: parseCasSha256(validSha),
+    });
+    expect(isPlayableLayer(parsedVRecipe)).toBe(true);
+
+    // Explicit kind: 'vlayer' overrides openings capability in isPlayableLayer
+    const explicitBrick = parsePromptLayerDef({
+      id: 'explicit-brick',
+      version: '1.0.0',
+      title: 'Explicit Brick',
+      kind: 'vlayer',
+      folder: '  /  ',
+      tags: ['#', ''],
+      capabilities: {
+        [BUILTIN_CAPABILITY_IDS.openings]: {
+          items: {
+            intro: {
+              id: 'intro',
+              title: 'Intro',
+              segments: [{ kind: 'narration', id: 's1', markdown: 'Hi.', closed: true }],
+            },
+          },
+        },
+      },
+    });
+    expect(explicitBrick.kind).toBe('vlayer');
+    expect('folder' in explicitBrick).toBe(false);
+    expect('tags' in explicitBrick).toBe(false);
+    expect(isPlayableLayer(explicitBrick)).toBe(false);
+
+    // Rejects invalid folder path & non-http(s) remoteInputs URLs
+    expect(() =>
+      parsePromptLayerDef({
+        id: 'bad-folder-layer',
+        version: '1.0.0',
+        title: 'Bad',
+        folder: 'safe/../escape',
+      }),
+    ).toThrowError(DomainError);
+
+    expect(() =>
+      parsePromptLayerDef({
+        id: 'bad-remote-url',
+        version: '1.0.0',
+        title: 'Bad Remote',
+        remoteInputs: {
+          dep: { url: 'file:///etc/passwd' },
+        },
+      }),
+    ).toThrowError(DomainError);
+  });
+
+  it('folds Tier-1 sandbox tables, scripts, sandboxUi, permissions and derives emergent resolve_mechanic tool', () => {
+    const baseLayer = parsePromptLayerDef({
+      id: 'sandbox-base',
+      version: '1.0.0',
+      title: 'Sandbox Base',
+      kind: 'vlayer',
+      tables: {
+        weapons: {
+          longsword: { damage: '1d8', type: 'slashing' },
+          dagger: { damage: '1d4', type: 'piercing' },
+        },
+        loot: {
+          tier1: ['torch', 'rope'],
+        },
+      },
+      scripts: {
+        roll_weather: {
+          id: 'roll_weather',
+          description: 'Roll harbor weather deterministically',
+          code: 'return { data: { weather: "fog" } };',
+        },
+        temp_helper: {
+          id: 'temp_helper',
+          code: 'return { data: {} };',
+        },
+      },
+      sandboxUi: {
+        title: 'Base HUD',
+        html: '<div>Base HUD</div>',
+        heightPx: 200,
+      },
+      permissions: {
+        storage: true,
+        net: ['API.Example.com', 'api.example.com'],
+        llm: false,
+      },
+    });
+
+    const overlayLayer = parsePromptLayerDef({
+      id: 'sandbox-overlay',
+      version: '1.0.0',
+      title: 'Sandbox Overlay',
+      kind: 'vrecipe',
+      tables: {
+        weapons: {
+          longsword: { damage: '1d10' },
+          dagger: null,
+        },
+        loot: null,
+      },
+      scripts: {
+        temp_helper: null,
+        roll_weather: {
+          id: 'roll_weather',
+          description: 'Updated storm weather check',
+          code: 'return { data: { weather: "storm" } };',
+        },
+      },
+      sandboxUi: {
+        title: 'Storm HUD',
+        html: '<div>Storm HUD</div>',
+        heightPx: 260,
+      },
+      permissions: {
+        net: ['cdn.example.com', 'API.Example.com'],
+        llm: true,
+      },
+    });
+
+    const folded = foldLayerStack([baseLayer, overlayLayer]);
+    expect(folded.tables).toEqual({
+      weapons: {
+        longsword: { damage: '1d10', type: 'slashing' },
+      },
+    });
+    expect(Object.keys(folded.scripts)).toEqual(['roll_weather']);
+    expect(folded.scripts['roll_weather']?.description).toBe('Updated storm weather check');
+    expect(folded.sandboxUi).toEqual({
+      title: 'Storm HUD',
+      html: '<div>Storm HUD</div>',
+      heightPx: 260,
+    });
+    expect(folded.permissions).toEqual({
+      storage: true,
+      net: ['api.example.com', 'cdn.example.com'],
+      llm: true,
+    });
+    // Emergent Tool Law: resolve_mechanic activates from folded.scripts even without capabilities.mechanics
+    expect(folded.activeToolNames).toEqual(['resolve_mechanic']);
+    expect(foldedLayerCompositionSchema.parse(folded)).toEqual(folded);
+
+    // Masking sandboxUi, clearing permissions, and removing last script removes resolve_mechanic
+    const maskLayer = parsePromptLayerDef({
+      id: 'sandbox-mask',
+      version: '1.0.0',
+      title: 'Sandbox Mask',
+      kind: 'vlayer',
+      scripts: { roll_weather: null },
+      sandboxUi: null,
+      permissions: null,
+    });
+    const maskedFold = foldLayerStack([baseLayer, overlayLayer, maskLayer]);
+    expect(maskedFold.scripts).toEqual({});
+    expect(maskedFold.sandboxUi).toBeUndefined();
+    expect(maskedFold.permissions).toBeUndefined();
+    expect(maskedFold.activeToolNames).toEqual([]);
+
+    const inspected = inspectLayerPrimitives(overlayLayer);
+    expect(inspected.hasTables).toBe(true);
+    expect(inspected.hasScripts).toBe(true);
+    expect(inspected.hasSandboxUi).toBe(true);
+    expect(inspected.counts.tablesUpsert).toBe(1);
+    expect(inspected.counts.tablesRemove).toBe(1);
+    expect(inspected.counts.scriptsUpsert).toBe(1);
+    expect(inspected.counts.scriptsRemove).toBe(1);
   });
 });

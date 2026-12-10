@@ -1,22 +1,35 @@
 import { z } from 'zod';
-import { characterIdSchema, jsonObjectSchema, layerIdSchema } from '../ids/schemas.ts';
-import { DomainError, type JsonObject } from '../ids.ts';
-import type {
-  CapabilityConfigValue,
-  CastActorProfile,
-  FoldedLayerComposition,
-  LayerArchetype,
-  LayerOpeningDef,
-  LayerProvenanceEntry,
-  LayerProvenanceReport,
-  LayerSectionPatch,
-  LayerTriggerPatch,
-  PlayerPersonaDef,
-  PromptLayerDef,
-  ResolvedLayerSection,
-  ResolvedLayerTrigger,
-  SecondaryAnchorsDef,
-  TriggerLifecycleDef,
+import {
+  casSha256Schema,
+  characterIdSchema,
+  jsonObjectSchema,
+  layerIdSchema,
+} from '../ids/schemas.ts';
+import { DomainError, type JsonObject, type LayerId, parseLayerId } from '../ids.ts';
+import {
+  type CapabilityConfigValue,
+  type CastActorProfile,
+  type FoldedLayerComposition,
+  type LayerArchetype,
+  type LayerKind,
+  type LayerOpeningDef,
+  type LayerProvenanceEntry,
+  type LayerProvenanceReport,
+  type LayerSectionPatch,
+  type LayerTriggerPatch,
+  normalizeFolderPath,
+  normalizeLayerTags,
+  type PlayerPersonaDef,
+  type PromptLayerDef,
+  type RemoteLayerInputLock,
+  type ResolvedLayerSection,
+  type ResolvedLayerTrigger,
+  readOpeningsCapability,
+  type SandboxMechanicScriptDef,
+  type SandboxPermissionsDef,
+  type SandboxUiSurfaceDef,
+  type SecondaryAnchorsDef,
+  type TriggerLifecycleDef,
 } from '../layer.ts';
 import {
   characterPresentationSchema,
@@ -25,6 +38,9 @@ import {
   stateContractPatchDefSchema,
 } from '../manifest/schemas.ts';
 
+export const layerKindSchema: z.ZodType<LayerKind> = z.enum(['vlayer', 'vrecipe']);
+
+/** @deprecated Transitional Wave 1 shim — use `layerKindSchema`, `folder`, and `tags`. */
 export const layerArchetypeSchema: z.ZodType<LayerArchetype> = z.enum([
   'persona',
   'lore',
@@ -34,6 +50,126 @@ export const layerArchetypeSchema: z.ZodType<LayerArchetype> = z.enum([
   'tweak',
   'recipe',
 ]);
+
+const FORBIDDEN_RECORD_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'prototype',
+  'constructor',
+]);
+
+export const layerFolderSchema: z.ZodType<string | undefined, string> = z
+  .string()
+  .superRefine((raw, ctx) => {
+    try {
+      normalizeFolderPath(raw);
+    } catch (error) {
+      ctx.addIssue({
+        code: 'custom',
+        message: error instanceof Error ? error.message : 'Invalid folder path',
+      });
+    }
+  })
+  .transform((raw) => normalizeFolderPath(raw));
+
+function isHttpOrHttpsUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+export const remoteLayerInputLockSchema: z.ZodType<RemoteLayerInputLock> = z
+  .object({
+    url: z.string().url().refine(isHttpOrHttpsUrl, 'Remote input URL must use http:// or https://'),
+    sha256: casSha256Schema.optional(),
+  })
+  .transform(
+    (raw): RemoteLayerInputLock => ({
+      url: raw.url,
+      ...(raw.sha256 !== undefined ? { sha256: raw.sha256 } : {}),
+    }),
+  );
+
+export const sandboxMechanicScriptDefSchema: z.ZodType<SandboxMechanicScriptDef> = z
+  .object({
+    id: z.string().min(1),
+    description: z.string().optional(),
+    code: z.string(),
+  })
+  .transform(
+    (raw): SandboxMechanicScriptDef => ({
+      id: raw.id,
+      ...(raw.description !== undefined ? { description: raw.description } : {}),
+      code: raw.code,
+    }),
+  );
+
+export const sandboxUiSurfaceDefSchema: z.ZodType<SandboxUiSurfaceDef> = z
+  .object({
+    title: z.string().min(1).optional(),
+    html: z.string(),
+    heightPx: z.number().int().positive().optional(),
+  })
+  .transform(
+    (raw): SandboxUiSurfaceDef => ({
+      ...(raw.title !== undefined ? { title: raw.title } : {}),
+      html: raw.html,
+      ...(raw.heightPx !== undefined ? { heightPx: raw.heightPx } : {}),
+    }),
+  );
+
+export const sandboxPermissionsDefSchema: z.ZodType<SandboxPermissionsDef> = z
+  .object({
+    storage: z.boolean().optional(),
+    net: z.array(z.string().min(1)).optional(),
+    llm: z.boolean().optional(),
+  })
+  .transform((raw): SandboxPermissionsDef => {
+    let normalizedNet: readonly string[] | undefined;
+    if (raw.net !== undefined) {
+      const seen = new Set<string>();
+      const hosts: string[] = [];
+      for (const item of raw.net) {
+        const host = item.trim().toLowerCase();
+        if (host.length === 0 || seen.has(host)) {
+          continue;
+        }
+        seen.add(host);
+        hosts.push(host);
+      }
+      normalizedNet = hosts;
+    }
+    return {
+      ...(raw.storage !== undefined ? { storage: raw.storage } : {}),
+      ...(normalizedNet !== undefined ? { net: normalizedNet } : {}),
+      ...(raw.llm !== undefined ? { llm: raw.llm } : {}),
+    };
+  });
+
+const remoteInputsRecordSchema: z.ZodType<Readonly<Record<LayerId, RemoteLayerInputLock>>> = z
+  .record(z.string(), remoteLayerInputLockSchema)
+  .superRefine((raw, ctx) => {
+    for (const key of Object.keys(raw)) {
+      if (FORBIDDEN_RECORD_KEYS.has(key) || !layerIdSchema.safeParse(key).success) {
+        ctx.addIssue({
+          code: 'custom',
+          path: [key],
+          message: `Invalid remoteInputs LayerId key "${key}"`,
+        });
+      }
+    }
+  })
+  .transform((raw): Readonly<Record<LayerId, RemoteLayerInputLock>> => {
+    const out: Record<LayerId, RemoteLayerInputLock> = {};
+    for (const [key, value] of Object.entries(raw)) {
+      if (!FORBIDDEN_RECORD_KEYS.has(key) && Object.hasOwn(raw, key)) {
+        out[parseLayerId(key)] = value;
+      }
+    }
+    return out;
+  });
 
 export const layerSectionPatchSchema: z.ZodType<LayerSectionPatch> = z
   .object({
@@ -169,29 +305,57 @@ export const promptLayerDefSchema: z.ZodType<PromptLayerDef> = z
     version: z.string().min(1),
     title: z.string().min(1),
     summary: z.string().optional(),
+    kind: layerKindSchema.optional(),
+    folder: layerFolderSchema.optional(),
+    tags: z.array(z.string()).optional(),
     archetype: layerArchetypeSchema.optional(),
     playable: z.boolean().optional(),
     includes: z.array(layerIdSchema).optional(),
+    remoteInputs: remoteInputsRecordSchema.optional(),
     sections: z.record(z.string().min(1), layerSectionPatchSchema.nullable()).optional(),
     triggers: z.record(z.string().min(1), layerTriggerPatchSchema.nullable()).optional(),
     state: stateContractPatchDefSchema.optional(),
     capabilities: z.record(z.string().min(1), capabilityConfigValueSchema.nullable()).optional(),
+    tables: z.record(z.string().min(1), jsonObjectSchema.nullable()).optional(),
+    scripts: z.record(z.string().min(1), sandboxMechanicScriptDefSchema.nullable()).optional(),
+    sandboxUi: sandboxUiSurfaceDefSchema.nullable().optional(),
+    permissions: sandboxPermissionsDefSchema.nullable().optional(),
   })
-  .transform(
-    (raw): PromptLayerDef => ({
+  .transform((raw): PromptLayerDef => {
+    const resolvedKind: LayerKind =
+      raw.kind ??
+      (raw.playable === false
+        ? 'vlayer'
+        : raw.playable === true ||
+            raw.archetype === 'recipe' ||
+            raw.archetype === 'story' ||
+            readOpeningsCapability(raw.capabilities).length > 0
+          ? 'vrecipe'
+          : 'vlayer');
+    const normalizedTags = normalizeLayerTags(raw.tags);
+
+    return {
       id: raw.id,
       version: raw.version,
       title: raw.title,
       ...(raw.summary !== undefined ? { summary: raw.summary } : {}),
+      kind: resolvedKind,
+      ...(raw.folder !== undefined ? { folder: raw.folder } : {}),
+      ...(normalizedTags !== undefined ? { tags: normalizedTags } : {}),
       ...(raw.archetype !== undefined ? { archetype: raw.archetype } : {}),
       ...(raw.playable !== undefined ? { playable: raw.playable } : {}),
       ...(raw.includes !== undefined ? { includes: raw.includes } : {}),
+      ...(raw.remoteInputs !== undefined ? { remoteInputs: raw.remoteInputs } : {}),
       ...(raw.sections !== undefined ? { sections: raw.sections } : {}),
       ...(raw.triggers !== undefined ? { triggers: raw.triggers } : {}),
       ...(raw.state !== undefined ? { state: raw.state } : {}),
       ...(raw.capabilities !== undefined ? { capabilities: raw.capabilities } : {}),
-    }),
-  );
+      ...(raw.tables !== undefined ? { tables: raw.tables } : {}),
+      ...(raw.scripts !== undefined ? { scripts: raw.scripts } : {}),
+      ...(raw.sandboxUi !== undefined ? { sandboxUi: raw.sandboxUi } : {}),
+      ...(raw.permissions !== undefined ? { permissions: raw.permissions } : {}),
+    };
+  });
 
 export const resolvedLayerSectionSchema: z.ZodType<ResolvedLayerSection> = z
   .object({
@@ -256,12 +420,25 @@ const provenanceEntrySchema: z.ZodType<LayerProvenanceEntry> = z.object({
   ),
 });
 
-export const layerProvenanceReportSchema: z.ZodType<LayerProvenanceReport> = z.object({
-  sections: z.record(z.string(), provenanceEntrySchema),
-  triggers: z.record(z.string(), provenanceEntrySchema),
-  stateFields: z.record(z.string(), provenanceEntrySchema),
-  capabilities: z.record(z.string(), provenanceEntrySchema),
-});
+export const layerProvenanceReportSchema: z.ZodType<LayerProvenanceReport> = z
+  .object({
+    sections: z.record(z.string(), provenanceEntrySchema),
+    triggers: z.record(z.string(), provenanceEntrySchema),
+    stateFields: z.record(z.string(), provenanceEntrySchema),
+    capabilities: z.record(z.string(), provenanceEntrySchema),
+    tables: z.record(z.string(), provenanceEntrySchema).optional(),
+    scripts: z.record(z.string(), provenanceEntrySchema).optional(),
+  })
+  .transform(
+    (raw): LayerProvenanceReport => ({
+      sections: raw.sections,
+      triggers: raw.triggers,
+      stateFields: raw.stateFields,
+      capabilities: raw.capabilities,
+      ...(raw.tables !== undefined ? { tables: raw.tables } : {}),
+      ...(raw.scripts !== undefined ? { scripts: raw.scripts } : {}),
+    }),
+  );
 
 export const foldedLayerCompositionSchema: z.ZodType<FoldedLayerComposition> = z
   .object({
@@ -272,6 +449,10 @@ export const foldedLayerCompositionSchema: z.ZodType<FoldedLayerComposition> = z
     initialWorldState: jsonObjectSchema,
     hasStateTracking: z.boolean(),
     capabilities: z.record(z.string().min(1), activeCapabilityValueSchema),
+    tables: z.record(z.string().min(1), jsonObjectSchema),
+    scripts: z.record(z.string().min(1), sandboxMechanicScriptDefSchema),
+    sandboxUi: sandboxUiSurfaceDefSchema.optional(),
+    permissions: sandboxPermissionsDefSchema.optional(),
     activeToolNames: z.array(z.enum(['commit_turn_effects', 'render_a2ui', 'resolve_mechanic'])),
     provenance: layerProvenanceReportSchema,
   })
@@ -284,6 +465,10 @@ export const foldedLayerCompositionSchema: z.ZodType<FoldedLayerComposition> = z
       initialWorldState: raw.initialWorldState,
       hasStateTracking: raw.hasStateTracking,
       capabilities: raw.capabilities,
+      tables: raw.tables,
+      scripts: raw.scripts,
+      ...(raw.sandboxUi !== undefined ? { sandboxUi: raw.sandboxUi } : {}),
+      ...(raw.permissions !== undefined ? { permissions: raw.permissions } : {}),
       activeToolNames: raw.activeToolNames,
       provenance: raw.provenance,
     }),

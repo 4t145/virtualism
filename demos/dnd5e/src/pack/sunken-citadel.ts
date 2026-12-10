@@ -39,8 +39,9 @@ export function buildDndRulesLayer(): PromptLayerDef {
     title: 'D&D 5e 核心规则与地下城主引擎 (SRD 5.1)',
     summary:
       '基于 D&D 5e SRD 5.1 的地下城主裁决协议、同态角色与战斗状态契约、条件触发规则，以及实时 A2UI 角色面板与战术选择卡指引。',
-    archetype: 'rules',
-    playable: false,
+    kind: 'vlayer',
+    folder: 'dnd5e/rules',
+    tags: ['D&D 5e', '规则', 'SRD 5.1'],
     capabilities: {
       [BUILTIN_CAPABILITY_IDS.dramaXml]: true,
       [BUILTIN_CAPABILITY_IDS.mechanics]: true,
@@ -251,8 +252,9 @@ export function buildDndPaladinLayer(): PromptLayerDef {
     title: 'D&D 角色卡：瓦伦 · 晨曦圣武士 (Lv.3)',
     summary:
       '三级人类晨曦之誓圣武士角色卡（HP 28 / AC 18 / STR 16 / CHA 16），擅长重甲前排、至圣斩爆发与圣疗援助，可在组合器中一键替换为法师角色卡。',
-    archetype: 'preset',
-    playable: false,
+    kind: 'vlayer',
+    folder: 'dnd5e/characters',
+    tags: ['D&D 5e', '角色'],
     capabilities: {
       [BUILTIN_CAPABILITY_IDS.cast]: {
         playerPersona: {
@@ -316,8 +318,9 @@ export function buildDndWizardLayer(): PromptLayerDef {
     title: 'D&D 角色卡：莱拉 · 星象法师 (Lv.3)',
     summary:
       '可热插拔替换的三级精灵星象法师角色卡（HP 20 / AC 15 / INT 17 / 一环法术位 4），拥有奥秘专精、火焰箭、魔法飞弹、燃烧之手与护盾术。',
-    archetype: 'preset',
-    playable: false,
+    kind: 'vlayer',
+    folder: 'dnd5e/characters',
+    tags: ['D&D 5e', '角色'],
     capabilities: {
       [BUILTIN_CAPABILITY_IDS.cast]: {
         playerPersona: {
@@ -381,8 +384,9 @@ export function buildDndSeraphinaLayer(): PromptLayerDef {
     title: 'D&D 同行伙伴：塞拉芬娜 · 银月游侠',
     summary:
       '敏锐果敢的幽暗地域巡林客（银月游侠）同行伙伴，擅长长弓远程火力掩护、陷阱侦察与遗迹向导，随信任度提升解锁隐藏身世支线。',
-    archetype: 'persona',
-    playable: false,
+    kind: 'vlayer',
+    folder: 'dnd5e/characters',
+    tags: ['D&D 5e', '角色'],
     capabilities: {
       [BUILTIN_CAPABILITY_IDS.cast]: {
         actors: {
@@ -440,8 +444,9 @@ export function buildDndWorldLayer(): PromptLayerDef {
     title: 'D&D 地下城设定：坠星圣坛 (The Sunken Star-Citadel)',
     summary:
       '三段式古典奇幻地下城模组：坍塌钟塔前庭、星界符文回廊与幽影圣坛。怪物图鉴与机关线索全部置于 Tier 2 混合触发层，保持 Prefix KV Cache 精炼高效。',
-    archetype: 'lore',
-    playable: false,
+    kind: 'vlayer',
+    folder: 'dnd5e/worlds',
+    tags: ['D&D 5e', '地下城', '场景'],
     sections: {
       'world:citadel-overview': {
         order: 100,
@@ -531,8 +536,9 @@ export function buildDndCampaignRecipeLayer(): PromptLayerDef {
     title: 'D&D 5e 跑团配方：坠星圣坛远征',
     summary:
       '开箱即玩的 4 层模块化 D&D 5e (SRD 5.1) 跑团配方：核心规则引擎 + 坠星圣坛地下城 + 银月游侠塞拉芬娜 + 瓦伦圣武士（可在组合器中一键切换为星象法师莱拉）。',
-    archetype: 'recipe',
-    playable: true,
+    kind: 'vrecipe',
+    folder: 'dnd5e',
+    tags: ['D&D 5e', '跑团战役', 'CRPG'],
     includes: [
       DND5E_RULES_LAYER_ID,
       DND5E_WORLD_LAYER_ID,

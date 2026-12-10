@@ -37,8 +37,11 @@ describe('@virtualism/demo-companion-lin-wan', () => {
 
       const companion = assets.getLayer(DEMO_COMPANION_LAYER_ID);
       expect(companion).toBeDefined();
-      expect(companion?.archetype).toBe('persona');
-      expect(companion?.playable).toBe(true);
+      expect(companion?.kind).toBe('vrecipe');
+      expect(companion?.folder).toBe('companions');
+      expect(companion?.tags).toEqual(['陪伴', '日常', '1v1']);
+      expect(companion?.archetype).toBeUndefined();
+      expect(companion?.playable).toBeUndefined();
       expect(companion !== undefined && isPlayableLayer(companion)).toBe(true);
       expect(companion?.state).toBeUndefined();
       expect(companion?.triggers?.['memory:rainy-bus-stop']?.cue).toBeTruthy();
@@ -99,7 +102,8 @@ describe('@virtualism/demo-companion-lin-wan', () => {
         }
         await new Promise((resolve) => setTimeout(resolve, 25));
       }
-      expect(assets.getLayer(DEMO_COMPANION_LAYER_ID)?.archetype).toBe('persona');
+      expect(assets.getLayer(DEMO_COMPANION_LAYER_ID)?.kind).toBe('vrecipe');
+      expect(assets.getLayer(DEMO_COMPANION_LAYER_ID)?.folder).toBe('companions');
       await enabledFork.dispose();
 
       db.close();

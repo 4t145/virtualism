@@ -12,6 +12,7 @@ import {
   type ResolvedLayerSection,
   readCastCapability,
   readOpeningsCapability,
+  type SandboxMechanicScriptDef,
   type ScenarioId,
   type ScenarioLockPayload,
   type SessionId,
@@ -155,6 +156,28 @@ function escapeXmlAttr(value: string): string {
     .replaceAll('"', '&quot;')
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;');
+}
+
+function escapeXmlText(value: string): string {
+  return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+}
+
+function renderSandboxMechanicsBlock(scripts: readonly SandboxMechanicScriptDef[]): string {
+  const lines: string[] = [
+    '<sandbox_mechanics>',
+    'Custom deterministic mechanics registered for this scenario (callable via resolve_mechanic):',
+  ];
+  for (const script of scripts) {
+    const idAttr = escapeXmlAttr(script.id);
+    const desc = script.description?.trim();
+    if (desc !== undefined && desc.length > 0) {
+      lines.push(`  <mechanic id="${idAttr}">${escapeXmlText(desc)}</mechanic>`);
+    } else {
+      lines.push(`  <mechanic id="${idAttr}" />`);
+    }
+  }
+  lines.push('</sandbox_mechanics>');
+  return lines.join('\n');
 }
 
 /**
@@ -310,9 +333,29 @@ export function compileLayerStackLock(
     }
   }
 
+  const sortedSandboxScripts: readonly SandboxMechanicScriptDef[] = Object.entries(folded.scripts)
+    .sort(([keyA, scriptA], [keyB, scriptB]) => {
+      const idCmp = compareUtf16(scriptA.id, scriptB.id);
+      return idCmp !== 0 ? idCmp : compareUtf16(keyA, keyB);
+    })
+    .map(([, script]) => script);
+
+  for (const script of sortedSandboxScripts) {
+    const idErr = scanText(`sandbox_mechanic:${script.id}:id`, script.id);
+    if (idErr !== undefined) {
+      return { ok: false, error: idErr };
+    }
+    const descErr = scanText(`sandbox_mechanic:${script.id}:description`, script.description);
+    if (descErr !== undefined) {
+      return { ok: false, error: descErr };
+    }
+  }
+
   const hasDramaXml = Object.hasOwn(folded.capabilities, BUILTIN_CAPABILITY_IDS.dramaXml);
   const hasA2UI = Object.hasOwn(folded.capabilities, BUILTIN_CAPABILITY_IDS.a2ui);
-  const hasMechanics = Object.hasOwn(folded.capabilities, BUILTIN_CAPABILITY_IDS.mechanics);
+  const hasSandboxScripts = sortedSandboxScripts.length > 0;
+  const hasMechanics =
+    Object.hasOwn(folded.capabilities, BUILTIN_CAPABILITY_IDS.mechanics) || hasSandboxScripts;
   const hasMultiActor = Object.hasOwn(folded.capabilities, BUILTIN_CAPABILITY_IDS.multiActor);
   const hasCommitTool = folded.activeToolNames.includes('commit_turn_effects');
   const hasRenderA2UITool = folded.activeToolNames.includes('render_a2ui');
@@ -337,6 +380,10 @@ export function compileLayerStackLock(
 
   if (hasA2UI) {
     tier0Parts.push(A2UI_CATALOG_BLOCK);
+  }
+
+  if (hasSandboxScripts) {
+    tier0Parts.push(renderSandboxMechanicsBlock(sortedSandboxScripts));
   }
 
   if (cast.playerPersona !== undefined) {
@@ -385,6 +432,8 @@ export function compileLayerStackLock(
         ).nextState
       : folded.initialWorldState;
 
+  const hasTables = Object.keys(folded.tables).length > 0;
+
   const payload: ScenarioLockPayload = {
     schemaVersion: 1,
     scenarioId: primaryScenarioId,
@@ -409,6 +458,10 @@ export function compileLayerStackLock(
     capabilities: folded.capabilities,
     hasStateTracking: folded.hasStateTracking,
     triggersSnapshot: filteredTriggers,
+    ...(hasTables ? { tablesSnapshot: folded.tables } : {}),
+    ...(hasSandboxScripts ? { scriptsSnapshot: folded.scripts } : {}),
+    ...(folded.sandboxUi !== undefined ? { sandboxUiSnapshot: folded.sandboxUi } : {}),
+    ...(folded.permissions !== undefined ? { permissionsSnapshot: folded.permissions } : {}),
     activeToolNames: folded.activeToolNames,
     mode: hasMultiActor ? 'multi-agent' : 'dm',
     tailPlacement: 'after-user',

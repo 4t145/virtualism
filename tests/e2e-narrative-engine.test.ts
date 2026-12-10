@@ -918,6 +918,7 @@ describe('Virtualism full-stack Cordis + SQLite E2E narrative engine', () => {
         expect(host.ctx.virtualismRpc.listEndpoints()).toEqual([
           'assets/approveCodeTrust',
           'assets/exportBundle',
+          'assets/importFromUrl',
           'assets/list',
           'branches/editAndForkTurn',
           'branches/listSiblings',
@@ -925,6 +926,7 @@ describe('Virtualism full-stack Cordis + SQLite E2E narrative engine', () => {
           'diagnostics/turnCache',
           'layers/delete',
           'layers/list',
+          'layers/moveFolder',
           'layers/previewStack',
           'layers/save',
           'models/setDefault',

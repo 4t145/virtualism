@@ -148,9 +148,11 @@ describe('VirtualismAssetsService & Cordis Plugin Integration', () => {
     expect(rpc?.listEndpoints()).toEqual([
       'assets/approveCodeTrust',
       'assets/exportBundle',
+      'assets/importFromUrl',
       'assets/list',
       'layers/delete',
       'layers/list',
+      'layers/moveFolder',
       'layers/save',
     ]);
 
@@ -497,5 +499,388 @@ describe('VirtualismAssetsService & Cordis Plugin Integration', () => {
 
     await assetsFiber.dispose();
     await connFiber.dispose();
+  });
+
+  it('supports .vlayer single-layer export, .vrecipe transitive export, raw JSON import, and layers/moveFolder RPC', async () => {
+    const rootDir = createTempDir();
+    const ctx = new Context();
+    const fiber = ctx.plugin(assetsPlugin, {
+      dbPath: join(rootDir, 'virtualism.sqlite'),
+      rootDir,
+    });
+    await fiber;
+
+    const rpc = ctx.get('virtualismRpc');
+    const assets = ctx.get('virtualismAssets');
+    const db = ctx.get('virtualismDb');
+    if (!(assets instanceof VirtualismAssetsService) || rpc === undefined || db === undefined) {
+      throw new Error('Expected initialized assets services');
+    }
+
+    const ac = new AbortController();
+
+    // 1. Raw JSON single-file import (single layer) with targetFolder assignment
+    const baseJson = strToU8(
+      JSON.stringify({
+        id: 'json-base',
+        version: '1.0.0',
+        title: 'JSON Base Layer',
+        kind: 'vlayer',
+        tags: ['#world', 'steam'],
+        sections: { 'world:intro': { order: 10, content: 'Harbor mist.' } },
+      }),
+    );
+    const baseImported = await assets.importArchive(baseJson, {
+      signal: ac.signal,
+      targetFolder: '/community\\worlds//',
+    });
+    expect(baseImported.kind).toBe('imported-fast');
+    expect(assets.getLayer(parseLayerId('json-base'))?.folder).toBe('community/worlds');
+    expect(assets.getLayer(parseLayerId('json-base'))?.tags).toEqual(['world', 'steam']);
+
+    // 2. Raw JSON multi-layer bundle import preserving explicit sub-folder while assigning targetFolder to root layers
+    const multiJson = strToU8(
+      JSON.stringify({
+        name: '@community/raw-bundle',
+        version: '2.0.0',
+        layers: [
+          {
+            id: 'json-char',
+            version: '1.0.0',
+            title: 'JSON Character',
+            kind: 'vlayer',
+            folder: 'custom/chars',
+          },
+          {
+            id: 'json-recipe',
+            version: '1.0.0',
+            title: 'JSON Recipe',
+            kind: 'vrecipe',
+            includes: ['json-base', 'json-char'],
+          },
+        ],
+      }),
+    );
+    const multiImported = await assets.importArchive(multiJson, {
+      signal: ac.signal,
+      targetFolder: 'imported',
+    });
+    expect(multiImported.kind).toBe('imported-fast');
+    expect(assets.getLayer(parseLayerId('json-char'))?.folder).toBe('custom/chars');
+    expect(assets.getLayer(parseLayerId('json-recipe'))?.folder).toBe('imported');
+
+    // 3. Export as .vlayer (single layer ONLY, does NOT bundle includes)
+    const vlayerRaw = await rpc.dispatch(
+      'assets/exportBundle',
+      { format: 'vlayer', targetId: 'json-recipe' },
+      ac.signal,
+    );
+    const vlayerExported = VIRTUALISM_RPC_SCHEMAS['assets/exportBundle'].response.parse(vlayerRaw);
+    expect(vlayerExported.fileName).toBe('json-recipe.vlayer');
+    expect(vlayerExported.mimeType).toBe('application/zip');
+    const vlayerEntries = assetsPlugin.unpackSafeZip(
+      new Uint8Array(Buffer.from(vlayerExported.bytesBase64, 'base64')),
+    );
+    expect(vlayerEntries.has('layers/json-recipe.json')).toBe(true);
+    expect(vlayerEntries.has('layers/json-base.json')).toBe(false);
+    expect(vlayerEntries.has('layers/json-char.json')).toBe(false);
+
+    // 4. Export as .vrecipe (bundles full transitive includes closure)
+    const vrecipeRaw = await rpc.dispatch(
+      'assets/exportBundle',
+      { format: 'vrecipe', targetId: 'json-recipe' },
+      ac.signal,
+    );
+    const vrecipeExported =
+      VIRTUALISM_RPC_SCHEMAS['assets/exportBundle'].response.parse(vrecipeRaw);
+    expect(vrecipeExported.fileName).toBe('json-recipe.vrecipe');
+    expect(vrecipeExported.mimeType).toBe('application/zip');
+    const vrecipeEntries = assetsPlugin.unpackSafeZip(
+      new Uint8Array(Buffer.from(vrecipeExported.bytesBase64, 'base64')),
+    );
+    expect(vrecipeEntries.has('layers/json-recipe.json')).toBe(true);
+    expect(vrecipeEntries.has('layers/json-base.json')).toBe(true);
+    expect(vrecipeEntries.has('layers/json-char.json')).toBe(true);
+
+    // 5. layers/moveFolder RPC updates both SQLite folder column & def_json, and clears to root on ""
+    const moved = VIRTUALISM_RPC_SCHEMAS['layers/moveFolder'].response.parse(
+      await rpc.dispatch(
+        'layers/moveFolder',
+        { layerIds: ['json-base', 'json-recipe', 'nonexistent-id'], folder: ' /vault\\archive/ ' },
+        ac.signal,
+      ),
+    );
+    expect(moved).toEqual({ updatedCount: 2, folder: 'vault/archive' });
+    expect(assets.getLayer(parseLayerId('json-base'))?.folder).toBe('vault/archive');
+    expect(assets.getLayer(parseLayerId('json-recipe'))?.folder).toBe('vault/archive');
+    const dbRow = db.db
+      .prepare('SELECT kind, folder FROM prompt_layers WHERE id = ?')
+      .get('json-recipe');
+    expect(dbRow).toEqual({ kind: 'vrecipe', folder: 'vault/archive' });
+
+    const movedToRoot = VIRTUALISM_RPC_SCHEMAS['layers/moveFolder'].response.parse(
+      await rpc.dispatch('layers/moveFolder', { layerIds: ['json-recipe'], folder: '' }, ac.signal),
+    );
+    expect(movedToRoot).toEqual({ updatedCount: 1 });
+    expect(assets.getLayer(parseLayerId('json-recipe'))?.folder).toBeUndefined();
+    const rootRow = db.db
+      .prepare('SELECT folder FROM prompt_layers WHERE id = ?')
+      .get('json-recipe');
+    expect(rootRow?.['folder']).toBeNull();
+
+    await fiber.dispose();
+  });
+
+  it('enforces SSRF guards, SHA-256 verification, and multi-hop Nix-Flake remoteInputs resolution in importFromUrl', async () => {
+    const rootDir = createTempDir();
+    const ctx = new Context();
+    const db = new assetsPlugin.VirtualismDbService(ctx, {
+      dbPath: join(rootDir, 'remote.sqlite'),
+    });
+
+    const baseLayerPayload = strToU8(
+      JSON.stringify({
+        id: 'remote-base',
+        version: '1.0.0',
+        title: 'Remote Base World',
+        kind: 'vlayer',
+        sections: { 'world:core': { order: 10, content: 'Floating archipelago.' } },
+      }),
+    );
+    const baseSha = assetsPlugin.computeSha256(baseLayerPayload);
+
+    const midLayerPayload = strToU8(
+      JSON.stringify({
+        id: 'remote-mid',
+        version: '1.0.0',
+        title: 'Remote Mid Rules',
+        kind: 'vlayer',
+        includes: ['remote-base'],
+        remoteInputs: {
+          'remote-base': {
+            url: 'https://registry.virtualism.example/layers/remote-base.vlayer.json',
+            sha256: baseSha,
+          },
+        },
+      }),
+    );
+    const midSha = assetsPlugin.computeSha256(midLayerPayload);
+
+    const rootRecipePayload = strToU8(
+      JSON.stringify({
+        id: 'remote-recipe',
+        version: '1.0.0',
+        title: 'Remote Flake Recipe',
+        kind: 'vrecipe',
+        includes: ['remote-mid'],
+        remoteInputs: {
+          'remote-mid': {
+            url: 'https://registry.virtualism.example/layers/remote-mid.vlayer.json',
+            sha256: midSha,
+          },
+        },
+      }),
+    );
+    const rootSha = assetsPlugin.computeSha256(rootRecipePayload);
+
+    const badDepRecipePayload = strToU8(
+      JSON.stringify({
+        id: 'bad-dep-recipe',
+        version: '1.0.0',
+        title: 'Bad Dep Recipe',
+        kind: 'vrecipe',
+        includes: ['tampered-dep'],
+        remoteInputs: {
+          'tampered-dep': {
+            url: 'https://registry.virtualism.example/layers/tampered.json',
+            sha256: 'f'.repeat(64),
+          },
+        },
+      }),
+    );
+
+    const cycleAPayload = strToU8(
+      JSON.stringify({
+        id: 'cycle-a',
+        version: '1.0.0',
+        title: 'Cycle A',
+        kind: 'vlayer',
+        includes: ['cycle-b'],
+        remoteInputs: {
+          'cycle-b': { url: 'https://registry.virtualism.example/cycle/b.json' },
+        },
+      }),
+    );
+    const cycleBPayload = strToU8(
+      JSON.stringify({
+        id: 'cycle-b',
+        version: '1.0.0',
+        title: 'Cycle B',
+        kind: 'vlayer',
+        includes: ['cycle-a'],
+        remoteInputs: {
+          'cycle-a': { url: 'https://registry.virtualism.example/cycle/a.json' },
+        },
+      }),
+    );
+
+    const fetchedUrls: string[] = [];
+    const mockFetch: typeof fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      fetchedUrls.push(url);
+
+      if (url === 'https://registry.virtualism.example/redirect-to-loopback') {
+        return new Response(null, {
+          status: 302,
+          headers: { location: 'http://127.0.0.1:8080/internal-secret' },
+        });
+      }
+      if (url === 'https://registry.virtualism.example/recipes/root.vrecipe.json') {
+        return new Response(Buffer.from(rootRecipePayload), { status: 200 });
+      }
+      if (url === 'https://registry.virtualism.example/layers/remote-mid.vlayer.json') {
+        return new Response(Buffer.from(midLayerPayload), { status: 200 });
+      }
+      if (url === 'https://registry.virtualism.example/layers/remote-base.vlayer.json') {
+        return new Response(Buffer.from(baseLayerPayload), { status: 200 });
+      }
+      if (url === 'https://registry.virtualism.example/recipes/bad-dep.json') {
+        return new Response(Buffer.from(badDepRecipePayload), { status: 200 });
+      }
+      if (url === 'https://registry.virtualism.example/layers/tampered.json') {
+        return new Response(
+          JSON.stringify({ id: 'tampered-dep', version: '1.0.0', title: 'Tampered' }),
+          { status: 200 },
+        );
+      }
+      if (url === 'https://registry.virtualism.example/cycle/a.json') {
+        return new Response(Buffer.from(cycleAPayload), { status: 200 });
+      }
+      if (url === 'https://registry.virtualism.example/cycle/b.json') {
+        return new Response(Buffer.from(cycleBPayload), { status: 200 });
+      }
+      return new Response('Not Found', { status: 404 });
+    };
+
+    const assets = new VirtualismAssetsService(ctx, {
+      db,
+      rootDir,
+      fetchImpl: mockFetch,
+    });
+    const rpc = new assetsPlugin.VirtualismRpcRouter(ctx);
+    assetsPlugin.registerAssetsRpcAndFetchRoutes(ctx, rpc, assets);
+    const ac = new AbortController();
+
+    // 1. SSRF Guard rejects non-HTTPS, localhost, private IPv4/CGNAT/metadata, private IPv6, and redirects to loopback
+    const blockedUrls = [
+      'http://registry.virtualism.example/plain.json',
+      'https://localhost/secret.json',
+      'https://api.localhost/secret.json',
+      'https://127.0.0.1/secret.json',
+      'https://10.0.0.8/secret.json',
+      'https://172.16.4.2/secret.json',
+      'https://192.168.1.5/secret.json',
+      'https://169.254.169.254/latest/meta-data/',
+      'https://100.64.0.1/cgnat.json',
+      'https://[::1]/loopback.json',
+      'https://[fc00::1]/ula.json',
+      'https://[fe80::1]/link-local.json',
+      'https://[::ffff:127.0.0.1]/mapped.json',
+    ];
+    for (const blocked of blockedUrls) {
+      const res = await assets.importFromUrl({ url: blocked }, ac.signal);
+      expect(res.kind).toBe('rejected');
+      if (res.kind === 'rejected') {
+        expect(res.reason.code).toBe('SSRF_BLOCKED_URL');
+      }
+    }
+    // None of the directly blocked URLs should even invoke fetchImpl
+    expect(fetchedUrls).toEqual([]);
+
+    // Redirect from public HTTPS URL -> loopback must be caught by SSRF guard before following
+    const redirectBlocked = await assets.importFromUrl(
+      { url: 'https://registry.virtualism.example/redirect-to-loopback' },
+      ac.signal,
+    );
+    expect(redirectBlocked.kind).toBe('rejected');
+    if (redirectBlocked.kind === 'rejected') {
+      expect(redirectBlocked.reason.code).toBe('SSRF_BLOCKED_URL');
+    }
+
+    // 2. SHA-256 mismatch rejects BEFORE unpacking and never writes layer into LayerStore
+    const mismatch = await assets.importFromUrl(
+      {
+        url: 'https://registry.virtualism.example/recipes/root.vrecipe.json',
+        expectedSha256: assetsPlugin.computeSha256(strToU8('wrong-bytes')),
+      },
+      ac.signal,
+    );
+    expect(mismatch.kind).toBe('rejected');
+    if (mismatch.kind === 'rejected') {
+      expect(mismatch.reason.code).toBe('SHA256_MISMATCH');
+    }
+    expect(assets.getLayer(parseLayerId('remote-recipe'))).toBeUndefined();
+
+    // 3. Multi-hop Nix-Flake remoteInputs resolution via assets/importFromUrl RPC
+    fetchedUrls.length = 0;
+    const importedRaw = await rpc.dispatch(
+      'assets/importFromUrl',
+      {
+        url: 'https://registry.virtualism.example/recipes/root.vrecipe.json',
+        expectedSha256: rootSha,
+        targetFolder: 'remote-flakes',
+      },
+      ac.signal,
+    );
+    const imported = VIRTUALISM_RPC_SCHEMAS['assets/importFromUrl'].response.parse(importedRaw);
+    expect(imported.kind).toBe('imported-fast');
+    if (imported.kind === 'imported-fast') {
+      expect(imported.layerIds).toEqual([parseLayerId('remote-recipe')]);
+      expect(imported.resolvedRemoteInputsCount).toBe(2);
+    }
+    expect(assets.getLayer(parseLayerId('remote-recipe'))?.folder).toBe('remote-flakes');
+    expect(assets.getLayer(parseLayerId('remote-mid'))?.folder).toBe('remote-flakes');
+    expect(assets.getLayer(parseLayerId('remote-base'))?.folder).toBe('remote-flakes');
+
+    // Re-importing root skips already-installed remote inputs (0 redundant dep fetches)
+    fetchedUrls.length = 0;
+    const reimported = await assets.importFromUrl(
+      {
+        url: 'https://registry.virtualism.example/recipes/root.vrecipe.json',
+        expectedSha256: rootSha,
+      },
+      ac.signal,
+    );
+    expect(reimported.kind).toBe('imported-fast');
+    if (reimported.kind === 'imported-fast') {
+      expect(reimported.resolvedRemoteInputsCount).toBe(0);
+    }
+    expect(fetchedUrls).toEqual(['https://registry.virtualism.example/recipes/root.vrecipe.json']);
+
+    // 4. Nested remoteInput SHA-256 mismatch surfaces clean rejection and never saves tampered dep
+    const badDepRes = await assets.importFromUrl(
+      { url: 'https://registry.virtualism.example/recipes/bad-dep.json' },
+      ac.signal,
+    );
+    expect(badDepRes.kind).toBe('rejected');
+    if (badDepRes.kind === 'rejected') {
+      expect(badDepRes.reason.code).toBe('SHA256_MISMATCH');
+    }
+    expect(assets.getLayer(parseLayerId('tampered-dep'))).toBeUndefined();
+
+    // 5. Cyclic remoteInputs terminates cleanly via visited URL / installed layer guard
+    const cycleRes = await assets.importFromUrl(
+      { url: 'https://registry.virtualism.example/cycle/a.json' },
+      ac.signal,
+    );
+    expect(cycleRes.kind).toBe('imported-fast');
+    if (cycleRes.kind === 'imported-fast') {
+      expect(cycleRes.resolvedRemoteInputsCount).toBe(1);
+    }
+    expect(assets.getLayer(parseLayerId('cycle-a'))).toBeDefined();
+    expect(assets.getLayer(parseLayerId('cycle-b'))).toBeDefined();
+
+    db.close();
+    await ctx.fiber.dispose();
   });
 });

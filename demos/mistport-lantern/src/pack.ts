@@ -42,8 +42,9 @@ function buildMistportWorldLayer(): PromptLayerDef {
     title: '雾港孤灯：灰烬与潮汐',
     summary:
       '终年被海雾笼罩的蒸汽港口城市「雾港」。潮汐街 17 号的灰烬酒馆灯火摇曳，一桩围绕失踪勘探船「白鸦号」与发光潮汐琥珀的悬案正在雨夜悄然展开。',
-    archetype: 'lore',
-    playable: false,
+    kind: 'vlayer',
+    folder: 'mistport/world',
+    tags: ['雾港', '蒸汽朋克', '世界观'],
     sections: {
       'world:mistport-world-premise': {
         order: 10,
@@ -207,8 +208,9 @@ function buildElenaLayer(): PromptLayerDef {
     version: DEMO_MISTPORT_PACKAGE_VERSION,
     title: '艾琳娜 · 灰烬酒馆老板娘',
     summary: '前「白鸦号」副领航员，沉稳老练、观察入微，掌握酒馆地窖暗门与白鸦号旧秘。',
-    archetype: 'persona',
-    playable: false,
+    kind: 'vlayer',
+    folder: 'mistport/characters',
+    tags: ['雾港', '角色'],
     sections: {
       'persona:elena': {
         order: 200,
@@ -262,8 +264,9 @@ function buildKesterLayer(): PromptLayerDef {
     version: DEMO_MISTPORT_PACKAGE_VERSION,
     title: '凯斯特 · 钟楼机械学徒',
     summary: '二十一岁的蒸汽钟楼机械学徒，携带共鸣发光的潮汐琥珀残片与被篡改的航海记录。',
-    archetype: 'persona',
-    playable: false,
+    kind: 'vlayer',
+    folder: 'mistport/characters',
+    tags: ['雾港', '角色'],
     sections: {
       'persona:kester': {
         order: 210,
@@ -316,8 +319,9 @@ function buildDmChronicleLayer(): PromptLayerDef {
     version: DEMO_MISTPORT_PACKAGE_VERSION,
     title: '雾港孤灯：雨夜来客（默认 DM 剧本）',
     summary: '整合雾港世界观、艾琳娜与凯斯特的完整蒸汽悬疑 DM 剧场，内置骰子检定与实时 A2UI 面板。',
-    archetype: 'recipe',
-    playable: true,
+    kind: 'vrecipe',
+    folder: 'mistport',
+    tags: ['雾港', '群像剧', '悬疑'],
     includes: [DEMO_MISTPORT_WORLD_ID, DEMO_ELENA_LAYER_ID, DEMO_KESTER_LAYER_ID],
     capabilities: {
       [BUILTIN_CAPABILITY_IDS.dramaXml]: true,
@@ -411,8 +415,9 @@ function buildMultiRoomLayer(): PromptLayerDef {
     version: DEMO_MISTPORT_PACKAGE_VERSION,
     title: '雾港孤灯：三人密谈（多角色悄悄话剧场）',
     summary: '多角色独立认知隔离剧场，支持对艾琳娜或凯斯特单独悄悄话（Whisper）试探。',
-    archetype: 'recipe',
-    playable: true,
+    kind: 'vrecipe',
+    folder: 'mistport',
+    tags: ['雾港', '群像剧', '悬疑'],
     includes: [DEMO_MISTPORT_WORLD_ID, DEMO_ELENA_LAYER_ID, DEMO_KESTER_LAYER_ID],
     capabilities: {
       [BUILTIN_CAPABILITY_IDS.dramaXml]: true,

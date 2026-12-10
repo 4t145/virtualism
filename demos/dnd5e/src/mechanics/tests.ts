@@ -401,18 +401,28 @@ describe('@virtualism/demo-dnd5e host mechanics & campaign pack', () => {
       const first = await ensureDnd5eDemoSeeded(assets, signal);
       expect(first?.kind).toBe('imported-fast');
 
-      expect(assets.getLayer(DND5E_RULES_LAYER_ID)?.archetype).toBe('rules');
-      expect(assets.getLayer(DND5E_RULES_LAYER_ID)?.playable).toBe(false);
-      expect(assets.getLayer(DND5E_PALADIN_LAYER_ID)?.archetype).toBe('preset');
-      expect(assets.getLayer(DND5E_PALADIN_LAYER_ID)?.playable).toBe(false);
-      expect(assets.getLayer(DND5E_WIZARD_LAYER_ID)?.archetype).toBe('preset');
-      expect(assets.getLayer(DND5E_WIZARD_LAYER_ID)?.playable).toBe(false);
-      expect(assets.getLayer(DND5E_SERAPHINA_LAYER_ID)?.archetype).toBe('persona');
-      expect(assets.getLayer(DND5E_SERAPHINA_LAYER_ID)?.playable).toBe(false);
-      expect(assets.getLayer(DND5E_WORLD_LAYER_ID)?.archetype).toBe('lore');
-      expect(assets.getLayer(DND5E_WORLD_LAYER_ID)?.playable).toBe(false);
-      expect(assets.getLayer(DND5E_CAMPAIGN_RECIPE_ID)?.archetype).toBe('recipe');
-      expect(assets.getLayer(DND5E_CAMPAIGN_RECIPE_ID)?.playable).toBe(true);
+      expect(assets.getLayer(DND5E_RULES_LAYER_ID)?.kind).toBe('vlayer');
+      expect(assets.getLayer(DND5E_RULES_LAYER_ID)?.folder).toBe('dnd5e/rules');
+      expect(assets.getLayer(DND5E_RULES_LAYER_ID)?.tags).toEqual(['D&D 5e', '规则', 'SRD 5.1']);
+      expect(assets.getLayer(DND5E_PALADIN_LAYER_ID)?.kind).toBe('vlayer');
+      expect(assets.getLayer(DND5E_PALADIN_LAYER_ID)?.folder).toBe('dnd5e/characters');
+      expect(assets.getLayer(DND5E_PALADIN_LAYER_ID)?.tags).toEqual(['D&D 5e', '角色']);
+      expect(assets.getLayer(DND5E_WIZARD_LAYER_ID)?.kind).toBe('vlayer');
+      expect(assets.getLayer(DND5E_WIZARD_LAYER_ID)?.folder).toBe('dnd5e/characters');
+      expect(assets.getLayer(DND5E_WIZARD_LAYER_ID)?.tags).toEqual(['D&D 5e', '角色']);
+      expect(assets.getLayer(DND5E_SERAPHINA_LAYER_ID)?.kind).toBe('vlayer');
+      expect(assets.getLayer(DND5E_SERAPHINA_LAYER_ID)?.folder).toBe('dnd5e/characters');
+      expect(assets.getLayer(DND5E_SERAPHINA_LAYER_ID)?.tags).toEqual(['D&D 5e', '角色']);
+      expect(assets.getLayer(DND5E_WORLD_LAYER_ID)?.kind).toBe('vlayer');
+      expect(assets.getLayer(DND5E_WORLD_LAYER_ID)?.folder).toBe('dnd5e/worlds');
+      expect(assets.getLayer(DND5E_WORLD_LAYER_ID)?.tags).toEqual(['D&D 5e', '地下城', '场景']);
+      expect(assets.getLayer(DND5E_CAMPAIGN_RECIPE_ID)?.kind).toBe('vrecipe');
+      expect(assets.getLayer(DND5E_CAMPAIGN_RECIPE_ID)?.folder).toBe('dnd5e');
+      expect(assets.getLayer(DND5E_CAMPAIGN_RECIPE_ID)?.tags).toEqual([
+        'D&D 5e',
+        '跑团战役',
+        'CRPG',
+      ]);
 
       const seraphinaActor = readCastCapability(
         assets.getLayer(DND5E_SERAPHINA_LAYER_ID)?.capabilities,

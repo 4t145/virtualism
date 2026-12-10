@@ -110,6 +110,7 @@ export {
 export {
   ASSETS_SCHEMA_MODULE_ID,
   ASSETS_SCHEMA_V1_SQL,
+  ASSETS_SCHEMA_V2_SQL,
   DEFAULT_SQLITE_BUSY_TIMEOUT_MS,
   defaultVirtualismDbPath,
   defaultVirtualismRootDir,
@@ -119,6 +120,16 @@ export {
   VirtualismDbService,
 } from './db.ts';
 export { LayerStore, type SaveLayerOptions } from './layer-store.ts';
+export {
+  type FetchRemoteBytesOptions,
+  type FetchRemoteBytesResult,
+  fetchRemoteBytesSafe,
+  MAX_REMOTE_FETCH_REDIRECTS,
+  MAX_REMOTE_INPUT_DEPTH,
+  type RemoteFetchUrlGuardOptions,
+  type RemoteUrlValidationResult,
+  validateRemoteFetchUrl,
+} from './net-guard.ts';
 export {
   buildItxtChunkData,
   buildPngChunk,

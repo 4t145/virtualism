@@ -18,8 +18,14 @@ import {
   PLUGIN_RECORD_TYPES,
   type ResolvedLayerTrigger,
   resolvedLayerTriggerSchema,
+  type SandboxMechanicScriptDef,
+  type SandboxPermissionsDef,
+  type SandboxUiSurfaceDef,
   type ScenarioLockPayload,
   type StickyEntryTimer,
+  sandboxMechanicScriptDefSchema,
+  sandboxPermissionsDefSchema,
+  sandboxUiSurfaceDefSchema,
   scenarioIdSchema,
   sessionIdSchema,
   sessionSeqSchema,
@@ -264,6 +270,56 @@ export function parseScenarioLockPayload(raw: unknown): ScenarioLockPayload | un
     triggersSnapshot = parsedTriggers;
   }
 
+  let tablesSnapshot: Readonly<Record<string, JsonObject>> | undefined;
+  if (raw['tablesSnapshot'] !== undefined) {
+    if (!isPlainObject(raw['tablesSnapshot'])) {
+      return undefined;
+    }
+    const parsedTables: Record<string, JsonObject> = {};
+    for (const [tableKey, tableVal] of Object.entries(raw['tablesSnapshot'])) {
+      const tableRes = jsonObjectSchema.safeParse(tableVal);
+      if (!tableRes.success) {
+        return undefined;
+      }
+      parsedTables[tableKey] = tableRes.data;
+    }
+    tablesSnapshot = parsedTables;
+  }
+
+  let scriptsSnapshot: Readonly<Record<string, SandboxMechanicScriptDef>> | undefined;
+  if (raw['scriptsSnapshot'] !== undefined) {
+    if (!isPlainObject(raw['scriptsSnapshot'])) {
+      return undefined;
+    }
+    const parsedScripts: Record<string, SandboxMechanicScriptDef> = {};
+    for (const [scriptKey, scriptVal] of Object.entries(raw['scriptsSnapshot'])) {
+      const scriptRes = sandboxMechanicScriptDefSchema.safeParse(scriptVal);
+      if (!scriptRes.success) {
+        return undefined;
+      }
+      parsedScripts[scriptKey] = scriptRes.data;
+    }
+    scriptsSnapshot = parsedScripts;
+  }
+
+  let sandboxUiSnapshot: SandboxUiSurfaceDef | undefined;
+  if (raw['sandboxUiSnapshot'] !== undefined) {
+    const uiRes = sandboxUiSurfaceDefSchema.safeParse(raw['sandboxUiSnapshot']);
+    if (!uiRes.success) {
+      return undefined;
+    }
+    sandboxUiSnapshot = uiRes.data;
+  }
+
+  let permissionsSnapshot: SandboxPermissionsDef | undefined;
+  if (raw['permissionsSnapshot'] !== undefined) {
+    const permRes = sandboxPermissionsDefSchema.safeParse(raw['permissionsSnapshot']);
+    if (!permRes.success) {
+      return undefined;
+    }
+    permissionsSnapshot = permRes.data;
+  }
+
   let activeToolNames: readonly VirtualismCoreToolName[] | undefined;
   if (raw['activeToolNames'] !== undefined) {
     if (!Array.isArray(raw['activeToolNames'])) {
@@ -297,6 +353,10 @@ export function parseScenarioLockPayload(raw: unknown): ScenarioLockPayload | un
     ...(capabilities !== undefined ? { capabilities } : {}),
     ...(hasStateTracking !== undefined ? { hasStateTracking } : {}),
     ...(triggersSnapshot !== undefined ? { triggersSnapshot } : {}),
+    ...(tablesSnapshot !== undefined ? { tablesSnapshot } : {}),
+    ...(scriptsSnapshot !== undefined ? { scriptsSnapshot } : {}),
+    ...(sandboxUiSnapshot !== undefined ? { sandboxUiSnapshot } : {}),
+    ...(permissionsSnapshot !== undefined ? { permissionsSnapshot } : {}),
     ...(activeToolNames !== undefined ? { activeToolNames } : {}),
     mode,
     tailPlacement: 'after-user',

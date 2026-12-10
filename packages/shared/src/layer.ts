@@ -1,5 +1,6 @@
 import { characterIdSchema, jsonObjectSchema } from './ids/schemas.ts';
 import {
+  type CasSha256,
   type CharacterId,
   compareUtf16,
   DomainError,
@@ -22,6 +23,19 @@ import type { NarrativeSegment } from './narrative-xml.ts';
 export const DEFAULT_LAYER_SECTION_ORDER = 500;
 export const DEFAULT_LAYER_TRIGGER_ORDER = 500;
 export const DEFAULT_LAYER_OPENING_ORDER = 500;
+export const MAX_LAYER_FOLDER_PATH_LENGTH = 128;
+export const MAX_LAYER_TAGS_COUNT = 16;
+export const MAX_LAYER_TAG_LENGTH = 32;
+
+function hasControlCharacter(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
 
 export const BUILTIN_CAPABILITY_IDS = {
   dramaXml: 'drama-xml',
@@ -37,7 +51,106 @@ export type BuiltinCapabilityId =
 
 const FORBIDDEN_KEYS: ReadonlySet<string> = new Set(['__proto__', 'prototype', 'constructor']);
 
+export type LayerKind = 'vlayer' | 'vrecipe';
+
+/** @deprecated Transitional Wave 1 shim — use `LayerKind`, `folder`, and `tags`. */
 export type LayerArchetype = 'persona' | 'lore' | 'rules' | 'preset' | 'story' | 'tweak' | 'recipe';
+
+export interface RemoteLayerInputLock {
+  readonly url: string;
+  readonly sha256?: CasSha256;
+}
+
+export interface SandboxMechanicScriptDef {
+  readonly id: string;
+  readonly description?: string;
+  readonly code: string;
+}
+
+export interface SandboxUiSurfaceDef {
+  readonly title?: string;
+  readonly html: string;
+  readonly heightPx?: number;
+}
+
+export interface SandboxPermissionsDef {
+  readonly storage?: boolean;
+  readonly net?: readonly string[];
+  readonly llm?: boolean;
+}
+
+/**
+ * Normalizes a slash-delimited virtual folder path (`""` / `"/"` -> `undefined` root).
+ * Rejects control characters, `.` / `..` traversal segments, and paths exceeding 128 chars.
+ *
+ * @throws {DomainError} `INVALID_FOLDER_PATH`
+ */
+export function normalizeFolderPath(raw?: string): string | undefined {
+  if (raw === undefined) {
+    return undefined;
+  }
+  if (hasControlCharacter(raw)) {
+    throw new DomainError('INVALID_FOLDER_PATH', 'Folder path must not contain control characters');
+  }
+  const unified = raw.replaceAll('\\', '/').trim();
+  if (unified.length === 0) {
+    return undefined;
+  }
+
+  const rawSegments = unified.split('/');
+  const segments: string[] = [];
+  for (const seg of rawSegments) {
+    const trimmed = seg.trim();
+    if (trimmed.length === 0) {
+      continue;
+    }
+    if (trimmed === '.' || trimmed === '..') {
+      throw new DomainError(
+        'INVALID_FOLDER_PATH',
+        `Folder path "${raw}" must not contain "." or ".." segments`,
+      );
+    }
+    segments.push(trimmed);
+  }
+
+  if (segments.length === 0) {
+    return undefined;
+  }
+
+  const normalized = segments.join('/');
+  if (normalized.length > MAX_LAYER_FOLDER_PATH_LENGTH) {
+    throw new DomainError(
+      'INVALID_FOLDER_PATH',
+      `Folder path length ${normalized.length} exceeds maximum of ${MAX_LAYER_FOLDER_PATH_LENGTH} characters`,
+    );
+  }
+  return normalized;
+}
+
+/**
+ * Normalizes layer tags: trims whitespace, strips leading `#`, drops empties,
+ * deduplicates preserving insertion order, clamps each tag to 32 chars and at most 16 tags.
+ * Returns `undefined` when empty.
+ */
+export function normalizeLayerTags(raw?: readonly string[]): readonly string[] | undefined {
+  if (raw === undefined || raw.length === 0) {
+    return undefined;
+  }
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const entry of raw) {
+    const cleaned = entry.trim().replace(/^#+/, '').trim().slice(0, MAX_LAYER_TAG_LENGTH).trim();
+    if (cleaned.length === 0 || seen.has(cleaned)) {
+      continue;
+    }
+    seen.add(cleaned);
+    out.push(cleaned);
+    if (out.length >= MAX_LAYER_TAGS_COUNT) {
+      break;
+    }
+  }
+  return out.length > 0 ? out : undefined;
+}
 
 export type LayerSectionMode = 'replace' | 'append' | 'prepend';
 
@@ -138,13 +251,23 @@ export interface PromptLayerDef {
   readonly version: string;
   readonly title: string;
   readonly summary?: string;
+  readonly kind?: LayerKind;
+  readonly folder?: string;
+  readonly tags?: readonly string[];
+  /** @deprecated Transitional Wave 1 shim — use `kind`, `folder`, and `tags`. */
   readonly archetype?: LayerArchetype;
+  /** @deprecated Transitional Wave 1 shim — use `kind: 'vrecipe' | 'vlayer'`. */
   readonly playable?: boolean;
   readonly includes?: readonly LayerId[];
+  readonly remoteInputs?: Readonly<Record<LayerId, RemoteLayerInputLock>>;
   readonly sections?: Readonly<Record<string, LayerSectionPatch | null>>;
   readonly triggers?: Readonly<Record<string, LayerTriggerPatch | null>>;
   readonly state?: StateContractPatchDef;
   readonly capabilities?: Readonly<Record<string, CapabilityConfigValue | null>>;
+  readonly tables?: Readonly<Record<string, JsonObject | null>>;
+  readonly scripts?: Readonly<Record<string, SandboxMechanicScriptDef | null>>;
+  readonly sandboxUi?: SandboxUiSurfaceDef | null;
+  readonly permissions?: SandboxPermissionsDef | null;
 }
 
 export type LayerProvenanceAction =
@@ -173,6 +296,8 @@ export interface LayerProvenanceReport {
   readonly triggers: Readonly<Record<string, LayerProvenanceEntry>>;
   readonly stateFields: Readonly<Record<string, LayerProvenanceEntry>>;
   readonly capabilities: Readonly<Record<string, LayerProvenanceEntry>>;
+  readonly tables?: Readonly<Record<string, LayerProvenanceEntry>>;
+  readonly scripts?: Readonly<Record<string, LayerProvenanceEntry>>;
 }
 
 export type VirtualismCoreToolName = 'commit_turn_effects' | 'render_a2ui' | 'resolve_mechanic';
@@ -186,7 +311,15 @@ export interface FoldedLayerComposition {
   readonly initialWorldState: JsonObject;
   readonly hasStateTracking: boolean;
   readonly capabilities: Readonly<Record<string, true | JsonObject>>;
-  /** Core tools emerging strictly from active capabilities and state contract (`[]` for pure 1v1 companion chat). */
+  /** Homomorphically folded Tier-1 structured lookup tables (excluded from Tier 0 prompt). */
+  readonly tables: Readonly<Record<string, JsonObject>>;
+  /** Dictionary-folded Tier-1 sandbox mechanic scripts callable via `resolve_mechanic`. */
+  readonly scripts: Readonly<Record<string, SandboxMechanicScriptDef>>;
+  /** Last-Write-Wins sandbox HTML UI surface (`null` masks inherited surface). */
+  readonly sandboxUi?: SandboxUiSurfaceDef;
+  /** Folded sandbox capability declarations (`storage`, `net`, `llm`). */
+  readonly permissions?: SandboxPermissionsDef;
+  /** Core tools emerging strictly from active capabilities, state contract, and sandbox scripts. */
   readonly activeToolNames: readonly VirtualismCoreToolName[];
   readonly provenance: LayerProvenanceReport;
 }
@@ -200,6 +333,10 @@ export interface LayerPrimitiveCounts {
   readonly capabilitiesEnable: number;
   readonly capabilitiesDisable: number;
   readonly includes: number;
+  readonly tablesUpsert: number;
+  readonly tablesRemove: number;
+  readonly scriptsUpsert: number;
+  readonly scriptsRemove: number;
 }
 
 export interface LayerPrimitiveInspection {
@@ -208,6 +345,9 @@ export interface LayerPrimitiveInspection {
   readonly hasState: boolean;
   readonly hasCapabilities: boolean;
   readonly hasIncludes: boolean;
+  readonly hasTables: boolean;
+  readonly hasScripts: boolean;
+  readonly hasSandboxUi: boolean;
   readonly counts: LayerPrimitiveCounts;
 }
 
@@ -335,22 +475,36 @@ function mergeJsonMergePatch(
   return next;
 }
 
+function normalizePermissionHost(raw: string): string | undefined {
+  const normalized = raw.trim().toLowerCase();
+  return normalized.length > 0 ? normalized : undefined;
+}
+
 /**
- * Folds an ordered bottom-to-top stack `[L_1, ..., L_n]` under the 4-primitive Layer Monoid
- * algebra (`sections`, `triggers`, `state`, `capabilities`), tracking full per-item provenance
- * lineage and deriving emergent tool requirements.
+ * Folds an ordered bottom-to-top stack `[L_1, ..., L_n]` under the Layer Monoid algebra
+ * (`sections`, `triggers`, `state`, `capabilities`, plus Tier-1 sandbox primitives `tables`,
+ * `scripts`, `sandboxUi`, and `permissions`), tracking per-item provenance lineage and deriving
+ * emergent tool requirements.
  */
 export function foldLayerStack(orderedLayers: readonly PromptLayerDef[]): FoldedLayerComposition {
   const sectionMap = new Map<string, ResolvedLayerSection>();
   const triggerMap = new Map<string, ResolvedLayerTrigger>();
   const activeCaps: Record<string, true | JsonObject> = {};
+  const activeTables: Record<string, JsonObject> = {};
+  const activeScripts: Record<string, SandboxMechanicScriptDef> = {};
 
   let stateAcc: StateContractDef | undefined;
+  let activeSandboxUi: SandboxUiSurfaceDef | undefined;
+  let permStorage: boolean | undefined;
+  let permLlm: boolean | undefined;
+  let permNetSet: Set<string> | undefined;
 
   const sectionProv: Record<string, LayerProvenanceEntry> = {};
   const triggerProv: Record<string, LayerProvenanceEntry> = {};
   const stateFieldProv: Record<string, LayerProvenanceEntry> = {};
   const capProv: Record<string, LayerProvenanceEntry> = {};
+  const tableProv: Record<string, LayerProvenanceEntry> = {};
+  const scriptProv: Record<string, LayerProvenanceEntry> = {};
 
   for (const layer of orderedLayers) {
     // 1. Fold static prefix sections
@@ -545,6 +699,80 @@ export function foldLayerStack(orderedLayers: readonly PromptLayerDef[]): Folded
         }
       }
     }
+
+    // 5. Fold Tier-1 structured tables (RFC 7396 recursive merge + null tombstone)
+    if (layer.tables !== undefined) {
+      for (const [tableId, tableVal] of Object.entries(layer.tables)) {
+        if (FORBIDDEN_KEYS.has(tableId) || !Object.hasOwn(layer.tables, tableId)) {
+          continue;
+        }
+        if (tableVal === null) {
+          delete activeTables[tableId];
+          recordProvenance(tableProv, tableId, layer.id, 'remove', false);
+          continue;
+        }
+        if (isPlainObject(tableVal)) {
+          const prev = activeTables[tableId];
+          activeTables[tableId] = mergeJsonMergePatch(prev ?? {}, tableVal);
+          recordProvenance(
+            tableProv,
+            tableId,
+            layer.id,
+            prev === undefined ? 'insert' : 'patch',
+            true,
+          );
+        }
+      }
+    }
+
+    // 6. Fold Tier-1 sandbox mechanic scripts (dictionary upsert / null delete)
+    if (layer.scripts !== undefined) {
+      for (const [scriptKey, scriptDef] of Object.entries(layer.scripts)) {
+        if (FORBIDDEN_KEYS.has(scriptKey) || !Object.hasOwn(layer.scripts, scriptKey)) {
+          continue;
+        }
+        if (scriptDef === null) {
+          delete activeScripts[scriptKey];
+          recordProvenance(scriptProv, scriptKey, layer.id, 'remove', false);
+          continue;
+        }
+        const existed = Object.hasOwn(activeScripts, scriptKey);
+        activeScripts[scriptKey] = scriptDef;
+        recordProvenance(scriptProv, scriptKey, layer.id, existed ? 'replace' : 'insert', true);
+      }
+    }
+
+    // 7. Fold Tier-1 sandbox UI surface (Last-Write-Wins; null masks inherited UI)
+    if (layer.sandboxUi !== undefined) {
+      activeSandboxUi = layer.sandboxUi === null ? undefined : layer.sandboxUi;
+    }
+
+    // 8. Fold Tier-1 sandbox permissions (null clears inherited; flags override; net unions)
+    if (layer.permissions !== undefined) {
+      if (layer.permissions === null) {
+        permStorage = undefined;
+        permLlm = undefined;
+        permNetSet = undefined;
+      } else {
+        if (typeof layer.permissions.storage === 'boolean') {
+          permStorage = layer.permissions.storage;
+        }
+        if (typeof layer.permissions.llm === 'boolean') {
+          permLlm = layer.permissions.llm;
+        }
+        if (layer.permissions.net !== undefined) {
+          if (permNetSet === undefined) {
+            permNetSet = new Set<string>();
+          }
+          for (const rawHost of layer.permissions.net) {
+            const host = normalizePermissionHost(rawHost);
+            if (host !== undefined) {
+              permNetSet.add(host);
+            }
+          }
+        }
+      }
+    }
   }
 
   const sortedSections = [...sectionMap.values()].sort((a, b) =>
@@ -561,10 +789,19 @@ export function foldLayerStack(orderedLayers: readonly PromptLayerDef[]): Folded
   const resolvedStateContract = hasNonEmptyState ? stateAcc : undefined;
   const initialWorldState: JsonObject = resolvedStateContract?.initialState ?? {};
 
+  const resolvedPermissions: SandboxPermissionsDef | undefined =
+    permStorage !== undefined || permLlm !== undefined || permNetSet !== undefined
+      ? {
+          ...(permStorage !== undefined ? { storage: permStorage } : {}),
+          ...(permNetSet !== undefined ? { net: [...permNetSet] } : {}),
+          ...(permLlm !== undefined ? { llm: permLlm } : {}),
+        }
+      : undefined;
+
   // Emergent orthogonal tool scoping:
   // - `commit_turn_effects` emerges strictly from non-empty world state tracking
   // - `render_a2ui` emerges strictly from `a2ui` capability
-  // - `resolve_mechanic` emerges strictly from `mechanics` capability
+  // - `resolve_mechanic` emerges from `mechanics` capability OR any active Tier-1 sandbox script
   // (`cast` and `openings` capabilities never inject LLM tools.)
   const activeToolNames: VirtualismCoreToolName[] = [];
   if (hasNonEmptyState) {
@@ -573,7 +810,10 @@ export function foldLayerStack(orderedLayers: readonly PromptLayerDef[]): Folded
   if (Object.hasOwn(activeCaps, BUILTIN_CAPABILITY_IDS.a2ui)) {
     activeToolNames.push('render_a2ui');
   }
-  if (Object.hasOwn(activeCaps, BUILTIN_CAPABILITY_IDS.mechanics)) {
+  if (
+    Object.hasOwn(activeCaps, BUILTIN_CAPABILITY_IDS.mechanics) ||
+    Object.keys(activeScripts).length > 0
+  ) {
     activeToolNames.push('resolve_mechanic');
   }
 
@@ -585,12 +825,18 @@ export function foldLayerStack(orderedLayers: readonly PromptLayerDef[]): Folded
     initialWorldState,
     hasStateTracking: hasNonEmptyState,
     capabilities: activeCaps,
+    tables: activeTables,
+    scripts: activeScripts,
+    ...(activeSandboxUi !== undefined ? { sandboxUi: activeSandboxUi } : {}),
+    ...(resolvedPermissions !== undefined ? { permissions: resolvedPermissions } : {}),
     activeToolNames,
     provenance: {
       sections: sectionProv,
       triggers: triggerProv,
       stateFields: stateFieldProv,
       capabilities: capProv,
+      ...(Object.keys(tableProv).length > 0 ? { tables: tableProv } : {}),
+      ...(Object.keys(scriptProv).length > 0 ? { scripts: scriptProv } : {}),
     },
   };
 }
@@ -751,14 +997,17 @@ export function readOpeningsCapability(
 }
 
 /**
- * Determines whether a layer is directly launchable as a standalone playable experience.
- * Respects explicit `layer.playable` first; otherwise returns true for `recipe` / `story`
- * archetypes or layers providing non-empty `capabilities.openings`.
+ * Determines whether a layer is directly launchable as a standalone playable experience (`vrecipe`).
+ * Respects `layer.kind` first; falls back to deprecated `playable` / `archetype` / `openings`
+ * for unparsed raw object literals without `kind`.
  */
 export function isPlayableLayer(
   layer: Readonly<PromptLayerDef>,
   foldedCapabilities?: Readonly<Record<string, CapabilityConfigValue | null>>,
 ): boolean {
+  if (layer.kind !== undefined) {
+    return layer.kind === 'vrecipe';
+  }
   if (typeof layer.playable === 'boolean') {
     return layer.playable;
   }
@@ -835,6 +1084,36 @@ export function inspectLayerPrimitives(layer: Readonly<PromptLayerDef>): LayerPr
     }
   }
 
+  let tablesUpsert = 0;
+  let tablesRemove = 0;
+  if (layer.tables !== undefined) {
+    for (const [k, v] of Object.entries(layer.tables)) {
+      if (FORBIDDEN_KEYS.has(k) || !Object.hasOwn(layer.tables, k)) {
+        continue;
+      }
+      if (v === null) {
+        tablesRemove += 1;
+      } else {
+        tablesUpsert += 1;
+      }
+    }
+  }
+
+  let scriptsUpsert = 0;
+  let scriptsRemove = 0;
+  if (layer.scripts !== undefined) {
+    for (const [k, v] of Object.entries(layer.scripts)) {
+      if (FORBIDDEN_KEYS.has(k) || !Object.hasOwn(layer.scripts, k)) {
+        continue;
+      }
+      if (v === null) {
+        scriptsRemove += 1;
+      } else {
+        scriptsUpsert += 1;
+      }
+    }
+  }
+
   const includes = layer.includes?.length ?? 0;
 
   return {
@@ -843,6 +1122,9 @@ export function inspectLayerPrimitives(layer: Readonly<PromptLayerDef>): LayerPr
     hasState: stateFields > 0,
     hasCapabilities: capabilitiesEnable + capabilitiesDisable > 0,
     hasIncludes: includes > 0,
+    hasTables: tablesUpsert + tablesRemove > 0,
+    hasScripts: scriptsUpsert + scriptsRemove > 0,
+    hasSandboxUi: layer.sandboxUi !== undefined && layer.sandboxUi !== null,
     counts: {
       sectionsUpsert,
       sectionsRemove,
@@ -852,6 +1134,10 @@ export function inspectLayerPrimitives(layer: Readonly<PromptLayerDef>): LayerPr
       capabilitiesEnable,
       capabilitiesDisable,
       includes,
+      tablesUpsert,
+      tablesRemove,
+      scriptsUpsert,
+      scriptsRemove,
     },
   };
 }

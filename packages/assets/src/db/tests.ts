@@ -60,8 +60,15 @@ describe('VirtualismDatabase & VirtualismDbService', () => {
           'SELECT module_id, version FROM schema_migrations WHERE module_id = ? ORDER BY version ASC',
         )
         .all('assets');
-      expect(migrations).toHaveLength(1);
-      expect(migrations.map((row) => row['version'])).toEqual([1]);
+      expect(migrations).toHaveLength(2);
+      expect(migrations.map((row) => row['version'])).toEqual([1, 2]);
+
+      const columns = db.db
+        .prepare('PRAGMA table_info(prompt_layers)')
+        .all()
+        .map((row) => row['name']);
+      expect(columns).toContain('kind');
+      expect(columns).toContain('folder');
     } finally {
       db.close();
     }

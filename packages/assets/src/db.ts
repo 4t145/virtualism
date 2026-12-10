@@ -60,6 +60,14 @@ CREATE INDEX IF NOT EXISTS idx_staged_code_bundles_status
   ON staged_code_bundles (status, created_at_ms ASC);
 `;
 
+export const ASSETS_SCHEMA_V2_SQL = `
+ALTER TABLE prompt_layers ADD COLUMN kind TEXT NOT NULL DEFAULT 'vlayer';
+ALTER TABLE prompt_layers ADD COLUMN folder TEXT;
+
+CREATE INDEX IF NOT EXISTS idx_prompt_layers_kind_folder
+  ON prompt_layers (kind, folder, id ASC);
+`;
+
 const SCHEMA_MIGRATIONS_DDL = `
 CREATE TABLE IF NOT EXISTS schema_migrations (
   module_id TEXT NOT NULL,
@@ -215,6 +223,7 @@ export class VirtualismDatabase implements VirtualismDbServiceFace, Disposable {
  */
 export function registerAssetsSchema(database: VirtualismDbServiceFace): void {
   database.migrate(ASSETS_SCHEMA_MODULE_ID, 1, ASSETS_SCHEMA_V1_SQL);
+  database.migrate(ASSETS_SCHEMA_MODULE_ID, 2, ASSETS_SCHEMA_V2_SQL);
 }
 
 /**

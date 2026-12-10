@@ -21,9 +21,17 @@ import {
   foldedLayerCompositionSchema,
   promptLayerDefSchema,
   resolvedLayerTriggerSchema,
+  sandboxPermissionsDefSchema,
 } from './layer/schemas.ts';
-import type { PromptLayerDef, ResolvedLayerTrigger, VirtualismCoreToolName } from './layer.ts';
-import type { CharacterDef, StateContractDef } from './manifest.ts';
+import type {
+  PromptLayerDef,
+  ResolvedLayerTrigger,
+  SandboxMechanicScriptDef,
+  SandboxPermissionsDef,
+  SandboxUiSurfaceDef,
+  VirtualismCoreToolName,
+} from './layer.ts';
+import { type CharacterDef, type StateContractDef, stateContractDefSchema } from './manifest.ts';
 import type { NarrativeSegment } from './narrative-xml.ts';
 
 export const VIRTUALISM_RPC_CHANNEL = '/virtualism' as const;
@@ -66,7 +74,15 @@ export interface ScenarioLockPayload {
   readonly hasStateTracking?: boolean;
   /** Unified ephemeral triggers locked for this session. */
   readonly triggersSnapshot?: readonly ResolvedLayerTrigger[];
-  /** Core tools emerging from active capabilities and state contract (`[]` for pure companion chat). */
+  /** Folded Tier-1 structured tables locked for sandbox mechanics (excluded from Tier 0 prompt). */
+  readonly tablesSnapshot?: Readonly<Record<string, JsonObject>>;
+  /** Folded Tier-1 sandbox mechanic scripts locked for this session. */
+  readonly scriptsSnapshot?: Readonly<Record<string, SandboxMechanicScriptDef>>;
+  /** Folded Tier-1 sandbox HTML UI surface locked for this session. */
+  readonly sandboxUiSnapshot?: SandboxUiSurfaceDef;
+  /** Folded Tier-1 sandbox permission declarations locked for this session. */
+  readonly permissionsSnapshot?: SandboxPermissionsDef;
+  /** Core tools emerging from active capabilities, state contract, and sandbox scripts. */
   readonly activeToolNames?: readonly VirtualismCoreToolName[];
   readonly mode: 'dm' | 'multi-agent';
   readonly tailPlacement: 'after-user';
@@ -272,8 +288,10 @@ export interface AssetCatalogSnapshot {
   readonly pendingCodeTrust: readonly PendingCodeTrustSummary[];
 }
 
+export type ExportBundleFormat = 'vlayer' | 'vrecipe' | 'vtavern' | 'polyglot-poster';
+
 export interface ExportBundleRequest {
-  readonly format: 'vtavern' | 'polyglot-poster';
+  readonly format: ExportBundleFormat;
   readonly targetId: LayerId;
   readonly coverPngBase64?: string;
   readonly sourceUrl?: string;
@@ -286,12 +304,47 @@ export interface ExportBundleResponse {
   readonly sha256: CasSha256;
 }
 
+export interface ImportFromUrlRequest {
+  readonly url: string;
+  readonly expectedSha256?: CasSha256;
+  readonly targetFolder?: string;
+}
+
+export type ImportFromUrlOutcome =
+  | {
+      readonly kind: 'imported-fast';
+      readonly packageId: string;
+      readonly packageName: string;
+      readonly version: string;
+      readonly archiveSha256: CasSha256;
+      readonly layerIds: readonly LayerId[];
+      readonly ingestedMediaCount: number;
+      readonly resolvedRemoteInputsCount: number;
+    }
+  | {
+      readonly kind: 'requires-code-trust';
+      readonly pending: PendingCodeTrustSummary;
+    }
+  | {
+      readonly kind: 'rejected';
+      readonly reason: {
+        readonly code: string;
+        readonly message: string;
+      };
+    };
+
+export interface MoveLayersFolderResponse {
+  readonly updatedCount: number;
+  readonly folder?: string;
+}
+
 export interface VirtualismAssetsServiceFace {
   listAssets(): AssetCatalogSnapshot;
   getLayer(id: LayerId): PromptLayerDef | undefined;
   listLayers(): readonly PromptLayerDef[];
   saveLayer(layer: Readonly<PromptLayerDef>): PromptLayerDef;
   deleteLayer(id: LayerId): boolean;
+  moveFolder?(layerIds: readonly LayerId[], folder: string): MoveLayersFolderResponse;
   readCasAsset(
     sha256: CasSha256,
   ): Promise<{ readonly bytes: Uint8Array; readonly mimeType: string } | undefined>;
@@ -308,6 +361,10 @@ export interface VirtualismAssetsServiceFace {
     request: Readonly<ExportBundleRequest>,
     signal: AbortSignal,
   ): Promise<ExportBundleResponse>;
+  importFromUrl?(
+    request: Readonly<ImportFromUrlRequest>,
+    signal: AbortSignal,
+  ): Promise<ImportFromUrlOutcome>;
 }
 
 // ---------------------------------------------------------------------------
@@ -486,7 +543,7 @@ export const VIRTUALISM_RPC_SCHEMAS = {
   'assets/exportBundle': {
     request: z
       .object({
-        format: z.enum(['vtavern', 'polyglot-poster']),
+        format: z.enum(['vlayer', 'vrecipe', 'vtavern', 'polyglot-poster']),
         targetId: layerIdSchema,
         coverPngBase64: z.string().min(1).optional(),
         sourceUrl: z.string().url().optional(),
@@ -505,6 +562,44 @@ export const VIRTUALISM_RPC_SCHEMAS = {
       bytesBase64: z.string(),
       sha256: casSha256Schema,
     }),
+  },
+  'assets/importFromUrl': {
+    request: z
+      .object({
+        url: z.string().url(),
+        expectedSha256: casSha256Schema.optional(),
+        targetFolder: z.string().optional(),
+      })
+      .transform(
+        (raw): ImportFromUrlRequest => ({
+          url: raw.url,
+          ...(raw.expectedSha256 !== undefined ? { expectedSha256: raw.expectedSha256 } : {}),
+          ...(raw.targetFolder !== undefined ? { targetFolder: raw.targetFolder } : {}),
+        }),
+      ),
+    response: z.discriminatedUnion('kind', [
+      z.object({
+        kind: z.literal('imported-fast'),
+        packageId: z.string().min(1),
+        packageName: z.string().min(1),
+        version: z.string().min(1),
+        archiveSha256: casSha256Schema,
+        layerIds: z.array(layerIdSchema),
+        ingestedMediaCount: z.number().int().nonnegative(),
+        resolvedRemoteInputsCount: z.number().int().nonnegative(),
+      }),
+      z.object({
+        kind: z.literal('requires-code-trust'),
+        pending: pendingCodeTrustSummarySchema,
+      }),
+      z.object({
+        kind: z.literal('rejected'),
+        reason: z.object({
+          code: z.string().min(1),
+          message: z.string().min(1),
+        }),
+      }),
+    ]),
   },
   'layers/list': {
     request: emptyRequestSchema,
@@ -528,6 +623,23 @@ export const VIRTUALISM_RPC_SCHEMAS = {
       deleted: z.boolean(),
       layerId: layerIdSchema,
     }),
+  },
+  'layers/moveFolder': {
+    request: z.object({
+      layerIds: z.array(layerIdSchema).min(1),
+      folder: z.string(),
+    }),
+    response: z
+      .object({
+        updatedCount: z.number().int().nonnegative(),
+        folder: z.string().optional(),
+      })
+      .transform(
+        (raw): MoveLayersFolderResponse => ({
+          updatedCount: raw.updatedCount,
+          ...(raw.folder !== undefined ? { folder: raw.folder } : {}),
+        }),
+      ),
   },
   'layers/previewStack': {
     request: z
@@ -684,6 +796,64 @@ export const VIRTUALISM_RPC_SCHEMAS = {
       provider: z.string().min(1),
       model: z.string().min(1),
       reasoningEffort: z.string().min(1).optional(),
+    }),
+  },
+  'sandbox/testScript': {
+    request: z
+      .object({
+        code: z.string().min(1),
+        args: jsonObjectSchema.optional(),
+        worldState: jsonObjectSchema.optional(),
+        stateContract: stateContractDefSchema.optional(),
+        tables: z.record(z.string(), jsonObjectSchema).optional(),
+        seed: z.string().optional(),
+        permissions: sandboxPermissionsDefSchema.optional(),
+        grantedPermissions: sandboxPermissionsDefSchema.optional(),
+      })
+      .transform((raw) => ({
+        code: raw.code,
+        ...(raw.args !== undefined ? { args: raw.args } : {}),
+        ...(raw.worldState !== undefined ? { worldState: raw.worldState } : {}),
+        ...(raw.stateContract !== undefined ? { stateContract: raw.stateContract } : {}),
+        ...(raw.tables !== undefined ? { tables: raw.tables } : {}),
+        ...(raw.seed !== undefined ? { seed: raw.seed } : {}),
+        ...(raw.permissions !== undefined ? { permissions: raw.permissions } : {}),
+        ...(raw.grantedPermissions !== undefined
+          ? { grantedPermissions: raw.grantedPermissions }
+          : {}),
+      })),
+    response: z.discriminatedUnion('ok', [
+      z.object({
+        ok: z.literal(true),
+        data: jsonObjectSchema,
+        nextWorldState: jsonObjectSchema,
+        durationMs: z.number().nonnegative(),
+      }),
+      z.object({
+        ok: z.literal(false),
+        code: z.string().min(1),
+        message: z.string(),
+        durationMs: z.number().nonnegative(),
+      }),
+    ]),
+  },
+  'sandbox/getPermissions': {
+    request: z.object({
+      targetId: layerIdSchema,
+    }),
+    response: z.object({
+      targetId: layerIdSchema,
+      granted: sandboxPermissionsDefSchema,
+    }),
+  },
+  'sandbox/setPermissions': {
+    request: z.object({
+      targetId: layerIdSchema,
+      granted: sandboxPermissionsDefSchema,
+    }),
+    response: z.object({
+      targetId: layerIdSchema,
+      granted: sandboxPermissionsDefSchema,
     }),
   },
 } as const;

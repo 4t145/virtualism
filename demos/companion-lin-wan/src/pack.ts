@@ -29,8 +29,9 @@ function buildCompanionLayer(): PromptLayerDef {
     title: '林晚 · 深夜热可可（1v1 情感陪伴）',
     summary:
       '零工具、零状态表、零 XML 仪式感的纯粹 1v1 中文陪伴对话。自然语境触发的深夜记忆随话题温柔浮现。',
-    archetype: 'persona',
-    playable: true,
+    kind: 'vrecipe',
+    folder: 'companions',
+    tags: ['陪伴', '日常', '1v1'],
     capabilities: {
       [BUILTIN_CAPABILITY_IDS.cast]: {
         actors: {
