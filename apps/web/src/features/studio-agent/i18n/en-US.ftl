@@ -8,6 +8,7 @@ studio-agent-close =
     .title = Close Copilot
 
 studio-agent-session-select-aria = Select Studio Copilot conversation
+studio-agent-session-new-draft = New Chat
 studio-agent-session-untitled = Studio Session
 studio-agent-model-select-aria = Select Studio Copilot model
 studio-agent-model-default = Default Model
@@ -55,8 +56,8 @@ studio-agent-input =
     .placeholder = Ask Copilot to author layers or UI, type @ to reference prompts/state/actors/UI/media, Enter to send…
     .aria-label = Studio Copilot prompt input
 
-studio-agent-mention-btn = @ Assets
-    .aria-label = Insert @ asset mention
+studio-agent-mention-btn = Mention Assets
+    .aria-label = Mention workspace assets
     .title = Mention prompts, triggers, state, scripts, actors, layers, or media assets
 studio-agent-upload-media-btn = Upload Media
     .aria-label = Upload image or audio media asset
@@ -65,7 +66,11 @@ studio-agent-uploading-media = Uploading…
 studio-agent-drop-hint = Drop image or audio files to upload and reference
 studio-agent-unsupported-file = Only PNG, JPEG, WebP, GIF, SVG images and audio files are supported.
 studio-agent-send-btn = Send
+    .aria-label = Send message
+    .title = Send message (Enter)
 studio-agent-cancel-btn = Stop
+    .aria-label = Stop generation
+    .title = Stop generation
 
 studio-agent-mention-popover-aria = Referenceable workspace elements and media assets
 studio-agent-mention-categories-aria = Filter references by category

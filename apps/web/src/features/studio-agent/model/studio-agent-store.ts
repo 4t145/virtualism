@@ -97,6 +97,7 @@ export interface StudioModelCatalog {
 
 export interface StudioAgentSnapshot {
   readonly sessions: readonly SessionSummary[];
+  readonly sessionTitles: Readonly<Record<string, string>>;
   readonly activeSessionId?: SessionId;
   readonly turns: readonly StudioAgentTurn[];
   readonly isStreaming: boolean;
@@ -154,6 +155,7 @@ export interface StudioAgentStore extends ObservableSnapshot<StudioAgentSnapshot
   refreshSessions(signal?: AbortSignal): Promise<void>;
   refreshMediaAssets(signal?: AbortSignal): Promise<void>;
   selectSession(sessionId: SessionId | undefined): void;
+  startNewConversation(): void;
   createNewSession(
     options?: Readonly<{ readonly title?: string; readonly signal?: AbortSignal }>,
   ): Promise<SessionId | undefined>;
@@ -188,6 +190,76 @@ interface MutableTurnState {
 }
 
 const EMPTY_MENTIONS: StudioAssetMentions = { layerIds: [], casSha256s: [], elements: [] };
+const MAX_FALLBACK_SESSION_TITLE_CHARS = 48;
+
+interface LocalSessionTitleEntry {
+  readonly title: string;
+  readonly source: 'event' | 'fallback';
+}
+
+function derivePromptTitleSnippet(rawText: string): string | undefined {
+  const collapsed = rawText.replace(/\s+/g, ' ').trim();
+  if (collapsed.length === 0) {
+    return undefined;
+  }
+  return collapsed.length > MAX_FALLBACK_SESSION_TITLE_CHARS
+    ? collapsed.slice(0, MAX_FALLBACK_SESSION_TITLE_CHARS)
+    : collapsed;
+}
+
+function readSummaryTitle(
+  item: Pick<SessionSummary, 'projections'> | undefined,
+): string | undefined {
+  const rawValues: unknown = item?.projections?.values;
+  if (!isPlainObject(rawValues)) {
+    return undefined;
+  }
+  const rawTitle = rawValues['title'];
+  if (typeof rawTitle !== 'string') {
+    return undefined;
+  }
+  const trimmed = rawTitle.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function withOverlayTitle(item: SessionSummary, resolvedTitle: string | undefined): SessionSummary {
+  if (resolvedTitle === undefined || readSummaryTitle(item) === resolvedTitle) {
+    return item;
+  }
+  const baseProjections = item.projections;
+  return {
+    ...item,
+    projections: {
+      kind: baseProjections?.kind ?? 'sequenced',
+      asOfSeq: baseProjections?.asOfSeq ?? 0,
+      values: {
+        ...(baseProjections?.values ?? {}),
+        title: resolvedTitle,
+      },
+    },
+  };
+}
+
+function createSyntheticSessionSummary(
+  sessionId: SessionId,
+  updatedAt: number,
+  explicitTitle?: string,
+): SessionSummary {
+  return {
+    sessionId,
+    updatedAt,
+    agentAvailable: true,
+    running: false,
+    blank: true,
+    projections: {
+      kind: 'sequenced',
+      asOfSeq: 0,
+      values: {
+        ...(explicitTitle !== undefined ? { title: explicitTitle } : {}),
+      },
+    },
+  };
+}
 
 function mintRequestId(): SessionRequestId {
   const raw =
@@ -395,6 +467,7 @@ export function createStudioAgentStore(
   deps: Readonly<StudioAgentControllerDeps>,
 ): StudioAgentStore {
   let sessions: readonly SessionSummary[] = [];
+  let sessionTitles: Readonly<Record<string, string>> = {};
   let activeSessionId: SessionId | undefined = deps.initialSessionId;
   let turnsByNumber = new Map<number, MutableTurnState>();
   let currentTurnNumber = 0;
@@ -416,9 +489,106 @@ export function createStudioAgentStore(
   let revision = 0;
   let disposed = false;
 
+  const knownSessionsById = new Map<SessionId, SessionSummary>();
+  const locallyCreatedSessionIds = new Set<SessionId>();
+  const sessionTitleEntries = new Map<SessionId, LocalSessionTitleEntry>();
+
   let followAbortController: AbortController | null = null;
   let followEpoch = 0;
   const seenAppliedToolCallIds = new Set<string>();
+
+  const nextSessionUpdatedAt = (): number => {
+    let maxUpdatedAt = 0;
+    for (const item of knownSessionsById.values()) {
+      if (item.updatedAt > maxUpdatedAt) {
+        maxUpdatedAt = item.updatedAt;
+      }
+    }
+    return Math.max(Date.now(), maxUpdatedAt + 1);
+  };
+
+  const resolveEffectiveTitle = (item: SessionSummary): string | undefined => {
+    const localEntry = sessionTitleEntries.get(item.sessionId);
+    if (localEntry?.source === 'event') {
+      return localEntry.title;
+    }
+    return readSummaryTitle(item) ?? localEntry?.title;
+  };
+
+  const rebuildSessionsList = (): void => {
+    const ordered = [...knownSessionsById.values()]
+      .sort((left, right) => right.updatedAt - left.updatedAt)
+      .map((item) => withOverlayTitle(item, resolveEffectiveTitle(item)));
+    sessions = ordered;
+
+    const nextTitles: Record<string, string> = {};
+    for (const [sessionId, entry] of sessionTitleEntries.entries()) {
+      nextTitles[sessionId] = entry.title;
+    }
+    for (const item of ordered) {
+      const resolved = readSummaryTitle(item);
+      if (resolved !== undefined) {
+        nextTitles[item.sessionId] = resolved;
+      }
+    }
+    sessionTitles = nextTitles;
+  };
+
+  const ensureKnownSession = (
+    sessionId: SessionId,
+    options?: Readonly<{ readonly blank?: boolean; readonly touchUpdatedAt?: boolean }>,
+  ): void => {
+    const existing = knownSessionsById.get(sessionId);
+    const nextUpdatedAt =
+      options?.touchUpdatedAt === true
+        ? nextSessionUpdatedAt()
+        : (existing?.updatedAt ?? nextSessionUpdatedAt());
+    if (existing === undefined) {
+      const base = createSyntheticSessionSummary(sessionId, nextUpdatedAt);
+      knownSessionsById.set(
+        sessionId,
+        options?.blank !== undefined ? { ...base, blank: options.blank } : base,
+      );
+      return;
+    }
+    const nextBlank = options?.blank ?? existing.blank;
+    if (nextUpdatedAt !== existing.updatedAt || nextBlank !== existing.blank) {
+      knownSessionsById.set(sessionId, {
+        ...existing,
+        updatedAt: nextUpdatedAt,
+        blank: nextBlank,
+      });
+    }
+  };
+
+  const retainActiveSessionBeforeSwitch = (): void => {
+    if (activeSessionId === undefined) {
+      return;
+    }
+    if (
+      !sessionTitleEntries.has(activeSessionId) &&
+      readSummaryTitle(knownSessionsById.get(activeSessionId)) === undefined
+    ) {
+      const firstTurn = turnsByNumber.get(1);
+      const fallbackFromTurn =
+        firstTurn?.userText !== undefined
+          ? derivePromptTitleSnippet(firstTurn.userText)
+          : undefined;
+      if (fallbackFromTurn !== undefined) {
+        sessionTitleEntries.set(activeSessionId, {
+          title: fallbackFromTurn,
+          source: 'fallback',
+        });
+      }
+    }
+    if (!knownSessionsById.has(activeSessionId)) {
+      locallyCreatedSessionIds.add(activeSessionId);
+    }
+    ensureKnownSession(activeSessionId, {
+      ...(turnsByNumber.size > 0 ? { blank: false } : {}),
+    });
+    rebuildSessionsList();
+  };
 
   const buildSnapshot = (): StudioAgentSnapshot => {
     const orderedTurns = [...turnsByNumber.keys()]
@@ -431,6 +601,7 @@ export function createStudioAgentStore(
 
     return {
       sessions,
+      sessionTitles,
       ...(activeSessionId !== undefined ? { activeSessionId } : {}),
       turns: orderedTurns,
       isStreaming,
@@ -477,6 +648,7 @@ export function createStudioAgentStore(
   const foldEvent = (
     event: Readonly<StudioEventLike>,
     isLive: boolean,
+    targetSessionId: SessionId,
   ): {
     readonly mutated: boolean;
     readonly mutatedLayers: readonly PromptLayerDef[];
@@ -488,6 +660,24 @@ export function createStudioAgentStore(
     }
 
     switch (event.type) {
+      case 'session/title': {
+        const rawTitle = data['title'];
+        if (typeof rawTitle !== 'string') {
+          return { mutated: false, mutatedLayers: [], deletedLayerIds: [] };
+        }
+        const trimmedTitle = rawTitle.trim();
+        if (trimmedTitle.length === 0) {
+          return { mutated: false, mutatedLayers: [], deletedLayerIds: [] };
+        }
+        sessionTitleEntries.set(targetSessionId, {
+          title: trimmedTitle,
+          source: 'event',
+        });
+        ensureKnownSession(targetSessionId);
+        rebuildSessionsList();
+        return { mutated: true, mutatedLayers: [], deletedLayerIds: [] };
+      }
+
       case 'model/selection': {
         const provider = data['provider'];
         const model = data['model'];
@@ -563,6 +753,21 @@ export function createStudioAgentStore(
             : text;
         turnState.userText = combined;
         turnState.mentions = extractStudioAssetMentions(combined);
+        if (
+          targetTurn === 1 &&
+          !sessionTitleEntries.has(targetSessionId) &&
+          readSummaryTitle(knownSessionsById.get(targetSessionId)) === undefined
+        ) {
+          const snippet = derivePromptTitleSnippet(text);
+          if (snippet !== undefined) {
+            sessionTitleEntries.set(targetSessionId, {
+              title: snippet,
+              source: 'fallback',
+            });
+            ensureKnownSession(targetSessionId, { blank: false });
+            rebuildSessionsList();
+          }
+        }
         return { mutated: true, mutatedLayers: [], deletedLayerIds: [] };
       }
 
@@ -928,7 +1133,7 @@ export function createStudioAgentStore(
             currentTurnNumber = 0;
             attemptTurnStep.clear();
             for (const rec of frame.records) {
-              foldEvent(rec.event, false);
+              foldEvent(rec.event, false, sessionId);
             }
 
             const activeAttempt = frame.assistantStream?.activeAttempt;
@@ -961,6 +1166,7 @@ export function createStudioAgentStore(
                       },
                     },
                     false,
+                    sessionId,
                   );
                 } else if (recType === 'reasoning-chunks' && texts.length > 0) {
                   foldEvent(
@@ -975,6 +1181,7 @@ export function createStudioAgentStore(
                       },
                     },
                     false,
+                    sessionId,
                   );
                 }
               }
@@ -984,7 +1191,7 @@ export function createStudioAgentStore(
             }
             publish();
           } else if (frame.type === 'event') {
-            const outcome = foldEvent(frame.event, true);
+            const outcome = foldEvent(frame.event, true, sessionId);
             let streamingChanged = false;
             if (frame.event.type === 'turn/start' && !isStreaming) {
               isStreaming = true;
@@ -1001,6 +1208,9 @@ export function createStudioAgentStore(
             }
             if (outcome.deletedLayerIds.length > 0) {
               deps.onLayersDeleted?.(outcome.deletedLayerIds);
+            }
+            if (frame.event.type === 'turn/end') {
+              void refreshSessions();
             }
           } else if (frame.type === 'assistant-stream') {
             const inner = frame.frame;
@@ -1025,6 +1235,7 @@ export function createStudioAgentStore(
                     },
                   },
                   true,
+                  sessionId,
                 );
                 if (outcome.mutated) {
                   publish();
@@ -1079,21 +1290,39 @@ export function createStudioAgentStore(
       return;
     }
     const studioSessions = res.value.items.filter((item) => isStudioAgentSessionSummary(item));
-    sessions = studioSessions;
+    const serverIds = new Set<SessionId>();
+    for (const item of studioSessions) {
+      serverIds.add(item.sessionId);
+      knownSessionsById.set(item.sessionId, item);
+    }
+
+    // Preserve locally created / currently active sessions that the host list hasn't indexed yet,
+    // while pruning sessions that no longer exist on the host.
+    for (const existingId of [...knownSessionsById.keys()]) {
+      if (
+        !serverIds.has(existingId) &&
+        !locallyCreatedSessionIds.has(existingId) &&
+        existingId !== activeSessionId
+      ) {
+        knownSessionsById.delete(existingId);
+      }
+    }
 
     if (
       activeSessionId !== undefined &&
       studioSessions.length > 0 &&
-      !studioSessions.some((item) => item.sessionId === activeSessionId)
+      !serverIds.has(activeSessionId) &&
+      !locallyCreatedSessionIds.has(activeSessionId)
     ) {
-      // Preserve freshly created session if host list hasn't indexed it yet; only drop stale persisted IDs
-      // when there are no local turns and follow hasn't started.
+      // Only drop stale persisted IDs when there are no local turns and follow hasn't started.
       if (turnsByNumber.size === 0 && followAbortController === null) {
+        knownSessionsById.delete(activeSessionId);
         activeSessionId = studioSessions[0]?.sessionId;
         deps.onSessionChange?.(activeSessionId);
       }
     }
 
+    rebuildSessionsList();
     publish();
   };
 
@@ -1166,10 +1395,25 @@ export function createStudioAgentStore(
       }
 
       const nextSessionId = res.value.sessionId;
+      const explicitTitle =
+        options?.title !== undefined && options.title.trim().length > 0
+          ? options.title.trim()
+          : undefined;
+      retainActiveSessionBeforeSwitch();
+      if (explicitTitle !== undefined) {
+        sessionTitleEntries.set(nextSessionId, { title: explicitTitle, source: 'event' });
+      }
+      locallyCreatedSessionIds.add(nextSessionId);
+      knownSessionsById.set(
+        nextSessionId,
+        createSyntheticSessionSummary(nextSessionId, nextSessionUpdatedAt(), explicitTitle),
+      );
+
       activeSessionId = nextSessionId;
       turnsByNumber = new Map();
       currentTurnNumber = 0;
       isStreaming = false;
+      rebuildSessionsList();
       deps.onSessionChange?.(nextSessionId);
       publish();
 
@@ -1182,6 +1426,21 @@ export function createStudioAgentStore(
         publish();
       }
     }
+  };
+
+  const startNewConversation = (): void => {
+    if (disposed || (activeSessionId === undefined && turnsByNumber.size === 0)) {
+      return;
+    }
+    retainActiveSessionBeforeSwitch();
+    stopFollow();
+    activeSessionId = undefined;
+    turnsByNumber = new Map();
+    currentTurnNumber = 0;
+    isStreaming = false;
+    lastError = null;
+    deps.onSessionChange?.(undefined);
+    publish();
   };
 
   return {
@@ -1211,12 +1470,14 @@ export function createStudioAgentStore(
     refreshMediaAssets,
 
     selectSession(sessionId: SessionId | undefined): void {
-      if (
-        activeSessionId === sessionId &&
-        (sessionId === undefined || followAbortController !== null)
-      ) {
+      if (sessionId === undefined) {
+        startNewConversation();
         return;
       }
+      if (activeSessionId === sessionId && followAbortController !== null) {
+        return;
+      }
+      retainActiveSessionBeforeSwitch();
       stopFollow();
       activeSessionId = sessionId;
       turnsByNumber = new Map();
@@ -1226,16 +1487,16 @@ export function createStudioAgentStore(
       deps.onSessionChange?.(sessionId);
       publish();
 
-      if (sessionId !== undefined) {
-        attachFollow(sessionId);
-        if (
-          workspaceFocus.activeProjectId !== undefined ||
-          workspaceFocus.focusedLayerId !== undefined
-        ) {
-          void pushWorkspaceContextToHost(sessionId, workspaceFocus);
-        }
+      attachFollow(sessionId);
+      if (
+        workspaceFocus.activeProjectId !== undefined ||
+        workspaceFocus.focusedLayerId !== undefined
+      ) {
+        void pushWorkspaceContextToHost(sessionId, workspaceFocus);
       }
     },
+
+    startNewConversation,
 
     createNewSession,
 
@@ -1261,6 +1522,22 @@ export function createStudioAgentStore(
       } else if (followAbortController === null) {
         attachFollow(targetSessionId);
       }
+
+      if (
+        !sessionTitleEntries.has(targetSessionId) &&
+        readSummaryTitle(knownSessionsById.get(targetSessionId)) === undefined
+      ) {
+        const promptSnippet = derivePromptTitleSnippet(trimmed);
+        if (promptSnippet !== undefined) {
+          sessionTitleEntries.set(targetSessionId, {
+            title: promptSnippet,
+            source: 'fallback',
+          });
+        }
+      }
+      ensureKnownSession(targetSessionId, { blank: false, touchUpdatedAt: true });
+      rebuildSessionsList();
+      publish();
 
       const promptFn = deps.remote.session?.prompt;
       if (typeof promptFn !== 'function') {
@@ -1288,6 +1565,7 @@ export function createStudioAgentStore(
         return { ok: false, code: res.error.code, message: res.error.message };
       }
 
+      void refreshSessions(signal);
       return { ok: true };
     },
 

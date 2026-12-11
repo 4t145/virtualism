@@ -14,6 +14,7 @@ import {
 } from '@virtualism/shared';
 import {
   AlertCircle,
+  ArrowUp,
   AtSign,
   BookOpen,
   CheckCircle2,
@@ -93,6 +94,7 @@ const ACCEPTED_MEDIA_FILE_ATTR =
   'image/png,image/jpeg,image/webp,image/gif,image/svg+xml,audio/mpeg,audio/ogg,audio/wav,audio/webm';
 
 const MODEL_VALUE_DELIMITER = '::';
+const NEW_DRAFT_SESSION_VALUE = '__new_draft__' as const;
 
 function isSupportedMediaFile(file: File): boolean {
   const mime = file.type.trim().toLowerCase();
@@ -345,23 +347,44 @@ export function StudioAgentPane({
       ? layerById.get(snapshot.workspaceFocus.focusedLayerId)
       : focusedLayerProp;
 
-  const sessionOptions = useMemo(
-    () =>
-      snapshot.sessions.map((item) => {
-        const rawTitle = item.projections?.values?.['title'];
-        const label =
-          typeof rawTitle === 'string' && rawTitle.trim().length > 0
-            ? rawTitle.trim()
-            : `${formatFluentMessage(l10n, 'studio-agent-session-untitled')} (${String(item.sessionId).slice(-6)})`;
-        return { sessionId: item.sessionId, label };
-      }),
-    [snapshot.sessions, l10n],
-  );
+  const isDraftSession = snapshot.activeSessionId === undefined;
+  const newDraftSessionLabel = formatFluentMessage(l10n, 'studio-agent-session-new-draft');
+
+  const sessionOptions = useMemo(() => {
+    const rawItems = snapshot.sessions.map((item) => {
+      const projTitle = item.projections?.values?.['title'];
+      const rawTitle =
+        typeof projTitle === 'string' && projTitle.trim().length > 0
+          ? projTitle.trim()
+          : snapshot.sessionTitles[item.sessionId]?.trim();
+      const baseLabel =
+        rawTitle !== undefined && rawTitle.length > 0
+          ? rawTitle
+          : `${formatFluentMessage(l10n, 'studio-agent-session-untitled')} (${String(item.sessionId).slice(-4)})`;
+      return { sessionId: item.sessionId, baseLabel };
+    });
+
+    const labelCounts = new Map<string, number>();
+    for (const item of rawItems) {
+      labelCounts.set(item.baseLabel, (labelCounts.get(item.baseLabel) ?? 0) + 1);
+    }
+
+    return rawItems.map((item) => ({
+      sessionId: item.sessionId,
+      label:
+        (labelCounts.get(item.baseLabel) ?? 0) > 1
+          ? `${item.baseLabel} (${String(item.sessionId).slice(-4)})`
+          : item.baseLabel,
+    }));
+  }, [snapshot.sessions, snapshot.sessionTitles, l10n]);
 
   const activeSessionTitle = useMemo(() => {
+    if (isDraftSession) {
+      return newDraftSessionLabel;
+    }
     const matched = sessionOptions.find((item) => item.sessionId === snapshot.activeSessionId);
     return matched?.label ?? formatFluentMessage(l10n, 'studio-agent-session-untitled');
-  }, [sessionOptions, snapshot.activeSessionId, l10n]);
+  }, [isDraftSession, newDraftSessionLabel, sessionOptions, snapshot.activeSessionId, l10n]);
 
   const modelValue = useMemo(() => {
     if (snapshot.selectedModel !== undefined) {
@@ -889,13 +912,49 @@ export function StudioAgentPane({
       data-studio-agent-pane="true"
       className="flex h-full min-h-0 w-[360px] shrink-0 flex-col border-l border-border-subtle bg-surface-panel xl:w-[400px]"
     >
-      {/* Top Bar */}
+      {/* Top Bar & Session History Switcher */}
       <div className="flex h-11 shrink-0 items-center justify-between gap-1.5 border-b border-border-subtle px-3">
-        <div className="flex min-w-0 items-center gap-1.5">
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">
           <Sparkles className="h-4 w-4 shrink-0 text-accent-primary" aria-hidden="true" />
-          <h2 className="truncate text-xs font-semibold text-fg-primary">
-            {formatFluentMessage(l10n, 'studio-agent-title')}
-          </h2>
+          {hasSessionSelect ? (
+            <div className="min-w-0 flex-1">
+              <Select
+                value={snapshot.activeSessionId ?? NEW_DRAFT_SESSION_VALUE}
+                onValueChange={(val) => {
+                  if (val === NEW_DRAFT_SESSION_VALUE) {
+                    controller.startNewConversation();
+                    return;
+                  }
+                  if (val.length > 0) {
+                    controller.selectSession(val as SessionId);
+                  }
+                }}
+              >
+                <SelectTrigger
+                  data-studio-agent-session-select="true"
+                  title={activeSessionTitle}
+                  aria-label={formatFluentMessage(l10n, 'studio-agent-session-select-aria')}
+                  className="h-7 min-w-0 border-transparent bg-transparent px-1.5 py-0.5 text-xs font-medium shadow-none hover:bg-surface-elevated"
+                >
+                  <SelectValue placeholder={newDraftSessionLabel} />
+                </SelectTrigger>
+                <SelectContent>
+                  {isDraftSession && (
+                    <SelectItem value={NEW_DRAFT_SESSION_VALUE}>{newDraftSessionLabel}</SelectItem>
+                  )}
+                  {sessionOptions.map((item) => (
+                    <SelectItem key={item.sessionId} value={item.sessionId}>
+                      {item.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          ) : (
+            <h2 className="truncate text-xs font-semibold text-fg-primary">
+              {formatFluentMessage(l10n, 'studio-agent-title')}
+            </h2>
+          )}
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
@@ -904,12 +963,15 @@ export function StudioAgentPane({
             variant="ghost"
             size="icon"
             className="h-7 w-7"
-            disabled={snapshot.creatingSession}
+            disabled={
+              snapshot.creatingSession ||
+              (snapshot.activeSessionId === undefined && snapshot.turns.length === 0)
+            }
             data-studio-agent-new-session="true"
             aria-label={formatFluentAttribute(l10n, 'studio-agent-new-session', 'aria-label')}
             title={formatFluentAttribute(l10n, 'studio-agent-new-session', 'title')}
             onClick={() => {
-              void controller.createNewSession();
+              controller.startNewConversation();
             }}
           >
             {snapshot.creatingSession ? (
@@ -933,97 +995,11 @@ export function StudioAgentPane({
         </div>
       </div>
 
-      {/* Session / Model Selector & Active Workspace Focus Chip */}
-      <div className="flex shrink-0 flex-col gap-1.5 border-b border-border-subtle bg-surface-canvas/50 px-3 py-2">
-        {(hasSessionSelect || hasModelSelect) && (
-          <div
-            className={
-              hasSessionSelect && hasModelSelect
-                ? 'grid grid-cols-2 gap-1.5'
-                : 'flex items-center gap-1.5'
-            }
-          >
-            {hasSessionSelect && (
-              <div className={hasModelSelect ? 'min-w-0' : 'min-w-0 flex-1'}>
-                <Select
-                  value={snapshot.activeSessionId ?? ''}
-                  onValueChange={(val) => {
-                    if (val.length > 0) {
-                      controller.selectSession(val as SessionId);
-                    }
-                  }}
-                >
-                  <SelectTrigger
-                    data-studio-agent-session-select="true"
-                    title={activeSessionTitle}
-                    aria-label={formatFluentMessage(l10n, 'studio-agent-session-select-aria')}
-                    className="h-7 min-w-0 px-2.5 py-1 text-xs"
-                  >
-                    <SelectValue
-                      placeholder={formatFluentMessage(l10n, 'studio-agent-session-untitled')}
-                    />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {sessionOptions.map((item) => (
-                      <SelectItem key={item.sessionId} value={item.sessionId}>
-                        {item.label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-            )}
-
-            {hasModelSelect && snapshot.modelCatalog !== undefined && (
-              <div className={hasSessionSelect ? 'min-w-0' : 'min-w-0 flex-1'}>
-                <Select
-                  value={modelValue}
-                  onValueChange={(val) => {
-                    const splitIdx = val.indexOf(MODEL_VALUE_DELIMITER);
-                    if (splitIdx <= 0) {
-                      return;
-                    }
-                    const provider = val.slice(0, splitIdx);
-                    const model = val.slice(splitIdx + MODEL_VALUE_DELIMITER.length);
-                    if (provider.length > 0 && model.length > 0) {
-                      void controller.selectModel({ provider, model });
-                    }
-                  }}
-                >
-                  <SelectTrigger
-                    data-studio-agent-model-select="true"
-                    title={activeModelLabel}
-                    aria-label={formatFluentMessage(l10n, 'studio-agent-model-select-aria')}
-                    className="h-7 min-w-0 px-2.5 py-1 text-xs"
-                  >
-                    <SelectValue
-                      placeholder={formatFluentMessage(l10n, 'studio-agent-model-default')}
-                    />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {snapshot.modelCatalog.groups.map((group) => (
-                      <SelectGroup key={group.id}>
-                        <SelectLabel>{group.name}</SelectLabel>
-                        {group.models.map((model) => (
-                          <SelectItem
-                            key={`${group.id}${MODEL_VALUE_DELIMITER}${model.id}`}
-                            value={`${group.id}${MODEL_VALUE_DELIMITER}${model.id}`}
-                          >
-                            {model.name}
-                          </SelectItem>
-                        ))}
-                      </SelectGroup>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-            )}
-          </div>
-        )}
-
+      {/* Compact Workspace Focus Strip */}
+      <div className="flex shrink-0 items-center border-b border-border-subtle bg-surface-canvas/50 px-3 py-1.5">
         <div
           data-studio-agent-focus-chip="true"
-          className="flex flex-wrap items-center gap-1 text-[11px] text-fg-secondary"
+          className="flex min-w-0 flex-wrap items-center gap-1 text-[11px] text-fg-secondary"
         >
           <Badge
             variant="muted"
@@ -1157,17 +1133,14 @@ export function StudioAgentPane({
         )}
       </div>
 
-      {/* Bottom Composer with 7-Category @ Mention Popover & Media Upload / Drag-Drop / Paste */}
+      {/* Unified Bottom Composer with Icon-Only Buttons & In-Composer Model Selector */}
       <section
         data-studio-agent-composer="true"
         aria-label={formatFluentAttribute(l10n, 'studio-agent-input', 'aria-label')}
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}
         onDrop={handleDrop}
-        className={cn(
-          'relative shrink-0 border-t border-border-subtle bg-surface-panel p-2.5 transition-colors',
-          draggingFiles && 'bg-accent-primary/10 ring-2 ring-inset ring-accent-primary/60',
-        )}
+        className="relative shrink-0 border-t border-border-subtle bg-surface-panel p-2.5"
       >
         {mentionMenuOpen && (
           <AssetMentionPopover
@@ -1207,116 +1180,168 @@ export function StudioAgentPane({
           </div>
         )}
 
-        <Textarea
-          ref={textareaRef}
-          rows={3}
-          data-studio-agent-input="true"
-          value={composerText}
-          placeholder={formatFluentAttribute(l10n, 'studio-agent-input', 'placeholder')}
-          aria-label={formatFluentAttribute(l10n, 'studio-agent-input', 'aria-label')}
-          onChange={(event) => {
-            const nextValue = event.target.value;
-            const nextCaret = event.target.selectionStart ?? nextValue.length;
-            setComposerText(nextValue);
-            setCaretOffset(nextCaret);
-            setDismissedAtOffset(null);
-          }}
-          onSelect={(event) => {
-            setCaretOffset(event.currentTarget.selectionStart ?? composerText.length);
-          }}
-          onKeyUp={(event) => {
-            setCaretOffset(event.currentTarget.selectionStart ?? composerText.length);
-          }}
-          onClick={(event) => {
-            setCaretOffset(event.currentTarget.selectionStart ?? composerText.length);
-          }}
-          onKeyDown={handleComposerKeyDown}
-          onPaste={handleComposerPaste}
-          className="min-h-[68px] resize-none bg-surface-canvas text-xs leading-relaxed"
-        />
-
-        <div className="mt-2 flex items-center justify-between gap-1.5">
-          <div className="flex items-center gap-1">
-            <Button
-              type="button"
-              variant={mentionMenuOpen ? 'secondary' : 'ghost'}
-              size="sm"
-              className="h-7 gap-1 px-2 text-[11px]"
-              data-studio-mention-btn="true"
-              aria-label={formatFluentAttribute(l10n, 'studio-agent-mention-btn', 'aria-label')}
-              title={formatFluentAttribute(l10n, 'studio-agent-mention-btn', 'title')}
-              onClick={handleToggleMentionTrigger}
-            >
-              <AtSign className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{formatFluentMessage(l10n, 'studio-agent-mention-btn')}</span>
-            </Button>
-
-            <input
-              ref={fileInputRef}
-              type="file"
-              data-studio-upload-media-input="true"
-              accept={ACCEPTED_MEDIA_FILE_ATTR}
-              className="hidden"
-              onChange={handleFileInputChange}
-            />
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              disabled={snapshot.uploadingMedia}
-              className="h-7 gap-1 px-2 text-[11px]"
-              data-studio-upload-media-btn="true"
-              aria-label={formatFluentAttribute(
-                l10n,
-                'studio-agent-upload-media-btn',
-                'aria-label',
-              )}
-              title={formatFluentAttribute(l10n, 'studio-agent-upload-media-btn', 'title')}
-              onClick={() => fileInputRef.current?.click()}
-            >
-              {snapshot.uploadingMedia ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-              ) : (
-                <ImagePlus className="h-3.5 w-3.5" aria-hidden="true" />
-              )}
-              <span>
-                {snapshot.uploadingMedia
-                  ? formatFluentMessage(l10n, 'studio-agent-uploading-media')
-                  : formatFluentMessage(l10n, 'studio-agent-upload-media-btn')}
-              </span>
-            </Button>
-          </div>
-
-          {snapshot.isStreaming ? (
-            <Button
-              type="button"
-              variant="destructive"
-              size="sm"
-              className="h-7 gap-1 px-2.5 text-[11px]"
-              data-studio-agent-cancel="true"
-              onClick={() => {
-                void controller.cancelTurn();
-              }}
-            >
-              <Square className="h-3 w-3" aria-hidden="true" />
-              <span>{formatFluentMessage(l10n, 'studio-agent-cancel-btn')}</span>
-            </Button>
-          ) : (
-            <Button
-              type="button"
-              variant="default"
-              size="sm"
-              disabled={composerText.trim().length === 0 || snapshot.creatingSession}
-              className="h-7 gap-1 px-2.5 text-[11px]"
-              data-studio-agent-send="true"
-              onClick={() => {
-                void handleSendText(composerText);
-              }}
-            >
-              <SendHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{formatFluentMessage(l10n, 'studio-agent-send-btn')}</span>
-            </Button>
+        <div
+          className={cn(
+            'rounded-xl border border-border-strong bg-surface-canvas p-2 shadow-xs transition-colors focus-within:border-accent-primary/60 focus-within:ring-1 focus-within:ring-accent-primary/25',
+            draggingFiles && 'border-accent-primary bg-accent-primary/10',
           )}
+        >
+          <Textarea
+            ref={textareaRef}
+            rows={3}
+            data-studio-agent-input="true"
+            value={composerText}
+            placeholder={formatFluentAttribute(l10n, 'studio-agent-input', 'placeholder')}
+            aria-label={formatFluentAttribute(l10n, 'studio-agent-input', 'aria-label')}
+            onChange={(event) => {
+              const nextValue = event.target.value;
+              const nextCaret = event.target.selectionStart ?? nextValue.length;
+              setComposerText(nextValue);
+              setCaretOffset(nextCaret);
+              setDismissedAtOffset(null);
+            }}
+            onSelect={(event) => {
+              setCaretOffset(event.currentTarget.selectionStart ?? composerText.length);
+            }}
+            onKeyUp={(event) => {
+              setCaretOffset(event.currentTarget.selectionStart ?? composerText.length);
+            }}
+            onClick={(event) => {
+              setCaretOffset(event.currentTarget.selectionStart ?? composerText.length);
+            }}
+            onKeyDown={handleComposerKeyDown}
+            onPaste={handleComposerPaste}
+            className="min-h-[60px] w-full resize-none border-0 bg-transparent px-1 py-0.5 text-xs leading-relaxed shadow-none focus-visible:ring-0"
+          />
+
+          <div className="mt-1.5 flex items-center justify-between gap-1.5 pt-1">
+            <div className="flex min-w-0 flex-1 items-center gap-1">
+              <Button
+                type="button"
+                variant={mentionMenuOpen ? 'secondary' : 'ghost'}
+                size="icon"
+                className="h-7 w-7 shrink-0 rounded-md text-fg-secondary hover:text-fg-primary"
+                data-studio-mention-btn="true"
+                aria-label={formatFluentAttribute(l10n, 'studio-agent-mention-btn', 'aria-label')}
+                title={formatFluentAttribute(l10n, 'studio-agent-mention-btn', 'title')}
+                onClick={handleToggleMentionTrigger}
+              >
+                <AtSign className="h-3.5 w-3.5" aria-hidden="true" />
+              </Button>
+
+              <input
+                ref={fileInputRef}
+                type="file"
+                data-studio-upload-media-input="true"
+                accept={ACCEPTED_MEDIA_FILE_ATTR}
+                className="hidden"
+                onChange={handleFileInputChange}
+              />
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                disabled={snapshot.uploadingMedia}
+                className="h-7 w-7 shrink-0 rounded-md text-fg-secondary hover:text-fg-primary"
+                data-studio-upload-media-btn="true"
+                aria-label={
+                  snapshot.uploadingMedia
+                    ? formatFluentMessage(l10n, 'studio-agent-uploading-media')
+                    : formatFluentAttribute(l10n, 'studio-agent-upload-media-btn', 'aria-label')
+                }
+                title={
+                  snapshot.uploadingMedia
+                    ? formatFluentMessage(l10n, 'studio-agent-uploading-media')
+                    : formatFluentAttribute(l10n, 'studio-agent-upload-media-btn', 'title')
+                }
+                onClick={() => fileInputRef.current?.click()}
+              >
+                {snapshot.uploadingMedia ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <ImagePlus className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+              </Button>
+
+              {hasModelSelect && snapshot.modelCatalog !== undefined && (
+                <Select
+                  value={modelValue}
+                  onValueChange={(val) => {
+                    const splitIdx = val.indexOf(MODEL_VALUE_DELIMITER);
+                    if (splitIdx <= 0) {
+                      return;
+                    }
+                    const provider = val.slice(0, splitIdx);
+                    const model = val.slice(splitIdx + MODEL_VALUE_DELIMITER.length);
+                    if (provider.length > 0 && model.length > 0) {
+                      void controller.selectModel({ provider, model });
+                    }
+                  }}
+                >
+                  <SelectTrigger
+                    data-studio-agent-model-select="true"
+                    title={activeModelLabel}
+                    aria-label={formatFluentMessage(l10n, 'studio-agent-model-select-aria')}
+                    className="h-7 w-auto max-w-[176px] min-w-0 gap-1 rounded-md border-transparent bg-surface-panel px-2 py-0.5 text-[11px] text-fg-secondary shadow-none hover:bg-surface-elevated hover:text-fg-primary"
+                  >
+                    <SelectValue
+                      placeholder={formatFluentMessage(l10n, 'studio-agent-model-default')}
+                    />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {snapshot.modelCatalog.groups.map((group) => (
+                      <SelectGroup key={group.id}>
+                        <SelectLabel>{group.name}</SelectLabel>
+                        {group.models.map((model) => (
+                          <SelectItem
+                            key={`${group.id}${MODEL_VALUE_DELIMITER}${model.id}`}
+                            value={`${group.id}${MODEL_VALUE_DELIMITER}${model.id}`}
+                          >
+                            {model.name}
+                          </SelectItem>
+                        ))}
+                      </SelectGroup>
+                    ))}
+                  </SelectContent>
+                </Select>
+              )}
+            </div>
+
+            <div className="shrink-0">
+              {snapshot.isStreaming ? (
+                <Button
+                  type="button"
+                  variant="destructive"
+                  size="icon"
+                  className="h-7 w-7 shrink-0 rounded-lg"
+                  data-studio-agent-cancel="true"
+                  aria-label={formatFluentAttribute(l10n, 'studio-agent-cancel-btn', 'aria-label')}
+                  title={formatFluentAttribute(l10n, 'studio-agent-cancel-btn', 'title')}
+                  onClick={() => {
+                    void controller.cancelTurn();
+                  }}
+                >
+                  <Square className="h-3 w-3 fill-current" aria-hidden="true" />
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  variant="default"
+                  size="icon"
+                  disabled={composerText.trim().length === 0 || snapshot.creatingSession}
+                  className="h-7 w-7 shrink-0 rounded-lg"
+                  data-studio-agent-send="true"
+                  aria-label={formatFluentAttribute(l10n, 'studio-agent-send-btn', 'aria-label')}
+                  title={formatFluentAttribute(l10n, 'studio-agent-send-btn', 'title')}
+                  onClick={() => {
+                    void handleSendText(composerText);
+                  }}
+                >
+                  <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
+                </Button>
+              )}
+            </div>
+          </div>
         </div>
       </section>
     </aside>

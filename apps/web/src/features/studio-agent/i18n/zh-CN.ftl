@@ -8,6 +8,7 @@ studio-agent-close =
     .title = 收起助手
 
 studio-agent-session-select-aria = 选择 AI 创作对话
+studio-agent-session-new-draft = 新对话
 studio-agent-session-untitled = 创作会话
 studio-agent-model-select-aria = 选择 AI 创作模型
 studio-agent-model-default = 默认模型
@@ -51,8 +52,8 @@ studio-agent-input =
     .placeholder = 向 AI 助手描述创作需求，输入 @ 按分类引用提示词/状态/角色/前端/素材，Enter 发送…
     .aria-label = 向 AI 创作助手输入指令
 
-studio-agent-mention-btn = @ 引用资产
-    .aria-label = 插入 @ 资产引用
+studio-agent-mention-btn = 引用资产
+    .aria-label = 引用工作区资产
     .title = 引用提示词、触发词、状态、脚本、角色、图层或媒体素材
 studio-agent-upload-media-btn = 上传素材
     .aria-label = 上传图片或音频素材
@@ -61,7 +62,11 @@ studio-agent-uploading-media = 上传中…
 studio-agent-drop-hint = 松开以上传图片或音频素材并自动插入引用
 studio-agent-unsupported-file = 仅支持上传 PNG、JPEG、WebP、GIF、SVG 图片或音频素材。
 studio-agent-send-btn = 发送
+    .aria-label = 发送消息
+    .title = 发送消息（Enter）
 studio-agent-cancel-btn = 停止
+    .aria-label = 停止生成
+    .title = 停止生成
 
 studio-agent-mention-popover-aria = 可引用的工作区元素与媒体素材
 studio-agent-mention-categories-aria = 按资产分类筛选

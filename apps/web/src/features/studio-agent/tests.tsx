@@ -1596,4 +1596,347 @@ describe('features/studio-agent', () => {
       i18nCtrl.dispose();
     }
   });
+
+  it('renders icon-only composer buttons & in-composer model selector, and preserves multi-session history across + New Conversation drafts', async () => {
+    const i18nCtrl = createTavernI18nService({ initialLocale: 'zh-CN' });
+    const disposeI18n = i18nCtrl.service.registerResources({
+      namespace: 'features.studio-agent',
+      resources: { 'zh-CN': studioAgentZhCn, 'en-US': studioAgentEnUs },
+    });
+
+    const projLayer = makeLayer('proj-obsidian-harbor', '黑曜港湾', { kind: 'vrecipe' });
+    const catalog = [projLayer];
+
+    const session1Id = SessionId('vt-studio-multi-aaaa');
+    const session2Id = SessionId('vt-studio-multi-bbbb');
+    const createdSessionIds = [session1Id, session2Id];
+    let createSessionCount = 0;
+
+    // Simulate a realistic host whose session.list() initially returns untitled sessions
+    // until DSH's session-title service writes a title.
+    const serverSessions: SessionSummary[] = [];
+    const sessionQueues = new Map<
+      SessionId,
+      ReturnType<typeof createManualAsyncQueue<FollowFrame>>
+    >();
+    const sentPrompts: Array<{ readonly sessionId: SessionId; readonly text: string }> = [];
+
+    const ensureQueue = (sid: SessionId) => {
+      let q = sessionQueues.get(sid);
+      if (q === undefined) {
+        q = createManualAsyncQueue<FollowFrame>();
+        sessionQueues.set(sid, q);
+      }
+      return q;
+    };
+
+    const rpc = createTavernRpcClient({
+      async call(_channel, endpoint) {
+        if (endpoint === 'assets/listMedia') {
+          return { ok: true, value: { media: [] } };
+        }
+        if (endpoint === 'studio/createSession') {
+          const nextId = createdSessionIds[createSessionCount];
+          createSessionCount += 1;
+          if (nextId === undefined) {
+            return {
+              ok: false,
+              error: { code: 'LIMIT', message: 'No more mock sessions', details: {} },
+            };
+          }
+          serverSessions.unshift(
+            makeMockSummary(nextId, {
+              title: null,
+              virtualismStudioSession: {
+                schemaVersion: 1,
+                activeProjectId: projLayer.id,
+                createdAtMs: 1000 + createSessionCount * 1000,
+              },
+            }),
+          );
+          return {
+            ok: true,
+            value: { sessionId: nextId, title: 'Studio: 黑曜港湾' },
+          };
+        }
+        if (endpoint === 'studio/setWorkspaceContext') {
+          return { ok: true, value: { updated: true } };
+        }
+        return { ok: false, error: { code: 'UNKNOWN', message: endpoint, details: {} } };
+      },
+    });
+
+    const remote: StudioAgentRemoteFace = {
+      session: {
+        list: async () => ({
+          ok: true,
+          value: { items: [...serverSessions], hasMore: false },
+        }),
+        follow: (req) => {
+          const sid = req.address.kind === 'session' ? req.address.sessionId : session1Id;
+          return ensureQueue(sid).iterable as unknown as FollowStream;
+        },
+        prompt: async (req) => {
+          const text = req.content.map((b) => (b.type === 'text' ? b.text : '')).join('');
+          sentPrompts.push({ sessionId: req.sessionId, text });
+          return { ok: true, value: { accepted: true } } as unknown as Awaited<
+            ReturnType<ClientRemote['session']['prompt']>
+          >;
+        },
+        cancel: async () =>
+          ({ ok: true, value: { cancelled: true } }) as unknown as Awaited<
+            ReturnType<ClientRemote['session']['cancel']>
+          >,
+        selectModel: async () =>
+          ({ ok: true, value: { selected: true } }) as unknown as Awaited<
+            ReturnType<ClientRemote['session']['selectModel']>
+          >,
+      },
+      models: {
+        catalog: async () => ({
+          ok: true,
+          value: {
+            default: { provider: 'deepseek', model: 'deepseek-chat' },
+            routableProviders: ['deepseek'],
+            groups: [
+              {
+                id: 'deepseek',
+                name: 'DeepSeek',
+                models: [
+                  { id: 'deepseek-chat', name: 'DeepSeek Chat' },
+                  { id: 'deepseek-reasoner', name: 'DeepSeek Reasoner' },
+                ],
+              },
+            ],
+            failures: [],
+          },
+        }),
+      },
+    };
+
+    const controller = createStudioAgentStore({
+      rpc,
+      remote,
+      initialWorkspaceFocus: { activeProjectId: projLayer.id, focusedLayerId: projLayer.id },
+    });
+
+    try {
+      await controller.bootstrap();
+      const view = render(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <StudioAgentPane
+            controller={controller}
+            catalog={catalog}
+            onFocusLayer={vi.fn()}
+            onPreviewFrontend={vi.fn()}
+            onClose={vi.fn()}
+          />
+        </LocalizationProvider>,
+      );
+
+      // 1. Composer layout: icon-only mention / upload / send buttons + in-composer model selector
+      const composer = view.container.querySelector('[data-studio-agent-composer="true"]');
+      expect(composer).not.toBeNull();
+      const mentionBtn = composer?.querySelector('[data-studio-mention-btn="true"]');
+      const uploadBtn = composer?.querySelector('[data-studio-upload-media-btn="true"]');
+      const sendBtn = composer?.querySelector('[data-studio-agent-send="true"]');
+      const modelSelect = composer?.querySelector('[data-studio-agent-model-select="true"]');
+      expect(mentionBtn).not.toBeNull();
+      expect(uploadBtn).not.toBeNull();
+      expect(sendBtn).not.toBeNull();
+      expect(modelSelect).not.toBeNull();
+
+      // Buttons must be icon-only (no text labels, no duplicate "@ @" text) with accessible labels & tooltips
+      expect(mentionBtn?.textContent?.trim()).toBe('');
+      expect(mentionBtn?.querySelector('svg')).not.toBeNull();
+      expect(mentionBtn?.getAttribute('aria-label')).toBeTruthy();
+      expect(mentionBtn?.getAttribute('title')).toBeTruthy();
+
+      expect(uploadBtn?.textContent?.trim()).toBe('');
+      expect(uploadBtn?.querySelector('svg')).not.toBeNull();
+      expect(uploadBtn?.getAttribute('aria-label')).toBeTruthy();
+      expect(uploadBtn?.getAttribute('title')).toBeTruthy();
+
+      expect(sendBtn?.textContent?.trim()).toBe('');
+      expect(sendBtn?.querySelector('svg')).not.toBeNull();
+      expect(sendBtn?.getAttribute('aria-label')).toBeTruthy();
+      expect(sendBtn?.getAttribute('title')).toBeTruthy();
+
+      // Model selector lives ONLY inside the composer, not in the top header
+      expect(
+        view.container.querySelectorAll('[data-studio-agent-model-select="true"]'),
+      ).toHaveLength(1);
+
+      // Initially on a fresh empty draft -> `+` button is disabled
+      const newSessionBtn = view.container.querySelector(
+        '[data-studio-agent-new-session="true"]',
+      ) as HTMLButtonElement;
+      expect(newSessionBtn.disabled).toBe(true);
+
+      // 2. Send first prompt in Session 1 -> lazily creates Session 1 with prompt-derived title
+      const input = composer?.querySelector(
+        '[data-studio-agent-input="true"]',
+      ) as HTMLTextAreaElement;
+      fireEvent.change(input, {
+        target: { value: '帮我设计黑曜港湾的酒馆交易系统', selectionStart: 15 },
+      });
+      if (sendBtn instanceof HTMLElement) {
+        fireEvent.click(sendBtn);
+      }
+
+      await waitFor(() => {
+        expect(createSessionCount).toBe(1);
+        expect(controller.getSnapshot().activeSessionId).toBe(session1Id);
+        expect(controller.getSnapshot().sessionTitles[session1Id]).toBe(
+          '帮我设计黑曜港湾的酒馆交易系统',
+        );
+      });
+
+      // Emit Session 1 user message + live session/title upgrade + turn/end
+      const q1 = ensureQueue(session1Id);
+      q1.push({
+        type: 'event',
+        event: { type: 'turn/start', data: { turn: 1 } },
+      } as unknown as FollowFrame);
+
+      // While streaming, Send switches to an icon-only Stop button inside the composer
+      await waitFor(() => {
+        const cancelBtn = composer?.querySelector('[data-studio-agent-cancel="true"]');
+        expect(cancelBtn).not.toBeNull();
+        expect(cancelBtn?.textContent?.trim()).toBe('');
+        expect(cancelBtn?.querySelector('svg')).not.toBeNull();
+        expect(cancelBtn?.getAttribute('aria-label')).toBeTruthy();
+        expect(cancelBtn?.getAttribute('title')).toBeTruthy();
+      });
+
+      q1.push({
+        type: 'event',
+        event: {
+          type: 'user/message',
+          data: {
+            source: { kind: 'user' },
+            content: [{ type: 'text', text: '帮我设计黑曜港湾的酒馆交易系统' }],
+          },
+        },
+      } as unknown as FollowFrame);
+      q1.push({
+        type: 'event',
+        event: {
+          type: 'session/title',
+          data: { title: '黑曜港湾酒馆交易系统', messageSeqs: [1], source: { kind: 'fallback' } },
+        },
+      } as unknown as FollowFrame);
+      q1.push({
+        type: 'event',
+        event: {
+          type: 'assistant/message',
+          data: {
+            turn: 1,
+            step: 1,
+            message: { content: [{ type: 'text', text: '已为你规划酒馆交易系统。' }] },
+          },
+        },
+      } as unknown as FollowFrame);
+      q1.push({
+        type: 'event',
+        event: { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+      } as unknown as FollowFrame);
+
+      await waitFor(() => {
+        const trigger = view.container.querySelector('[data-studio-agent-session-select="true"]');
+        expect(trigger?.getAttribute('title')).toBe('黑曜港湾酒馆交易系统');
+        expect(newSessionBtn.disabled).toBe(false);
+      });
+
+      // 3. Click `+` -> enters clean `新对话` draft WITHOUT calling createSession and WITHOUT losing Session 1!
+      fireEvent.click(newSessionBtn);
+
+      await waitFor(() => {
+        const snap = controller.getSnapshot();
+        expect(snap.activeSessionId).toBeUndefined();
+        expect(snap.turns).toHaveLength(0);
+        expect(snap.sessions.map((s) => s.sessionId)).toEqual([session1Id]);
+        const trigger = view.container.querySelector('[data-studio-agent-session-select="true"]');
+        expect(trigger?.getAttribute('title')).toBe('新对话');
+      });
+      expect(createSessionCount).toBe(1);
+      expect(newSessionBtn.disabled).toBe(true);
+
+      // 4. Switch back to Session 1 -> Session 1 is preserved and restorable
+      controller.selectSession(session1Id);
+      await waitFor(() => {
+        expect(controller.getSnapshot().activeSessionId).toBe(session1Id);
+        const trigger = view.container.querySelector('[data-studio-agent-session-select="true"]');
+        expect(trigger?.getAttribute('title')).toBe('黑曜港湾酒馆交易系统');
+      });
+
+      // 5. Click `+` again and send a prompt in Session 2 -> BOTH Session 1 and Session 2 coexist with distinct titles!
+      fireEvent.click(newSessionBtn);
+      await waitFor(() => {
+        expect(controller.getSnapshot().activeSessionId).toBeUndefined();
+      });
+
+      fireEvent.change(input, {
+        target: { value: '添加一个暴风雪天气沙箱检定脚本', selectionStart: 15 },
+      });
+      const currentSendBtn = composer?.querySelector('[data-studio-agent-send="true"]');
+      if (currentSendBtn instanceof HTMLElement) {
+        fireEvent.click(currentSendBtn);
+      }
+
+      await waitFor(() => {
+        const snap = controller.getSnapshot();
+        expect(createSessionCount).toBe(2);
+        expect(snap.activeSessionId).toBe(session2Id);
+        expect(snap.sessions.map((s) => s.sessionId)).toEqual([session2Id, session1Id]);
+        expect(snap.sessionTitles[session1Id]).toBe('黑曜港湾酒馆交易系统');
+        expect(snap.sessionTitles[session2Id]).toBe('添加一个暴风雪天气沙箱检定脚本');
+        const trigger = view.container.querySelector('[data-studio-agent-session-select="true"]');
+        expect(trigger?.getAttribute('title')).toBe('添加一个暴风雪天气沙箱检定脚本');
+      });
+      expect(sentPrompts.map((p) => p.sessionId)).toEqual([session1Id, session2Id]);
+
+      // 6. Legacy sessions sharing identical titles are cleanly disambiguated with their 4-char ID suffix
+      const legacyA = SessionId('vt-studio-legacy-1111');
+      const legacyB = SessionId('vt-studio-legacy-2222');
+      serverSessions.push(
+        makeMockSummary(legacyA, {
+          title: 'Studio: 黑曜港湾',
+          virtualismStudioSession: {
+            schemaVersion: 1,
+            activeProjectId: projLayer.id,
+            createdAtMs: 500,
+          },
+        }),
+        makeMockSummary(legacyB, {
+          title: 'Studio: 黑曜港湾',
+          virtualismStudioSession: {
+            schemaVersion: 1,
+            activeProjectId: projLayer.id,
+            createdAtMs: 400,
+          },
+        }),
+      );
+      await controller.refreshSessions();
+      controller.selectSession(legacyA);
+      await waitFor(() => {
+        const trigger = view.container.querySelector('[data-studio-agent-session-select="true"]');
+        expect(trigger?.getAttribute('title')).toBe('Studio: 黑曜港湾 (1111)');
+      });
+      controller.selectSession(legacyB);
+      await waitFor(() => {
+        const trigger = view.container.querySelector('[data-studio-agent-session-select="true"]');
+        expect(trigger?.getAttribute('title')).toBe('Studio: 黑曜港湾 (2222)');
+      });
+
+      view.unmount();
+    } finally {
+      for (const q of sessionQueues.values()) {
+        q.close();
+      }
+      controller.dispose();
+      disposeI18n();
+      i18nCtrl.dispose();
+    }
+  });
 });

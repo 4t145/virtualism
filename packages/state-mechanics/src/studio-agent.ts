@@ -1048,7 +1048,11 @@ export class VirtualismStudioAgent {
     }
 
     const sessionId = SessionId(`vt-studio-${randomUUID()}`);
-    const title = this.resolveInitialSessionTitle(request);
+    const explicitTitle =
+      request.title !== undefined && request.title.trim().length > 0
+        ? request.title.trim()
+        : undefined;
+    const title = explicitTitle ?? this.resolveInitialSessionTitle(request);
     const sessionCwd = this.resolveDefaultSessionCwd();
     await mkdir(sessionCwd, { recursive: true });
     signal.throwIfAborted();
@@ -1080,12 +1084,18 @@ export class VirtualismStudioAgent {
       },
     });
 
-    const sessionTitleService = resolveSessionTitleFace(this.deps.getSessionTitle?.());
-    if (sessionTitleService !== undefined) {
-      try {
-        sessionTitleService.rename(handle.agent.session, title);
-      } catch {
-        // Optional title persistence must never break Studio session creation.
+    // Only pin the title via rename() when the caller explicitly requested a custom title;
+    // leaving new sessions untitled lets @deepseek-ai/dsh-session-title derive a distinct
+    // title automatically from the user's first prompt instead of pinning every session
+    // on the same project to an identical "Studio: <project>" label.
+    if (explicitTitle !== undefined) {
+      const sessionTitleService = resolveSessionTitleFace(this.deps.getSessionTitle?.());
+      if (sessionTitleService !== undefined) {
+        try {
+          sessionTitleService.rename(handle.agent.session, explicitTitle);
+        } catch {
+          // Optional title persistence must never break Studio session creation.
+        }
       }
     }
 

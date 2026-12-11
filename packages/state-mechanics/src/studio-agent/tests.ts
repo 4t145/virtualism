@@ -519,7 +519,8 @@ describe('VirtualismStudioAgent, scoped Studio tools, and multimodal hydration',
         studioAgent.createSession({ provider: 'deepseek' }, signal),
       ).rejects.toMatchObject({ code: 'INVALID_MODEL_SELECTION' });
 
-      // Create Studio session via RPC
+      // Create Studio session via RPC without explicit title -> must NOT pin title via rename()
+      // so @deepseek-ai/dsh-session-title can auto-derive a distinct title from the first prompt.
       const created = VIRTUALISM_RPC_SCHEMAS['studio/createSession'].response.parse(
         await rpc.dispatch(
           'studio/createSession',
@@ -538,7 +539,32 @@ describe('VirtualismStudioAgent, scoped Studio tools, and multimodal hydration',
         provider: 'deepseek',
         model: 'deepseek-chat',
       });
-      expect(renamedTitles.get(created.sessionId)).toBe('Studio: Clockwork Atelier');
+      expect(renamedTitles.has(created.sessionId)).toBe(false);
+
+      // Whitespace-only title passed directly to createSession also leaves the session unpinned
+      const blankTitleCreated = await studioAgent.createSession(
+        {
+          activeProjectId: parseLayerId('clockwork-atelier'),
+          title: '   ',
+        },
+        signal,
+      );
+      expect(blankTitleCreated.title).toBe('Studio: Clockwork Atelier');
+      expect(renamedTitles.has(blankTitleCreated.sessionId)).toBe(false);
+
+      // Explicit non-empty title DOES pin via sessionTitle.rename()
+      const explicitCreated = VIRTUALISM_RPC_SCHEMAS['studio/createSession'].response.parse(
+        await rpc.dispatch(
+          'studio/createSession',
+          {
+            activeProjectId: 'clockwork-atelier',
+            title: '  Custom Boss Encounter  ',
+          },
+          signal,
+        ),
+      );
+      expect(explicitCreated.title).toBe('Custom Boss Encounter');
+      expect(renamedTitles.get(explicitCreated.sessionId)).toBe('Custom Boss Encounter');
 
       const studioSession = ctx.sessions.get(created.sessionId);
       expect(studioSession).toBeDefined();
