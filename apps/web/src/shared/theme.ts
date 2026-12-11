@@ -174,6 +174,7 @@ export function createTavernThemeService(
   });
 
   let disposeDshOverride: (() => void) | undefined;
+  let overriddenPreset: ThemePresetDefinition | undefined;
   let isSyncingDsh = false;
   let appliedDynamicVars = false;
 
@@ -210,12 +211,25 @@ export function createTavernThemeService(
       }
     }
 
-    if (options?.dshTheme !== undefined && activePreset !== undefined) {
-      disposeDshOverride?.();
-      disposeDshOverride = options.dshTheme.overrideTokens(
-        VIRTUALISM_THEME_OVERRIDE_SOURCE,
-        buildDshAliasOverrides(activePreset),
-      );
+    if (
+      options?.dshTheme !== undefined &&
+      activePreset !== undefined &&
+      overriddenPreset !== activePreset
+    ) {
+      const prevSyncing = isSyncingDsh;
+      isSyncingDsh = true;
+      try {
+        disposeDshOverride?.();
+        disposeDshOverride = undefined;
+        overriddenPreset = undefined;
+        disposeDshOverride = options.dshTheme.overrideTokens(
+          VIRTUALISM_THEME_OVERRIDE_SOURCE,
+          buildDshAliasOverrides(activePreset),
+        );
+        overriddenPreset = activePreset;
+      } finally {
+        isSyncingDsh = prevSyncing;
+      }
     }
   };
 
@@ -227,11 +241,12 @@ export function createTavernThemeService(
     if (currentDshPref === pref) {
       return;
     }
+    const prevSyncing = isSyncingDsh;
     isSyncingDsh = true;
     try {
       options.dshTheme.setTheme(pref);
     } finally {
-      isSyncingDsh = false;
+      isSyncingDsh = prevSyncing;
     }
   };
 
@@ -315,19 +330,19 @@ export function createTavernThemeService(
     },
 
     setColorSchemePreference(pref: ColorSchemePreference): void {
-      const current = store.getSnapshot();
-      const nextResolved = resolveScheme(pref);
       try {
         storage?.setItem(SCHEME_STORAGE_KEY, pref);
       } catch {
         // Ignore storage write errors in restricted browsing contexts.
       }
+      syncPreferenceToDsh(pref);
+      const current = store.getSnapshot();
+      const nextResolved = resolveScheme(pref);
       publish({
         ...current,
         preference: pref,
         resolvedScheme: nextResolved,
       });
-      syncPreferenceToDsh(pref);
     },
 
     registerThemePreset(preset: Readonly<ThemePresetDefinition>): () => void {
@@ -381,6 +396,7 @@ export function createTavernThemeService(
       unsubscribeDsh?.();
       disposeDshOverride?.();
       disposeDshOverride = undefined;
+      overriddenPreset = undefined;
       if (
         darkMediaQuery !== undefined &&
         typeof darkMediaQuery.removeEventListener === 'function'

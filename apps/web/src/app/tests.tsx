@@ -56,6 +56,7 @@ import { createTavernStoryUIService, DEFAULT_STORY_RENDERER_ID } from '../shared
 import { createTavernStudioService } from '../shared/studio-extensions.ts';
 import {
   createTavernThemeService,
+  type DshThemeBridge,
   OBSIDIAN_THEME_ID,
   PARCHMENT_THEME_ID,
   type ThemePresetDefinition,
@@ -98,6 +99,14 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
     expect(formatFluentMessage(zh, 'bundle-url-import-title')).toContain('URL');
     expect(formatFluentMessage(zh, 'chat-theater-launcher-title')).toContain('选择一个故事开始');
     expect(formatFluentMessage(zh, 'settings-title')).toContain('设置');
+    expect(formatFluentMessage(zh, 'settings-plugins-upload-desc')).toContain('.vrecipe');
+    expect(formatFluentMessage(zh, 'settings-plugins-upload-desc')).toContain('.vlayer');
+    expect(
+      formatFluentMessage(zh, 'market-static-import-layers-success', { name: 'pack-a', layers: 0 }),
+    ).toBe('已导入 pack-a。');
+    expect(
+      formatFluentMessage(zh, 'market-static-import-layers-success', { name: 'pack-a', layers: 2 }),
+    ).toBe('已导入 pack-a（共 2 层）。');
     expect(formatFluentMessage(zh, 'market-title')).toContain('市场');
     expect(formatFluentMessage(zh, 'canvas-title')).toBe('图层工坊');
     expect(formatFluentMessage(zh, 'a2ui-modal-title')).toContain('交互');
@@ -133,6 +142,17 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
     expect(
       formatFluentMessage(en, 'bundle-trust-dialog-desc', { pkgName: 'mod-x', entryCount: 4 }),
     ).toContain('4 executable code entries');
+    expect(formatFluentMessage(en, 'settings-plugins-upload-desc')).toContain('.vrecipe');
+    expect(formatFluentMessage(en, 'settings-plugins-upload-desc')).toContain('.vlayer');
+    expect(
+      formatFluentMessage(en, 'market-static-import-layers-success', { name: 'pack-a', layers: 0 }),
+    ).toBe('Imported pack-a.');
+    expect(
+      formatFluentMessage(en, 'market-static-import-layers-success', { name: 'pack-a', layers: 1 }),
+    ).toBe('Imported pack-a (1 layer).');
+    expect(
+      formatFluentMessage(en, 'market-static-import-layers-success', { name: 'pack-a', layers: 3 }),
+    ).toBe('Imported pack-a (3 layers).');
 
     disposeSlices();
     i18nController.dispose();
@@ -4942,6 +4962,342 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       view2.unmount();
     } finally {
       disposeRpCaps();
+      navStore.dispose();
+      disposeSlices();
+      i18nCtrl.dispose();
+      themeCtrl.dispose();
+    }
+  });
+
+  it('exercises end-to-end Settings flows through display:contents slot wrapper, synchronous dshTheme, section banner cleanup, hidden unmounted pluginMarket discover tab, and real Host upload envelope', async () => {
+    const osColorScheme: 'light' | 'dark' = 'light';
+    let dshPreference: 'light' | 'dark' | 'system' = 'system';
+    let dshActiveScheme: 'light' | 'dark' = osColorScheme;
+    const dshListeners = new Set<
+      (snapshot: {
+        preference: 'light' | 'dark' | 'system';
+        active: { id: string; colorScheme: 'light' | 'dark'; tokens: Record<string, string> };
+      }) => void
+    >();
+    const emitDsh = () => {
+      const snap = {
+        preference: dshPreference,
+        active: { id: dshActiveScheme, colorScheme: dshActiveScheme, tokens: {} },
+      };
+      for (const listener of dshListeners) {
+        listener(snap);
+      }
+    };
+    const syncDshBridge: DshThemeBridge = {
+      getTheme: () => ({
+        preference: dshPreference,
+        active: { id: dshActiveScheme, colorScheme: dshActiveScheme, tokens: {} },
+      }),
+      setTheme(id) {
+        if (id === 'light' || id === 'dark' || id === 'system') {
+          dshPreference = id;
+          dshActiveScheme = id === 'system' ? osColorScheme : id;
+          emitDsh();
+        }
+      },
+      overrideTokens() {
+        emitDsh();
+        return () => {
+          emitDsh();
+        };
+      },
+      subscribe(listener) {
+        dshListeners.add(listener);
+        return () => {
+          dshListeners.delete(listener);
+        };
+      },
+    };
+
+    const themeCtrl = createTavernThemeService({
+      initialThemeId: OBSIDIAN_THEME_ID,
+      dshTheme: syncDshBridge,
+      targetDocument: document,
+    });
+    const i18nCtrl = createTavernI18nService({ initialLocale: 'en-US' });
+    const disposeSlices = registerBuiltInSliceI18nResources(i18nCtrl.service);
+    const a2ui = createTavernA2UIService();
+    const liveSession = createTavernLiveSessionBridge();
+    const navStore = createShellNavigationStore({ initialPanel: 'chat' });
+
+    let defaultModel = 'deepseek-chat';
+    let failNextSettingsDescribe = false;
+
+    const rpc = createTavernRpcClient(
+      {
+        async call(_channel, endpoint, payload) {
+          if (endpoint === 'assets/list') {
+            return {
+              ok: true,
+              value: { packages: [], layers: [], pendingCodeTrust: [] },
+            };
+          }
+          if (endpoint === 'layers/list') {
+            return { ok: true, value: { layers: [] } };
+          }
+          if (endpoint === 'models/setDefault') {
+            const parsed = VIRTUALISM_RPC_SCHEMAS['models/setDefault'].request.parse(payload);
+            defaultModel = parsed.model;
+            return {
+              ok: true,
+              value: { provider: parsed.provider, model: parsed.model },
+            };
+          }
+          return { ok: false, error: { code: 'UNKNOWN', message: endpoint, details: {} } };
+        },
+      },
+      {
+        fetchImpl: async () =>
+          new Response(
+            JSON.stringify({
+              ok: true,
+              outcome: {
+                kind: 'imported-fast',
+                packageId: 'pkg-lantern-v2',
+                packageName: 'lantern-pack',
+                version: '1.3.0',
+                archiveSha256: 'c'.repeat(64),
+                layerIds: ['lantern-world', 'lantern-cast'],
+                ingestedMediaCount: 2,
+              },
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          ),
+      },
+    );
+
+    const remote = {
+      session: {
+        list: async () => ({ ok: true, value: { items: [], hasMore: false } }),
+      },
+      models: {
+        catalog: async () => ({
+          ok: true,
+          value: {
+            default: { provider: 'deepseek', model: defaultModel },
+            routableProviders: ['deepseek'],
+            groups: [
+              {
+                id: 'deepseek',
+                name: 'DeepSeek',
+                models: [
+                  { id: 'deepseek-chat', name: 'DeepSeek Chat' },
+                  { id: 'deepseek-reasoner', name: 'DeepSeek Reasoner' },
+                ],
+              },
+            ],
+            failures: [],
+          },
+        }),
+      },
+      account: {
+        getState: async () => ({
+          ok: true,
+          value: {
+            status: 'signed-out',
+            links: { usageUrl: 'https://platform.deepseek.com/usage' },
+          },
+        }),
+      },
+      settings: {
+        describe: async () =>
+          failNextSettingsDescribe
+            ? {
+                ok: false,
+                error: { code: 'settings/unavailable', message: 'Host settings store offline' },
+              }
+            : {
+                ok: true,
+                value: { writable: true, hasDocument: true, namespaces: [] },
+              },
+      },
+      llm: {
+        listProviders: async () => ({ ok: true, value: [{ id: 'deepseek', name: 'DeepSeek' }] }),
+        listConfigurableProviders: async () => ({
+          ok: true,
+          value: [
+            {
+              provider: 'deepseek',
+              displayName: 'DeepSeek',
+              settingsNs: 'llm-deepseek',
+              settingsPath: [],
+              declared: false,
+              nativeAuth: { env: ['DEEPSEEK_API_KEY'], oauth: false },
+            },
+          ],
+        }),
+      },
+      credentials: {
+        describe: async () => ({
+          ok: true,
+          value: {
+            DEEPSEEK_API_KEY: { configured: true, writable: true, masked: 'sk-...77' },
+          },
+        }),
+      },
+      pluginManager: {
+        listBundles: async () => ({
+          ok: true,
+          value: [
+            {
+              name: '@virtualism/core-pack',
+              version: '1.0.0',
+              enabled: true,
+              official: true,
+              removable: false,
+            },
+          ],
+        }),
+      },
+      pluginMarket: {
+        listIndexes: async () => ({
+          ok: false,
+          error: {
+            code: 'gateway/invocation-unavailable',
+            message: 'typert gateway: pluginMarket/listIndexes: no active Remote method',
+          },
+        }),
+      },
+    } as unknown as TavernShellContextValue['remote'];
+
+    const renderSlot: TavernShellContextValue['renderSlot'] = (slotName, _props, options) => {
+      if (slotName === 'tavern.main.panel') {
+        const key = options?.entryKey;
+        const content =
+          key === 'chat' ? <ChatPage /> : key === 'settings' ? <SettingsPage /> : <CanvasPage />;
+        return (
+          <div data-slot="tavern.main.panel" style={{ display: 'contents' }}>
+            {content}
+          </div>
+        );
+      }
+      return null;
+    };
+
+    try {
+      const view = render(
+        <TavernRootProviders
+          theme={themeCtrl.service}
+          i18n={i18nCtrl.service}
+          a2ui={a2ui}
+          liveSession={liveSession}
+          rpc={rpc}
+          remote={remote}
+          navigationStore={navStore}
+          renderSlot={renderSlot}
+          SessionProvider={({ children }) => <>{children}</>}
+        />,
+      );
+
+      try {
+        // 1. Click NavRail Settings button and verify flex layout through display:contents slot wrapper
+        const nav = screen.getByRole('navigation', { name: 'Primary navigation' });
+        fireEvent.click(within(nav).getByRole('button', { name: 'Settings' }));
+        await waitFor(() => {
+          expect(navStore.getSnapshot().activePanel).toBe('settings');
+        });
+        expect(screen.queryByRole('navigation', { name: 'Primary navigation' })).toBeNull();
+
+        const mainEl = view.container.querySelector('main');
+        expect(mainEl?.className).toContain('[&>[data-slot]>*]:flex-1');
+        expect(mainEl?.className).toContain('[&>[data-slot]>*]:min-h-0');
+        const slotWrapper = view.container.querySelector('[data-slot="tavern.main.panel"]');
+        expect(slotWrapper?.firstElementChild?.className).toContain('flex-1');
+
+        // 2. Toggle Light -> Dark -> System & Parchment with synchronous dshTheme callbacks
+        const themeGroup = screen.getByRole('radiogroup', { name: 'Theme Presets' });
+        const schemeGroup = screen.getByRole('radiogroup', { name: 'Color Scheme' });
+
+        fireEvent.click(within(schemeGroup).getByRole('radio', { name: /Light/i }));
+        expect(themeCtrl.service.getSnapshot().preference).toBe('light');
+        expect(themeCtrl.service.getSnapshot().resolvedScheme).toBe('light');
+        expect(document.documentElement.getAttribute('data-vt-scheme')).toBe('light');
+
+        fireEvent.click(within(schemeGroup).getByRole('radio', { name: /Dark/i }));
+        expect(themeCtrl.service.getSnapshot().preference).toBe('dark');
+        expect(themeCtrl.service.getSnapshot().resolvedScheme).toBe('dark');
+        expect(document.documentElement.getAttribute('data-vt-scheme')).toBe('dark');
+
+        fireEvent.click(within(schemeGroup).getByRole('radio', { name: /System/i }));
+        expect(themeCtrl.service.getSnapshot().preference).toBe('system');
+        expect(themeCtrl.service.getSnapshot().resolvedScheme).toBe('light');
+        expect(document.documentElement.getAttribute('data-vt-scheme')).toBe('light');
+
+        fireEvent.click(within(themeGroup).getByRole('radio', { name: /Parchment/i }));
+        expect(themeCtrl.service.getSnapshot().activeThemeId).toBe(PARCHMENT_THEME_ID);
+        expect(themeCtrl.service.getSnapshot().preference).toBe('system');
+        expect(themeCtrl.service.getSnapshot().resolvedScheme).toBe('light');
+        expect(document.documentElement.getAttribute('data-vt-theme')).toBe('parchment');
+        expect(document.documentElement.getAttribute('data-vt-scheme')).toBe('light');
+
+        // 3. Models section: set default model -> statusNotice appears -> switching section clears it
+        const settingsNav = screen.getByRole('navigation', { name: 'Settings sections' });
+        fireEvent.click(within(settingsNav).getByRole('button', { name: /Models & Providers/i }));
+        await waitFor(() => {
+          expect(screen.getByRole('button', { name: 'DeepSeek Reasoner' })).toBeTruthy();
+        });
+
+        fireEvent.click(screen.getByRole('button', { name: 'DeepSeek Reasoner' }));
+        await waitFor(() => {
+          expect(
+            screen.getByText(/Applied settings update: deepseek \/ deepseek-reasoner/),
+          ).toBeTruthy();
+        });
+
+        // Also confirm loadSettingsState surfaces non-ok errors when refresh fails
+        failNextSettingsDescribe = true;
+        fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+        await waitFor(() => {
+          expect(screen.getByText(/Host settings store offline/)).toBeTruthy();
+        });
+        failNextSettingsDescribe = false;
+
+        // 4. Switch to Plugins & Extensions: clears stale statusNotice & errorMessage, hides `discover` tab, and uploads a local package via real Host `{ ok: true, outcome }`
+        fireEvent.click(within(settingsNav).getByRole('button', { name: /Plugins & Extensions/i }));
+        await waitFor(() => {
+          expect(screen.getByText('Local Package Import')).toBeTruthy();
+          expect(screen.getByText('@virtualism/core-pack')).toBeTruthy();
+        });
+        expect(screen.queryByText(/Applied settings update:/)).toBeNull();
+        expect(screen.queryByText(/Host settings store offline/)).toBeNull();
+
+        // Unmounted host pluginMarket hides `Market Indexes` tab cleanly with no error banner
+        await waitFor(() => {
+          expect(screen.queryByRole('tab', { name: /Market Indexes/i })).toBeNull();
+        });
+        expect(screen.getByRole('tab', { name: /Installed/i })).toBeTruthy();
+        expect(screen.getByRole('tab', { name: /Static Community Feeds/i })).toBeTruthy();
+        expect(screen.queryByText(/Extension market request failed/i)).toBeNull();
+        expect(screen.getByText(/\.vrecipe.*\.vlayer.*\.vtavern.*\.json.*\.png/)).toBeTruthy();
+
+        // Upload local package through BundleDropzone with real Host `{ ok: true, outcome }`
+        const fileInput = view.container.querySelector('input[type="file"]');
+        expect(fileInput instanceof HTMLInputElement).toBe(true);
+        if (fileInput instanceof HTMLInputElement) {
+          const packFile = new File([JSON.stringify({ id: 'lantern' })], 'lantern.vrecipe', {
+            type: 'application/json',
+          });
+          fireEvent.change(fileInput, { target: { files: [packFile] } });
+        }
+        await waitFor(() => {
+          expect(screen.getByText(/Imported "lantern-pack" \(1\.3\.0\)/)).toBeTruthy();
+        });
+
+        // 5. Return to workspace and confirm NavRail is restored
+        fireEvent.click(screen.getByRole('button', { name: 'Back to Workspace' }));
+        await waitFor(() => {
+          expect(navStore.getSnapshot().activePanel).toBe('chat');
+        });
+        expect(screen.getByRole('navigation', { name: 'Primary navigation' })).toBeTruthy();
+      } finally {
+        view.unmount();
+      }
+    } finally {
       navStore.dispose();
       disposeSlices();
       i18nCtrl.dispose();

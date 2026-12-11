@@ -89,7 +89,7 @@ settings-custom-models-input =
 settings-custom-add = 注册并启用自定义网关
 
 settings-plugins-upload-title = 本地导入扩展与资产包
-settings-plugins-upload-desc = 支持 .vtavern、.zip 或防吞图 .png 载体海报；若包内包含可执行 Cordis 代码，将弹出显式安全信任确认。
+settings-plugins-upload-desc = 支持 .vrecipe、.vlayer、.vtavern、.json、.zip 或防吞图 .png 载体海报；若包内包含可执行 Cordis 代码，将弹出显式安全信任确认。
 settings-plugins-pending-trust-banner = 检测到 { $count } 个待安全确认的代码插件暂存包。
 settings-plugins-pending-trust-review = 立即审查
 

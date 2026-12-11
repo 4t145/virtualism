@@ -33,6 +33,11 @@ market-static-bundles-empty = 该静态订阅源中暂无可导入的资产包�
 market-static-import-action = 导入资产包
 market-static-importing = 导入中…
 market-static-import-success = 已导入 { $name }（世界 { $worlds } · 角色 { $characters } · 剧本 { $scenarios }）。
+market-static-import-layers-success =
+    { $layers ->
+        [0] 已导入 { $name }。
+       *[other] 已导入 { $name }（共 { $layers } 层）。
+    }
 market-static-kind-data-pack = 纯数据包
 market-static-kind-code-plugin = 代码插件
 market-static-kind-poster = 载体海报

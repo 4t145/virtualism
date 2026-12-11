@@ -64,6 +64,18 @@ function resolveLocalizedValue(
   return text[shortCode] ?? text['en'] ?? Object.values(text)[0];
 }
 
+const MARKET_UNAVAILABLE_CODES: ReadonlySet<string> = new Set([
+  'gateway/invocation-unavailable',
+  'gateway/method-unavailable',
+  'gateway/service-unavailable',
+  'gateway/definition-unavailable',
+  'gateway/not-found',
+]);
+
+function isPluginMarketTabId(value: string): value is PluginMarketTabId {
+  return value === 'installed' || value === 'discover' || value === 'feeds';
+}
+
 function staticKindLabelKey(kind: StaticMarketBundleItem['kind']): string {
   switch (kind) {
     case 'code-plugin':
@@ -87,6 +99,8 @@ export function PluginMarketWorkspace({
   const { remote, i18n } = useTavernShell();
   const activeLocale = i18n.getSnapshot().locale;
 
+  const [activeTab, setActiveTab] = useState<PluginMarketTabId>(defaultTab);
+  const [marketAvailable, setMarketAvailable] = useState(true);
   const [indexes, setIndexes] = useState<readonly MarketIndexSummary[]>([]);
   const [selectedIndexUrl, setSelectedIndexUrl] = useState<string>('');
   const [newIndexUrl, setNewIndexUrl] = useState('');
@@ -159,21 +173,42 @@ export function PluginMarketWorkspace({
         hasListIndexes ? remote.pluginMarket.listIndexes() : Promise.resolve(null),
       ]);
 
+      let nextError: string | null = null;
       if (bundlesRes !== null) {
         if (bundlesRes.ok) {
           setBundles(bundlesRes.value);
         } else {
-          setErrorMessage(bundlesRes.error.message);
+          nextError = bundlesRes.error.message;
         }
       }
 
-      if (indexesRes?.ok) {
-        setIndexes(indexesRes.value);
-        const firstUrl = indexesRes.value[0]?.url;
-        if (firstUrl !== undefined) {
-          setSelectedIndexUrl((prev) => (prev.length === 0 ? firstUrl : prev));
+      if (!hasListIndexes) {
+        setMarketAvailable(false);
+        setIndexes([]);
+        setSelectedIndexUrl('');
+      } else if (indexesRes !== null) {
+        if (indexesRes.ok) {
+          setMarketAvailable(true);
+          setIndexes(indexesRes.value);
+          const firstUrl = indexesRes.value[0]?.url;
+          if (firstUrl !== undefined) {
+            setSelectedIndexUrl((prev) => (prev.length === 0 ? firstUrl : prev));
+          }
+        } else if (MARKET_UNAVAILABLE_CODES.has(indexesRes.error.code)) {
+          setMarketAvailable(false);
+          setIndexes([]);
+          setSelectedIndexUrl('');
+        } else {
+          setMarketAvailable(true);
+          nextError ??= indexesRes.error.message;
         }
       }
+
+      if (nextError !== null) {
+        setErrorMessage(nextError);
+      }
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : String(err));
     } finally {
       setLoading(false);
     }
@@ -330,6 +365,9 @@ export function PluginMarketWorkspace({
     }
   };
 
+  const effectiveTab: PluginMarketTabId =
+    !marketAvailable && activeTab === 'discover' ? 'installed' : activeTab;
+
   return (
     <div className={cn('space-y-4', className)}>
       {errorMessage !== null && (
@@ -340,7 +378,14 @@ export function PluginMarketWorkspace({
 
       {importFeedback}
 
-      <Tabs defaultValue={defaultTab}>
+      <Tabs
+        value={effectiveTab}
+        onValueChange={(value) => {
+          if (isPluginMarketTabId(value)) {
+            setActiveTab(value);
+          }
+        }}
+      >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <TabsList>
             <TabsTrigger value="installed">
@@ -349,10 +394,12 @@ export function PluginMarketWorkspace({
                 {formatFluentMessage(l10n, 'market-tab-installed', { count: bundles.length })}
               </span>
             </TabsTrigger>
-            <TabsTrigger value="discover">
-              <Store className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{formatFluentMessage(l10n, 'market-tab-discover')}</span>
-            </TabsTrigger>
+            {marketAvailable && (
+              <TabsTrigger value="discover">
+                <Store className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{formatFluentMessage(l10n, 'market-tab-discover')}</span>
+              </TabsTrigger>
+            )}
             <TabsTrigger value="feeds">
               <Globe className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{formatFluentMessage(l10n, 'market-tab-feeds')}</span>
@@ -440,138 +487,140 @@ export function PluginMarketWorkspace({
           )}
         </TabsContent>
 
-        <TabsContent value="discover" className="space-y-4">
-          <Card>
-            <CardHeader>
-              <CardTitle>{formatFluentMessage(l10n, 'market-sources-heading')}</CardTitle>
-              <CardDescription>
-                {formatFluentMessage(l10n, 'market-sources-description')}
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-3">
+        {marketAvailable && (
+          <TabsContent value="discover" className="space-y-4">
+            <Card>
+              <CardHeader>
+                <CardTitle>{formatFluentMessage(l10n, 'market-sources-heading')}</CardTitle>
+                <CardDescription>
+                  {formatFluentMessage(l10n, 'market-sources-description')}
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                <div className="flex gap-2">
+                  <Input
+                    value={newIndexUrl}
+                    onChange={(event) => setNewIndexUrl(event.target.value)}
+                    placeholder={formatFluentAttribute(l10n, 'market-source-input', 'placeholder')}
+                    aria-label={formatFluentAttribute(l10n, 'market-source-input', 'aria-label')}
+                  />
+                  <Button
+                    variant="secondary"
+                    disabled={busyKey !== null || newIndexUrl.trim().length === 0}
+                    onClick={() => {
+                      void handleAddIndex();
+                    }}
+                  >
+                    <Plus className="h-4 w-4" aria-hidden="true" />
+                    <span>{formatFluentMessage(l10n, 'market-source-add')}</span>
+                  </Button>
+                </div>
+
+                {indexes.length === 0 ? (
+                  <p className="text-xs text-fg-muted">
+                    {formatFluentMessage(l10n, 'market-sources-empty')}
+                  </p>
+                ) : (
+                  <div className="flex flex-wrap gap-1.5">
+                    {indexes.map((idx) => (
+                      <Button
+                        key={idx.url}
+                        variant={selectedIndexUrl === idx.url ? 'default' : 'outline'}
+                        size="sm"
+                        onClick={() => setSelectedIndexUrl(idx.url)}
+                      >
+                        {resolveLocalizedValue(idx.title, activeLocale) ?? idx.url}
+                      </Button>
+                    ))}
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+
+            {selectedIndexUrl.length > 0 && (
               <div className="flex gap-2">
                 <Input
-                  value={newIndexUrl}
-                  onChange={(event) => setNewIndexUrl(event.target.value)}
-                  placeholder={formatFluentAttribute(l10n, 'market-source-input', 'placeholder')}
-                  aria-label={formatFluentAttribute(l10n, 'market-source-input', 'aria-label')}
+                  value={searchQuery}
+                  onChange={(event) => setSearchQuery(event.target.value)}
+                  placeholder={formatFluentAttribute(l10n, 'market-search-input', 'placeholder')}
+                  aria-label={formatFluentAttribute(l10n, 'market-search-input', 'aria-label')}
                 />
                 <Button
-                  variant="secondary"
-                  disabled={busyKey !== null || newIndexUrl.trim().length === 0}
+                  variant="default"
+                  disabled={loading}
                   onClick={() => {
-                    void handleAddIndex();
+                    void runSearch(selectedIndexUrl, searchQuery);
                   }}
                 >
-                  <Plus className="h-4 w-4" aria-hidden="true" />
-                  <span>{formatFluentMessage(l10n, 'market-source-add')}</span>
+                  <Search className="h-4 w-4" aria-hidden="true" />
+                  <span>{formatFluentMessage(l10n, 'market-search-action')}</span>
                 </Button>
               </div>
+            )}
 
-              {indexes.length === 0 ? (
-                <p className="text-xs text-fg-muted">
-                  {formatFluentMessage(l10n, 'market-sources-empty')}
-                </p>
-              ) : (
-                <div className="flex flex-wrap gap-1.5">
-                  {indexes.map((idx) => (
-                    <Button
-                      key={idx.url}
-                      variant={selectedIndexUrl === idx.url ? 'default' : 'outline'}
-                      size="sm"
-                      onClick={() => setSelectedIndexUrl(idx.url)}
-                    >
-                      {resolveLocalizedValue(idx.title, activeLocale) ?? idx.url}
-                    </Button>
-                  ))}
-                </div>
-              )}
-            </CardContent>
-          </Card>
-
-          {selectedIndexUrl.length > 0 && (
-            <div className="flex gap-2">
-              <Input
-                value={searchQuery}
-                onChange={(event) => setSearchQuery(event.target.value)}
-                placeholder={formatFluentAttribute(l10n, 'market-search-input', 'placeholder')}
-                aria-label={formatFluentAttribute(l10n, 'market-search-input', 'aria-label')}
-              />
-              <Button
-                variant="default"
-                disabled={loading}
-                onClick={() => {
-                  void runSearch(selectedIndexUrl, searchQuery);
-                }}
-              >
-                <Search className="h-4 w-4" aria-hidden="true" />
-                <span>{formatFluentMessage(l10n, 'market-search-action')}</span>
-              </Button>
-            </div>
-          )}
-
-          {entries.length === 0 ? (
-            <p className="rounded-xl border border-border-subtle bg-surface-panel p-6 text-center text-sm text-fg-muted">
-              {formatFluentMessage(l10n, 'market-results-empty')}
-            </p>
-          ) : (
-            <div className="grid gap-4 md:grid-cols-2">
-              {entries.map((entry) => {
-                const title = resolveLocalizedValue(entry.title, activeLocale) ?? entry.name;
-                const description = resolveLocalizedValue(entry.description, activeLocale);
-                const status = entry.installation.status;
-                return (
-                  <Card key={entry.name} className="flex flex-col justify-between">
-                    <CardHeader>
-                      <div className="flex items-start justify-between gap-2">
-                        <CardTitle>{title}</CardTitle>
-                        {status === 'installed' && (
-                          <Badge variant="success">
-                            {formatFluentMessage(l10n, 'market-status-installed')}
-                          </Badge>
-                        )}
-                        {status === 'provided' && (
-                          <Badge variant="muted">
-                            {formatFluentMessage(l10n, 'market-status-provided')}
-                          </Badge>
-                        )}
-                        {status === 'update-available' && (
-                          <Badge variant="accent">
-                            {formatFluentMessage(l10n, 'market-status-update')}
-                          </Badge>
-                        )}
-                      </div>
-                      <CardDescription>
-                        {entry.name}
-                        {entry.defaultVersion !== undefined ? ` · v${entry.defaultVersion}` : ''}
-                      </CardDescription>
-                    </CardHeader>
-                    {description !== undefined && (
-                      <CardContent>
-                        <p className="text-xs text-fg-secondary">{description}</p>
-                      </CardContent>
-                    )}
-                    <CardFooter>
-                      <Button
-                        variant="default"
-                        size="sm"
-                        disabled={
-                          busyKey !== null || status === 'installed' || status === 'provided'
-                        }
-                        onClick={() => {
-                          void handleInstallEntry(entry);
-                        }}
-                      >
-                        <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>{formatFluentMessage(l10n, 'common-action-install')}</span>
-                      </Button>
-                    </CardFooter>
-                  </Card>
-                );
-              })}
-            </div>
-          )}
-        </TabsContent>
+            {entries.length === 0 ? (
+              <p className="rounded-xl border border-border-subtle bg-surface-panel p-6 text-center text-sm text-fg-muted">
+                {formatFluentMessage(l10n, 'market-results-empty')}
+              </p>
+            ) : (
+              <div className="grid gap-4 md:grid-cols-2">
+                {entries.map((entry) => {
+                  const title = resolveLocalizedValue(entry.title, activeLocale) ?? entry.name;
+                  const description = resolveLocalizedValue(entry.description, activeLocale);
+                  const status = entry.installation.status;
+                  return (
+                    <Card key={entry.name} className="flex flex-col justify-between">
+                      <CardHeader>
+                        <div className="flex items-start justify-between gap-2">
+                          <CardTitle>{title}</CardTitle>
+                          {status === 'installed' && (
+                            <Badge variant="success">
+                              {formatFluentMessage(l10n, 'market-status-installed')}
+                            </Badge>
+                          )}
+                          {status === 'provided' && (
+                            <Badge variant="muted">
+                              {formatFluentMessage(l10n, 'market-status-provided')}
+                            </Badge>
+                          )}
+                          {status === 'update-available' && (
+                            <Badge variant="accent">
+                              {formatFluentMessage(l10n, 'market-status-update')}
+                            </Badge>
+                          )}
+                        </div>
+                        <CardDescription>
+                          {entry.name}
+                          {entry.defaultVersion !== undefined ? ` · v${entry.defaultVersion}` : ''}
+                        </CardDescription>
+                      </CardHeader>
+                      {description !== undefined && (
+                        <CardContent>
+                          <p className="text-xs text-fg-secondary">{description}</p>
+                        </CardContent>
+                      )}
+                      <CardFooter>
+                        <Button
+                          variant="default"
+                          size="sm"
+                          disabled={
+                            busyKey !== null || status === 'installed' || status === 'provided'
+                          }
+                          onClick={() => {
+                            void handleInstallEntry(entry);
+                          }}
+                        >
+                          <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>{formatFluentMessage(l10n, 'common-action-install')}</span>
+                        </Button>
+                      </CardFooter>
+                    </Card>
+                  );
+                })}
+              </div>
+            )}
+          </TabsContent>
+        )}
 
         <TabsContent value="feeds" className="space-y-4">
           <Card>

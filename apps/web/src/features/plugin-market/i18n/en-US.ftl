@@ -33,6 +33,12 @@ market-static-bundles-empty = This static feed currently lists no downloadable b
 market-static-import-action = Import Pack
 market-static-importing = Importing…
 market-static-import-success = Imported { $name } ({ $worlds } worlds, { $characters } characters, { $scenarios } scenarios).
+market-static-import-layers-success =
+    { $layers ->
+        [0] Imported { $name }.
+        [one] Imported { $name } (1 layer).
+       *[other] Imported { $name } ({ $layers } layers).
+    }
 market-static-kind-data-pack = Data Pack
 market-static-kind-code-plugin = Code Plugin
 market-static-kind-poster = Polyglot Poster

@@ -21,6 +21,7 @@ export type BundleImportState =
       readonly packageName: string;
       readonly version: string;
       readonly counts: ImportedAssetCounts;
+      readonly layerCount?: number;
       readonly resolvedRemoteInputsCount?: number;
     }
   | {
@@ -107,6 +108,7 @@ export function createBundleImportFlowStore(
             packageName: outcome.packageName,
             version: outcome.version,
             counts: outcome.counts,
+            ...(outcome.layerCount > 0 ? { layerCount: outcome.layerCount } : {}),
           });
           options.onImported?.();
           return;

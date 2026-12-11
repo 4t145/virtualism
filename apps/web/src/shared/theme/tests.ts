@@ -173,4 +173,110 @@ describe('shared/theme', () => {
 
     controller.dispose();
   });
+
+  it('prevents re-entrant theme/change rollback and resolves system scheme accurately with synchronous DSH ThemeRuntime notifications', () => {
+    const osColorScheme: 'light' | 'dark' = 'light';
+    let preference: 'light' | 'dark' | 'system' = 'system';
+    let activeColorScheme: 'light' | 'dark' = osColorScheme;
+    const listeners = new Set<
+      (snapshot: {
+        preference: 'light' | 'dark' | 'system';
+        active: { id: string; colorScheme: 'light' | 'dark'; tokens: Record<string, string> };
+      }) => void
+    >();
+    const setThemeCalls: string[] = [];
+    const overrideCalls: string[] = [];
+    let overrideDisposedCount = 0;
+
+    const getTheme = () => ({
+      preference,
+      active: { id: activeColorScheme, colorScheme: activeColorScheme, tokens: {} },
+    });
+
+    const emit = () => {
+      const snap = getTheme();
+      for (const listener of listeners) {
+        listener(snap);
+      }
+    };
+
+    // Mirrors real @deepseek-ai/dsh-client-ui-theme ThemeRuntime:
+    // setTheme(), overrideTokens(), and the override disposer all synchronously publish theme/change.
+    const realisticDshBridge: DshThemeBridge = {
+      getTheme,
+      setTheme(id: string) {
+        setThemeCalls.push(id);
+        if (id === 'light' || id === 'dark' || id === 'system') {
+          preference = id;
+          activeColorScheme = id === 'system' ? osColorScheme : id;
+          emit();
+        }
+      },
+      overrideTokens(source) {
+        overrideCalls.push(source);
+        emit();
+        let disposed = false;
+        return () => {
+          if (disposed) {
+            return;
+          }
+          disposed = true;
+          overrideDisposedCount += 1;
+          emit();
+        };
+      },
+      subscribe(listener) {
+        listeners.add(listener);
+        return () => {
+          listeners.delete(listener);
+        };
+      },
+    };
+
+    const controller = createTavernThemeService({
+      initialThemeId: OBSIDIAN_THEME_ID,
+      dshTheme: realisticDshBridge,
+    });
+
+    expect(controller.service.getSnapshot().activeThemeId).toBe(OBSIDIAN_THEME_ID);
+    expect(controller.service.getSnapshot().preference).toBe('system');
+    expect(controller.service.getSnapshot().resolvedScheme).toBe('light');
+    expect(overrideCalls).toHaveLength(1);
+
+    // system (OS light) -> light
+    controller.service.setColorSchemePreference('light');
+    expect(controller.service.getSnapshot().preference).toBe('light');
+    expect(controller.service.getSnapshot().resolvedScheme).toBe('light');
+    expect(realisticDshBridge.getTheme().preference).toBe('light');
+    expect(realisticDshBridge.getTheme().active.colorScheme).toBe('light');
+    expect(overrideCalls).toHaveLength(1);
+
+    // light -> dark (must NOT roll back to light via synchronous theme/change)
+    controller.service.setColorSchemePreference('dark');
+    expect(controller.service.getSnapshot().preference).toBe('dark');
+    expect(controller.service.getSnapshot().resolvedScheme).toBe('dark');
+    expect(realisticDshBridge.getTheme().preference).toBe('dark');
+    expect(realisticDshBridge.getTheme().active.colorScheme).toBe('dark');
+    expect(overrideCalls).toHaveLength(1);
+
+    // dark -> system (must call dshTheme.setTheme('system') FIRST so OS light resolves back to light!)
+    controller.service.setColorSchemePreference('system');
+    expect(controller.service.getSnapshot().preference).toBe('system');
+    expect(controller.service.getSnapshot().resolvedScheme).toBe('light');
+    expect(realisticDshBridge.getTheme().preference).toBe('system');
+    expect(realisticDshBridge.getTheme().active.colorScheme).toBe('light');
+    expect(overrideCalls).toHaveLength(1);
+
+    // Switching theme preset re-applies overrideTokens once while staying guarded against rollback.
+    controller.service.setTheme(PARCHMENT_THEME_ID);
+    expect(controller.service.getSnapshot().activeThemeId).toBe(PARCHMENT_THEME_ID);
+    expect(controller.service.getSnapshot().preference).toBe('system');
+    expect(controller.service.getSnapshot().resolvedScheme).toBe('light');
+    expect(overrideCalls).toHaveLength(2);
+    expect(overrideDisposedCount).toBe(1);
+    expect(setThemeCalls).toEqual(['light', 'dark', 'system']);
+
+    controller.dispose();
+    expect(overrideDisposedCount).toBe(2);
+  });
 });

@@ -89,7 +89,7 @@ settings-custom-models-input =
 settings-custom-add = Register & Enable Gateway
 
 settings-plugins-upload-title = Local Package Import
-settings-plugins-upload-desc = Upload .vtavern, .zip, or Polyglot .png bundles directly. Packages containing executable Cordis code trigger explicit security trust review.
+settings-plugins-upload-desc = Upload .vrecipe, .vlayer, .vtavern, .json, .zip, or Polyglot .png bundles directly. Packages containing executable Cordis code trigger explicit security trust review.
 settings-plugins-pending-trust-banner = { $count } staged code plugin package(s) awaiting security trust approval.
 settings-plugins-pending-trust-review = Review Now
 

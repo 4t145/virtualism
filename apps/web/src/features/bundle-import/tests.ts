@@ -1,6 +1,11 @@
 import { parseCasSha256, parseLayerId } from '@virtualism/shared';
 import { describe, expect, it } from 'vitest';
-import { type BundleImportApi, decodeQrSourceUrlFromRgba } from './api/upload-client.ts';
+import { createTavernRpcClient } from '../../shared/rpc-client.ts';
+import {
+  type BundleImportApi,
+  createBundleImportApi,
+  decodeQrSourceUrlFromRgba,
+} from './api/upload-client.ts';
 import { createBundleImportFlowStore } from './model/import-flow-store.ts';
 
 describe('features/bundle-import', () => {
@@ -19,6 +24,7 @@ describe('features/bundle-import', () => {
               packageName: '@tavern/lantern-inn',
               version: '1.2.0',
               counts: { worlds: 1, characters: 2, scenarios: 1, overlays: 0 },
+              layerCount: 0,
             },
           };
         }
@@ -175,6 +181,139 @@ describe('features/bundle-import', () => {
       kind: 'rejected',
       code: 'SSRF_BLOCKED',
       message: 'Private host denied',
+    });
+  });
+
+  it('unwraps real Host HTTP upload envelopes (imported-fast, rejected reason, and error envelopes) through createTavernRpcClient + createBundleImportFlowStore', async () => {
+    const stubConnectionRpc = {
+      call: async () => ({
+        ok: false as const,
+        error: { code: 'UNUSED', message: 'unused', details: {} },
+      }),
+    };
+
+    // 1. Real Host HTTP 200 `{ ok: true, outcome: { kind: 'imported-fast', ... layerIds } }`
+    let importedCalls = 0;
+    const fastRpc = createTavernRpcClient(stubConnectionRpc, {
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({
+            ok: true,
+            outcome: {
+              kind: 'imported-fast',
+              packageId: 'pkg-mistport',
+              packageName: 'mistport-chronicles',
+              version: '2.1.0',
+              archiveSha256: 'b'.repeat(64),
+              layerIds: ['layer-world', 'layer-cast'],
+              ingestedMediaCount: 3,
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+    });
+    const fastStore = createBundleImportFlowStore({
+      api: createBundleImportApi(fastRpc),
+      onImported: () => {
+        importedCalls += 1;
+      },
+    });
+    await fastStore.importFile({
+      name: 'mistport.vrecipe',
+      type: 'application/json',
+      bytes: new Uint8Array([0x7b, 0x7d]),
+    });
+    expect(fastStore.getSnapshot()).toEqual({
+      kind: 'imported',
+      packageName: 'mistport-chronicles',
+      version: '2.1.0',
+      counts: { worlds: 0, characters: 0, scenarios: 0, overlays: 0 },
+      layerCount: 2,
+    });
+    expect(importedCalls).toBe(1);
+
+    // 2. Real Host HTTP 422 `{ ok: false, outcome: { kind: 'rejected', reason: { code, message } } }`
+    const rejectedRpc = createTavernRpcClient(stubConnectionRpc, {
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({
+            ok: false,
+            outcome: {
+              kind: 'rejected',
+              reason: {
+                code: 'ZIP_PATH_TRAVERSAL',
+                message: 'Archive entry escapes root directory',
+              },
+            },
+          }),
+          { status: 422, headers: { 'content-type': 'application/json' } },
+        ),
+    });
+    const rejectedStore = createBundleImportFlowStore({
+      api: createBundleImportApi(rejectedRpc),
+    });
+    await rejectedStore.importFile({
+      name: 'malicious.vtavern',
+      type: 'application/zip',
+      bytes: new Uint8Array([0x50, 0x4b]),
+    });
+    expect(rejectedStore.getSnapshot()).toEqual({
+      kind: 'rejected',
+      code: 'ZIP_PATH_TRAVERSAL',
+      message: 'Archive entry escapes root directory',
+    });
+
+    // 3. Real Host HTTP 413 `{ ok: false, error: { code, message } }`
+    const errorRpc = createTavernRpcClient(stubConnectionRpc, {
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({
+            ok: false,
+            error: {
+              code: 'UPLOAD_LIMIT_EXCEEDED',
+              message: 'Upload size exceeds 64 MiB limit',
+            },
+          }),
+          { status: 413, headers: { 'content-type': 'application/json' } },
+        ),
+    });
+    const errorStore = createBundleImportFlowStore({
+      api: createBundleImportApi(errorRpc),
+    });
+    await errorStore.importFile({
+      name: 'huge.vtavern',
+      type: 'application/zip',
+      bytes: new Uint8Array([0x50, 0x4b]),
+    });
+    expect(errorStore.getSnapshot()).toEqual({
+      kind: 'rejected',
+      code: 'UPLOAD_LIMIT_EXCEEDED',
+      message: 'Upload size exceeds 64 MiB limit',
+    });
+
+    // 4. Backward-compatible bare unwrapped payloads continue to parse cleanly
+    const legacyBareRpc = createTavernRpcClient(stubConnectionRpc, {
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({
+            kind: 'rejected',
+            code: 'LEGACY_REJECTED',
+            message: 'Unwrapped legacy payload',
+          }),
+          { status: 422, headers: { 'content-type': 'application/json' } },
+        ),
+    });
+    const legacyBareRes = await legacyBareRpc.uploadBundle(new Uint8Array([1]), {
+      fileName: 'legacy.vtavern',
+      mimeType: 'application/zip',
+    });
+    expect(legacyBareRes).toEqual({
+      ok: true,
+      value: {
+        kind: 'rejected',
+        code: 'LEGACY_REJECTED',
+        message: 'Unwrapped legacy payload',
+      },
     });
   });
 });

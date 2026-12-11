@@ -39,6 +39,10 @@ import { ModelsSection } from './settings/ui/models-section.tsx';
 import { PluginsSection } from './settings/ui/plugins-section.tsx';
 import { SETTINGS_SECTIONS, SettingsSidebar } from './settings/ui/settings-sidebar.tsx';
 
+type FallibleRemoteResult =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly error: { readonly message: string } };
+
 function hasRemoteMethod(remoteObj: unknown, namespace: string, method: string): boolean {
   if (typeof remoteObj !== 'object' || remoteObj === null) {
     return false;
@@ -139,6 +143,18 @@ export function SettingsPage() {
           : Promise.resolve(null),
       ]);
 
+      let firstError: string | null = null;
+      const recordError = (res: FallibleRemoteResult | null): void => {
+        if (firstError === null && res !== null && !res.ok) {
+          firstError = res.error.message;
+        }
+      };
+
+      recordError(modelsRes);
+      recordError(settingsRes);
+      recordError(activeProvRes);
+      recordError(configProvRes);
+
       if (modelsRes?.ok) {
         setModelCatalog({
           defaultProvider: modelsRes.value.default.provider,
@@ -203,10 +219,18 @@ export function SettingsPage() {
         for (const res of batchResults) {
           if (res.ok) {
             Object.assign(mergedCreds, res.value);
+          } else {
+            recordError(res);
           }
         }
         setCredentials(mergedCreds);
       }
+
+      if (firstError !== null) {
+        setErrorMessage(firstError);
+      }
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : String(err));
     } finally {
       setLoading(false);
     }
@@ -523,6 +547,17 @@ export function SettingsPage() {
     }
   };
 
+  const handleSelectSection = useCallback(
+    (section: TavernSettingsSectionId): void => {
+      if (section !== activeSettingsSection) {
+        setErrorMessage(null);
+        setStatusNotice(null);
+      }
+      setSettingsSection(section);
+    },
+    [activeSettingsSection, setSettingsSection],
+  );
+
   const settingsReadOnly = settingsDesc !== null && !settingsDesc.writable;
   const activeMeta =
     SETTINGS_SECTIONS.find((item) => item.id === activeSettingsSection) ?? SETTINGS_SECTIONS[0];
@@ -570,11 +605,11 @@ export function SettingsPage() {
   };
 
   return (
-    <div className="flex h-full min-h-0 w-full flex-col overflow-hidden bg-surface-canvas text-fg-primary md:flex-row">
+    <div className="flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden bg-surface-canvas text-fg-primary md:flex-row">
       <SettingsSidebar
         activeSection={activeSettingsSection}
         activeProviderCount={activeProviderCount}
-        onSelectSection={setSettingsSection}
+        onSelectSection={handleSelectSection}
         onExitSettings={exitSettings}
       />
 

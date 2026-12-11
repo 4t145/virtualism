@@ -47,12 +47,19 @@ export function MarketPage() {
       </Badge>
     ) : importState.kind === 'imported' && lastImportedItemName !== null ? (
       <Badge variant="success">
-        {formatFluentMessage(l10n, 'market-static-import-success', {
-          name: lastImportedItemName,
-          worlds: importState.counts.worlds,
-          characters: importState.counts.characters,
-          scenarios: importState.counts.scenarios,
-        })}
+        {(importState.layerCount !== undefined && importState.layerCount > 0) ||
+        importState.counts.worlds + importState.counts.characters + importState.counts.scenarios ===
+          0
+          ? formatFluentMessage(l10n, 'market-static-import-layers-success', {
+              name: lastImportedItemName,
+              layers: importState.layerCount ?? 0,
+            })
+          : formatFluentMessage(l10n, 'market-static-import-success', {
+              name: lastImportedItemName,
+              worlds: importState.counts.worlds,
+              characters: importState.counts.characters,
+              scenarios: importState.counts.scenarios,
+            })}
       </Badge>
     ) : null;
 

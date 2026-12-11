@@ -54,6 +54,7 @@ export type BundleUploadOutcome =
         readonly scenarios: number;
         readonly overlays: number;
       };
+      readonly layerCount: number;
     }
   | {
       readonly kind: 'requires-code-trust';
@@ -71,19 +72,40 @@ export type BundleUploadOutcome =
       readonly message: string;
     };
 
-const bundleUploadOutcomeSchema: z.ZodType<BundleUploadOutcome> = z.discriminatedUnion('kind', [
+const rejectedReasonSchema = z.object({
+  code: z.string().min(1),
+  message: z.string().min(1),
+});
+
+const uploadErrorEnvelopeSchema = z.object({
+  ok: z.literal(false),
+  error: z.object({
+    code: z.string().min(1),
+    message: z.string().min(1),
+    details: z.unknown().optional(),
+  }),
+});
+
+const uploadOutcomeEnvelopeSchema = z.object({
+  ok: z.boolean(),
+  outcome: z.unknown(),
+});
+
+const bundleUploadOutcomeSchema: z.ZodType<BundleUploadOutcome> = z.union([
   z
     .object({
       kind: z.literal('imported-fast'),
       packageName: z.string().min(1),
       version: z.string().min(1),
       counts: importCountsSchema.optional(),
+      layerIds: z.array(z.string()).optional(),
     })
     .transform((raw) => ({
       kind: raw.kind,
       packageName: raw.packageName,
       version: raw.version,
       counts: raw.counts ?? { worlds: 0, characters: 0, scenarios: 0, overlays: 0 },
+      layerCount: raw.layerIds?.length ?? 0,
     })),
   z.object({
     kind: z.literal('requires-code-trust'),
@@ -101,6 +123,16 @@ const bundleUploadOutcomeSchema: z.ZodType<BundleUploadOutcome> = z.discriminate
       ...(raw.sourceUrl !== undefined ? { sourceUrl: raw.sourceUrl } : {}),
       ...(raw.expectedSha256 !== undefined ? { expectedSha256: raw.expectedSha256 } : {}),
       ...(raw.reason !== undefined ? { reason: raw.reason } : {}),
+    })),
+  z
+    .object({
+      kind: z.literal('rejected'),
+      reason: rejectedReasonSchema,
+    })
+    .transform((raw) => ({
+      kind: raw.kind,
+      code: raw.reason.code,
+      message: raw.reason.message,
     })),
   z.object({
     kind: z.literal('rejected'),
@@ -271,7 +303,27 @@ export function createTavernRpcClient(
         };
       }
 
-      const parsed = bundleUploadOutcomeSchema.safeParse(rawJson);
+      const parsedErrorEnvelope = uploadErrorEnvelopeSchema.safeParse(rawJson);
+      if (parsedErrorEnvelope.success) {
+        return {
+          ok: false,
+          error: {
+            code: parsedErrorEnvelope.data.error.code,
+            message: parsedErrorEnvelope.data.error.message,
+            ...(parsedErrorEnvelope.data.error.details !== undefined
+              ? { details: parsedErrorEnvelope.data.error.details }
+              : {}),
+          },
+        };
+      }
+
+      const parsedOutcomeEnvelope = uploadOutcomeEnvelopeSchema.safeParse(rawJson);
+      const outcomePayload =
+        parsedOutcomeEnvelope.success && parsedOutcomeEnvelope.data.outcome !== undefined
+          ? parsedOutcomeEnvelope.data.outcome
+          : rawJson;
+
+      const parsed = bundleUploadOutcomeSchema.safeParse(outcomePayload);
       if (!parsed.success) {
         return {
           ok: false,
