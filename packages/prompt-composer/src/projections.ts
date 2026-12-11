@@ -1,5 +1,6 @@
 import type { SessionEvent, SessionSeq } from '@deepseek-ai/dsh-session';
 import type { ProjectionDefinition } from '@deepseek-ai/dsh-session-projection';
+import '@deepseek-ai/dsh-session-projection/types';
 import { pluginRecordOf } from '@deepseek-ai/dsh-session-store';
 import {
   type CharacterDef,
@@ -23,6 +24,7 @@ import {
   type SandboxUiSurfaceDef,
   type ScenarioLockPayload,
   type StickyEntryTimer,
+  type StudioSessionLockPayload,
   sandboxMechanicScriptDefSchema,
   sandboxPermissionsDefSchema,
   sandboxUiSurfaceDefSchema,
@@ -34,9 +36,37 @@ import {
   triggerHitTelemetrySchema,
   type VirtualismCoreToolName,
 } from '@virtualism/shared';
+import { z } from 'zod';
 import type { TrackedEphemeralTail } from './tail-elision.ts';
 
 export type ScenarioProjectionState = ScenarioLockPayload | null;
+
+export type StudioSessionProjectionState = StudioSessionLockPayload | null;
+
+declare module '@deepseek-ai/dsh-session-projection/types' {
+  interface SessionProjectionMap {
+    virtualismStudioSession: StudioSessionProjectionState;
+  }
+}
+
+export const studioSessionLockPayloadSchema: z.ZodType<StudioSessionLockPayload> = z
+  .object({
+    schemaVersion: z.literal(1),
+    activeProjectId: layerIdSchema.optional(),
+    focusedLayerId: layerIdSchema.optional(),
+    createdAtMs: z.number().int().nonnegative(),
+  })
+  .transform(
+    (raw): StudioSessionLockPayload => ({
+      schemaVersion: 1,
+      ...(raw.activeProjectId !== undefined ? { activeProjectId: raw.activeProjectId } : {}),
+      ...(raw.focusedLayerId !== undefined ? { focusedLayerId: raw.focusedLayerId } : {}),
+      createdAtMs: raw.createdAtMs,
+    }),
+  );
+
+const studioSessionProjectionStateSchema: z.ZodType<StudioSessionProjectionState> =
+  studioSessionLockPayloadSchema.nullable();
 
 export interface LoreProjectionState {
   readonly lastTickTurn: number;
@@ -540,6 +570,63 @@ function pruneReplacedTails(
   });
   return remaining.length === activeTails.length ? activeTails : remaining;
 }
+
+function studioSessionLockEqual(
+  left: StudioSessionProjectionState,
+  right: StudioSessionProjectionState,
+): boolean {
+  if (left === right) {
+    return true;
+  }
+  if (left === null || right === null) {
+    return false;
+  }
+  return (
+    left.schemaVersion === right.schemaVersion &&
+    left.activeProjectId === right.activeProjectId &&
+    left.focusedLayerId === right.focusedLayerId &&
+    left.createdAtMs === right.createdAtMs
+  );
+}
+
+export function parseStudioSessionLockPayload(raw: unknown): StudioSessionLockPayload | undefined {
+  const parsed = studioSessionLockPayloadSchema.safeParse(raw);
+  return parsed.success ? parsed.data : undefined;
+}
+
+/**
+ * Wire-exposed projection folding `plugin:virtualism/studio-session-lock` so both host
+ * lifecycle routing and `remote.session.list()` summaries cleanly distinguish Studio Agent
+ * sessions from narrative Story Play sessions.
+ */
+export const virtualismStudioSessionProjection: ProjectionDefinition<
+  'virtualismStudioSession',
+  StudioSessionProjectionState
+> & {
+  wire: NonNullable<
+    ProjectionDefinition<'virtualismStudioSession', StudioSessionProjectionState>['wire']
+  >;
+} = {
+  key: 'virtualismStudioSession',
+  stateVersion: 1,
+  stateSchema: studioSessionProjectionStateSchema,
+  init: () => null,
+  apply(state: StudioSessionProjectionState, event: SessionEvent): StudioSessionProjectionState {
+    const record = pluginRecordOf(event);
+    if (record === undefined || record.type !== PLUGIN_RECORD_TYPES.studioSessionLock) {
+      return state;
+    }
+    const parsed = parseStudioSessionLockPayload(record.data);
+    if (parsed === undefined || studioSessionLockEqual(state, parsed)) {
+      return state;
+    }
+    return parsed;
+  },
+  wire: {
+    viewSchema: studioSessionProjectionStateSchema,
+    view: (state) => state,
+  },
+};
 
 /**
  * Host-only projection folding `plugin:virtualism/scenario-lock` at seq 0.

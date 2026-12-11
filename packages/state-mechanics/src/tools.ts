@@ -222,6 +222,13 @@ function resolveActiveToolSetForScope(
       allowMechanic: true,
     };
   }
+  if (deps.prompts.isStudioSession(scope.session)) {
+    return {
+      allowCommit: false,
+      allowRenderA2UI: false,
+      allowMechanic: false,
+    };
+  }
   const stateSession = resolveAuthoritativeStateSession(deps, scope.session);
   const lock = deps.prompts.scenarioStateOf(stateSession);
   if (lock === null || lock.activeToolNames === undefined) {

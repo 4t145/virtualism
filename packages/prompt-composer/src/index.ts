@@ -18,9 +18,11 @@ import { buildEphemeralContextXml, type TurnTextSlice } from './lore-engine.ts';
 import {
   type LoreProjectionState,
   type ScenarioProjectionState,
+  type StudioSessionProjectionState,
   type TailTrackerProjectionState,
   virtualismLoreProjection,
   virtualismScenarioProjection,
+  virtualismStudioSessionProjection,
   virtualismTailTrackerProjection,
 } from './projections.ts';
 import {
@@ -46,10 +48,14 @@ export {
   type LoreProjectionState,
   parseLoreTickPayload,
   parseScenarioLockPayload,
+  parseStudioSessionLockPayload,
   type ScenarioProjectionState,
+  type StudioSessionProjectionState,
+  studioSessionLockPayloadSchema,
   type TailTrackerProjectionState,
   virtualismLoreProjection,
   virtualismScenarioProjection,
+  virtualismStudioSessionProjection,
   virtualismTailTrackerProjection,
 } from './projections.ts';
 export {
@@ -103,6 +109,21 @@ export interface Guard1ElisionOptions {
   readonly beforeTurnExclusive: number;
   readonly openTurn?: number;
   readonly openStep?: number;
+}
+
+export interface StudioAgentPreStepInput {
+  readonly session: Session;
+  readonly turn: number;
+  readonly step: number;
+  readonly messages: readonly UserMessage[];
+  readonly signal: AbortSignal;
+}
+
+export interface StudioAgentLifecycleHooks {
+  readonly buildSystemPrompt: (session: Session) => string;
+  readonly augmentPreStepMessages?: (
+    input: Readonly<StudioAgentPreStepInput>,
+  ) => Promise<readonly UserMessage[]>;
 }
 
 declare module '@deepseek-ai/cordis' {
@@ -221,12 +242,14 @@ export class VirtualismPromptsService extends Service {
   static inject = ['sessionProjections', 'sessions'];
 
   private scenarioHandle: ProjectionHandle<ScenarioProjectionState> | undefined;
+  private studioSessionHandle: ProjectionHandle<StudioSessionProjectionState> | undefined;
   private loreHandle: ProjectionHandle<LoreProjectionState> | undefined;
   private tailTrackerHandle: ProjectionHandle<TailTrackerProjectionState> | undefined;
   private triggersService: VirtualismTriggersService | undefined;
 
   private readonly pendingChildLocks = new Map<SessionId, ScenarioLockPayload>();
   private worldStateReader: WorldStateSnapshotReader | undefined;
+  private studioAgentHooks: Readonly<StudioAgentLifecycleHooks> | undefined;
 
   constructor(ctx: Context) {
     super(ctx, 'virtualismPrompts');
@@ -235,12 +258,51 @@ export class VirtualismPromptsService extends Service {
   protected async [Service.init](): Promise<void> {
     this.triggersService = new VirtualismTriggersService(this.ctx);
     this.scenarioHandle = await this.ctx.sessionProjections.register(virtualismScenarioProjection);
+    this.studioSessionHandle = await this.ctx.sessionProjections.register(
+      virtualismStudioSessionProjection,
+    );
     this.loreHandle = await this.ctx.sessionProjections.register(virtualismLoreProjection);
     this.tailTrackerHandle = await this.ctx.sessionProjections.register(
       virtualismTailTrackerProjection,
     );
 
     this.ctx.on('agent/created', ({ agent }) => {
+      // 0. Studio Agent sessions use their own dedicated architect system prompt & multimodal
+      //    pre-step hydration — never mount virtualism:tier0 or story ephemeral tail pipelines.
+      if (this.isStudioSession(agent.session)) {
+        agent.ctx.systemPrompt.section({
+          name: 'virtualism:studio-architect',
+          order: 0,
+          complete: true,
+          interpolate: false,
+          text: () => this.studioAgentHooks?.buildSystemPrompt(agent.session) ?? '',
+        });
+
+        agent.ctx.on('agent/pre-step', async ({ turn, step, signal }, next) => {
+          const downstream = await next();
+          signal.throwIfAborted();
+          if (step !== 1 || downstream.kind !== 'enter' || downstream.messages.length === 0) {
+            return downstream;
+          }
+          if (this.studioAgentHooks?.augmentPreStepMessages === undefined) {
+            return downstream;
+          }
+          const augmented = await this.studioAgentHooks.augmentPreStepMessages({
+            session: agent.session,
+            turn,
+            step,
+            messages: downstream.messages,
+            signal,
+          });
+          signal.throwIfAborted();
+          return augmented === downstream.messages
+            ? downstream
+            : { ...downstream, messages: [...augmented] };
+        });
+
+        return undefined;
+      }
+
       // 1. Pre-bind seq 0 scenario lock for Phase 4 multi-agent child sessions if staged.
       this.consumePendingChildScenarioLock(agent.session);
 
@@ -355,6 +417,16 @@ export class VirtualismPromptsService extends Service {
     return this.scenarioHandle;
   }
 
+  private requireStudioSessionHandle(): ProjectionHandle<StudioSessionProjectionState> {
+    if (this.studioSessionHandle === undefined) {
+      throw new DomainError(
+        'PROMPTS_NOT_INITIALIZED',
+        'VirtualismPromptsService studio session projection is not initialized',
+      );
+    }
+    return this.studioSessionHandle;
+  }
+
   private requireLoreHandle(): ProjectionHandle<LoreProjectionState> {
     if (this.loreHandle === undefined) {
       throw new DomainError(
@@ -387,6 +459,28 @@ export class VirtualismPromptsService extends Service {
 
   scenarioStateOf(session: Session): ScenarioProjectionState {
     return this.requireScenarioHandle().stateOf(session);
+  }
+
+  studioSessionStateOf(session: Session): StudioSessionProjectionState {
+    return this.requireStudioSessionHandle().stateOf(session);
+  }
+
+  isStudioSession(session: Session): boolean {
+    return this.studioSessionStateOf(session) !== null;
+  }
+
+  /**
+   * Reversible seam allowing `@virtualism/state-mechanics` to supply the Studio Agent
+   * architect system prompt and multimodal pre-step message hydration without duplicating
+   * `@deepseek-ai/dsh-system-prompt` dependencies across packages.
+   */
+  registerStudioAgentHooks(hooks: Readonly<StudioAgentLifecycleHooks>): () => void {
+    this.studioAgentHooks = hooks;
+    return () => {
+      if (this.studioAgentHooks === hooks) {
+        this.studioAgentHooks = undefined;
+      }
+    };
   }
 
   loreStateOf(session: Session): LoreProjectionState {
