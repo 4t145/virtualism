@@ -355,8 +355,55 @@ describe('studio-mentions grammar and helpers', () => {
     });
 
     // Malformed tokens stay untouched inside surrounding text segments
-    const invalidOnly = 'Keep @state:pc..hp and @section:__proto__ as plain text.';
+    const invalidOnly =
+      'Keep @state:pc..hp, @section:__proto__, @section:bad::id, and @section::leading as plain text.';
     expect(tokenizeStudioMentions(invalidOnly)).toEqual([{ kind: 'text', text: invalidOnly }]);
+  });
+
+  it('supports internal colons in namespaced element IDs while stripping trailing colon punctuation', () => {
+    const prompt =
+      '精简 @section:world:seed: 并调整 @trigger:lore:amber-shard 与 @section:rules-base/rules:dm-protocol。';
+    const segments = tokenizeStudioMentions(prompt);
+    expect(segments).toEqual([
+      { kind: 'text', text: '精简 ' },
+      {
+        kind: 'mention',
+        raw: '@section:world:seed',
+        mention: {
+          kind: 'section',
+          category: 'sections',
+          targetId: 'world:seed',
+          canonical: '@section:world:seed',
+        },
+      },
+      { kind: 'text', text: ': 并调整 ' },
+      {
+        kind: 'mention',
+        raw: '@trigger:lore:amber-shard',
+        mention: {
+          kind: 'trigger',
+          category: 'triggers',
+          targetId: 'lore:amber-shard',
+          canonical: '@trigger:lore:amber-shard',
+        },
+      },
+      { kind: 'text', text: ' 与 ' },
+      {
+        kind: 'mention',
+        raw: '@section:rules-base/rules:dm-protocol',
+        mention: {
+          kind: 'section',
+          category: 'sections',
+          targetId: 'rules:dm-protocol',
+          layerId: parseLayerId('rules-base'),
+          canonical: '@section:rules-base/rules:dm-protocol',
+        },
+      },
+      { kind: 'text', text: '。' },
+    ]);
+
+    const reconstructed = segments.map((s) => (s.kind === 'text' ? s.text : s.raw)).join('');
+    expect(reconstructed).toBe(prompt);
   });
 
   it('detects active @ autocomplete queries at cursorOffset accurately', () => {

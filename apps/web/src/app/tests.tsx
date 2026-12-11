@@ -5382,7 +5382,40 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       title: 'Starlight Chronicle',
       kind: 'vrecipe',
       sections: {
-        'world:seed': { mode: 'replace', content: 'A floating astronomical observatory.' },
+        'world:seed': {
+          title: 'Observatory Seed',
+          mode: 'replace',
+          content: 'A floating astronomical observatory.',
+        },
+      },
+      triggers: {
+        'lore:star-map': {
+          channel: 'lore',
+          anchors: ['constellation', 'map'],
+          content: 'Ancient bronze celestial sphere in the dome.',
+        },
+      },
+      state: {
+        fieldsPatch: {
+          pc: {
+            kind: 'object',
+            properties: {
+              hp: { kind: 'integer', description: 'Vitality' },
+            },
+          },
+        },
+        initialStateMerge: { pc: { hp: 20 } },
+      },
+      capabilities: {
+        [BUILTIN_CAPABILITY_IDS.cast]: {
+          actors: {
+            elena: {
+              id: parseCharacterId('elena'),
+              name: 'Elena',
+              presentation: {},
+            },
+          },
+        },
       },
     };
     const sharedLayer: PromptLayerDef = {
@@ -5659,31 +5692,77 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         expect(composerInput.value).toContain(`@cas:${uploadedSha}`);
       });
 
-      // 3. Type `@starlight` to open AssetMentionPopover and insert `@layer:proj-starlight`
-      const typedWithMention = `${composerInput.value}@starlight`;
+      // 3. Open categorized AssetMentionPopover -> verify live workspace categories, filter tabs, and insert `@project:`, `@section:`, `@state:`, `@actor:`
+      const openAtText = `${composerInput.value}@`;
       fireEvent.change(composerInput, {
-        target: { value: typedWithMention, selectionStart: typedWithMention.length },
+        target: { value: openAtText, selectionStart: openAtText.length },
       });
-      const layerOption = await waitFor(() => {
-        const el = agentPane.querySelector(`[data-studio-mention-item="layer:${projId}"]`);
+      const mentionPopover = await waitFor(() => {
+        const el = agentPane.querySelector('[data-studio-mention-popover="true"]');
         expect(el).not.toBeNull();
         return el as HTMLElement;
       });
-      fireEvent.click(layerOption);
+      expect(
+        mentionPopover.querySelector('[data-studio-mention-category-tab="sections"]'),
+      ).not.toBeNull();
+      expect(
+        mentionPopover.querySelector('[data-studio-mention-category-tab="state"]'),
+      ).not.toBeNull();
+      expect(
+        mentionPopover.querySelector('[data-studio-mention-category-tab="capabilities"]'),
+      ).not.toBeNull();
+      expect(
+        mentionPopover.querySelector('[data-studio-mention-category-tab="layers"]'),
+      ).not.toBeNull();
+
+      // Filter to `state` category tab and pick `@state:pc.hp`
+      fireEvent.click(
+        mentionPopover.querySelector('[data-studio-mention-category-tab="state"]') as HTMLElement,
+      );
+      const stateOption = await waitFor(() => {
+        const el = agentPane.querySelector('[data-studio-mention-item="state:pc.hp"]');
+        expect(el).not.toBeNull();
+        return el as HTMLElement;
+      });
+      fireEvent.click(stateOption);
+
+      // Type `@starlight` to pick top-level `@project:proj-starlight`
+      const typedWithProject = `${composerInput.value}@starlight`;
+      fireEvent.change(composerInput, {
+        target: { value: typedWithProject, selectionStart: typedWithProject.length },
+      });
+      const projectOption = await waitFor(() => {
+        const el = agentPane.querySelector(`[data-studio-mention-item="project:${projId}"]`);
+        expect(el).not.toBeNull();
+        return el as HTMLElement;
+      });
+      fireEvent.click(projectOption);
+
+      // Type `@actor:elena` and `@section:world:seed` into composer
+      const withExtraMentions = `${composerInput.value}@actor:elena @section:world:seed`;
+      fireEvent.change(composerInput, {
+        target: { value: withExtraMentions, selectionStart: withExtraMentions.length },
+      });
 
       await waitFor(() => {
-        expect(composerInput.value).toContain(`@layer:${projId}`);
+        expect(composerInput.value).toContain(`@project:${projId}`);
+        expect(composerInput.value).toContain('@state:pc.hp');
+        expect(composerInput.value).toContain('@actor:elena');
+        expect(composerInput.value).toContain('@section:world:seed');
         expect(composerInput.value).toContain(`@cas:${uploadedSha}`);
       });
 
-      // 4. Send prompt -> auto-creates Studio session and sends prompt containing both mentions
+      // 4. Send prompt -> auto-creates Studio session and sends prompt containing all categorized mentions
       const sendBtn = agentPane.querySelector('[data-studio-agent-send="true"]') as HTMLElement;
       fireEvent.click(sendBtn);
 
       await waitFor(() => {
         expect(sentPrompts).toHaveLength(1);
         expect(sentPrompts[0]?.sessionId).toBe(studioSessionId);
-        expect(sentPrompts[0]?.text).toContain(`@layer:${projId}`);
+        expect(sentPrompts[0]?.text).toContain(`@project:${projId}`);
+        expect(sentPrompts[0]?.text).toContain('@state:pc.hp');
+        expect(sentPrompts[0]?.text).toContain('@actor:elena');
+        expect(sentPrompts[0]?.text).toContain('@section:world:seed');
         expect(sentPrompts[0]?.text).toContain(`@cas:${uploadedSha}`);
       });
 
@@ -5784,6 +5863,53 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         ).not.toBeNull();
       });
       expect(agentPane.textContent).not.toContain('SYNTHETIC_INTERNAL');
+
+      // 6b. Verify clickable semantic mention chips navigate the Studio IDE straight to each primitive tab!
+      const stateChip = agentPane.querySelector(
+        '[data-studio-mention-chip="@state:pc.hp"]',
+      ) as HTMLElement | null;
+      const actorChip = agentPane.querySelector(
+        '[data-studio-mention-chip="@actor:elena"]',
+      ) as HTMLElement | null;
+      const sectionChip = agentPane.querySelector(
+        '[data-studio-mention-chip="@section:world:seed"]',
+      ) as HTMLElement | null;
+      expect(stateChip?.textContent).toContain('State · pc.hp');
+      expect(actorChip?.textContent).toContain('Actor · Elena');
+      expect(sectionChip?.textContent).toContain('Prompt · Observatory Seed');
+
+      if (stateChip !== null) {
+        fireEvent.click(stateChip);
+      }
+      await waitFor(() => {
+        expect(
+          canvasView.container
+            .querySelector('[data-primitive-tab="state"]')
+            ?.getAttribute('data-state'),
+        ).toBe('active');
+      });
+
+      if (actorChip !== null) {
+        fireEvent.click(actorChip);
+      }
+      await waitFor(() => {
+        expect(
+          canvasView.container
+            .querySelector('[data-primitive-tab="capabilities"]')
+            ?.getAttribute('data-state'),
+        ).toBe('active');
+      });
+
+      if (sectionChip !== null) {
+        fireEvent.click(sectionChip);
+      }
+      await waitFor(() => {
+        expect(
+          canvasView.container
+            .querySelector('[data-primitive-tab="sections"]')
+            ?.getAttribute('data-state'),
+        ).toBe('active');
+      });
 
       // 7. Click 1-click `Preview UI` -> focuses Tab 4 (`scripts`) AND opens full-window FrontendPreviewDialog!
       const previewUiBtn = agentPane.querySelector(

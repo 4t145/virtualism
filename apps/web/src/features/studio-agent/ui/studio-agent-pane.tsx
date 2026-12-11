@@ -1,23 +1,28 @@
 import { useLocalization } from '@fluent/react';
 import {
-  CAS_SHA256_PATTERN,
-  type CasSha256,
+  assertNever,
   detectActiveStudioAtQuery,
+  type FoldedLayerComposition,
   formatLayerMention,
+  formatProjectMention,
+  isTopLevelProject,
   type LayerId,
-  type MediaAssetSummary,
+  type ParsedStudioElementMention,
   type PromptLayerDef,
-  parseCasSha256,
-  parseLayerId,
   type SessionId,
-  SLUG_ID_PATTERN,
+  tokenizeStudioMentions,
 } from '@virtualism/shared';
 import {
   AlertCircle,
   AtSign,
+  BookOpen,
   CheckCircle2,
+  Code2,
+  Database,
   Eye,
   FileAudio,
+  FileText,
+  FolderKanban,
   ImagePlus,
   Layers,
   LayoutPanelTop,
@@ -26,8 +31,11 @@ import {
   SendHorizontal,
   Sparkles,
   Square,
+  Table2,
+  User,
   Wrench,
   X,
+  Zap,
 } from 'lucide-react';
 import {
   type ChangeEvent,
@@ -58,16 +66,20 @@ import {
   SelectValue,
   Textarea,
 } from '../../../shared/ui.ts';
+import {
+  type AssetMentionCandidate,
+  buildAssetMentionCandidates,
+  resolveMentionChipMeta,
+  type StudioMentionFilterCategory,
+  type StudioMentionWorkspaceContext,
+  summarizeMentionCategories,
+} from '../model/mention-candidates.ts';
 import type {
   StudioAgentStore,
   StudioAgentTurn,
   StudioToolCallView,
 } from '../model/studio-agent-store.ts';
-import {
-  type AssetMentionCandidate,
-  AssetMentionPopover,
-  buildAssetMentionCandidates,
-} from './asset-mention-popover.tsx';
+import { AssetMentionPopover } from './asset-mention-popover.tsx';
 
 const SUPPORTED_IMAGE_MIME_TYPES: ReadonlySet<string> = new Set([
   'image/png',
@@ -81,67 +93,6 @@ const ACCEPTED_MEDIA_FILE_ATTR =
   'image/png,image/jpeg,image/webp,image/gif,image/svg+xml,audio/mpeg,audio/ogg,audio/wav,audio/webm';
 
 const MODEL_VALUE_DELIMITER = '::';
-
-// Tokenizes user messages into plain text runs, `@layer:<id>`, and `@cas:<64-hex>` / `cas://sha256/<64-hex>`.
-const USER_MENTION_TOKEN_PATTERN =
-  /(@layer:[#$%&+\-./0-9=@A-Z\\^_a-z|~]+|(?:@cas:|cas:\/\/sha256\/)[0-9a-f]{64})/gi;
-
-type UserTextSegment =
-  | { readonly kind: 'text'; readonly text: string }
-  | { readonly kind: 'layer'; readonly layerId: LayerId; readonly raw: string }
-  | { readonly kind: 'cas'; readonly sha256: CasSha256; readonly raw: string };
-
-function tokenizeUserPromptMentions(text: string): readonly UserTextSegment[] {
-  const segments: UserTextSegment[] = [];
-  let cursor = 0;
-
-  for (const match of text.matchAll(USER_MENTION_TOKEN_PATTERN)) {
-    const raw = match[0];
-    const start = match.index ?? 0;
-    if (start > cursor) {
-      segments.push({ kind: 'text', text: text.slice(cursor, start) });
-    }
-
-    if (raw.startsWith('@layer:')) {
-      const rawId = raw.slice('@layer:'.length);
-      const cleanedId = rawId.replace(/\.+$/, '');
-      const trailingDots = rawId.slice(cleanedId.length);
-      if (SLUG_ID_PATTERN.test(cleanedId)) {
-        segments.push({
-          kind: 'layer',
-          layerId: parseLayerId(cleanedId),
-          raw: `@layer:${cleanedId}`,
-        });
-        if (trailingDots.length > 0) {
-          segments.push({ kind: 'text', text: trailingDots });
-        }
-      } else {
-        segments.push({ kind: 'text', text: raw });
-      }
-    } else {
-      const hashPart = raw.startsWith('@cas:')
-        ? raw.slice('@cas:'.length)
-        : raw.slice('cas://sha256/'.length);
-      const lower = hashPart.toLowerCase();
-      if (CAS_SHA256_PATTERN.test(lower)) {
-        segments.push({
-          kind: 'cas',
-          sha256: parseCasSha256(lower),
-          raw,
-        });
-      } else {
-        segments.push({ kind: 'text', text: raw });
-      }
-    }
-
-    cursor = start + raw.length;
-  }
-
-  if (cursor < text.length) {
-    segments.push({ kind: 'text', text: text.slice(cursor) });
-  }
-  return segments;
-}
 
 function isSupportedMediaFile(file: File): boolean {
   const mime = file.type.trim().toLowerCase();
@@ -167,6 +118,17 @@ async function encodeFileToBase64(file: File): Promise<string> {
   return btoa(parts.join(''));
 }
 
+function tryResolveSafeCasUrl(uri: string | undefined): string | undefined {
+  if (uri === undefined || !uri.startsWith('cas://sha256/')) {
+    return undefined;
+  }
+  try {
+    return resolveCasAssetUrl(uri);
+  } catch {
+    return undefined;
+  }
+}
+
 function resolveToolLabelMessageId(toolName: string): string | undefined {
   switch (toolName) {
     case 'studio_inspect_workspace':
@@ -186,19 +148,88 @@ function resolveToolLabelMessageId(toolName: string): string | undefined {
   }
 }
 
+function resolveChipKindMessageId(kind: ParsedStudioElementMention['kind']): string {
+  switch (kind) {
+    case 'project':
+      return 'studio-agent-chip-kind-project';
+    case 'layer':
+      return 'studio-agent-chip-kind-layer';
+    case 'section':
+      return 'studio-agent-chip-kind-section';
+    case 'trigger':
+      return 'studio-agent-chip-kind-trigger';
+    case 'state':
+      return 'studio-agent-chip-kind-state';
+    case 'table':
+      return 'studio-agent-chip-kind-table';
+    case 'script':
+      return 'studio-agent-chip-kind-script';
+    case 'ui':
+      return 'studio-agent-chip-kind-ui';
+    case 'actor':
+      return 'studio-agent-chip-kind-actor';
+    case 'opening':
+      return 'studio-agent-chip-kind-opening';
+    case 'cas':
+      return 'studio-agent-chip-kind-cas';
+    default:
+      return assertNever(kind);
+  }
+}
+
+function renderChipIcon(kind: ParsedStudioElementMention['kind']) {
+  const iconClass = 'h-3 w-3 shrink-0 text-accent-primary';
+  switch (kind) {
+    case 'project':
+      return <FolderKanban className={iconClass} aria-hidden="true" />;
+    case 'layer':
+      return <Layers className={iconClass} aria-hidden="true" />;
+    case 'section':
+      return <FileText className={iconClass} aria-hidden="true" />;
+    case 'trigger':
+      return <Zap className={iconClass} aria-hidden="true" />;
+    case 'state':
+      return <Database className={iconClass} aria-hidden="true" />;
+    case 'table':
+      return <Table2 className={iconClass} aria-hidden="true" />;
+    case 'script':
+      return <Code2 className={iconClass} aria-hidden="true" />;
+    case 'ui':
+      return <LayoutPanelTop className={iconClass} aria-hidden="true" />;
+    case 'actor':
+      return <User className={iconClass} aria-hidden="true" />;
+    case 'opening':
+      return <BookOpen className={iconClass} aria-hidden="true" />;
+    case 'cas':
+      return <FileAudio className={iconClass} aria-hidden="true" />;
+    default:
+      return assertNever(kind);
+  }
+}
+
 export interface StudioAgentPaneProps {
   readonly controller: StudioAgentStore;
   readonly catalog: readonly PromptLayerDef[];
+  readonly activeFolded?: FoldedLayerComposition;
+  readonly activeRootDraft?: PromptLayerDef;
+  readonly focusedLayer?: PromptLayerDef;
+  readonly layerTitles?: ReadonlyMap<LayerId, string>;
   readonly onFocusLayer: (layerId: LayerId) => void;
   readonly onPreviewFrontend: (layerId: LayerId) => void;
+  readonly onNavigateToMention?: (mention: ParsedStudioElementMention) => void;
   readonly onClose: () => void;
 }
 
 export function StudioAgentPane({
   controller,
   catalog,
+  activeFolded,
+  activeRootDraft,
+  focusedLayer: focusedLayerProp,
+  layerTitles,
   onFocusLayer,
   onPreviewFrontend,
+  onNavigateToMention,
   onClose,
 }: StudioAgentPaneProps) {
   const { l10n } = useLocalization();
@@ -211,6 +242,8 @@ export function StudioAgentPane({
   const [composerText, setComposerText] = useState('');
   const [caretOffset, setCaretOffset] = useState(0);
   const [dismissedAtOffset, setDismissedAtOffset] = useState<number | null>(null);
+  const [selectedMentionCategory, setSelectedMentionCategory] =
+    useState<StudioMentionFilterCategory>('all');
   const [mentionActiveIndex, setMentionActiveIndex] = useState(0);
   const [draggingFiles, setDraggingFiles] = useState(false);
   const [localUploadNotice, setLocalUploadNotice] = useState<string | null>(null);
@@ -224,16 +257,26 @@ export function StudioAgentPane({
     for (const layer of catalog) {
       map.set(layer.id, layer);
     }
-    return map;
-  }, [catalog]);
-
-  const mediaBySha = useMemo(() => {
-    const map = new Map<CasSha256, MediaAssetSummary>();
-    for (const asset of snapshot.mediaAssets) {
-      map.set(asset.sha256, asset);
+    if (activeRootDraft !== undefined) {
+      map.set(activeRootDraft.id, activeRootDraft);
+    }
+    if (focusedLayerProp !== undefined) {
+      map.set(focusedLayerProp.id, focusedLayerProp);
     }
     return map;
-  }, [snapshot.mediaAssets]);
+  }, [catalog, activeRootDraft, focusedLayerProp]);
+
+  const workspaceMentionContext = useMemo<StudioMentionWorkspaceContext>(
+    () => ({
+      catalog,
+      mediaAssets: snapshot.mediaAssets,
+      ...(activeFolded !== undefined ? { activeFolded } : {}),
+      ...(activeRootDraft !== undefined ? { activeRootDraft } : {}),
+      ...(focusedLayerProp !== undefined ? { focusedLayer: focusedLayerProp } : {}),
+      ...(layerTitles !== undefined ? { layerTitles } : {}),
+    }),
+    [catalog, snapshot.mediaAssets, activeFolded, activeRootDraft, focusedLayerProp, layerTitles],
+  );
 
   const activeAtQuery = useMemo(
     () => detectActiveStudioAtQuery(composerText, caretOffset),
@@ -243,20 +286,46 @@ export function StudioAgentPane({
   const mentionMenuOpen =
     activeAtQuery !== undefined && activeAtQuery.startOffset !== dismissedAtOffset;
 
-  const mentionCandidates = useMemo(
+  const allMatchedMentionCandidates = useMemo(
     () =>
       mentionMenuOpen && activeAtQuery !== undefined
-        ? buildAssetMentionCandidates(catalog, snapshot.mediaAssets, activeAtQuery.query)
+        ? buildAssetMentionCandidates(workspaceMentionContext, activeAtQuery.query)
         : [],
-    [mentionMenuOpen, activeAtQuery, catalog, snapshot.mediaAssets],
+    [mentionMenuOpen, activeAtQuery, workspaceMentionContext],
+  );
+
+  const mentionCategorySummary = useMemo(
+    () => summarizeMentionCategories(allMatchedMentionCandidates),
+    [allMatchedMentionCandidates],
+  );
+
+  const effectiveMentionCategory: StudioMentionFilterCategory =
+    selectedMentionCategory !== 'all' &&
+    mentionCategorySummary.counts[selectedMentionCategory] === 0 &&
+    allMatchedMentionCandidates.length > 0
+      ? 'all'
+      : selectedMentionCategory;
+
+  const mentionCandidates = useMemo(
+    () =>
+      effectiveMentionCategory === 'all'
+        ? allMatchedMentionCandidates
+        : allMatchedMentionCandidates.filter(
+            (candidate) => candidate.category === effectiveMentionCategory,
+          ),
+    [allMatchedMentionCandidates, effectiveMentionCategory],
   );
 
   const boundedMentionIndex =
     mentionCandidates.length > 0 ? Math.min(mentionActiveIndex, mentionCandidates.length - 1) : 0;
 
   useEffect(() => {
+    setSelectedMentionCategory('all');
+  }, [activeAtQuery?.startOffset]);
+
+  useEffect(() => {
     setMentionActiveIndex(0);
-  }, [activeAtQuery?.query, activeAtQuery?.startOffset]);
+  }, [activeAtQuery?.query, activeAtQuery?.startOffset, effectiveMentionCategory]);
 
   // Keep conversation scrolled to the newest turn updates when turns or streaming content grow.
   const scrollTrigger = `${snapshot.turns.length}:${snapshot.revision}`;
@@ -274,7 +343,25 @@ export function StudioAgentPane({
   const focusedLayer =
     snapshot.workspaceFocus.focusedLayerId !== undefined
       ? layerById.get(snapshot.workspaceFocus.focusedLayerId)
-      : undefined;
+      : focusedLayerProp;
+
+  const sessionOptions = useMemo(
+    () =>
+      snapshot.sessions.map((item) => {
+        const rawTitle = item.projections?.values?.['title'];
+        const label =
+          typeof rawTitle === 'string' && rawTitle.trim().length > 0
+            ? rawTitle.trim()
+            : `${formatFluentMessage(l10n, 'studio-agent-session-untitled')} (${String(item.sessionId).slice(-6)})`;
+        return { sessionId: item.sessionId, label };
+      }),
+    [snapshot.sessions, l10n],
+  );
+
+  const activeSessionTitle = useMemo(() => {
+    const matched = sessionOptions.find((item) => item.sessionId === snapshot.activeSessionId);
+    return matched?.label ?? formatFluentMessage(l10n, 'studio-agent-session-untitled');
+  }, [sessionOptions, snapshot.activeSessionId, l10n]);
 
   const modelValue = useMemo(() => {
     if (snapshot.selectedModel !== undefined) {
@@ -290,6 +377,19 @@ export function StudioAgentPane({
     () => snapshot.modelCatalog?.groups.some((group) => group.models.length > 0) ?? false,
     [snapshot.modelCatalog],
   );
+
+  const activeModelLabel = useMemo(() => {
+    if (snapshot.modelCatalog !== undefined && modelValue.length > 0) {
+      for (const group of snapshot.modelCatalog.groups) {
+        for (const model of group.models) {
+          if (`${group.id}${MODEL_VALUE_DELIMITER}${model.id}` === modelValue) {
+            return model.name;
+          }
+        }
+      }
+    }
+    return formatFluentMessage(l10n, 'studio-agent-model-default');
+  }, [snapshot.modelCatalog, modelValue, l10n]);
 
   const insertTextAtRange = useCallback(
     (replacement: string, rangeStart: number, rangeEnd: number): void => {
@@ -320,6 +420,23 @@ export function StudioAgentPane({
       insertTextAtRange(candidate.insertText, activeAtQuery.startOffset, activeAtQuery.endOffset);
     },
     [activeAtQuery, insertTextAtRange],
+  );
+
+  const handleNavigateMentionChip = useCallback(
+    (mention: ParsedStudioElementMention): void => {
+      if (onNavigateToMention !== undefined) {
+        onNavigateToMention(mention);
+        return;
+      }
+      if (mention.kind === 'project' || mention.kind === 'layer') {
+        onFocusLayer(mention.layerId);
+      } else if (mention.kind === 'ui') {
+        onPreviewFrontend(mention.layerId);
+      } else if (mention.kind !== 'cas' && mention.layerId !== undefined) {
+        onFocusLayer(mention.layerId);
+      }
+    },
+    [onNavigateToMention, onFocusLayer, onPreviewFrontend],
   );
 
   const handleToggleMentionTrigger = (): void => {
@@ -432,6 +549,23 @@ export function StudioAgentPane({
 
   const handleComposerKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
     if (mentionMenuOpen) {
+      if (event.key === 'Tab') {
+        event.preventDefault();
+        const tabOrder: readonly StudioMentionFilterCategory[] = [
+          'all',
+          ...mentionCategorySummary.nonEmptyCategories,
+        ];
+        if (tabOrder.length > 1) {
+          const currentIdx = Math.max(0, tabOrder.indexOf(effectiveMentionCategory));
+          const delta = event.shiftKey ? -1 : 1;
+          const nextTab = tabOrder[(currentIdx + delta + tabOrder.length) % tabOrder.length];
+          if (nextTab !== undefined) {
+            setSelectedMentionCategory(nextTab);
+            setMentionActiveIndex(0);
+          }
+        }
+        return;
+      }
       if (event.key === 'ArrowDown' && mentionCandidates.length > 0) {
         event.preventDefault();
         setMentionActiveIndex((prev) => (prev + 1) % mentionCandidates.length);
@@ -444,7 +578,7 @@ export function StudioAgentPane({
         );
         return;
       }
-      if ((event.key === 'Enter' && !event.shiftKey) || event.key === 'Tab') {
+      if (event.key === 'Enter' && !event.shiftKey) {
         const selected = mentionCandidates[boundedMentionIndex];
         if (selected !== undefined) {
           event.preventDefault();
@@ -467,9 +601,13 @@ export function StudioAgentPane({
 
   const starterTargetMention =
     activeProject !== undefined
-      ? formatLayerMention(activeProject.id)
+      ? isTopLevelProject(activeProject)
+        ? formatProjectMention(activeProject.id)
+        : formatLayerMention(activeProject.id)
       : focusedLayer !== undefined
-        ? formatLayerMention(focusedLayer.id)
+        ? isTopLevelProject(focusedLayer)
+          ? formatProjectMention(focusedLayer.id)
+          : formatLayerMention(focusedLayer.id)
         : undefined;
 
   const starterPrompts = useMemo(
@@ -512,7 +650,7 @@ export function StudioAgentPane({
     if (turn.userText === undefined || turn.userText.trim().length === 0) {
       return null;
     }
-    const segments = tokenizeUserPromptMentions(turn.userText);
+    const segments = tokenizeStudioMentions(turn.userText);
     return (
       <div className="flex justify-end" data-studio-turn-user={turn.turn}>
         <div className="max-w-[90%] rounded-2xl rounded-tr-sm bg-bubble-user px-3 py-2 text-xs leading-relaxed text-bubble-user-fg shadow-xs">
@@ -522,47 +660,70 @@ export function StudioAgentPane({
               if (segment.kind === 'text') {
                 return <span key={key}>{segment.text}</span>;
               }
-              if (segment.kind === 'layer') {
-                const layer = layerById.get(segment.layerId);
+
+              const { mention } = segment;
+              const meta = resolveMentionChipMeta(mention, workspaceMentionContext);
+              const kindLabel = formatFluentMessage(l10n, resolveChipKindMessageId(mention.kind));
+              const chipDisplayText = formatFluentMessage(l10n, 'studio-agent-chip-label', {
+                kind: kindLabel,
+                label: meta.label,
+              });
+              const imageUrl = tryResolveSafeCasUrl(meta.imageUri);
+
+              const chipLeadingVisual =
+                imageUrl !== undefined ? (
+                  <img
+                    src={imageUrl}
+                    alt={meta.label}
+                    className={cn(
+                      'h-4 w-4 shrink-0 object-cover',
+                      mention.kind === 'actor' ? 'rounded-full' : 'rounded-xs',
+                    )}
+                  />
+                ) : (
+                  renderChipIcon(mention.kind)
+                );
+
+              if (meta.interactive) {
+                const legacyLayerAttr =
+                  mention.kind === 'layer' || mention.kind === 'project'
+                    ? { 'data-studio-user-mention-layer': mention.layerId }
+                    : {};
                 return (
                   <button
                     key={key}
                     type="button"
-                    data-studio-user-mention-layer={segment.layerId}
-                    aria-label={formatFluentMessage(l10n, 'studio-agent-user-mention-layer-aria', {
-                      id: segment.layerId,
+                    data-studio-mention-chip={mention.canonical}
+                    data-studio-mention-kind={mention.kind}
+                    {...legacyLayerAttr}
+                    title={mention.canonical}
+                    aria-label={formatFluentMessage(l10n, 'studio-agent-chip-jump-aria', {
+                      kind: kindLabel,
+                      label: meta.label,
+                      canonical: mention.canonical,
                     })}
-                    onClick={() => onFocusLayer(segment.layerId)}
-                    className="mx-0.5 inline-flex items-center gap-1 rounded border border-border-strong/40 bg-surface-panel/80 px-1.5 py-0.5 align-baseline text-[11px] font-medium text-fg-primary transition-colors hover:bg-surface-elevated cursor-pointer"
+                    onClick={() => handleNavigateMentionChip(mention)}
+                    className="mx-0.5 inline-flex max-w-full items-center gap-1 rounded-md border border-border-strong/50 bg-surface-panel/90 px-1.5 py-0.5 align-middle text-[11px] font-medium leading-snug text-fg-primary transition-colors hover:border-accent-primary/60 hover:bg-surface-elevated cursor-pointer"
                   >
-                    <Layers className="h-3 w-3 shrink-0 text-accent-primary" aria-hidden="true" />
-                    <span>{layer?.title ?? segment.layerId}</span>
+                    {chipLeadingVisual}
+                    <span className="max-w-[168px] truncate">{chipDisplayText}</span>
                   </button>
                 );
               }
-              const media = mediaBySha.get(segment.sha256);
-              const isImage = media?.mimeType.startsWith('image/') ?? false;
+
               return (
                 <span
                   key={key}
-                  data-studio-user-mention-cas={segment.sha256}
-                  className="mx-0.5 inline-flex items-center gap-1 rounded border border-border-strong/40 bg-surface-panel/80 px-1.5 py-0.5 align-middle text-[11px] font-medium text-fg-primary"
+                  data-studio-mention-chip={mention.canonical}
+                  data-studio-mention-kind="cas"
+                  {...(mention.kind === 'cas'
+                    ? { 'data-studio-user-mention-cas': mention.sha256 }
+                    : {})}
+                  title={mention.canonical}
+                  className="mx-0.5 inline-flex max-w-full items-center gap-1 rounded-md border border-border-strong/50 bg-surface-panel/90 px-1.5 py-0.5 align-middle text-[11px] font-medium leading-snug text-fg-primary"
                 >
-                  {isImage && media !== undefined ? (
-                    <img
-                      src={resolveCasAssetUrl(media.uri)}
-                      alt={media.label}
-                      className="h-4 w-4 shrink-0 rounded-xs object-cover"
-                    />
-                  ) : (
-                    <FileAudio
-                      className="h-3 w-3 shrink-0 text-accent-primary"
-                      aria-hidden="true"
-                    />
-                  )}
-                  <span className="max-w-[120px] truncate">
-                    {media?.label ?? segment.sha256.slice(0, 10)}
-                  </span>
+                  {chipLeadingVisual}
+                  <span className="max-w-[168px] truncate">{chipDisplayText}</span>
                 </span>
               );
             })}
@@ -636,7 +797,7 @@ export function StudioAgentPane({
 
         {call.deletedLayerIds.length > 0 && (
           <div className="mt-1.5 flex flex-wrap items-center gap-1 text-[11px] text-fg-muted">
-            <Badge variant="muted" className="px-1.5 py-0 text-[10px]">
+            <Badge variant="muted" className="px-1.5 py-0.5 text-[10px] leading-none">
               {formatFluentMessage(l10n, 'studio-agent-tool-deleted-count', {
                 count: call.deletedLayerIds.length,
               })}
@@ -650,12 +811,18 @@ export function StudioAgentPane({
         {(canJumpLayer || canPreviewFrontend) && primaryLayerId !== undefined && (
           <div className="mt-2 flex flex-wrap items-center justify-between gap-1.5 border-t border-border-subtle pt-2">
             <div className="flex min-w-0 items-center gap-1">
-              <Badge variant="muted" className="max-w-[150px] truncate px-1.5 py-0 text-[10px]">
+              <Badge
+                variant="muted"
+                className="max-w-[150px] truncate px-1.5 py-0.5 text-[10px] leading-none"
+              >
                 {resolvedLayer?.title ?? primaryLayerId}
               </Badge>
               {call.name === 'studio_design_frontend' &&
                 (call.designedFrontendMode === 'stage' || call.designedFrontendMode === 'hud') && (
-                  <Badge variant="accent" className="shrink-0 px-1.5 py-0 text-[10px]">
+                  <Badge
+                    variant="accent"
+                    className="shrink-0 px-1.5 py-0.5 text-[10px] leading-none"
+                  >
                     {formatFluentMessage(
                       l10n,
                       call.designedFrontendMode === 'stage'
@@ -699,6 +866,23 @@ export function StudioAgentPane({
       </div>
     );
   };
+
+  const hasSessionSelect = sessionOptions.length > 0;
+  const hasModelSelect = hasModelOptions && snapshot.modelCatalog !== undefined;
+
+  const activeProjectPillText =
+    activeProject !== undefined
+      ? formatFluentMessage(l10n, 'studio-agent-context-project', {
+          title: layerTitles?.get(activeProject.id) ?? (activeProject.title || activeProject.id),
+        })
+      : formatFluentMessage(l10n, 'studio-agent-context-none');
+
+  const focusedLayerPillText =
+    focusedLayer !== undefined && focusedLayer.id !== activeProject?.id
+      ? formatFluentMessage(l10n, 'studio-agent-context-focused', {
+          title: layerTitles?.get(focusedLayer.id) ?? (focusedLayer.title || focusedLayer.id),
+        })
+      : undefined;
 
   return (
     <aside
@@ -751,10 +935,16 @@ export function StudioAgentPane({
 
       {/* Session / Model Selector & Active Workspace Focus Chip */}
       <div className="flex shrink-0 flex-col gap-1.5 border-b border-border-subtle bg-surface-canvas/50 px-3 py-2">
-        {(snapshot.sessions.length > 0 || hasModelOptions) && (
-          <div className="flex items-center gap-1.5">
-            {snapshot.sessions.length > 0 && (
-              <div className="min-w-0 flex-1">
+        {(hasSessionSelect || hasModelSelect) && (
+          <div
+            className={
+              hasSessionSelect && hasModelSelect
+                ? 'grid grid-cols-2 gap-1.5'
+                : 'flex items-center gap-1.5'
+            }
+          >
+            {hasSessionSelect && (
+              <div className={hasModelSelect ? 'min-w-0' : 'min-w-0 flex-1'}>
                 <Select
                   value={snapshot.activeSessionId ?? ''}
                   onValueChange={(val) => {
@@ -765,33 +955,27 @@ export function StudioAgentPane({
                 >
                   <SelectTrigger
                     data-studio-agent-session-select="true"
+                    title={activeSessionTitle}
                     aria-label={formatFluentMessage(l10n, 'studio-agent-session-select-aria')}
-                    className="h-7 px-2 text-[11px]"
+                    className="h-7 min-w-0 px-2.5 py-1 text-xs"
                   >
                     <SelectValue
                       placeholder={formatFluentMessage(l10n, 'studio-agent-session-untitled')}
                     />
                   </SelectTrigger>
                   <SelectContent>
-                    {snapshot.sessions.map((item) => {
-                      const rawTitle = item.projections?.values?.['title'];
-                      const label =
-                        typeof rawTitle === 'string' && rawTitle.trim().length > 0
-                          ? rawTitle
-                          : `${formatFluentMessage(l10n, 'studio-agent-session-untitled')} (${String(item.sessionId).slice(-6)})`;
-                      return (
-                        <SelectItem key={item.sessionId} value={item.sessionId}>
-                          {label}
-                        </SelectItem>
-                      );
-                    })}
+                    {sessionOptions.map((item) => (
+                      <SelectItem key={item.sessionId} value={item.sessionId}>
+                        {item.label}
+                      </SelectItem>
+                    ))}
                   </SelectContent>
                 </Select>
               </div>
             )}
 
-            {hasModelOptions && snapshot.modelCatalog !== undefined && (
-              <div className="min-w-0 flex-1">
+            {hasModelSelect && snapshot.modelCatalog !== undefined && (
+              <div className={hasSessionSelect ? 'min-w-0' : 'min-w-0 flex-1'}>
                 <Select
                   value={modelValue}
                   onValueChange={(val) => {
@@ -808,8 +992,9 @@ export function StudioAgentPane({
                 >
                   <SelectTrigger
                     data-studio-agent-model-select="true"
+                    title={activeModelLabel}
                     aria-label={formatFluentMessage(l10n, 'studio-agent-model-select-aria')}
-                    className="h-7 px-2 text-[11px]"
+                    className="h-7 min-w-0 px-2.5 py-1 text-xs"
                   >
                     <SelectValue
                       placeholder={formatFluentMessage(l10n, 'studio-agent-model-default')}
@@ -840,22 +1025,20 @@ export function StudioAgentPane({
           data-studio-agent-focus-chip="true"
           className="flex flex-wrap items-center gap-1 text-[11px] text-fg-secondary"
         >
-          {activeProject !== undefined ? (
-            <Badge variant="muted" className="max-w-full truncate px-1.5 py-0 text-[10px]">
-              {formatFluentMessage(l10n, 'studio-agent-context-project', {
-                title: activeProject.title || activeProject.id,
-              })}
-            </Badge>
-          ) : (
-            <Badge variant="muted" className="px-1.5 py-0 text-[10px]">
-              {formatFluentMessage(l10n, 'studio-agent-context-none')}
-            </Badge>
-          )}
-          {focusedLayer !== undefined && focusedLayer.id !== activeProject?.id && (
-            <Badge variant="accent" className="max-w-full truncate px-1.5 py-0 text-[10px]">
-              {formatFluentMessage(l10n, 'studio-agent-context-focused', {
-                title: focusedLayer.title || focusedLayer.id,
-              })}
+          <Badge
+            variant="muted"
+            title={activeProjectPillText}
+            className="max-w-full truncate px-2 py-0.5 text-[10px] leading-snug"
+          >
+            {activeProjectPillText}
+          </Badge>
+          {focusedLayerPillText !== undefined && (
+            <Badge
+              variant="accent"
+              title={focusedLayerPillText}
+              className="max-w-full truncate px-2 py-0.5 text-[10px] leading-snug"
+            >
+              {focusedLayerPillText}
             </Badge>
           )}
         </div>
@@ -974,7 +1157,7 @@ export function StudioAgentPane({
         )}
       </div>
 
-      {/* Bottom Composer with @ Mention Popover & Media Upload / Drag-Drop / Paste */}
+      {/* Bottom Composer with 7-Category @ Mention Popover & Media Upload / Drag-Drop / Paste */}
       <section
         data-studio-agent-composer="true"
         aria-label={formatFluentAttribute(l10n, 'studio-agent-input', 'aria-label')}
@@ -989,7 +1172,13 @@ export function StudioAgentPane({
         {mentionMenuOpen && (
           <AssetMentionPopover
             candidates={mentionCandidates}
+            categorySummary={mentionCategorySummary}
+            selectedCategory={effectiveMentionCategory}
             activeIndex={boundedMentionIndex}
+            onSelectCategory={(nextCategory) => {
+              setSelectedMentionCategory(nextCategory);
+              setMentionActiveIndex(0);
+            }}
             onHoverIndex={setMentionActiveIndex}
             onSelect={handleSelectMention}
           />

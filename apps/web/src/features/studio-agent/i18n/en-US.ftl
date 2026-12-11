@@ -17,7 +17,7 @@ studio-agent-context-focused = Focused: { $title }
 studio-agent-context-none = No active project
 
 studio-agent-empty-title = Studio AI Copilot
-studio-agent-empty-desc = Inspect and edit system prompts, triggered lore, world state schemas, sandbox rule scripts, and full-stage custom frontends directly. Type @ to reference projects, layers, or uploaded media assets.
+studio-agent-empty-desc = Inspect and edit system prompts, triggered lore, world state schemas, sandbox rule scripts, and full-stage custom frontends directly. Type @ to browse and reference any editable workspace element or media asset by category.
 
 studio-agent-starter-stage-label = Design a full-stage custom frontend
 studio-agent-starter-stage-prompt = Design a responsive full-viewport custom game stage frontend (mode: "stage") for { $target }, wired to window.Virtualism state and actions.
@@ -52,12 +52,12 @@ studio-agent-turn-aborted = Generation stopped
 studio-agent-turn-interrupted = Turn interrupted
 
 studio-agent-input =
-    .placeholder = Ask Copilot to author layers or UI, type @ to mention assets, Enter to send…
+    .placeholder = Ask Copilot to author layers or UI, type @ to reference prompts/state/actors/UI/media, Enter to send…
     .aria-label = Studio Copilot prompt input
 
 studio-agent-mention-btn = @ Assets
     .aria-label = Insert @ asset mention
-    .title = Mention a project, layer, or media asset
+    .title = Mention prompts, triggers, state, scripts, actors, layers, or media assets
 studio-agent-upload-media-btn = Upload Media
     .aria-label = Upload image or audio media asset
     .title = Upload local image or audio media to the CAS library
@@ -67,11 +67,51 @@ studio-agent-unsupported-file = Only PNG, JPEG, WebP, GIF, SVG images and audio 
 studio-agent-send-btn = Send
 studio-agent-cancel-btn = Stop
 
-studio-agent-mention-popover-aria = Referenceable projects, layers, and media assets
+studio-agent-mention-popover-aria = Referenceable workspace elements and media assets
+studio-agent-mention-categories-aria = Filter references by category
+studio-agent-mention-tab-hint = Tab category · ↑↓ select · Enter insert
+studio-agent-mention-cat-all = All
+studio-agent-mention-section-sections = Prompts
+studio-agent-mention-section-triggers = Triggers
+studio-agent-mention-section-state = State & Tables
+studio-agent-mention-section-scripts = Scripts & UI
+studio-agent-mention-section-capabilities = Cast & Openings
 studio-agent-mention-section-layers = Projects & Layers
 studio-agent-mention-section-media = Media Assets
+
+studio-agent-mention-slot-preamble = Preamble
+studio-agent-mention-slot-body = Body
+studio-agent-mention-slot-postamble = Postamble
+studio-agent-mention-channel-lore = Lore
+studio-agent-mention-channel-rule = Rule
+studio-agent-mention-state-secret = Secret
+studio-agent-mention-kind-table = Table
+studio-agent-mention-table-entries =
+    { $count ->
+        [one] 1 entry
+       *[other] { $count } entries
+    }
+studio-agent-mention-kind-script = Script
+studio-agent-mention-ui-stage = Full Stage
+studio-agent-mention-ui-hud = HUD Panel
+studio-agent-mention-kind-actor = Actor
+studio-agent-mention-kind-opening = Opening
 studio-agent-mention-kind-project = Project
 studio-agent-mention-kind-local = Local
 studio-agent-mention-kind-shared = Shared
-studio-agent-mention-empty = No matching projects, layers, or media assets.
+studio-agent-mention-empty = No matching prompts, triggers, state fields, scripts, actors, layers, or media.
+
+studio-agent-chip-kind-project = Project
+studio-agent-chip-kind-layer = Layer
+studio-agent-chip-kind-section = Prompt
+studio-agent-chip-kind-trigger = Trigger
+studio-agent-chip-kind-state = State
+studio-agent-chip-kind-table = Table
+studio-agent-chip-kind-script = Script
+studio-agent-chip-kind-ui = UI
+studio-agent-chip-kind-actor = Actor
+studio-agent-chip-kind-opening = Opening
+studio-agent-chip-kind-cas = Media
+studio-agent-chip-label = { $kind } · { $label }
+studio-agent-chip-jump-aria = Jump to { $kind }: { $label } ({ $canonical })
 studio-agent-user-mention-layer-aria = View layer { $id }

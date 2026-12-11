@@ -5,6 +5,7 @@ import {
   isProjectLocalLayer,
   isTopLevelProject,
   type LayerId,
+  type ParsedStudioElementMention,
   type PendingCodeTrustSummary,
   type PromptLayerDef,
   promptLayerDefSchema,
@@ -33,6 +34,7 @@ import {
   type TagCountEntry,
   tryNormalizeFolderPath,
 } from './prompt-lanes-board/model/folder-tags.ts';
+import type { StudioPrimitiveKey } from './prompt-lanes-board/model/geometric-matrix.ts';
 import {
   createLayerAlgebraStore,
   deriveLayerSlugId,
@@ -700,6 +702,52 @@ export function PromptLanesBoardWidget({
       }
     },
     [store],
+  );
+
+  const handleNavigateToMention = useCallback(
+    (mention: ParsedStudioElementMention): void => {
+      const navigateToPrimitiveTab = (tab: StudioPrimitiveKey, layerId?: LayerId): void => {
+        if (layerId !== undefined) {
+          const opened = store.openLayerForEditing(layerId, tab);
+          if (opened) {
+            return;
+          }
+        }
+        store.setActivePrimitiveTab(tab);
+      };
+
+      switch (mention.kind) {
+        case 'project':
+        case 'layer':
+          store.openLayerForEditing(mention.layerId);
+          return;
+        case 'ui':
+          handleStudioPreviewFrontend(mention.layerId);
+          return;
+        case 'section':
+          navigateToPrimitiveTab('sections', mention.layerId);
+          return;
+        case 'trigger':
+          navigateToPrimitiveTab('triggers', mention.layerId);
+          return;
+        case 'state':
+        case 'table':
+          navigateToPrimitiveTab('state', mention.layerId);
+          return;
+        case 'script':
+          navigateToPrimitiveTab('scripts', mention.layerId);
+          return;
+        case 'actor':
+        case 'opening':
+          navigateToPrimitiveTab('capabilities', mention.layerId);
+          return;
+        case 'cas':
+          return;
+        default:
+          assertNever(mention);
+      }
+    },
+    [store, handleStudioPreviewFrontend],
   );
 
   const handleOpenProjectLocalLayer = (projectId: LayerId, localLayerId: LayerId): void => {
@@ -1432,10 +1480,15 @@ export function PromptLanesBoardWidget({
           <StudioAgentPane
             controller={studioAgentController}
             catalog={state.catalog}
+            activeFolded={state.folded}
+            activeRootDraft={state.activeWork.draft}
+            focusedLayer={focusedBaseLayer ?? focusedEditableLayer}
+            layerTitles={layerTitles}
             onFocusLayer={(layerId) => {
               store.openLayerForEditing(layerId);
             }}
             onPreviewFrontend={handleStudioPreviewFrontend}
+            onNavigateToMention={handleNavigateToMention}
             onClose={() => setStudioAgentOpen(false)}
           />
         )}

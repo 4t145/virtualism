@@ -1,4 +1,31 @@
 export {
+  type AssetMentionCandidate,
+  type AssetMentionCandidateActor,
+  type AssetMentionCandidateLayer,
+  type AssetMentionCandidateMedia,
+  type AssetMentionCandidateOpening,
+  type AssetMentionCandidateProject,
+  type AssetMentionCandidateScript,
+  type AssetMentionCandidateSection,
+  type AssetMentionCandidateState,
+  type AssetMentionCandidateTable,
+  type AssetMentionCandidateTrigger,
+  type AssetMentionCandidateUi,
+  type BuildAssetMentionOptions,
+  buildAssetMentionCandidates,
+  type MentionLayerCategory,
+  type MentionStateValueKind,
+  type ParsedMentionQueryPrefix,
+  parseMentionQueryPrefix,
+  type ResolvedMentionChipMeta,
+  resolveMentionChipMeta,
+  STUDIO_MENTION_CATEGORY_ORDER,
+  type StudioMentionCategorySummary,
+  type StudioMentionFilterCategory,
+  type StudioMentionWorkspaceContext,
+  summarizeMentionCategories,
+} from './studio-agent/model/mention-candidates.ts';
+export {
   createStudioAgentStore,
   isStudioAgentSessionSummary,
   STUDIO_SESSION_ID_PREFIX,
@@ -18,13 +45,8 @@ export {
   VIRTUALISM_STUDIO_SESSION_PROJECTION_KEY,
 } from './studio-agent/model/studio-agent-store.ts';
 export {
-  type AssetMentionCandidate,
-  type AssetMentionCandidateLayer,
-  type AssetMentionCandidateMedia,
   AssetMentionPopover,
   type AssetMentionPopoverProps,
-  buildAssetMentionCandidates,
-  type MentionLayerCategory,
 } from './studio-agent/ui/asset-mention-popover.tsx';
 export {
   StudioAgentPane,

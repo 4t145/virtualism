@@ -3,11 +3,15 @@ import type { ClientRemote, SessionSummary } from '@deepseek-ai/dsh-api-remotes/
 import { LocalizationProvider } from '@fluent/react';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import {
+  BUILTIN_CAPABILITY_IDS,
+  foldLayerStack,
   formatCasAssetUri,
   type LayerId,
   type MediaAssetSummary,
+  type ParsedStudioElementMention,
   type PromptLayerDef,
   parseCasSha256,
+  parseCharacterId,
   parseLayerId,
   SessionId,
   VIRTUALISM_RPC_SCHEMAS,
@@ -19,8 +23,12 @@ import {
   buildAssetMentionCandidates,
   createStudioAgentStore,
   isStudioAgentSessionSummary,
+  resolveMentionChipMeta,
+  STUDIO_MENTION_CATEGORY_ORDER,
   StudioAgentPane,
   type StudioAgentRemoteFace,
+  type StudioMentionWorkspaceContext,
+  summarizeMentionCategories,
 } from '../studio-agent.ts';
 import studioAgentEnUs from './i18n/en-US.ftl';
 import studioAgentZhCn from './i18n/zh-CN.ftl';
@@ -745,7 +753,10 @@ describe('features/studio-agent', () => {
     };
 
     // Quick pure candidate builder assertion
-    const filteredCandidates = buildAssetMentionCandidates(catalog, [existingMedia], 'cover');
+    const filteredCandidates = buildAssetMentionCandidates(
+      { catalog, mediaAssets: [existingMedia] },
+      'cover',
+    );
     expect(filteredCandidates).toHaveLength(1);
     expect(filteredCandidates[0]?.kind).toBe('media');
 
@@ -990,6 +1001,592 @@ describe('features/studio-agent', () => {
 
       fireEvent.click(previewBtn);
       expect(onPreviewFrontend).toHaveBeenCalledWith(projLayer.id);
+
+      view.unmount();
+    } finally {
+      queue.close();
+      controller.dispose();
+      disposeI18n();
+      i18nCtrl.dispose();
+    }
+  });
+
+  it('harvests all 7 categories (11 editable element kinds), supports category tabs, prefix filtering, keyboard cycling, and clickable semantic chips', async () => {
+    const i18nCtrl = createTavernI18nService({ initialLocale: 'zh-CN' });
+    const disposeI18n = i18nCtrl.service.registerResources({
+      namespace: 'features.studio-agent',
+      resources: { 'zh-CN': studioAgentZhCn, 'en-US': studioAgentEnUs },
+    });
+
+    const avatarSha = parseCasSha256('1'.repeat(64));
+    const mapSha = parseCasSha256('2'.repeat(64));
+    const bgmSha = parseCasSha256('3'.repeat(64));
+
+    const sharedRules = makeLayer('shared-core-rules', '核心规则库', {
+      kind: 'vlayer',
+      sections: {
+        'rules:dm-core': {
+          slot: 'preamble',
+          title: '地下城主核心守则',
+          content: '始终先检定后叙事。',
+        },
+      },
+      triggers: {
+        'rule:bloodied': {
+          channel: 'rule',
+          guard: 'state.pc.hp <= 10',
+          content: '生命值危急时触发重伤演出。',
+        },
+      },
+      state: {
+        fieldsPatch: {
+          pc: {
+            kind: 'object',
+            properties: {
+              hp: { kind: 'integer', description: '当前生命值' },
+              ac: { kind: 'integer', description: '护甲等级' },
+              gold: { kind: 'integer' },
+            },
+          },
+          actors: {
+            kind: 'collection',
+            itemFields: {
+              mood: { kind: 'string', description: '角色当前情绪' },
+            },
+          },
+          secrets: {
+            kind: 'object',
+            visibility: 'secret',
+            properties: {
+              vaultCode: { kind: 'string', description: '地窖暗门密码' },
+            },
+          },
+        },
+        initialStateMerge: {
+          pc: { hp: 24, ac: 15, gold: 40 },
+          weather: { fog: 'heavy' },
+        },
+      },
+      tables: {
+        loot_table: { tier1: '铁匕首', tier2: '琥珀灯笼' },
+      },
+      scripts: {
+        combat_roll: {
+          id: 'combat_roll',
+          description: '结算武器命中与重击伤害',
+          code: 'return { hit: true };',
+        },
+      },
+      sandboxUi: {
+        mode: 'hud',
+        title: '规则 HUD',
+        html: '<div>HUD</div>',
+      },
+    });
+
+    const projectId = parseLayerId('proj-citadel');
+    const localLayer = makeLayer('local-harbor-lore', '港口风物层', {
+      kind: 'vlayer',
+      ownerProjectId: projectId,
+      triggers: {
+        'lore:amber-shard': {
+          channel: 'lore',
+          anchors: ['琥珀', '残片', 'amber'],
+          content: '深海雾墙外产出的发光晶体。',
+        },
+      },
+    });
+
+    const elenaId = parseCharacterId('elena');
+    const valenId = parseCharacterId('valen');
+
+    const rootProject = makeLayer('proj-citadel', '沉没星城', {
+      kind: 'vrecipe',
+      includes: [sharedRules.id, localLayer.id],
+      sections: {
+        'world:opening-tone': {
+          slot: 'body',
+          title: '舞台基调',
+          content: '潮湿的海风与古老钟楼。',
+        },
+      },
+      capabilities: {
+        [BUILTIN_CAPABILITY_IDS.cast]: {
+          actors: {
+            [elenaId]: {
+              id: elenaId,
+              name: '艾琳娜',
+              persona: { role: '酒馆老板娘' },
+              presentation: { avatar: formatCasAssetUri(avatarSha) },
+            },
+            [valenId]: {
+              id: valenId,
+              name: '瓦伦',
+              aliases: ['老船长'],
+              presentation: {},
+            },
+          },
+        },
+        [BUILTIN_CAPABILITY_IDS.openings]: {
+          items: {
+            'opening-harbor': {
+              id: 'opening-harbor',
+              title: '雨夜归港',
+              segments: [
+                { kind: 'narration', id: 'seg-1', markdown: '雨夜钟声响起。', closed: true },
+              ],
+            },
+          },
+        },
+      },
+      sandboxUi: {
+        mode: 'stage',
+        title: '星城全屏舞台',
+        html: '<main>Citadel Stage</main>',
+      },
+    });
+
+    // Simulate an unsaved section on the active root draft that is not yet persisted in catalog
+    const activeRootDraft: PromptLayerDef = {
+      ...rootProject,
+      sections: {
+        ...rootProject.sections,
+        'draft:unsaved-note': {
+          slot: 'postamble',
+          title: '未保存草稿提示词',
+          content: '仅存在于当前编辑器草稿中。',
+        },
+      },
+    };
+
+    const folded = foldLayerStack([sharedRules, localLayer, rootProject]);
+    const catalog = [rootProject, localLayer, sharedRules];
+    const mediaAssets: readonly MediaAssetSummary[] = [
+      {
+        sha256: mapSha,
+        uri: formatCasAssetUri(mapSha),
+        mimeType: 'image/png',
+        sizeBytes: 512,
+        label: '星城海图',
+        tags: ['map'],
+        createdAtMs: 1000,
+      },
+      {
+        sha256: bgmSha,
+        uri: formatCasAssetUri(bgmSha),
+        mimeType: 'audio/mpeg',
+        sizeBytes: 2048,
+        label: '雨夜港风',
+        tags: ['bgm'],
+        createdAtMs: 2000,
+      },
+    ];
+    const layerTitles = new Map<LayerId, string>([
+      [rootProject.id, '沉没星城'],
+      [localLayer.id, '港口风物层'],
+      [sharedRules.id, '核心规则库'],
+    ]);
+
+    const workspaceCtx: StudioMentionWorkspaceContext = {
+      catalog,
+      mediaAssets,
+      activeFolded: folded,
+      activeRootDraft,
+      focusedLayer: localLayer,
+      layerTitles,
+    };
+
+    // 1. Pure harvester covers all 7 categories and all 11 editable element kinds
+    const allCandidates = buildAssetMentionCandidates(workspaceCtx, '');
+    const summary = summarizeMentionCategories(allCandidates);
+    expect(summary.nonEmptyCategories).toEqual(STUDIO_MENTION_CATEGORY_ORDER);
+    expect(summary.counts.sections).toBe(3); // rules:dm-core, world:opening-tone, draft:unsaved-note
+    expect(summary.counts.triggers).toBe(2); // rule:bloodied, lore:amber-shard
+    expect(summary.counts.state).toBeGreaterThanOrEqual(10); // pc, pc.hp, pc.ac, pc.gold, actors, actors.mood, secrets, secrets.vaultCode, weather, weather.fog + loot_table
+    expect(summary.counts.scripts).toBe(3); // @ui:proj-citadel, @ui:shared-core-rules, @script:combat_roll
+    expect(summary.counts.capabilities).toBe(3); // @actor:elena, @actor:valen, @opening:opening-harbor
+    expect(summary.counts.layers).toBe(3); // @project:proj-citadel, @layer:local-harbor-lore, @layer:shared-core-rules
+    expect(summary.counts.media).toBe(2); // mapSha, bgmSha
+
+    // Verify nested state paths, secret visibility inheritance, unsaved draft section, and exact insert tokens
+    expect(allCandidates.map((c) => c.insertText)).toEqual(
+      expect.arrayContaining([
+        '@section:rules:dm-core ',
+        '@section:draft:unsaved-note ',
+        '@trigger:lore:amber-shard ',
+        '@trigger:rule:bloodied ',
+        '@state:pc ',
+        '@state:pc.hp ',
+        '@state:actors.mood ',
+        '@state:secrets.vaultCode ',
+        '@state:weather.fog ',
+        '@table:loot_table ',
+        '@ui:proj-citadel ',
+        '@ui:shared-core-rules ',
+        '@script:combat_roll ',
+        '@actor:elena ',
+        '@actor:valen ',
+        '@opening:opening-harbor ',
+        '@project:proj-citadel ',
+        '@layer:local-harbor-lore ',
+        '@layer:shared-core-rules ',
+        `@cas:${mapSha} `,
+        `@cas:${bgmSha} `,
+      ]),
+    );
+
+    const secretChild = allCandidates.find(
+      (c) => c.kind === 'state' && c.fieldPath === 'secrets.vaultCode',
+    );
+    expect(secretChild?.kind === 'state' ? secretChild.visibility : undefined).toBe('secret');
+
+    // Verify smart prefix filtering (full prefix, short alias, and colon-containing general query)
+    expect(buildAssetMentionCandidates(workspaceCtx, 'state:pc.hp').map((c) => c.key)).toEqual([
+      'state:pc.hp',
+    ]);
+    expect(buildAssetMentionCandidates(workspaceCtx, 'sec:dm-core').map((c) => c.key)).toEqual([
+      'section:rules:dm-core',
+    ]);
+    expect(buildAssetMentionCandidates(workspaceCtx, 'rules:dm').map((c) => c.key)).toEqual([
+      'section:rules:dm-core',
+    ]);
+    expect(buildAssetMentionCandidates(workspaceCtx, 'actor:瓦伦').map((c) => c.key)).toEqual([
+      'actor:valen',
+    ]);
+    expect(buildAssetMentionCandidates(workspaceCtx, 'ui:星城').map((c) => c.key)).toEqual([
+      'ui:proj-citadel',
+    ]);
+    expect(buildAssetMentionCandidates(workspaceCtx, 'project:').map((c) => c.key)).toEqual([
+      'project:proj-citadel',
+    ]);
+    expect(buildAssetMentionCandidates(workspaceCtx, 'layer:').map((c) => c.key)).toEqual([
+      'layer:local-harbor-lore',
+      'layer:shared-core-rules',
+    ]);
+
+    // Verify pure mention chip metadata resolution for actor avatar + section title + ui title
+    const actorChipMeta = resolveMentionChipMeta(
+      {
+        kind: 'actor',
+        category: 'capabilities',
+        characterId: 'elena',
+        canonical: '@actor:elena',
+      },
+      workspaceCtx,
+    );
+    expect(actorChipMeta.label).toBe('艾琳娜');
+    expect(actorChipMeta.imageUri).toBe(formatCasAssetUri(avatarSha));
+    expect(actorChipMeta.interactive).toBe(true);
+
+    // 2. Render StudioAgentPane and exercise category pills, Tab cycling, prefix insertion, header polish, and clickable chips
+    const queue = createManualAsyncQueue<FollowFrame>();
+    const studioSessionId = SessionId('vt-studio-cat-1');
+    const longSessionTitle = '超级无敌长标题的沉没星城 AI 创作对话会话用于验证单行截断不溢出';
+    const rpc = createTavernRpcClient({
+      async call(_channel, endpoint) {
+        if (endpoint === 'assets/listMedia') {
+          return { ok: true, value: { media: [...mediaAssets] } };
+        }
+        if (endpoint === 'studio/createSession') {
+          return { ok: true, value: { sessionId: studioSessionId, title: longSessionTitle } };
+        }
+        if (endpoint === 'studio/setWorkspaceContext') {
+          return { ok: true, value: { updated: true } };
+        }
+        return { ok: false, error: { code: 'UNKNOWN', message: endpoint, details: {} } };
+      },
+    });
+    const remote: StudioAgentRemoteFace = {
+      session: {
+        list: async () => ({
+          ok: true,
+          value: {
+            items: [
+              makeMockSummary(studioSessionId, {
+                title: longSessionTitle,
+                virtualismStudioSession: {
+                  schemaVersion: 1,
+                  activeProjectId: rootProject.id,
+                  createdAtMs: 5000,
+                },
+              }),
+            ],
+            hasMore: false,
+          },
+        }),
+        follow: () => queue.iterable as unknown as FollowStream,
+        prompt: async () =>
+          ({ ok: true, value: { accepted: true } }) as unknown as Awaited<
+            ReturnType<ClientRemote['session']['prompt']>
+          >,
+        cancel: async () =>
+          ({ ok: true, value: { cancelled: true } }) as unknown as Awaited<
+            ReturnType<ClientRemote['session']['cancel']>
+          >,
+      },
+      models: {
+        catalog: async () => ({
+          ok: true,
+          value: {
+            default: { provider: 'deepseek', model: 'deepseek-chat' },
+            routableProviders: ['deepseek'],
+            groups: [
+              {
+                id: 'deepseek',
+                name: 'DeepSeek',
+                models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat Long Model Name' }],
+              },
+            ],
+            failures: [],
+          },
+        }),
+      },
+    };
+
+    const controller = createStudioAgentStore({
+      rpc,
+      remote,
+      initialSessionId: studioSessionId,
+      initialWorkspaceFocus: { activeProjectId: rootProject.id, focusedLayerId: localLayer.id },
+    });
+    const navigatedMentions: ParsedStudioElementMention[] = [];
+
+    try {
+      await controller.bootstrap();
+      const view = render(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <StudioAgentPane
+            controller={controller}
+            catalog={catalog}
+            activeFolded={folded}
+            activeRootDraft={activeRootDraft}
+            focusedLayer={localLayer}
+            layerTitles={layerTitles}
+            onFocusLayer={vi.fn()}
+            onPreviewFrontend={vi.fn()}
+            onNavigateToMention={(mention) => navigatedMentions.push(mention)}
+            onClose={vi.fn()}
+          />
+        </LocalizationProvider>,
+      );
+
+      // Verify header selects have single-line truncation classes & hover title + spacious focus badges
+      const sessionTrigger = view.container.querySelector(
+        '[data-studio-agent-session-select="true"]',
+      );
+      const modelTrigger = view.container.querySelector('[data-studio-agent-model-select="true"]');
+      expect(sessionTrigger?.getAttribute('title')).toBe(longSessionTitle);
+      expect(sessionTrigger?.className).toContain('min-w-0');
+      expect(modelTrigger?.getAttribute('title')).toBe('DeepSeek Chat Long Model Name');
+      const focusChipBadges = view.container.querySelectorAll(
+        '[data-studio-agent-focus-chip="true"] > span',
+      );
+      expect(focusChipBadges.length).toBe(2);
+      expect(focusChipBadges[0]?.className).toContain('py-0.5');
+      expect(focusChipBadges[0]?.className).not.toContain('py-0 ');
+
+      // Open `@` popover and verify all 7 category pills + 'all' pill render
+      const input = view.container.querySelector(
+        '[data-studio-agent-input="true"]',
+      ) as HTMLTextAreaElement;
+      fireEvent.change(input, { target: { value: '@', selectionStart: 1 } });
+
+      const popover = await waitFor(() => {
+        const el = view.container.querySelector('[data-studio-mention-popover="true"]');
+        expect(el).not.toBeNull();
+        return el as HTMLElement;
+      });
+      const catBar = popover.querySelector('[data-studio-mention-categories="true"]');
+      expect(catBar).not.toBeNull();
+      expect(catBar?.querySelector('[data-studio-mention-category-tab="all"]')).not.toBeNull();
+      for (const cat of STUDIO_MENTION_CATEGORY_ORDER) {
+        expect(catBar?.querySelector(`[data-studio-mention-category-tab="${cat}"]`)).not.toBeNull();
+      }
+
+      // Click `state` category tab -> only state/table section visible, select `@state:pc.hp ` via Enter
+      const stateTab = catBar?.querySelector(
+        '[data-studio-mention-category-tab="state"]',
+      ) as HTMLElement;
+      fireEvent.click(stateTab);
+      expect(popover.querySelector('[data-studio-mention-section="state"]')).not.toBeNull();
+      expect(popover.querySelector('[data-studio-mention-section="sections"]')).toBeNull();
+      expect(popover.querySelector('[data-studio-mention-item="state:pc.hp"]')).not.toBeNull();
+      expect(popover.querySelector('[data-studio-mention-item="table:loot_table"]')).not.toBeNull();
+
+      // Press Tab from `state` -> cycles to `scripts` category tab (`@ui:` & `@script:`)
+      fireEvent.keyDown(input, { key: 'Tab' });
+      await waitFor(() => {
+        expect(popover.querySelector('[data-studio-mention-section="scripts"]')).not.toBeNull();
+        expect(
+          popover.querySelector('[data-studio-mention-item="ui:proj-citadel"]'),
+        ).not.toBeNull();
+      });
+
+      // Press Enter to insert `@ui:proj-citadel `
+      fireEvent.keyDown(input, { key: 'Enter' });
+      await waitFor(() => {
+        expect(input.value).toBe('@ui:proj-citadel ');
+      });
+
+      // Type `@actor:` prefix -> inserts `@actor:elena ` via Enter
+      const actorTyped = `${input.value}@actor:`;
+      fireEvent.change(input, { target: { value: actorTyped, selectionStart: actorTyped.length } });
+      await waitFor(() => {
+        const elenaOpt = view.container.querySelector('[data-studio-mention-item="actor:elena"]');
+        expect(elenaOpt).not.toBeNull();
+        expect(elenaOpt?.querySelector('img')?.getAttribute('src')).toBe(
+          `/api/virtualism/cas?sha256=${avatarSha}`,
+        );
+      });
+      fireEvent.keyDown(input, { key: 'Enter' });
+      await waitFor(() => {
+        expect(input.value).toBe('@ui:proj-citadel @actor:elena ');
+      });
+
+      // Type `@state:pc.hp` prefix -> inserts `@state:pc.hp ` via Enter
+      const stateTyped = `${input.value}@state:pc.hp`;
+      fireEvent.change(input, { target: { value: stateTyped, selectionStart: stateTyped.length } });
+      await waitFor(() => {
+        expect(
+          view.container.querySelector('[data-studio-mention-item="state:pc.hp"]'),
+        ).not.toBeNull();
+      });
+      fireEvent.keyDown(input, { key: 'Enter' });
+      await waitFor(() => {
+        expect(input.value).toBe('@ui:proj-citadel @actor:elena @state:pc.hp ');
+      });
+
+      // Type `@section:rules:` -> inserts `@section:rules:dm-core ` via Enter
+      const secTyped = `${input.value}@section:rules:`;
+      fireEvent.change(input, { target: { value: secTyped, selectionStart: secTyped.length } });
+      await waitFor(() => {
+        expect(
+          view.container.querySelector('[data-studio-mention-item="section:rules:dm-core"]'),
+        ).not.toBeNull();
+      });
+      fireEvent.keyDown(input, { key: 'Enter' });
+      await waitFor(() => {
+        expect(input.value).toBe(
+          '@ui:proj-citadel @actor:elena @state:pc.hp @section:rules:dm-core ',
+        );
+      });
+
+      // Type `@project:` -> inserts `@project:proj-citadel ` via Enter
+      const projTyped = `${input.value}@project:`;
+      fireEvent.change(input, { target: { value: projTyped, selectionStart: projTyped.length } });
+      await waitFor(() => {
+        expect(
+          view.container.querySelector('[data-studio-mention-item="project:proj-citadel"]'),
+        ).not.toBeNull();
+      });
+      fireEvent.keyDown(input, { key: 'Enter' });
+      await waitFor(() => {
+        expect(input.value).toBe(
+          '@ui:proj-citadel @actor:elena @state:pc.hp @section:rules:dm-core @project:proj-citadel ',
+        );
+      });
+
+      // 3. Emit a user turn referencing all 11 mention kinds and verify semantic clickable chips!
+      const allElevenPrompt = [
+        '请协同调整',
+        '@section:rules:dm-core',
+        '@trigger:lore:amber-shard',
+        '@state:pc.hp',
+        '@table:loot_table',
+        '@script:combat_roll',
+        '@ui:proj-citadel',
+        '@actor:elena',
+        '@opening:opening-harbor',
+        '@project:proj-citadel',
+        '@layer:local-harbor-lore',
+        `@cas:${mapSha}`,
+      ].join(' ');
+
+      queue.push({
+        type: 'event',
+        event: { type: 'turn/start', data: { turn: 1 } },
+      } as unknown as FollowFrame);
+      queue.push({
+        type: 'event',
+        event: {
+          type: 'user/message',
+          data: {
+            source: { kind: 'user' },
+            content: [{ type: 'text', text: allElevenPrompt }],
+          },
+        },
+      } as unknown as FollowFrame);
+      queue.push({
+        type: 'event',
+        event: { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+      } as unknown as FollowFrame);
+
+      const expectedChips: ReadonlyArray<{
+        readonly canonical: string;
+        readonly labelFragment: string;
+        readonly clickable: boolean;
+      }> = [
+        {
+          canonical: '@section:rules:dm-core',
+          labelFragment: '提示词 · 地下城主核心守则',
+          clickable: true,
+        },
+        {
+          canonical: '@trigger:lore:amber-shard',
+          labelFragment: '触发词 · lore:amber-shard',
+          clickable: true,
+        },
+        { canonical: '@state:pc.hp', labelFragment: '状态 · pc.hp', clickable: true },
+        { canonical: '@table:loot_table', labelFragment: '数据表 · loot_table', clickable: true },
+        { canonical: '@script:combat_roll', labelFragment: '脚本 · combat_roll', clickable: true },
+        { canonical: '@ui:proj-citadel', labelFragment: '前端 · 星城全屏舞台', clickable: true },
+        { canonical: '@actor:elena', labelFragment: '角色 · 艾琳娜', clickable: true },
+        { canonical: '@opening:opening-harbor', labelFragment: '开场 · 雨夜归港', clickable: true },
+        { canonical: '@project:proj-citadel', labelFragment: '项目 · 沉没星城', clickable: true },
+        {
+          canonical: '@layer:local-harbor-lore',
+          labelFragment: '图层 · 港口风物层',
+          clickable: true,
+        },
+        { canonical: `@cas:${mapSha}`, labelFragment: '素材 · 星城海图', clickable: false },
+      ];
+
+      await waitFor(() => {
+        expect(
+          view.container.querySelector('[data-studio-mention-chip="@section:rules:dm-core"]'),
+        ).not.toBeNull();
+      });
+
+      for (const spec of expectedChips) {
+        const chip = view.container.querySelector(
+          `[data-studio-mention-chip="${spec.canonical}"]`,
+        ) as HTMLElement | null;
+        expect(chip, `Missing chip for ${spec.canonical}`).not.toBeNull();
+        expect(chip?.textContent).toContain(spec.labelFragment);
+        if (spec.clickable) {
+          expect(chip?.tagName.toLowerCase()).toBe('button');
+          if (chip !== null) {
+            fireEvent.click(chip);
+          }
+        } else {
+          expect(chip?.tagName.toLowerCase()).toBe('span');
+        }
+      }
+
+      // Actor chip renders circular CAS avatar and CAS chip renders image thumbnail
+      const actorChip = view.container.querySelector('[data-studio-mention-chip="@actor:elena"]');
+      expect(actorChip?.querySelector('img')?.getAttribute('src')).toBe(
+        `/api/virtualism/cas?sha256=${avatarSha}`,
+      );
+      const casChip = view.container.querySelector(`[data-studio-mention-chip="@cas:${mapSha}"]`);
+      expect(casChip?.querySelector('img')?.getAttribute('src')).toBe(
+        `/api/virtualism/cas?sha256=${mapSha}`,
+      );
+
+      // Every clickable chip fired `onNavigateToMention` with the exact parsed mention
+      expect(navigatedMentions.map((m) => m.canonical)).toEqual(
+        expectedChips.filter((c) => c.clickable).map((c) => c.canonical),
+      );
 
       view.unmount();
     } finally {

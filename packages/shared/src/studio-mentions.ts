@@ -155,7 +155,7 @@ export interface ActiveStudioAtQuery {
   readonly query: string;
 }
 
-const ELEMENT_ID_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/;
+const ELEMENT_ID_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,127}$/;
 const STATE_FIELD_PATH_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/;
 const STATE_FIELD_SEGMENT_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9_-]*$/;
 const FORBIDDEN_ELEMENT_KEYS: ReadonlySet<string> = new Set([
@@ -165,13 +165,14 @@ const FORBIDDEN_ELEMENT_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 // Unified scanner captures the full non-delimiter ASCII run after every supported `@<kind>:` or
-// `cas://sha256/` prefix so malformed suffixes (uppercase slugs, extra slashes, overlong digests)
-// fail validation cleanly instead of matching a truncated prefix, while stopping before CJK chars,
-// whitespace, and enclosing punctuation such as `,`, `;`, `)`, `]`, `"`, `'`, or `` ` ``.
+// `cas://sha256/` prefix (including internal `:` for namespaced section/trigger IDs like
+// `world:seed` or `lore:amber-shard`) so malformed suffixes fail validation cleanly instead of
+// matching a truncated prefix, while stopping before CJK chars, whitespace, and enclosing
+// punctuation such as `,`, `;`, `)`, `]`, `"`, `'`, or `` ` ``.
 const STUDIO_MENTION_TOKEN_PATTERN =
-  /(?<![A-Za-z0-9_])(?:@(project|layer|section|trigger|state|table|script|ui|actor|opening|cas):|cas:\/\/sha256\/)([#$%&+\-./0-9=@A-Z\\^_a-z|~]+)/g;
+  /(?<![A-Za-z0-9_])(?:@(project|layer|section|trigger|state|table|script|ui|actor|opening|cas):|cas:\/\/sha256\/)([#$%&+\-./0-9:=@A-Z\\^_a-z|~]+)/g;
 
-const TRAILING_DOTS_PATTERN = /\.+$/;
+const TRAILING_PUNCTUATION_PATTERN = /[.:]+$/;
 const WHITESPACE_CHAR_PATTERN = /\s/;
 
 function formatQualifiedBody(target: string, layerId?: LayerId): string {
@@ -224,7 +225,11 @@ export function formatCasMention(sha256: CasSha256): string {
 
 function isValidElementId(value: string): boolean {
   return (
-    ELEMENT_ID_PATTERN.test(value) && !FORBIDDEN_ELEMENT_KEYS.has(value) && !value.includes('..')
+    ELEMENT_ID_PATTERN.test(value) &&
+    !FORBIDDEN_ELEMENT_KEYS.has(value) &&
+    !value.includes('..') &&
+    !value.includes('::') &&
+    !value.endsWith(':')
   );
 }
 
@@ -467,11 +472,11 @@ export function tokenizeStudioMentions(text: string): readonly StudioPromptSegme
       continue;
     }
 
-    // Strip sentence-ending periods (e.g. "Update @state:pc.hp.") back into surrounding text
-    // while preserving internal dots (`v1.2`, `pc.abilities.str`).
-    const trailingDots = TRAILING_DOTS_PATTERN.exec(rawBody);
-    const trailingDotCount = trailingDots !== null ? trailingDots[0].length : 0;
-    const body = trailingDotCount > 0 ? rawBody.slice(0, -trailingDotCount) : rawBody;
+    // Strip sentence-ending periods and colons (e.g. "Update @state:pc.hp." or "Check @section:world:seed: ...")
+    // back into surrounding text while preserving internal dots/colons (`v1.2`, `pc.abilities.str`, `world:seed`).
+    const trailingPunct = TRAILING_PUNCTUATION_PATTERN.exec(rawBody);
+    const trailingPunctCount = trailingPunct !== null ? trailingPunct[0].length : 0;
+    const body = trailingPunctCount > 0 ? rawBody.slice(0, -trailingPunctCount) : rawBody;
 
     const kind = parseMentionKind(match[1]);
     if (kind === undefined) {
@@ -482,7 +487,7 @@ export function tokenizeStudioMentions(text: string): readonly StudioPromptSegme
       continue;
     }
 
-    const tokenEnd = matchIndex + match[0].length - trailingDotCount;
+    const tokenEnd = matchIndex + match[0].length - trailingPunctCount;
     if (matchIndex > cursor) {
       segments.push({ kind: 'text', text: text.slice(cursor, matchIndex) });
     }
