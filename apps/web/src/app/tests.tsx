@@ -3140,14 +3140,26 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         return el;
       });
       if (secDialog instanceof HTMLElement) {
-        expect(within(secDialog).getByText('Prompt position (smaller = earlier)')).toBeTruthy();
-        const topPresetBtn = secDialog.querySelector('[data-order-preset="100"]');
-        expect(topPresetBtn).not.toBeNull();
-        if (topPresetBtn instanceof HTMLElement) {
-          fireEvent.click(topPresetBtn);
+        expect(within(secDialog).getByText('Prompt Slot')).toBeTruthy();
+        expect(secDialog.querySelector('[data-order-presets]')).toBeNull();
+        expect(secDialog.querySelector('#vt-section-dialog-order')).toBeNull();
+        const preambleSlotBtn = secDialog.querySelector('[data-slot-option="preamble"]');
+        expect(preambleSlotBtn).not.toBeNull();
+        if (preambleSlotBtn instanceof HTMLElement) {
+          fireEvent.click(preambleSlotBtn);
+          expect(preambleSlotBtn.getAttribute('data-selected')).toBe('true');
         }
-        const orderInput = secDialog.querySelector('#vt-section-dialog-order');
-        expect(orderInput instanceof HTMLInputElement ? orderInput.value : '').toBe('100');
+        const toggleAnchorsBtn = secDialog.querySelector('[data-toggle-relative-anchors="true"]');
+        expect(toggleAnchorsBtn).not.toBeNull();
+        if (toggleAnchorsBtn instanceof HTMLElement) {
+          fireEvent.click(toggleAnchorsBtn);
+        }
+        const afterInput = secDialog.querySelector('[data-input-after-anchor="true"]');
+        const addAfterBtn = secDialog.querySelector('[data-add-after-anchor-btn="true"]');
+        if (afterInput instanceof HTMLInputElement && addAfterBtn instanceof HTMLElement) {
+          fireEvent.change(afterInput, { target: { value: 'world:intro' } });
+          fireEvent.click(addAfterBtn);
+        }
         fireEvent.change(within(secDialog).getByRole('textbox', { name: 'System prompt ID' }), {
           target: { value: 'teahouse:premise' },
         });
@@ -3178,16 +3190,8 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         return el;
       });
       if (trigDialog instanceof HTMLElement) {
-        expect(within(trigDialog).getByText('Injection order (smaller = earlier)')).toBeTruthy();
-        const latePresetBtn = trigDialog.querySelector('[data-order-preset="800"]');
-        expect(latePresetBtn).not.toBeNull();
-        if (latePresetBtn instanceof HTMLElement) {
-          fireEvent.click(latePresetBtn);
-        }
-        const triggerOrderInput = trigDialog.querySelector('#vt-trigger-dialog-order');
-        expect(triggerOrderInput instanceof HTMLInputElement ? triggerOrderInput.value : '').toBe(
-          '800',
-        );
+        expect(trigDialog.querySelector('[data-order-presets]')).toBeNull();
+        expect(trigDialog.querySelector('#vt-trigger-dialog-order')).toBeNull();
         fireEvent.change(within(trigDialog).getByRole('textbox', { name: 'Trigger ID' }), {
           target: { value: 'mem-oolong' },
         });
@@ -3380,9 +3384,11 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         expect(teahouse?.tables?.['tea_menu']).toEqual({ oolong: 5 });
         expect(teahouse?.scripts?.['brew_tea']?.id).toBe('brew_tea');
         expect(teahouse?.sections?.['teahouse:premise']?.content).toContain('orbital teahouse');
-        expect(teahouse?.sections?.['teahouse:premise']?.order).toBe(100);
+        expect(teahouse?.sections?.['teahouse:premise']?.slot).toBe('preamble');
+        expect(teahouse?.sections?.['teahouse:premise']?.after).toEqual(['world:intro']);
+        expect(teahouse?.sections?.['teahouse:premise']?.order).toBeUndefined();
         expect(teahouse?.triggers?.['mem-oolong']?.anchors).toEqual(['oolong', 'kettle']);
-        expect(teahouse?.triggers?.['mem-oolong']?.order).toBe(800);
+        expect(teahouse?.triggers?.['mem-oolong']?.order).toBeUndefined();
         expect(teahouse?.state?.initialStateMerge).toEqual({ warmth: 80 });
         expect(teahouse?.capabilities?.[BUILTIN_CAPABILITY_IDS.multiActor]).toEqual({
           maxActorsPerTurn: 3,

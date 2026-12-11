@@ -29,6 +29,7 @@ import type { StudioPrimitiveKey } from '../model/geometric-matrix.ts';
 import { resolveLayerDisplayTitle } from '../model/tree-diff.ts';
 import { CapabilitiesHostEditor } from './editors/capabilities-host-editor.tsx';
 import { ExpandablePromptBody } from './expandable-prompt-body.tsx';
+import { SectionPositionBadges } from './section-position-badges.tsx';
 
 export interface BaseLayerReadonlyViewProps {
   readonly layer: PromptLayerDef;
@@ -271,9 +272,12 @@ export function BaseLayerReadonlyView({
                         <span className="truncate font-mono font-semibold text-fg-primary">
                           {patch.title ?? secId}
                         </span>
-                        <Badge variant="muted" className="font-mono text-[10px]">
-                          #{patch.order ?? 500}
-                        </Badge>
+                        <SectionPositionBadges
+                          {...(patch.slot !== undefined ? { slot: patch.slot } : {})}
+                          {...(patch.order !== undefined ? { legacyOrder: patch.order } : {})}
+                          {...(patch.before !== undefined ? { before: patch.before } : {})}
+                          {...(patch.after !== undefined ? { after: patch.after } : {})}
+                        />
                         <Badge
                           variant={mode === 'replace' ? 'accent' : 'warning'}
                           className="text-[10px]"
@@ -350,9 +354,6 @@ export function BaseLayerReadonlyView({
                               ? 'lanes-trigger-channel-rule'
                               : 'lanes-trigger-channel-lore',
                           )}
-                        </Badge>
-                        <Badge variant="muted" className="font-mono text-[10px]">
-                          #{patch.order ?? 500}
                         </Badge>
                         {patch.actor !== undefined && (
                           <Badge variant="muted" className="font-mono text-[10px]">

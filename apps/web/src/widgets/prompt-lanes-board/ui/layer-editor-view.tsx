@@ -64,9 +64,13 @@ export interface LayerEditorViewProps {
   readonly onUpsertSection: (sectionId: string, patch: Readonly<LayerSectionPatch>) => boolean;
   readonly onMaskSection: (sectionId: string) => void;
   readonly onRemoveSectionKey: (sectionId: string) => void;
+  readonly onMoveSection?: (sectionId: string, direction: 'up' | 'down') => void;
+  readonly onReorderSection?: (sourceId: string, targetIndex: number) => void;
   readonly onUpsertTrigger: (triggerId: string, patch: Readonly<LayerTriggerPatch>) => void;
   readonly onMaskTrigger: (triggerId: string) => void;
   readonly onRemoveTriggerKey: (triggerId: string) => void;
+  readonly onMoveTrigger?: (triggerId: string, direction: 'up' | 'down') => void;
+  readonly onReorderTrigger?: (sourceId: string, targetIndex: number) => void;
   readonly onUpsertStateField: (fieldKey: string, schema: StateFieldSchema | null) => void;
   readonly onRemoveStateFieldKey: (fieldKey: string) => void;
   readonly onSetInitialStateMerge: (initialStateMerge: JsonObject | undefined) => void;
@@ -119,9 +123,13 @@ export function LayerEditorView({
   onUpsertSection,
   onMaskSection,
   onRemoveSectionKey,
+  onMoveSection,
+  onReorderSection,
   onUpsertTrigger,
   onMaskTrigger,
   onRemoveTriggerKey,
+  onMoveTrigger,
+  onReorderTrigger,
   onUpsertStateField,
   onRemoveStateFieldKey,
   onSetInitialStateMerge,
@@ -290,6 +298,8 @@ export function LayerEditorView({
               onUpsertSection={onUpsertSection}
               onMaskSection={onMaskSection}
               onRemoveSectionKey={onRemoveSectionKey}
+              {...(onMoveSection !== undefined ? { onMoveSection } : {})}
+              {...(onReorderSection !== undefined ? { onReorderSection } : {})}
             />
           </TabsContent>
 
@@ -303,6 +313,8 @@ export function LayerEditorView({
               onUpsertTrigger={onUpsertTrigger}
               onMaskTrigger={onMaskTrigger}
               onRemoveTriggerKey={onRemoveTriggerKey}
+              {...(onMoveTrigger !== undefined ? { onMoveTrigger } : {})}
+              {...(onReorderTrigger !== undefined ? { onReorderTrigger } : {})}
             />
           </TabsContent>
 

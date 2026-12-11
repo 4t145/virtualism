@@ -30,7 +30,6 @@ import {
   TavernDiffBlock,
   Textarea,
 } from '../../../../shared/ui.ts';
-import { OrderPresetChips } from './order-preset-chips.tsx';
 
 export type TriggerEditScope = 'layer' | 'stack-override';
 
@@ -38,7 +37,6 @@ export interface TriggerEditInitialValue {
   readonly id: string;
   readonly isNew: boolean;
   readonly channel: 'lore' | 'rule';
-  readonly order: number;
   readonly anchors: string;
   readonly guard: string;
   readonly cue: string;
@@ -63,7 +61,6 @@ export interface TriggerEditDialogProps {
 interface TriggerDraftForm {
   readonly id: string;
   readonly channel: 'lore' | 'rule';
-  readonly order: string;
   readonly anchors: string;
   readonly guard: string;
   readonly cue: string;
@@ -78,7 +75,6 @@ type EditorPreviewTab = 'write' | 'preview' | 'diff';
 const EMPTY_DRAFT: TriggerDraftForm = {
   id: '',
   channel: 'lore',
-  order: '500',
   anchors: '',
   guard: '',
   cue: '',
@@ -95,7 +91,6 @@ function toDraftForm(initial: TriggerEditInitialValue | null): TriggerDraftForm 
   return {
     id: initial.id,
     channel: initial.channel,
-    order: String(initial.order),
     anchors: initial.anchors,
     guard: initial.guard,
     cue: initial.cue,
@@ -142,11 +137,6 @@ export function TriggerEditDialog({
       return;
     }
 
-    const trimmedOrder = form.order.trim();
-    const parsedOrder = Number(trimmedOrder);
-    const validOrder =
-      trimmedOrder.length > 0 && Number.isFinite(parsedOrder) ? parsedOrder : undefined;
-
     let parsedActor: LayerTriggerPatch['actor'];
     if (showActorField) {
       const trimmedActor = form.actor.trim();
@@ -185,7 +175,6 @@ export function TriggerEditDialog({
     const isStackOverrideExisting = scope === 'stack-override' && !isNew;
     const patch: LayerTriggerPatch = {
       channel: form.channel,
-      ...(validOrder !== undefined ? { order: validOrder } : {}),
       ...(isStackOverrideExisting
         ? {
             anchors,
@@ -290,39 +279,6 @@ export function TriggerEditDialog({
                   </SelectItem>
                 </SelectContent>
               </Select>
-            </div>
-          </div>
-
-          {/* Injection Order + Quick Position Presets */}
-          <div className="space-y-1">
-            <label
-              htmlFor="vt-trigger-dialog-order"
-              className="block text-[11px] font-medium text-fg-secondary"
-            >
-              {formatFluentMessage(l10n, 'lanes-edit-dialog-field-trigger-order')}
-            </label>
-            <div className="flex flex-wrap items-center gap-1.5">
-              <Input
-                id="vt-trigger-dialog-order"
-                type="number"
-                value={form.order}
-                onChange={(event) => setForm((prev) => ({ ...prev, order: event.target.value }))}
-                placeholder={formatFluentAttribute(
-                  l10n,
-                  'lanes-editor-trigger-order-input',
-                  'placeholder',
-                )}
-                aria-label={formatFluentAttribute(
-                  l10n,
-                  'lanes-editor-trigger-order-input',
-                  'aria-label',
-                )}
-                className="h-8 w-28 shrink-0 font-mono text-xs"
-              />
-              <OrderPresetChips
-                value={form.order}
-                onSelect={(nextOrder) => setForm((prev) => ({ ...prev, order: nextOrder }))}
-              />
             </div>
           </div>
 

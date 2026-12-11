@@ -17,8 +17,12 @@ function sectionMetaFieldLabelId(field: SectionMetaDiff['field']): string {
   switch (field) {
     case 'title':
       return 'lanes-diff-field-title';
-    case 'order':
-      return 'lanes-diff-field-order';
+    case 'slot':
+      return 'lanes-diff-field-slot';
+    case 'before':
+      return 'lanes-diff-field-before';
+    case 'after':
+      return 'lanes-diff-field-after';
     case 'actor':
       return 'lanes-diff-field-actor';
     default:
@@ -26,12 +30,32 @@ function sectionMetaFieldLabelId(field: SectionMetaDiff['field']): string {
   }
 }
 
+function formatSectionSlotDiffValue(
+  l10n: ReturnType<typeof useLocalization>['l10n'],
+  field: SectionMetaDiff['field'],
+  value: string | undefined,
+): string {
+  if (value === undefined) {
+    return formatFluentMessage(l10n, 'lanes-diff-field-empty');
+  }
+  if (field === 'slot') {
+    if (value === 'preamble') {
+      return formatFluentMessage(l10n, 'lanes-section-slot-badge-preamble');
+    }
+    if (value === 'postamble') {
+      return formatFluentMessage(l10n, 'lanes-section-slot-badge-postamble');
+    }
+    if (value === 'body') {
+      return formatFluentMessage(l10n, 'lanes-section-slot-badge-body');
+    }
+  }
+  return value;
+}
+
 function triggerFieldLabelId(field: TriggerFieldDiff['field']): string {
   switch (field) {
     case 'channel':
       return 'lanes-diff-field-channel';
-    case 'order':
-      return 'lanes-diff-field-order';
     case 'guard':
       return 'lanes-diff-field-guard';
     case 'anchors':
@@ -118,19 +142,13 @@ export function SectionInlineDiff({
                     {formatFluentMessage(l10n, sectionMetaFieldLabelId(meta.field))}
                   </span>
                   <span className="font-mono text-status-danger line-through">
-                    -{' '}
-                    {meta.before !== undefined
-                      ? String(meta.before)
-                      : formatFluentMessage(l10n, 'lanes-diff-field-empty')}
+                    - {formatSectionSlotDiffValue(l10n, meta.field, meta.before)}
                   </span>
                   <span className="text-fg-muted" aria-hidden="true">
                     →
                   </span>
                   <span className="font-mono text-status-success">
-                    +{' '}
-                    {meta.after !== undefined
-                      ? String(meta.after)
-                      : formatFluentMessage(l10n, 'lanes-diff-field-empty')}
+                    + {formatSectionSlotDiffValue(l10n, meta.field, meta.after)}
                   </span>
                 </span>
               ))}

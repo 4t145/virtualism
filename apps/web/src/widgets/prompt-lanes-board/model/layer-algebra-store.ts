@@ -15,6 +15,7 @@ import {
   linearizeLayerIncludes,
   normalizeFolderPath,
   normalizeLayerTags,
+  normalizeSectionAnchors,
   type PromptLayerDef,
   parseLayerId,
   type RemoteLayerInputLock,
@@ -349,13 +350,20 @@ export interface LayerAlgebraWorkbenchStore extends ObservableSnapshot<LayerAlge
   upsertDraftSection(sectionId: string, patch: Readonly<LayerSectionPatch>): boolean;
   maskDraftSection(sectionId: string): void;
   removeDraftSectionKey(sectionId: string): void;
+  reorderDraftSection(sourceId: string, targetIndex: number): void;
+  moveDraftSection(sectionId: string, direction: 'up' | 'down'): void;
   suppressSection(sectionId: string): void;
   restoreSection(sectionId: string): void;
   upsertDraftTrigger(triggerId: string, patch: Readonly<LayerTriggerPatch>): void;
   maskDraftTrigger(triggerId: string): void;
   removeDraftTriggerKey(triggerId: string): void;
+  reorderDraftTrigger(sourceId: string, targetIndex: number): void;
+  moveDraftTrigger(triggerId: string, direction: 'up' | 'down'): void;
   suppressTrigger(triggerId: string): void;
   restoreTrigger(triggerId: string): void;
+  reorderMergedSection(sourceId: string, targetIndex: number): void;
+  moveMergedSection(sectionId: string, direction: 'up' | 'down'): void;
+  resetRootSectionOrder(): void;
   upsertDraftStateField(fieldKey: string, schema: StateFieldSchema | null): void;
   removeDraftStateFieldKey(fieldKey: string): void;
   setDraftInitialStateMerge(initialStateMerge: JsonObject | undefined): void;
@@ -406,10 +414,86 @@ export function estimateFoldedPrefixTokens(folded: Readonly<FoldedLayerCompositi
   return chars > 0 ? Math.ceil(chars / 3.5) : 0;
 }
 
+export type ListDropEdge = 'top' | 'bottom';
+
+/**
+ * Translates a top-to-bottom visual drop (`index 0` on screen = `index 0` in `ids`)
+ * into the target array splice index, returning `null` when the drop is a no-op.
+ */
+export function computeListDropTargetIndex(
+  ids: readonly string[],
+  sourceId: string,
+  targetId: string,
+  edge: ListDropEdge,
+): number | null {
+  const n = ids.length;
+  if (n <= 1 || sourceId === targetId) {
+    return null;
+  }
+  const sourceIdx = ids.indexOf(sourceId);
+  const targetIdx = ids.indexOf(targetId);
+  if (sourceIdx === -1 || targetIdx === -1) {
+    return null;
+  }
+  const nextIdx =
+    edge === 'top'
+      ? sourceIdx < targetIdx
+        ? targetIdx - 1
+        : targetIdx
+      : sourceIdx < targetIdx
+        ? targetIdx
+        : targetIdx + 1;
+  if (nextIdx < 0 || nextIdx >= n || nextIdx === sourceIdx) {
+    return null;
+  }
+  return nextIdx;
+}
+
+function reorderRecordEntry<V>(
+  record: Readonly<Record<string, V>> | undefined,
+  sourceKey: string,
+  targetIndex: number,
+): Record<string, V> | null {
+  if (record === undefined) {
+    return null;
+  }
+  const entries = Object.entries(record);
+  if (entries.length <= 1) {
+    return null;
+  }
+  const sourceIndex = entries.findIndex(([key]) => key === sourceKey);
+  if (sourceIndex === -1) {
+    return null;
+  }
+  const clampedTarget = Math.max(0, Math.min(entries.length - 1, Math.trunc(targetIndex)));
+  if (clampedTarget === sourceIndex) {
+    return null;
+  }
+  const [moved] = entries.splice(sourceIndex, 1);
+  if (moved === undefined) {
+    return null;
+  }
+  entries.splice(clampedTarget, 0, moved);
+  const next: Record<string, V> = {};
+  for (const [k, v] of entries) {
+    next[k] = v;
+  }
+  return next;
+}
+
 /**
  * Returns true iff `draft` defines any own primitive patches beyond `includes` and metadata.
  */
 export function hasOwnLayerPatches(draft: Readonly<PromptLayerDef>): boolean {
+  if (draft.sectionOrder === null) {
+    return true;
+  }
+  if (
+    draft.sectionOrder !== undefined &&
+    normalizeSectionAnchors(draft.sectionOrder) !== undefined
+  ) {
+    return true;
+  }
   if (draft.sections !== undefined && Object.keys(draft.sections).length > 0) {
     return true;
   }
@@ -463,6 +547,12 @@ export function normalizePromptLayer(layer: Readonly<PromptLayerDef>): PromptLay
   const hasIncludes = dedupedIncludes.length > 0;
   const hasRemoteInputs =
     layer.remoteInputs !== undefined && Object.keys(layer.remoteInputs).length > 0;
+  const normalizedSectionOrder: readonly string[] | null | undefined =
+    layer.sectionOrder === null
+      ? null
+      : layer.sectionOrder !== undefined
+        ? normalizeSectionAnchors(layer.sectionOrder)
+        : undefined;
   const hasSections = layer.sections !== undefined && Object.keys(layer.sections).length > 0;
   const hasTriggers = layer.triggers !== undefined && Object.keys(layer.triggers).length > 0;
   const hasCapabilities =
@@ -502,6 +592,7 @@ export function normalizePromptLayer(layer: Readonly<PromptLayerDef>): PromptLay
     ...(hasRemoteInputs && layer.remoteInputs !== undefined
       ? { remoteInputs: layer.remoteInputs }
       : {}),
+    ...(normalizedSectionOrder !== undefined ? { sectionOrder: normalizedSectionOrder } : {}),
     ...(hasSections && layer.sections !== undefined ? { sections: layer.sections } : {}),
     ...(hasTriggers && layer.triggers !== undefined ? { triggers: layer.triggers } : {}),
     ...(normalizedState !== undefined ? { state: normalizedState } : {}),
@@ -989,6 +1080,18 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
       autoSaveError: undefined,
       gateRejection: undefined,
     });
+  };
+
+  const getFocusedEditableLayer = (
+    snap: Readonly<LayerAlgebraWorkbenchState>,
+  ): PromptLayerDef | undefined => {
+    if (snap.focus.kind === 'base') {
+      return undefined;
+    }
+    if (snap.focus.kind === 'local-layer') {
+      return snap.focusedLocalLayer?.layer;
+    }
+    return snap.activeWork.draft;
   };
 
   /**
@@ -1730,7 +1833,22 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
         recompute({ gateRejection: gate.violation });
         return false;
       }
+      const normalizedBefore =
+        patch.before === null
+          ? null
+          : patch.before !== undefined
+            ? normalizeSectionAnchors(patch.before, cleanId)
+            : undefined;
+      const normalizedAfter =
+        patch.after === null
+          ? null
+          : patch.after !== undefined
+            ? normalizeSectionAnchors(patch.after, cleanId)
+            : undefined;
       const normalizedPatch: LayerSectionPatch = {
+        ...(patch.slot !== undefined ? { slot: patch.slot } : {}),
+        ...(normalizedBefore !== undefined ? { before: normalizedBefore } : {}),
+        ...(normalizedAfter !== undefined ? { after: normalizedAfter } : {}),
         ...(patch.order !== undefined ? { order: patch.order } : {}),
         ...(patch.title !== undefined && patch.title.trim().length > 0
           ? { title: patch.title.trim() }
@@ -1773,6 +1891,34 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
         const { sections: _removed, ...rest } = draft;
         return Object.keys(nextSections).length > 0 ? { ...rest, sections: nextSections } : rest;
       });
+    },
+
+    reorderDraftSection(sourceId: string, targetIndex: number): void {
+      const prev = store.getSnapshot();
+      const target = getFocusedEditableLayer(prev);
+      const reordered = reorderRecordEntry(target?.sections, sourceId, targetIndex);
+      if (reordered === null) {
+        return;
+      }
+      mutateFocusedEditableLayer((draft) => ({
+        ...draft,
+        sections: reordered,
+      }));
+    },
+
+    moveDraftSection(sectionId: string, direction: 'up' | 'down'): void {
+      const prev = store.getSnapshot();
+      const target = getFocusedEditableLayer(prev);
+      const keys = Object.keys(target?.sections ?? {});
+      const idx = keys.indexOf(sectionId);
+      if (idx === -1) {
+        return;
+      }
+      const targetIdx = direction === 'up' ? idx - 1 : idx + 1;
+      if (targetIdx < 0 || targetIdx >= keys.length) {
+        return;
+      }
+      this.reorderDraftSection(sectionId, targetIdx);
     },
 
     suppressSection(sectionId: string): void {
@@ -1833,6 +1979,34 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
       });
     },
 
+    reorderDraftTrigger(sourceId: string, targetIndex: number): void {
+      const prev = store.getSnapshot();
+      const target = getFocusedEditableLayer(prev);
+      const reordered = reorderRecordEntry(target?.triggers, sourceId, targetIndex);
+      if (reordered === null) {
+        return;
+      }
+      mutateFocusedEditableLayer((draft) => ({
+        ...draft,
+        triggers: reordered,
+      }));
+    },
+
+    moveDraftTrigger(triggerId: string, direction: 'up' | 'down'): void {
+      const prev = store.getSnapshot();
+      const target = getFocusedEditableLayer(prev);
+      const keys = Object.keys(target?.triggers ?? {});
+      const idx = keys.indexOf(triggerId);
+      if (idx === -1) {
+        return;
+      }
+      const targetIdx = direction === 'up' ? idx - 1 : idx + 1;
+      if (targetIdx < 0 || targetIdx >= keys.length) {
+        return;
+      }
+      this.reorderDraftTrigger(triggerId, targetIdx);
+    },
+
     suppressTrigger(triggerId: string): void {
       const prev = store.getSnapshot();
       const baseFolded =
@@ -1849,6 +2023,65 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
 
     restoreTrigger(triggerId: string): void {
       this.removeDraftTriggerKey(triggerId);
+    },
+
+    reorderMergedSection(sourceId: string, targetIndex: number): void {
+      const prev = store.getSnapshot();
+      const currentIds = prev.folded.sections.map((section) => section.id);
+      const sourceIdx = currentIds.indexOf(sourceId);
+      if (sourceIdx === -1 || currentIds.length <= 1) {
+        return;
+      }
+      const clampedTarget = Math.max(0, Math.min(currentIds.length - 1, Math.trunc(targetIndex)));
+      if (clampedTarget === sourceIdx) {
+        return;
+      }
+      const nextIds = [...currentIds];
+      const [moved] = nextIds.splice(sourceIdx, 1);
+      if (moved === undefined) {
+        return;
+      }
+      nextIds.splice(clampedTarget, 0, moved);
+      mutateRootLayer((draft) => ({
+        ...draft,
+        sectionOrder: nextIds,
+      }));
+    },
+
+    moveMergedSection(sectionId: string, direction: 'up' | 'down'): void {
+      const prev = store.getSnapshot();
+      const currentIds = prev.folded.sections.map((section) => section.id);
+      const idx = currentIds.indexOf(sectionId);
+      if (idx === -1) {
+        return;
+      }
+      const targetIdx = direction === 'up' ? idx - 1 : idx + 1;
+      if (targetIdx < 0 || targetIdx >= currentIds.length) {
+        return;
+      }
+      this.reorderMergedSection(sectionId, targetIdx);
+    },
+
+    resetRootSectionOrder(): void {
+      const prev = store.getSnapshot();
+      const inheritedHasOrder = prev.inheritedFolded.sectionOrder !== undefined;
+      if (inheritedHasOrder) {
+        if (prev.activeWork.draft.sectionOrder === null) {
+          return;
+        }
+        mutateRootLayer((draft) => ({
+          ...draft,
+          sectionOrder: null,
+        }));
+        return;
+      }
+      if (prev.activeWork.draft.sectionOrder === undefined) {
+        return;
+      }
+      mutateRootLayer((draft) => {
+        const { sectionOrder: _removed, ...rest } = draft;
+        return rest;
+      });
     },
 
     upsertDraftStateField(fieldKey: string, schema: StateFieldSchema | null): void {

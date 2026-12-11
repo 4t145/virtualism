@@ -241,12 +241,6 @@ lanes-editor-summary-input =
     .aria-label = Layer summary
 lanes-editor-invalid-layer-id = Layer ID must be 1–64 lowercase ASCII characters starting with a letter or digit (a-z, 0-9, ., _, -).
 lanes-editor-invalid-actor-id = Character ID must be a lowercase slug (e.g. elena).
-lanes-editor-order-input =
-    .placeholder = Default 500
-    .aria-label = Prompt position (smaller = earlier)
-lanes-editor-trigger-order-input =
-    .placeholder = Default 500
-    .aria-label = Injection order (smaller = earlier)
 lanes-editor-actor-input =
     .placeholder = Optional actor scope ID
     .aria-label = Actor scope ID
@@ -690,7 +684,9 @@ lanes-diff-prepended-from = Prepended (from { $layer })
 lanes-diff-deleted-card-badge = Masked
 lanes-diff-deleted-by = Masked by { $remover } · originally from { $origin }
 lanes-diff-field-title = Title
-lanes-diff-field-order = Order
+lanes-diff-field-slot = Prompt Slot
+lanes-diff-field-before = Before
+lanes-diff-field-after = After
 lanes-diff-field-actor = Actor
 lanes-diff-field-channel = Channel
 lanes-diff-field-guard = Guard
@@ -730,13 +726,34 @@ lanes-edit-dialog-diff-base-label = Lower Layer
 lanes-edit-dialog-diff-draft-label = Current Draft
 lanes-edit-dialog-field-id = Section ID
 lanes-edit-dialog-field-title = Title
-lanes-edit-dialog-field-order = Prompt position (smaller = earlier)
-lanes-edit-dialog-field-section-order = Prompt position (smaller = earlier)
-lanes-edit-dialog-field-trigger-order = Injection order (smaller = earlier)
-lanes-edit-dialog-order-presets-aria = Quick position presets
-lanes-edit-dialog-order-preset-top = Top 100
-lanes-edit-dialog-order-preset-normal = Normal 500
-lanes-edit-dialog-order-preset-late = Late 800
+lanes-edit-dialog-field-slot = Prompt Slot
+lanes-section-slot-option-preamble = Preamble
+lanes-section-slot-option-body = Body (Default)
+lanes-section-slot-option-postamble = Postamble
+lanes-section-slot-badge-preamble = Preamble
+lanes-section-slot-badge-body = Body
+lanes-section-slot-badge-postamble = Postamble
+lanes-section-after-badge = After { $targets }
+lanes-section-before-badge = Before { $targets }
+lanes-edit-dialog-relative-anchors-toggle = Relative Position Anchors (Optional)
+lanes-edit-dialog-field-after = Place After Section (after)
+lanes-edit-dialog-field-before = Place Before Section (before)
+lanes-edit-dialog-select-after-anchor =
+    .placeholder = Pick an existing section…
+    .aria-label = Select section to place after
+lanes-edit-dialog-select-before-anchor =
+    .placeholder = Pick an existing section…
+    .aria-label = Select section to place before
+lanes-edit-dialog-anchor-input =
+    .placeholder = Or type a section ID and press Enter…
+lanes-edit-dialog-after-input-aria =
+    .aria-label = Type section ID to place after
+lanes-edit-dialog-before-input-aria =
+    .aria-label = Type section ID to place before
+lanes-edit-dialog-add-anchor-btn =
+    .aria-label = Add position anchor
+lanes-edit-dialog-remove-anchor-aria =
+    .aria-label = Remove anchor { $id }
 lanes-edit-dialog-field-mode = Layer Mode
 lanes-edit-dialog-field-actor = Actor Scope
 lanes-edit-dialog-field-trigger-id = Trigger ID
@@ -748,10 +765,24 @@ lanes-edit-dialog-field-sticky = Sticky Turns
 lanes-edit-dialog-field-cooldown = Cooldown Turns
 lanes-edit-dialog-shortcut-hint = Ctrl/⌘ + Enter to save
 
-# Drag-and-Drop Stack Reordering
+# Drag-and-Drop Stack & Card Reordering
 lanes-stack-drag-handle =
     .aria-label = Drag to reorder base layer "{ $title }"
     .title = Drag to reorder base layer precedence
+lanes-section-drag-handle =
+    .aria-label = Drag to reorder prompt section "{ $title }"
+    .title = Drag to reorder
+lanes-trigger-drag-handle =
+    .aria-label = Drag to reorder trigger "{ $title }"
+    .title = Drag to reorder
+lanes-card-move-up =
+    .aria-label = Move item up
+    .title = Move up
+lanes-card-move-down =
+    .aria-label = Move item down
+    .title = Move down
+lanes-section-order-pinned-notice = Merged overview is pinned to a custom prompt order.
+lanes-section-order-reset-btn = Restore Auto Order
 
 # Advanced Runtime Card
 lanes-advanced-runtime-heading = Runtime Protocols & Options

@@ -1,9 +1,7 @@
 import {
   type CapabilityConfigValue,
   canonicalJsonStringify,
-  DEFAULT_LAYER_SECTION_ORDER,
   DEFAULT_LAYER_SECTION_SLOT,
-  DEFAULT_LAYER_TRIGGER_ORDER,
   inferSectionSlotFromLegacyOrder,
   isPlainObject,
   type JsonObject,
@@ -92,9 +90,9 @@ export interface TextDiffLine {
 }
 
 export interface SectionMetaDiff {
-  readonly field: 'title' | 'order' | 'actor';
-  readonly before?: string | number;
-  readonly after?: string | number;
+  readonly field: 'title' | 'slot' | 'before' | 'after' | 'actor';
+  readonly before?: string;
+  readonly after?: string;
 }
 
 export interface SectionDiffStep {
@@ -124,7 +122,7 @@ export interface SectionDiffEntry {
 }
 
 export interface TriggerFieldDiff {
-  readonly field: 'channel' | 'order' | 'guard' | 'anchors' | 'cue' | 'lifecycle' | 'actor';
+  readonly field: 'channel' | 'guard' | 'anchors' | 'cue' | 'lifecycle' | 'actor';
   readonly before?: string;
   readonly after?: string;
 }
@@ -1734,8 +1732,26 @@ function diffSectionMeta(
       ...(after.title !== undefined ? { after: after.title } : {}),
     });
   }
-  if (before.order !== after.order) {
-    diffs.push({ field: 'order', before: before.order, after: after.order });
+  if (before.slot !== after.slot) {
+    diffs.push({ field: 'slot', before: before.slot, after: after.slot });
+  }
+  const beforeBefore = (before.before ?? []).join(', ');
+  const afterBefore = (after.before ?? []).join(', ');
+  if (beforeBefore !== afterBefore) {
+    diffs.push({
+      field: 'before',
+      ...(beforeBefore.length > 0 ? { before: beforeBefore } : {}),
+      ...(afterBefore.length > 0 ? { after: afterBefore } : {}),
+    });
+  }
+  const beforeAfter = (before.after ?? []).join(', ');
+  const afterAfter = (after.after ?? []).join(', ');
+  if (beforeAfter !== afterAfter) {
+    diffs.push({
+      field: 'after',
+      ...(beforeAfter.length > 0 ? { before: beforeAfter } : {}),
+      ...(afterAfter.length > 0 ? { after: afterAfter } : {}),
+    });
   }
   if (before.actor !== after.actor) {
     diffs.push({
@@ -1863,7 +1879,7 @@ export function computeSectionDiffs(
         slot: nextSlot,
         ...(nextBefore !== undefined ? { before: nextBefore } : {}),
         ...(nextAfter !== undefined ? { after: nextAfter } : {}),
-        order: patch.order ?? existing?.order ?? DEFAULT_LAYER_SECTION_ORDER,
+        order: 0,
         ...(nextTitle !== undefined ? { title: nextTitle } : {}),
         content: nextContent,
         ...(nextActor !== undefined ? { actor: nextActor } : {}),
@@ -2017,9 +2033,6 @@ function diffTriggerFields(
   if (before.channel !== after.channel) {
     diffs.push({ field: 'channel', before: before.channel, after: after.channel });
   }
-  if (before.order !== after.order) {
-    diffs.push({ field: 'order', before: String(before.order), after: String(after.order) });
-  }
   if (before.guard !== after.guard) {
     diffs.push({
       field: 'guard',
@@ -2129,7 +2142,6 @@ export function computeTriggerDiffs(
       }
 
       const existing = track?.current;
-      const nextOrder = patch.order ?? existing?.order ?? DEFAULT_LAYER_TRIGGER_ORDER;
       const nextContent = patch.content ?? existing?.content ?? '';
       const nextGuard = patch.guard === null ? undefined : (patch.guard ?? existing?.guard);
       const nextAnchors = patch.anchors ?? existing?.anchors ?? [];
@@ -2152,7 +2164,7 @@ export function computeTriggerDiffs(
 
       const resolved: ResolvedLayerTrigger = {
         id: trigId,
-        order: nextOrder,
+        order: 0,
         content: nextContent,
         ...(nextGuard !== undefined ? { guard: nextGuard } : {}),
         anchors: nextAnchors,

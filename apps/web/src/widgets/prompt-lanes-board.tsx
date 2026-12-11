@@ -81,6 +81,7 @@ export {
 export {
   type ActiveLayerEditorState,
   type AutoSaveStatus,
+  computeListDropTargetIndex,
   createLayerAlgebraStore,
   type DirtyLayersBatchPayload,
   type DraftLayerMetaPatch,
@@ -91,6 +92,7 @@ export {
   type LayerAlgebraWorkbenchState,
   type LayerAlgebraWorkbenchStore,
   type LayerFoldError,
+  type ListDropEdge,
   normalizePromptLayer,
   type OpenLayerOptions,
   type StudioStackFocus,
@@ -963,9 +965,17 @@ export function PromptLanesBoardWidget({
             onUpsertSection={(sectionId, patch) => store.upsertDraftSection(sectionId, patch)}
             onMaskSection={(sectionId) => store.maskDraftSection(sectionId)}
             onRemoveSectionKey={(sectionId) => store.removeDraftSectionKey(sectionId)}
+            onMoveSection={(sectionId, direction) => store.moveDraftSection(sectionId, direction)}
+            onReorderSection={(sourceId, targetIndex) =>
+              store.reorderDraftSection(sourceId, targetIndex)
+            }
             onUpsertTrigger={(triggerId, patch) => store.upsertDraftTrigger(triggerId, patch)}
             onMaskTrigger={(triggerId) => store.maskDraftTrigger(triggerId)}
             onRemoveTriggerKey={(triggerId) => store.removeDraftTriggerKey(triggerId)}
+            onMoveTrigger={(triggerId, direction) => store.moveDraftTrigger(triggerId, direction)}
+            onReorderTrigger={(sourceId, targetIndex) =>
+              store.reorderDraftTrigger(sourceId, targetIndex)
+            }
             onUpsertStateField={(fieldKey, schema) => store.upsertDraftStateField(fieldKey, schema)}
             onRemoveStateFieldKey={(fieldKey) => store.removeDraftStateFieldKey(fieldKey)}
             onSetInitialStateMerge={(initialStateMerge) =>
@@ -1010,9 +1020,17 @@ export function PromptLanesBoardWidget({
             onUpsertSection={(sectionId, patch) => store.upsertDraftSection(sectionId, patch)}
             onMaskSection={(sectionId) => store.maskDraftSection(sectionId)}
             onRemoveSectionKey={(sectionId) => store.removeDraftSectionKey(sectionId)}
+            onMoveSection={(sectionId, direction) => store.moveDraftSection(sectionId, direction)}
+            onReorderSection={(sourceId, targetIndex) =>
+              store.reorderDraftSection(sourceId, targetIndex)
+            }
             onUpsertTrigger={(triggerId, patch) => store.upsertDraftTrigger(triggerId, patch)}
             onMaskTrigger={(triggerId) => store.maskDraftTrigger(triggerId)}
             onRemoveTriggerKey={(triggerId) => store.removeDraftTriggerKey(triggerId)}
+            onMoveTrigger={(triggerId, direction) => store.moveDraftTrigger(triggerId, direction)}
+            onReorderTrigger={(sourceId, targetIndex) =>
+              store.reorderDraftTrigger(sourceId, targetIndex)
+            }
             onUpsertStateField={(fieldKey, schema) => store.upsertDraftStateField(fieldKey, schema)}
             onRemoveStateFieldKey={(fieldKey) => store.removeDraftStateFieldKey(fieldKey)}
             onSetInitialStateMerge={(initialStateMerge) =>
@@ -1066,6 +1084,13 @@ export function PromptLanesBoardWidget({
               }
               onSuppressSection={(sectionId) => store.suppressSection(sectionId)}
               onRestoreSection={(sectionId) => store.restoreSection(sectionId)}
+              onMoveMergedSection={(sectionId, direction) =>
+                store.moveMergedSection(sectionId, direction)
+              }
+              onReorderMergedSection={(sourceId, targetIndex) =>
+                store.reorderMergedSection(sourceId, targetIndex)
+              }
+              onResetSectionOrder={() => store.resetRootSectionOrder()}
               onUpsertTriggerPatch={(triggerId, patch) =>
                 store.upsertDraftTrigger(triggerId, patch)
               }

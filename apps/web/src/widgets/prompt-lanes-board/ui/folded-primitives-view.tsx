@@ -1,22 +1,25 @@
 import { useLocalization } from '@fluent/react';
-import type {
-  CapabilityConfigValue,
-  FoldedLayerComposition,
-  LayerId,
-  LayerProvenanceEntry,
-  LayerSectionPatch,
-  LayerTriggerPatch,
-  PromptLayerDef,
-  ResolvedLayerSection,
-  ResolvedLayerTrigger,
+import {
+  type CapabilityConfigValue,
+  DEFAULT_LAYER_SECTION_SLOT,
+  type FoldedLayerComposition,
+  type LayerId,
+  type LayerProvenanceEntry,
+  type LayerSectionPatch,
+  type LayerTriggerPatch,
+  type PromptLayerDef,
+  type ResolvedLayerSection,
+  type ResolvedLayerTrigger,
 } from '@virtualism/shared';
 import {
   Anchor,
   Code2,
   Database,
   Info,
+  Pin,
   Plus,
   Puzzle,
+  RotateCcw,
   Sparkles,
   Table2,
   Wrench,
@@ -43,7 +46,11 @@ import {
   type TriggerDiffEntry,
 } from '../model/tree-diff.ts';
 import { CapabilitiesHostEditor } from './editors/capabilities-host-editor.tsx';
-import { SectionEditDialog, type SectionEditInitialValue } from './editors/section-edit-dialog.tsx';
+import {
+  type SectionAnchorOption,
+  SectionEditDialog,
+  type SectionEditInitialValue,
+} from './editors/section-edit-dialog.tsx';
 import { TriggerEditDialog, type TriggerEditInitialValue } from './editors/trigger-edit-dialog.tsx';
 import { SectionCard } from './section-card.tsx';
 import { StateTreeDiffExplorer } from './state-tree-diff-explorer.tsx';
@@ -66,6 +73,9 @@ export interface FoldedPrimitivesViewProps {
   readonly onUpsertSectionPatch: (sectionId: string, patch: Readonly<LayerSectionPatch>) => boolean;
   readonly onSuppressSection: (sectionId: string) => void;
   readonly onRestoreSection: (sectionId: string) => void;
+  readonly onMoveMergedSection?: (sectionId: string, direction: 'up' | 'down') => void;
+  readonly onReorderMergedSection?: (sourceId: string, targetIndex: number) => void;
+  readonly onResetSectionOrder?: () => void;
   readonly onUpsertTriggerPatch: (triggerId: string, patch: Readonly<LayerTriggerPatch>) => void;
   readonly onSuppressTrigger: (triggerId: string) => void;
   readonly onRestoreTrigger: (triggerId: string) => void;
@@ -107,6 +117,9 @@ export function FoldedPrimitivesView({
   onUpsertSectionPatch,
   onSuppressSection,
   onRestoreSection,
+  onMoveMergedSection,
+  onReorderMergedSection,
+  onResetSectionOrder,
   onUpsertTriggerPatch,
   onSuppressTrigger,
   onRestoreTrigger,
@@ -127,21 +140,38 @@ export function FoldedPrimitivesView({
 
   const allowActorScoping = studioService.hasActorScopingEnabled(folded.capabilities);
 
-  const inheritedSectionIds = useMemo(
-    () => new Set(inheritedFolded.sections.map((s) => s.id)),
-    [inheritedFolded.sections],
-  );
+  const inheritedSectionsById = useMemo(() => {
+    const map = new Map<string, ResolvedLayerSection>();
+    for (const sec of inheritedFolded.sections) {
+      map.set(sec.id, sec);
+    }
+    return map;
+  }, [inheritedFolded.sections]);
   const inheritedTriggerIds = useMemo(
     () => new Set(inheritedFolded.triggers.map((t) => t.id)),
     [inheritedFolded.triggers],
   );
+  const availableSections = useMemo<readonly SectionAnchorOption[]>(
+    () =>
+      folded.sections.map((sec) => ({
+        id: sec.id,
+        ...(sec.title !== undefined ? { title: sec.title } : {}),
+      })),
+    [folded.sections],
+  );
+  const foldedSectionIds = useMemo(() => folded.sections.map((sec) => sec.id), [folded.sections]);
+  const isCustomSectionOrderPinned =
+    folded.sectionOrder !== undefined ||
+    (Array.isArray(selfDraft.sectionOrder) && selfDraft.sectionOrder.length > 0);
 
   const openNewSectionDialog = (): void => {
     setSectionDialogInitial({
       id: '',
       isNew: true,
       title: '',
-      order: 500,
+      slot: DEFAULT_LAYER_SECTION_SLOT,
+      before: [],
+      after: [],
       mode: 'replace',
       actor: '',
       content: '',
@@ -150,6 +180,7 @@ export function FoldedPrimitivesView({
 
   const openEditSectionDialog = (section: ResolvedLayerSection): void => {
     const existingSelfPatch = selfDraft.sections?.[section.id];
+    const inherited = inheritedSectionsById.get(section.id);
     const diff = sectionDiffs[section.id];
     const prov = folded.provenance.sections[section.id];
     const hasSelfPatch = existingSelfPatch !== undefined && existingSelfPatch !== null;
@@ -167,7 +198,11 @@ export function FoldedPrimitivesView({
       id: section.id,
       isNew: false,
       title: (hasSelfPatch ? existingSelfPatch.title : undefined) ?? section.title ?? '',
-      order: (hasSelfPatch ? existingSelfPatch.order : undefined) ?? section.order,
+      slot: section.slot,
+      before: [...(section.before ?? [])],
+      after: [...(section.after ?? [])],
+      inheritedHasBefore: (inherited?.before?.length ?? 0) > 0,
+      inheritedHasAfter: (inherited?.after?.length ?? 0) > 0,
       mode: (hasSelfPatch ? existingSelfPatch.mode : undefined) ?? 'replace',
       actor: section.actor ?? '',
       content: hasSelfPatch ? existingSelfPatch.content : section.content,
@@ -181,7 +216,6 @@ export function FoldedPrimitivesView({
       id: '',
       isNew: true,
       channel: 'lore',
-      order: 500,
       anchors: '',
       guard: '',
       cue: '',
@@ -211,7 +245,6 @@ export function FoldedPrimitivesView({
       id: trigger.id,
       isNew: false,
       channel: trigger.channel,
-      order: trigger.order,
       anchors: trigger.anchors.join(', '),
       guard: trigger.guard ?? '',
       cue: trigger.cue ?? '',
@@ -332,19 +365,54 @@ export function FoldedPrimitivesView({
             </Button>
           </div>
 
+          {isCustomSectionOrderPinned && (
+            <div
+              data-pinned-section-order-bar="true"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-accent-primary/35 bg-accent-primary/10 px-3 py-2 text-[11px] text-fg-secondary"
+            >
+              <div className="flex min-w-0 items-center gap-1.5">
+                <Pin className="h-3.5 w-3.5 shrink-0 text-accent-primary" aria-hidden="true" />
+                <span>{formatFluentMessage(l10n, 'lanes-section-order-pinned-notice')}</span>
+              </div>
+              {onResetSectionOrder !== undefined && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-6 shrink-0 px-2 text-[11px]"
+                  data-reset-section-order="true"
+                  onClick={onResetSectionOrder}
+                >
+                  <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                  <span>{formatFluentMessage(l10n, 'lanes-section-order-reset-btn')}</span>
+                </Button>
+              )}
+            </div>
+          )}
+
           {folded.sections.length === 0 && removedSections.length === 0 ? (
             <p className="rounded-lg border border-dashed border-border-strong bg-surface-canvas/60 p-4 text-center text-xs text-fg-muted">
               {formatFluentMessage(l10n, 'lanes-tier0-empty')}
             </p>
           ) : (
             <div className="space-y-2">
-              {folded.sections.map((section) => {
+              {folded.sections.map((section, index) => {
                 const prov = folded.provenance.sections[section.id];
                 const diff = sectionDiffs[section.id];
                 const canRevertSelf =
                   selfDraft.sections !== undefined &&
                   Object.hasOwn(selfDraft.sections, section.id) &&
-                  inheritedSectionIds.has(section.id);
+                  inheritedSectionsById.has(section.id);
+                const reorderConfig =
+                  foldedSectionIds.length > 1 &&
+                  onMoveMergedSection !== undefined &&
+                  onReorderMergedSection !== undefined
+                    ? {
+                        allIds: foldedSectionIds,
+                        index,
+                        onMove: onMoveMergedSection,
+                        onReorder: onReorderMergedSection,
+                      }
+                    : undefined;
                 return (
                   <SectionCard
                     key={section.id}
@@ -352,6 +420,7 @@ export function FoldedPrimitivesView({
                     {...(prov !== undefined ? { provenance: prov } : {})}
                     {...(diff !== undefined ? { sectionDiff: diff } : {})}
                     {...(layerTitles !== undefined ? { layerTitles } : {})}
+                    {...(reorderConfig !== undefined ? { reorder: reorderConfig } : {})}
                     canRevertSelf={canRevertSelf}
                     onEdit={openEditSectionDialog}
                     onSuppress={onSuppressSection}
@@ -699,6 +768,7 @@ export function FoldedPrimitivesView({
         open={sectionDialogInitial !== null}
         scope="stack-override"
         initial={sectionDialogInitial}
+        availableSections={availableSections}
         allowActorScoping={allowActorScoping}
         onOpenChange={(open) => {
           if (!open) {

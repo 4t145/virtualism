@@ -1,3 +1,6 @@
+// @vitest-environment happy-dom
+import { LocalizationProvider } from '@fluent/react';
+import { cleanup, fireEvent, render, waitFor, within } from '@testing-library/react';
 import {
   BUILTIN_CAPABILITY_IDS,
   foldLayerStack,
@@ -10,7 +13,10 @@ import {
   readOpeningsCapability,
   SLUG_ID_PATTERN,
 } from '@virtualism/shared';
-import { describe, expect, it } from 'vitest';
+import { createElement } from 'react';
+import { afterEach, describe, expect, it } from 'vitest';
+import bundleImportEnUs from '../../features/bundle-import/i18n/en-US.ftl';
+import bundleImportZhCn from '../../features/bundle-import/i18n/zh-CN.ftl';
 import {
   buildMultiActorCapabilityConfig,
   readMultiActorMaxTurns,
@@ -18,6 +24,19 @@ import {
   upsertCastActorInConfig,
   upsertOpeningInConfig,
 } from '../../features/rp-capabilities.ts';
+import type { TavernA2UIService } from '../../shared/a2ui.ts';
+import { createTavernI18nService } from '../../shared/i18n.ts';
+import { createTavernLiveSessionBridge } from '../../shared/live-session.ts';
+import { createTavernRpcClient } from '../../shared/rpc-client.ts';
+import { createTavernThemeService } from '../../shared/theme.ts';
+import {
+  createTavernStudioService,
+  type TavernShellContextValue,
+  TavernShellProvider,
+} from '../../shared/ui.ts';
+import { PromptLanesBoardWidget } from '../prompt-lanes-board.tsx';
+import promptLanesEnUs from './i18n/en-US.ftl';
+import promptLanesZhCn from './i18n/zh-CN.ftl';
 import { filterPublicWorldState } from './model/capability-editors.ts';
 import {
   buildFolderTree,
@@ -33,6 +52,7 @@ import {
   wouldCreateIncludeCycle,
 } from './model/geometric-matrix.ts';
 import {
+  computeListDropTargetIndex,
   createLayerAlgebraStore,
   deriveLayerSlugId,
   hasOwnLayerPatches,
@@ -1255,5 +1275,602 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
       expect(persisted.explorerOpen).toBe(false);
     }
     clearPersistedWorkspace();
+  });
+
+  afterEach(() => {
+    cleanup();
+    clearPersistedWorkspace();
+  });
+
+  it('computes top-to-bottom list drop indices, preserves sectionOrder normalization, reorders draft sections/triggers in-place, and emits semantic slot/anchor diffs without numeric order', () => {
+    const ids = ['alpha', 'beta', 'gamma'] as const;
+    expect(computeListDropTargetIndex(ids, 'alpha', 'gamma', 'top')).toBe(1);
+    expect(computeListDropTargetIndex(ids, 'alpha', 'gamma', 'bottom')).toBe(2);
+    expect(computeListDropTargetIndex(ids, 'gamma', 'alpha', 'top')).toBe(0);
+    expect(computeListDropTargetIndex(ids, 'gamma', 'alpha', 'bottom')).toBe(1);
+    expect(computeListDropTargetIndex(ids, 'alpha', 'beta', 'top')).toBeNull();
+    expect(computeListDropTargetIndex(ids, 'gamma', 'beta', 'bottom')).toBeNull();
+    expect(computeListDropTargetIndex(ids, 'alpha', 'alpha', 'top')).toBeNull();
+    expect(computeListDropTargetIndex(ids, 'missing', 'beta', 'bottom')).toBeNull();
+    expect(computeListDropTargetIndex(['only'], 'only', 'only', 'bottom')).toBeNull();
+
+    // `normalizePromptLayer` & `hasOwnLayerPatches` preserve `sectionOrder` (`null`, deduped array, or omitted on empty)
+    const clearedLayer = normalizePromptLayer({
+      id: parseLayerId('order-clear'),
+      version: '1.0.0',
+      title: 'Clear Order',
+      sectionOrder: null,
+    });
+    expect(clearedLayer.sectionOrder).toBeNull();
+    expect(hasOwnLayerPatches(clearedLayer)).toBe(true);
+
+    const pinnedLayer = normalizePromptLayer({
+      id: parseLayerId('order-pin'),
+      version: '1.0.0',
+      title: 'Pin Order',
+      sectionOrder: [' sec-b ', '', 'sec-a', 'sec-b'],
+    });
+    expect(pinnedLayer.sectionOrder).toEqual(['sec-b', 'sec-a']);
+    expect(hasOwnLayerPatches(pinnedLayer)).toBe(true);
+
+    const emptyOrderLayer = normalizePromptLayer({
+      id: parseLayerId('order-empty'),
+      version: '1.0.0',
+      title: 'Empty Order',
+      sectionOrder: ['  '],
+    });
+    expect(emptyOrderLayer.sectionOrder).toBeUndefined();
+    expect(hasOwnLayerPatches(emptyOrderLayer)).toBe(false);
+
+    // Within-layer section & trigger reordering marks focused layer dirty and preserves exact card order
+    const editableLayer: PromptLayerDef = {
+      id: parseLayerId('editable-story'),
+      version: '1.0.0',
+      title: 'Editable Story',
+      kind: 'vrecipe',
+      sections: {
+        'sec:one': { title: 'One', content: 'First section.' },
+        'sec:two': { title: 'Two', content: 'Second section.' },
+        'sec:three': { title: 'Three', content: 'Third section.' },
+      },
+      triggers: {
+        'trig:a': { anchors: ['a'], content: 'Trigger A.' },
+        'trig:b': { anchors: ['b'], content: 'Trigger B.' },
+        'trig:c': { anchors: ['c'], content: 'Trigger C.' },
+      },
+    };
+    const store = createLayerAlgebraStore();
+    store.loadCatalog([editableLayer]);
+    expect(store.openLayerForEditing(editableLayer.id)).toBe(true);
+
+    store.moveDraftSection('sec:three', 'up');
+    expect(Object.keys(store.getSnapshot().activeWork.draft.sections ?? {})).toEqual([
+      'sec:one',
+      'sec:three',
+      'sec:two',
+    ]);
+    expect(store.getSnapshot().folded.sections.map((s) => s.id)).toEqual([
+      'sec:one',
+      'sec:three',
+      'sec:two',
+    ]);
+    expect(store.getSnapshot().dirtyLayerIds).toEqual([editableLayer.id]);
+
+    store.reorderDraftSection('sec:two', 0);
+    expect(Object.keys(store.getSnapshot().activeWork.draft.sections ?? {})).toEqual([
+      'sec:two',
+      'sec:one',
+      'sec:three',
+    ]);
+
+    // Boundary no-op does not advance revision
+    const revBeforeNoop = store.getSnapshot().revision;
+    store.moveDraftSection('sec:two', 'up');
+    expect(store.getSnapshot().revision).toBe(revBeforeNoop);
+
+    store.moveDraftTrigger('trig:a', 'down');
+    expect(Object.keys(store.getSnapshot().activeWork.draft.triggers ?? {})).toEqual([
+      'trig:b',
+      'trig:a',
+      'trig:c',
+    ]);
+    store.reorderDraftTrigger('trig:c', 0);
+    expect(Object.keys(store.getSnapshot().activeWork.draft.triggers ?? {})).toEqual([
+      'trig:c',
+      'trig:b',
+      'trig:a',
+    ]);
+
+    // Semantic section/trigger diffs track `slot`, `before`, `after` and NEVER numeric `order`
+    const baseSemantic: PromptLayerDef = {
+      id: parseLayerId('sem-base'),
+      version: '1.0.0',
+      title: 'Semantic Base',
+      sections: {
+        'core:voice': { slot: 'body', after: ['core:intro'], content: 'Base voice.' },
+      },
+      triggers: {
+        'trig:mood': { order: 100, anchors: ['rain'], content: 'Rain mood.' },
+      },
+    };
+    const topSemantic: PromptLayerDef = {
+      id: parseLayerId('sem-top'),
+      version: '1.0.0',
+      title: 'Semantic Top',
+      sections: {
+        'core:voice': {
+          slot: 'preamble',
+          before: ['core:rules'],
+          after: null,
+          content: 'Base voice.',
+        },
+      },
+      triggers: {
+        'trig:mood': { order: 800, anchors: ['rain'], content: 'Rain mood.' },
+      },
+    };
+    const secDiffs = computeSectionDiffs([baseSemantic, topSemantic]);
+    expect(secDiffs['core:voice']?.changedMetaFields).toEqual([
+      { field: 'slot', before: 'body', after: 'preamble' },
+      { field: 'before', after: 'core:rules' },
+      { field: 'after', before: 'core:intro' },
+    ]);
+    const trigDiffs = computeTriggerDiffs([baseSemantic, topSemantic]);
+    expect(trigDiffs['trig:mood']?.fieldDiffs).toEqual([]);
+  });
+
+  it('pins merged sectionOrder across external read-only base layers and restores automatic slot/topological order via resetRootSectionOrder', () => {
+    const baseA: PromptLayerDef = {
+      id: parseLayerId('ext-base-a'),
+      version: '1.0.0',
+      title: 'External Base A',
+      kind: 'vlayer',
+      sections: {
+        'base-a:intro': { slot: 'preamble', title: 'Intro', content: 'Preamble intro.' },
+        'base-a:world': { title: 'World', content: 'Body world.' },
+      },
+    };
+    const baseB: PromptLayerDef = {
+      id: parseLayerId('ext-base-b'),
+      version: '1.0.0',
+      title: 'External Base B',
+      kind: 'vlayer',
+      sections: {
+        'base-b:rules': { title: 'Rules', content: 'Body rules.' },
+        'base-b:closing': { slot: 'postamble', title: 'Closing', content: 'Postamble closing.' },
+      },
+    };
+    const projectRoot: PromptLayerDef = {
+      id: parseLayerId('proj-merged-order'),
+      version: '1.0.0',
+      title: 'Merged Order Project',
+      kind: 'vrecipe',
+      includes: [baseA.id, baseB.id],
+    };
+
+    const store = createLayerAlgebraStore();
+    store.loadCatalog([baseA, baseB, projectRoot]);
+    expect(store.openLayerForEditing(projectRoot.id, { focus: { kind: 'merged' } })).toBe(true);
+
+    expect(store.getSnapshot().folded.sections.map((s) => s.id)).toEqual([
+      'base-a:intro',
+      'base-a:world',
+      'base-b:rules',
+      'base-b:closing',
+    ]);
+    expect(store.getSnapshot().folded.sectionOrder).toBeUndefined();
+
+    // Moving a section from external baseB up pins `sectionOrder` on projectRoot without touching base layers
+    store.moveMergedSection('base-b:rules', 'up');
+    expect(store.getSnapshot().activeWork.draft.sectionOrder).toEqual([
+      'base-a:intro',
+      'base-b:rules',
+      'base-a:world',
+      'base-b:closing',
+    ]);
+    expect(store.getSnapshot().folded.sections.map((s) => s.id)).toEqual([
+      'base-a:intro',
+      'base-b:rules',
+      'base-a:world',
+      'base-b:closing',
+    ]);
+    expect(store.getSnapshot().dirtyLayerIds).toEqual([projectRoot.id]);
+
+    // Drag-reordering postamble section to index 0 overrides slot grouping cleanly via Tier-3 pinning
+    store.reorderMergedSection('base-b:closing', 0);
+    expect(store.getSnapshot().folded.sections.map((s) => s.id)).toEqual([
+      'base-b:closing',
+      'base-a:intro',
+      'base-b:rules',
+      'base-a:world',
+    ]);
+
+    // Resetting restores automatic slot/stack ordering and clears `sectionOrder`
+    store.resetRootSectionOrder();
+    expect(store.getSnapshot().activeWork.draft.sectionOrder).toBeUndefined();
+    expect(store.getSnapshot().folded.sectionOrder).toBeUndefined();
+    expect(store.getSnapshot().folded.sections.map((s) => s.id)).toEqual([
+      'base-a:intro',
+      'base-a:world',
+      'base-b:rules',
+      'base-b:closing',
+    ]);
+
+    // When an inherited base pins `sectionOrder`, `resetRootSectionOrder()` writes `sectionOrder: null`
+    const pinnedBase: PromptLayerDef = {
+      ...baseB,
+      id: parseLayerId('ext-base-pinned'),
+      sectionOrder: ['base-b:closing', 'base-b:rules'],
+    };
+    const inheritedPinProject: PromptLayerDef = {
+      id: parseLayerId('proj-clear-inherited-pin'),
+      version: '1.0.0',
+      title: 'Clear Inherited Pin Project',
+      kind: 'vrecipe',
+      includes: [pinnedBase.id],
+    };
+    store.loadCatalog([baseA, pinnedBase, inheritedPinProject]);
+    expect(store.openLayerForEditing(inheritedPinProject.id, { focus: { kind: 'merged' } })).toBe(
+      true,
+    );
+    expect(store.getSnapshot().folded.sections.map((s) => s.id)).toEqual([
+      'base-b:closing',
+      'base-b:rules',
+    ]);
+    store.resetRootSectionOrder();
+    expect(store.getSnapshot().activeWork.draft.sectionOrder).toBeNull();
+    expect(store.getSnapshot().folded.sectionOrder).toBeUndefined();
+    expect(store.getSnapshot().folded.sections.map((s) => s.id)).toEqual([
+      'base-b:rules',
+      'base-b:closing',
+    ]);
+  });
+
+  it('renders PromptLanesBoardWidget with zero magic order badges/inputs, saves semantic slot & after anchor in SectionEditDialog, and pins/resets merged section order', async () => {
+    const baseA: PromptLayerDef = {
+      id: parseLayerId('ui-ext-a'),
+      version: '1.0.0',
+      title: '外部基底 A',
+      kind: 'vlayer',
+      sections: {
+        'base-a:intro': { slot: 'preamble', title: '开篇设定', content: '港口夜雾弥漫。' },
+        'base-a:world': { title: '世界规则', content: '灯塔每夜亮起。' },
+      },
+      triggers: {
+        'base-a:fog': { anchors: ['迷雾'], content: '浓雾遮蔽视线。' },
+      },
+    };
+    const baseB: PromptLayerDef = {
+      id: parseLayerId('ui-ext-b'),
+      version: '1.0.0',
+      title: '外部基底 B',
+      kind: 'vlayer',
+      sections: {
+        'base-b:rules': { title: '互动准则', content: '保持克制与留白。' },
+      },
+    };
+    const projectRoot: PromptLayerDef = {
+      id: parseLayerId('ui-proj-order'),
+      version: '1.0.0',
+      title: '无魔法数字项目',
+      kind: 'vrecipe',
+      includes: [baseA.id, baseB.id],
+      sections: {
+        'self:body': { title: '本层正文', content: '默认主体正文段落。' },
+      },
+      triggers: {
+        'self:trig': { anchors: ['钟声'], content: '午夜钟声敲响。' },
+      },
+    };
+
+    const i18nCtrl = createTavernI18nService({ initialLocale: 'zh-CN' });
+    const disposeBundleI18n = i18nCtrl.service.registerResources({
+      namespace: 'bundle-import',
+      resources: {
+        'zh-CN': bundleImportZhCn,
+        'en-US': bundleImportEnUs,
+      },
+    });
+    const disposeLanesI18n = i18nCtrl.service.registerResources({
+      namespace: 'prompt-lanes-board',
+      resources: {
+        'zh-CN': promptLanesZhCn,
+        'en-US': promptLanesEnUs,
+      },
+    });
+    const themeCtrl = createTavernThemeService({ initialPreference: 'dark' });
+    const a2ui: TavernA2UIService = {
+      getSnapshot: () => ({ revision: 0, componentNames: [] }),
+      subscribe: () => () => undefined,
+      registerCatalogComponent: () => () => undefined,
+      getComponent: () => undefined,
+      listComponentNames: () => [],
+    };
+    const studioService = createTavernStudioService();
+    const liveSession = createTavernLiveSessionBridge();
+    const rpc = createTavernRpcClient({
+      async call(_channel, endpoint, payload) {
+        if (endpoint === 'layers/previewStack') {
+          return { ok: true, value: { estimatedPrefixTokens: 42, compiledTier0: 'preview' } };
+        }
+        if (endpoint === 'layers/saveBatch') {
+          const batchPayload = payload as { readonly layers: readonly PromptLayerDef[] };
+          return { ok: true, value: { layers: batchPayload.layers } };
+        }
+        return { ok: false, error: { code: 'UNKNOWN', message: 'unknown', details: {} } };
+      },
+    });
+
+    const shellValue: TavernShellContextValue = {
+      theme: themeCtrl.service,
+      i18n: i18nCtrl.service,
+      a2ui,
+      tavernStudio: studioService,
+      liveSession,
+      rpc,
+      remote: {} as TavernShellContextValue['remote'],
+      activePanel: 'canvas',
+      previousWorkspacePanel: 'canvas',
+      activeSettingsSection: 'appearance',
+      setActivePanel: () => undefined,
+      openSettings: () => undefined,
+      setSettingsSection: () => undefined,
+      exitSettings: () => undefined,
+      activeSessionId: undefined,
+      setActiveSessionId: () => undefined,
+      renderSlot: () => null,
+      SessionProvider: ({ children }) => createElement('div', null, children),
+    };
+
+    const store = createLayerAlgebraStore();
+
+    try {
+      const view = render(
+        createElement(LocalizationProvider, {
+          l10n: i18nCtrl.service.getSnapshot().l10n,
+          children: createElement(TavernShellProvider, {
+            value: shellValue,
+            children: createElement(PromptLanesBoardWidget, {
+              layers: [baseA, baseB, projectRoot],
+              catalogLoaded: true,
+              initialRecipeId: projectRoot.id,
+              algebraStore: store,
+            }),
+          }),
+        }),
+      );
+
+      // 1. Self layer cards show ZERO `#500` numeric order badges and omit slot badges on default `body`
+      const selfBodyCard = await waitFor(() => {
+        const el = view.container.querySelector('[data-draft-section="self:body"]');
+        expect(el).not.toBeNull();
+        return el as HTMLElement;
+      });
+      expect(selfBodyCard.textContent).not.toContain('#500');
+      expect(selfBodyCard.querySelector('[data-section-slot-badge]')).toBeNull();
+
+      // 2. Open SectionEditDialog: confirm ZERO numeric order inputs/presets; select `置顶导言` + `after` anchor
+      fireEvent.click(within(view.container).getByRole('button', { name: '新增提示词' }));
+      const secDialog = await waitFor(() => {
+        const el = document.querySelector('[data-section-editor-dialog="true"]');
+        expect(el).not.toBeNull();
+        return el as HTMLElement;
+      });
+      expect(secDialog.querySelector('[data-order-presets]')).toBeNull();
+      expect(secDialog.querySelector('#vt-section-dialog-order')).toBeNull();
+      expect(secDialog.querySelector('[data-section-slot-picker="true"]')).not.toBeNull();
+
+      fireEvent.change(within(secDialog).getByRole('textbox', { name: '提示词段 ID' }), {
+        target: { value: 'self:lead' },
+      });
+      const preambleBtn = secDialog.querySelector('[data-slot-option="preamble"]');
+      expect(preambleBtn).not.toBeNull();
+      if (preambleBtn instanceof HTMLElement) {
+        fireEvent.click(preambleBtn);
+      }
+
+      const toggleAnchorsBtn = secDialog.querySelector('[data-toggle-relative-anchors="true"]');
+      expect(toggleAnchorsBtn).not.toBeNull();
+      if (toggleAnchorsBtn instanceof HTMLElement) {
+        fireEvent.click(toggleAnchorsBtn);
+      }
+      const afterInput = secDialog.querySelector('[data-input-after-anchor="true"]');
+      const addAfterBtn = secDialog.querySelector('[data-add-after-anchor-btn="true"]');
+      expect(afterInput).not.toBeNull();
+      expect(addAfterBtn).not.toBeNull();
+      if (afterInput instanceof HTMLInputElement && addAfterBtn instanceof HTMLElement) {
+        fireEvent.change(afterInput, { target: { value: 'base-a:intro' } });
+        fireEvent.click(addAfterBtn);
+      }
+      expect(secDialog.querySelector('[data-remove-after-anchor="base-a:intro"]')).not.toBeNull();
+
+      fireEvent.change(within(secDialog).getByRole('textbox', { name: '提示词段正文' }), {
+        target: { value: '置顶导言紧跟开篇设定之后。' },
+      });
+      fireEvent.click(within(secDialog).getByRole('button', { name: '保存' }));
+
+      await waitFor(() => {
+        expect(document.querySelector('[data-section-editor-dialog="true"]')).toBeNull();
+        const leadCard = view.container.querySelector('[data-draft-section="self:lead"]');
+        expect(leadCard).not.toBeNull();
+        expect(leadCard?.querySelector('[data-section-slot-badge="preamble"]')).not.toBeNull();
+        expect(leadCard?.querySelector('[data-section-after-badge="true"]')).not.toBeNull();
+        expect(leadCard?.textContent).not.toContain('#500');
+      });
+
+      const savedLeadPatch = store.getSnapshot().activeWork.draft.sections?.['self:lead'];
+      expect(savedLeadPatch).toEqual({
+        slot: 'preamble',
+        after: ['base-a:intro'],
+        mode: 'replace',
+        content: '置顶导言紧跟开篇设定之后。',
+      });
+      expect(savedLeadPatch?.order).toBeUndefined();
+
+      // Within-layer section move-up button reorders cards directly in `★ 本层`
+      expect(view.container.querySelector('[data-section-drag-handle="self:lead"]')).not.toBeNull();
+      const draftMoveUpBtn = view.container.querySelector('[data-move-section-up="self:lead"]');
+      expect(draftMoveUpBtn).not.toBeNull();
+      if (draftMoveUpBtn instanceof HTMLElement) {
+        fireEvent.click(draftMoveUpBtn);
+      }
+      expect(Object.keys(store.getSnapshot().activeWork.draft.sections ?? {})).toEqual([
+        'self:lead',
+        'self:body',
+      ]);
+
+      // 3. Switch to Triggers tab: confirm ZERO `#500` badges and ZERO numeric order in TriggerEditDialog
+      const triggersTab = view.container.querySelector('[data-primitive-tab="triggers"]');
+      if (triggersTab instanceof HTMLElement) {
+        fireEvent.mouseDown(triggersTab);
+        fireEvent.click(triggersTab);
+      }
+      const selfTrigCard = await waitFor(() => {
+        const el = view.container.querySelector('[data-draft-trigger="self:trig"]');
+        expect(el).not.toBeNull();
+        return el as HTMLElement;
+      });
+      expect(selfTrigCard.textContent).not.toContain('#500');
+
+      fireEvent.click(within(view.container).getByRole('button', { name: '新增触发词条' }));
+      const trigDialog = await waitFor(() => {
+        const el = document.querySelector('[data-trigger-editor-dialog="true"]');
+        expect(el).not.toBeNull();
+        return el as HTMLElement;
+      });
+      expect(trigDialog.querySelector('[data-order-presets]')).toBeNull();
+      expect(trigDialog.querySelector('#vt-trigger-dialog-order')).toBeNull();
+      fireEvent.change(within(trigDialog).getByRole('textbox', { name: '触发词条 ID' }), {
+        target: { value: 'self:bell-two' },
+      });
+      fireEvent.change(within(trigDialog).getByRole('textbox', { name: '触发词条正文' }), {
+        target: { value: '第二声钟响。' },
+      });
+      fireEvent.click(within(trigDialog).getByRole('button', { name: '保存' }));
+      await waitFor(() => {
+        expect(document.querySelector('[data-trigger-editor-dialog="true"]')).toBeNull();
+      });
+      expect(
+        store.getSnapshot().activeWork.draft.triggers?.['self:bell-two']?.order,
+      ).toBeUndefined();
+
+      // Within-layer trigger drag handle + move-up button reorders triggers directly
+      expect(
+        view.container.querySelector('[data-trigger-drag-handle="self:bell-two"]'),
+      ).not.toBeNull();
+      const draftTrigUpBtn = view.container.querySelector('[data-move-trigger-up="self:bell-two"]');
+      expect(draftTrigUpBtn).not.toBeNull();
+      if (draftTrigUpBtn instanceof HTMLElement) {
+        fireEvent.click(draftTrigUpBtn);
+      }
+      expect(Object.keys(store.getSnapshot().activeWork.draft.triggers ?? {})).toEqual([
+        'self:bell-two',
+        'self:trig',
+      ]);
+
+      // 3b. Inspect external read-only base layer: ZERO `#500` badges & semantic slot badge present
+      const selectBaseABtn = view.container.querySelector('[data-select-layer="ui-ext-a"]');
+      expect(selectBaseABtn).not.toBeNull();
+      if (selectBaseABtn instanceof HTMLElement) {
+        fireEvent.click(selectBaseABtn);
+      }
+      const readonlySectionsTab = view.container.querySelector('[data-primitive-tab="sections"]');
+      if (readonlySectionsTab instanceof HTMLElement) {
+        fireEvent.mouseDown(readonlySectionsTab);
+        fireEvent.click(readonlySectionsTab);
+      }
+      await waitFor(() => {
+        const roIntro = view.container.querySelector('[data-readonly-section="base-a:intro"]');
+        const roWorld = view.container.querySelector('[data-readonly-section="base-a:world"]');
+        expect(roIntro?.querySelector('[data-section-slot-badge="preamble"]')).not.toBeNull();
+        expect(roWorld?.querySelector('[data-section-slot-badge]')).toBeNull();
+        expect(roIntro?.textContent).not.toContain('#500');
+        expect(roWorld?.textContent).not.toContain('#500');
+      });
+
+      // 4. Switch to Merged Overview (`合并总览`) -> `提示词` tab: reorder external base sections & reset
+      const mergedBtn = view.container.querySelector('[data-select-merged-overview="true"]');
+      expect(mergedBtn).not.toBeNull();
+      if (mergedBtn instanceof HTMLElement) {
+        fireEvent.click(mergedBtn);
+      }
+      const sectionsTab = view.container.querySelector('[data-primitive-tab="sections"]');
+      if (sectionsTab instanceof HTMLElement) {
+        fireEvent.mouseDown(sectionsTab);
+        fireEvent.click(sectionsTab);
+      }
+
+      await waitFor(() => {
+        const cardIds = Array.from(view.container.querySelectorAll('[data-section-card]')).map(
+          (el) => el.getAttribute('data-section-card'),
+        );
+        expect(cardIds).toEqual([
+          'base-a:intro',
+          'self:lead',
+          'base-a:world',
+          'base-b:rules',
+          'self:body',
+        ]);
+      });
+
+      expect(view.container.querySelector('[data-pinned-section-order-bar="true"]')).toBeNull();
+      for (const card of Array.from(view.container.querySelectorAll('[data-section-card]'))) {
+        expect(card.textContent).not.toContain('#0');
+        expect(card.textContent).not.toContain('#500');
+      }
+
+      // Move `base-b:rules` up above `base-a:world` via keyboard-accessible button
+      const moveUpBtn = view.container.querySelector(
+        '[data-move-merged-section-up="base-b:rules"]',
+      );
+      expect(moveUpBtn).not.toBeNull();
+      if (moveUpBtn instanceof HTMLElement) {
+        fireEvent.click(moveUpBtn);
+      }
+
+      await waitFor(() => {
+        expect(
+          view.container.querySelector('[data-pinned-section-order-bar="true"]'),
+        ).not.toBeNull();
+        const cardIds = Array.from(view.container.querySelectorAll('[data-section-card]')).map(
+          (el) => el.getAttribute('data-section-card'),
+        );
+        expect(cardIds).toEqual([
+          'base-a:intro',
+          'self:lead',
+          'base-b:rules',
+          'base-a:world',
+          'self:body',
+        ]);
+      });
+
+      // Clicking `恢复自动排序` restores automatic slot + anchor order and hides the pinned banner
+      const resetOrderBtn = view.container.querySelector('[data-reset-section-order="true"]');
+      expect(resetOrderBtn).not.toBeNull();
+      if (resetOrderBtn instanceof HTMLElement) {
+        fireEvent.click(resetOrderBtn);
+      }
+
+      await waitFor(() => {
+        expect(view.container.querySelector('[data-pinned-section-order-bar="true"]')).toBeNull();
+        const cardIds = Array.from(view.container.querySelectorAll('[data-section-card]')).map(
+          (el) => el.getAttribute('data-section-card'),
+        );
+        expect(cardIds).toEqual([
+          'base-a:intro',
+          'self:lead',
+          'base-a:world',
+          'base-b:rules',
+          'self:body',
+        ]);
+      });
+
+      view.unmount();
+    } finally {
+      disposeLanesI18n();
+      disposeBundleI18n();
+      i18nCtrl.dispose();
+      themeCtrl.dispose();
+    }
   });
 });
