@@ -5,6 +5,7 @@ import { Context } from '@deepseek-ai/cordis';
 import * as clientConnectionPlugin from '@deepseek-ai/dsh-client-connection';
 import {
   BUILTIN_CAPABILITY_IDS,
+  DomainError,
   extractCasSha256,
   parseCharacterId,
   parseLayerId,
@@ -25,7 +26,7 @@ import {
   handleBundleUploadFetchRequest,
   handleCasFetchRequest,
 } from '../rpc-handlers.ts';
-import { VirtualismAssetsService } from '../service.ts';
+import { MAX_SINGLE_MEDIA_UPLOAD_BYTES, VirtualismAssetsService } from '../service.ts';
 
 const tempDirs: string[] = [];
 
@@ -150,6 +151,8 @@ describe('VirtualismAssetsService & Cordis Plugin Integration', () => {
       'assets/exportBundle',
       'assets/importFromUrl',
       'assets/list',
+      'assets/listMedia',
+      'assets/uploadMedia',
       'layers/delete',
       'layers/list',
       'layers/moveFolder',
@@ -188,6 +191,11 @@ describe('VirtualismAssetsService & Cordis Plugin Integration', () => {
       parseLayerId('mist-harbor'),
     ]);
     expect(listed.pendingCodeTrust).toEqual([]);
+    expect(listed.media).toHaveLength(1);
+    expect(listed.media?.[0]).toMatchObject({
+      mimeType: 'image/png',
+      label: 'avatar.png',
+    });
 
     // 3. Layer RPC CRUD
     const customLayerId = parseLayerId('cozy-tweak');
@@ -1090,6 +1098,221 @@ describe('VirtualismAssetsService & Cordis Plugin Integration', () => {
     expect(assets.getLayer(localNotesAId)).toBeUndefined();
     expect(assets.getLayer(sharedRulesId)).toBeDefined();
     expect(assets.getLayer(localHarborBId)).toBeDefined();
+
+    await fiber.dispose();
+  });
+
+  it('supports uploadMediaAsset magic-byte sniffing, deduplication, 16 MiB cap, backfill discovery, and media RPC round-trip', async () => {
+    const rootDir = createTempDir();
+    const ctx = new Context();
+    const fiber = ctx.plugin(assetsPlugin, {
+      dbPath: join(rootDir, 'media.sqlite'),
+      rootDir,
+    });
+    await fiber;
+
+    const assets = ctx.get('virtualismAssets');
+    const rpc = ctx.get('virtualismRpc');
+    if (!(assets instanceof VirtualismAssetsService) || rpc === undefined) {
+      throw new Error('Expected initialized VirtualismAssetsService and VirtualismRpcRouter');
+    }
+
+    const ac = new AbortController();
+
+    // 1. Upload PNG (authoritative magic-byte sniffing ignores wrong client MIME), deduplicate & update metadata
+    const pngBytes = createValidPng(32, 32, 120);
+    const pngFirst = await assets.uploadMediaAsset(
+      {
+        label: '  Lantern Portrait  ',
+        bytes: pngBytes,
+        expectedMimeType: 'application/octet-stream',
+        tags: [' #Portrait ', 'Hero', 'portrait', 'Portrait'],
+      },
+      ac.signal,
+    );
+    expect(pngFirst.deduplicated).toBe(false);
+    expect(pngFirst.asset.mimeType).toBe('image/png');
+    expect(pngFirst.asset.sizeBytes).toBe(pngBytes.byteLength);
+    expect(pngFirst.asset.label).toBe('Lantern Portrait');
+    expect(pngFirst.asset.tags).toEqual(['Portrait', 'Hero', 'portrait']);
+
+    const pngSecond = await assets.uploadMediaAsset(
+      {
+        label: 'Lantern Portrait v2',
+        bytes: pngBytes,
+        tags: ['updated'],
+      },
+      ac.signal,
+    );
+    expect(pngSecond.deduplicated).toBe(true);
+    expect(pngSecond.asset.sha256).toBe(pngFirst.asset.sha256);
+    expect(pngSecond.asset.label).toBe('Lantern Portrait v2');
+    expect(pngSecond.asset.tags).toEqual(['updated']);
+    expect(pngSecond.asset.createdAtMs).toBe(pngFirst.asset.createdAtMs);
+
+    // 2. Upload SVG (sanitizes <script> and sniffs image/svg+xml) and audio WAV (magic bytes RIFF...WAVE)
+    const hostileSvgBytes = new TextEncoder().encode(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><script>alert(1)</script><circle cx="8" cy="8" r="6"/></svg>',
+    );
+    const svgUpload = await assets.uploadMediaAsset(
+      {
+        label: '   ',
+        bytes: hostileSvgBytes,
+      },
+      ac.signal,
+    );
+    expect(svgUpload.deduplicated).toBe(false);
+    expect(svgUpload.asset.mimeType).toBe('image/svg+xml');
+    expect(svgUpload.asset.label).toBe(`asset-${svgUpload.asset.sha256.slice(0, 8)}`);
+    const storedSvg = await assets.readCasAsset(svgUpload.asset.sha256, ac.signal);
+    expect(new TextDecoder().decode(storedSvg?.bytes)).not.toContain('<script');
+
+    const wavBytes = new Uint8Array([
+      0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00, 0x57, 0x41, 0x56, 0x45, 0x66, 0x6d, 0x74,
+      0x20, 0x10, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00,
+    ]);
+    const wavUpload = await assets.uploadMediaAsset(
+      {
+        label: 'chime.wav',
+        bytes: wavBytes,
+        tags: ['sfx'],
+      },
+      ac.signal,
+    );
+    expect(wavUpload.deduplicated).toBe(false);
+    expect(wavUpload.asset.mimeType).toBe('audio/wav');
+
+    // 3. Reject unsupported bytes, empty bytes, and >16 MiB payload
+    await expect(
+      assets.uploadMediaAsset(
+        { label: 'notes.txt', bytes: new TextEncoder().encode('plain text not media') },
+        ac.signal,
+      ),
+    ).rejects.toSatisfy(
+      (err: unknown) => err instanceof DomainError && err.code === 'UNSUPPORTED_MEDIA_TYPE',
+    );
+
+    await expect(
+      assets.uploadMediaAsset({ label: 'empty', bytes: new Uint8Array(0) }, ac.signal),
+    ).rejects.toSatisfy(
+      (err: unknown) => err instanceof DomainError && err.code === 'EMPTY_MEDIA_ASSET',
+    );
+
+    const oversized = new Uint8Array(MAX_SINGLE_MEDIA_UPLOAD_BYTES + 1);
+    await expect(
+      assets.uploadMediaAsset({ label: 'huge.png', bytes: oversized }, ac.signal),
+    ).rejects.toSatisfy(
+      (err: unknown) => err instanceof DomainError && err.code === 'MEDIA_TOO_LARGE',
+    );
+
+    // 4. Backfill discovery: put a blob directly into CAS + reference it in a layer without indexing in SQLite
+    const legacyPng = createValidPng(16, 16, 210);
+    const legacyPut = await assets.cas.putAsset(legacyPng, { signal: ac.signal });
+    const stageSvg = new TextEncoder().encode(
+      '<svg xmlns="http://www.w3.org/2000/svg"><rect width="4" height="4"/></svg>',
+    );
+    const stagePut = await assets.cas.putAsset(stageSvg, { signal: ac.signal });
+
+    assets.saveLayer({
+      id: parseLayerId('legacy-elena'),
+      version: '1.0.0',
+      title: 'Legacy Elena',
+      kind: 'vlayer',
+      capabilities: {
+        [BUILTIN_CAPABILITY_IDS.cast]: {
+          actors: {
+            elena: {
+              id: 'elena',
+              name: 'Elena',
+              presentation: {
+                avatar: legacyPut.uri,
+              },
+            },
+          },
+        },
+      },
+      sandboxUi: {
+        title: 'Stage',
+        html: `<img src="${stagePut.uri}" />`,
+        mode: 'stage',
+      },
+    });
+
+    const listedAfterBackfill = await assets.listMediaAssets(ac.signal);
+    const backfilledAvatar = listedAfterBackfill.find((item) => item.sha256 === legacyPut.sha256);
+    expect(backfilledAvatar).toBeDefined();
+    expect(backfilledAvatar?.label).toBe('Elena-avatar.png');
+    expect(backfilledAvatar?.mimeType).toBe('image/png');
+
+    const backfilledStage = listedAfterBackfill.find((item) => item.sha256 === stagePut.sha256);
+    expect(backfilledStage).toBeDefined();
+    expect(backfilledStage?.label).toBe('Legacy Elena.svg');
+    expect(backfilledStage?.mimeType).toBe('image/svg+xml');
+
+    // Idempotent second call must not duplicate rows
+    const listedAgain = await assets.listMediaAssets(ac.signal);
+    expect(listedAgain).toHaveLength(listedAfterBackfill.length);
+
+    // 5. RPC round-trip: assets/uploadMedia, assets/listMedia, assets/list, and invalid base64 rejection
+    const rpcPng = createValidPng(24, 24, 55);
+    const rpcUploadRaw = await rpc.dispatch(
+      'assets/uploadMedia',
+      {
+        label: 'rpc-badge.png',
+        mimeType: 'image/png',
+        bytesBase64: Buffer.from(rpcPng).toString('base64'),
+        tags: ['badge', 'studio'],
+      },
+      ac.signal,
+    );
+    const rpcUploaded = VIRTUALISM_RPC_SCHEMAS['assets/uploadMedia'].response.parse(rpcUploadRaw);
+    expect(rpcUploaded.deduplicated).toBe(false);
+    expect(rpcUploaded.asset.label).toBe('rpc-badge.png');
+    expect(rpcUploaded.asset.mimeType).toBe('image/png');
+    expect(rpcUploaded.asset.tags).toEqual(['badge', 'studio']);
+
+    const rpcMediaList = VIRTUALISM_RPC_SCHEMAS['assets/listMedia'].response.parse(
+      await rpc.dispatch('assets/listMedia', {}, ac.signal),
+    );
+    expect(rpcMediaList.media.some((item) => item.sha256 === rpcUploaded.asset.sha256)).toBe(true);
+    expect(rpcMediaList.media.some((item) => item.sha256 === legacyPut.sha256)).toBe(true);
+
+    const rpcCatalog = VIRTUALISM_RPC_SCHEMAS['assets/list'].response.parse(
+      await rpc.dispatch('assets/list', {}, ac.signal),
+    );
+    expect(rpcCatalog.media).toEqual(rpcMediaList.media);
+
+    await expect(
+      rpc.dispatch(
+        'assets/uploadMedia',
+        {
+          label: 'bad.png',
+          bytesBase64: '!!!not-valid-base64!!!',
+        },
+        ac.signal,
+      ),
+    ).rejects.toSatisfy(
+      (err: unknown) => err instanceof DomainError && err.code === 'INVALID_MEDIA_BASE64',
+    );
+
+    // 6. Archive import preserves existing user-assigned label on conflict and indexes new archive media
+    const userRenamedArchiveAvatar = createValidPng(64, 64, 180);
+    const customLabelUpload = await assets.uploadMediaAsset(
+      {
+        label: 'Custom Elena Portrait',
+        bytes: userRenamedArchiveAvatar,
+        tags: ['custom'],
+      },
+      ac.signal,
+    );
+    const archiveOutcome = await assets.importArchive(makeLayerBundleZip(), { signal: ac.signal });
+    expect(archiveOutcome.kind).toBe('imported-fast');
+    const afterArchiveImport = await assets.listMediaAssets(ac.signal);
+    const preserved = afterArchiveImport.find(
+      (item) => item.sha256 === customLabelUpload.asset.sha256,
+    );
+    expect(preserved?.label).toBe('Custom Elena Portrait');
+    expect(preserved?.tags).toEqual(['custom']);
 
     await fiber.dispose();
   });

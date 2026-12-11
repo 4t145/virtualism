@@ -13,6 +13,20 @@ import type { VirtualismAssetsService } from './service.ts';
 
 export const CAS_CACHE_CONTROL_HEADER = 'public, max-age=31536000, immutable' as const;
 
+const STRICT_BASE64_PATTERN = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+
+function decodeStrictMediaBase64(raw: string): Uint8Array {
+  const compact = raw.replace(/\s+/g, '');
+  if (compact.length === 0 || compact.length % 4 !== 0 || !STRICT_BASE64_PATTERN.test(compact)) {
+    throw new DomainError('INVALID_MEDIA_BASE64', 'Media upload payload must be valid base64');
+  }
+  const decoded = Buffer.from(compact, 'base64');
+  if (decoded.byteLength === 0) {
+    throw new DomainError('INVALID_MEDIA_BASE64', 'Decoded media base64 payload is empty');
+  }
+  return new Uint8Array(decoded.buffer, decoded.byteOffset, decoded.byteLength);
+}
+
 function jsonResponse(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), {
     status,
@@ -258,13 +272,40 @@ export function registerAssetsRpcAndFetchRoutes(
         'assets/list',
         VIRTUALISM_RPC_SCHEMAS['assets/list'].request,
         VIRTUALISM_RPC_SCHEMAS['assets/list'].response,
-        () => {
+        async (_req, signal) => {
           const snapshot = assets.listAssets();
+          const media = await assets.listMediaAssets(signal);
           return {
             packages: [...snapshot.packages],
             layers: [...snapshot.layers],
             pendingCodeTrust: [...snapshot.pendingCodeTrust],
+            media: [...media],
           };
+        },
+      ),
+      rpc.register(
+        'assets/listMedia',
+        VIRTUALISM_RPC_SCHEMAS['assets/listMedia'].request,
+        VIRTUALISM_RPC_SCHEMAS['assets/listMedia'].response,
+        async (_req, signal) => ({
+          media: [...(await assets.listMediaAssets(signal))],
+        }),
+      ),
+      rpc.register(
+        'assets/uploadMedia',
+        VIRTUALISM_RPC_SCHEMAS['assets/uploadMedia'].request,
+        VIRTUALISM_RPC_SCHEMAS['assets/uploadMedia'].response,
+        async (req, signal) => {
+          const bytes = decodeStrictMediaBase64(req.bytesBase64);
+          return assets.uploadMediaAsset(
+            {
+              label: req.label,
+              bytes,
+              ...(req.mimeType !== undefined ? { expectedMimeType: req.mimeType } : {}),
+              ...(req.tags !== undefined ? { tags: req.tags } : {}),
+            },
+            signal,
+          );
         },
       ),
       rpc.register(

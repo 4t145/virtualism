@@ -117,10 +117,14 @@ export interface SandboxMechanicScriptDef {
   readonly code: string;
 }
 
+export type SandboxUiLayoutMode = 'hud' | 'stage';
+
 export interface SandboxUiSurfaceDef {
   readonly title?: string;
   readonly html: string;
   readonly heightPx?: number;
+  /** Presentation mode: `'hud'` (collapsible side/inline HUD card, default) or `'stage'` (full-viewport custom game/story frontend). */
+  readonly mode?: SandboxUiLayoutMode;
 }
 
 export interface SandboxPermissionsDef {

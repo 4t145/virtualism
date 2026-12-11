@@ -104,6 +104,7 @@ export {
   type ClassifyTransition,
   type FastDataClassifiedPhase,
   type IngestedFastDataBundle,
+  type IngestedMediaEntry,
   type PreparingPhase,
   type SecurityViolation,
 } from './classifier.ts';
@@ -112,6 +113,7 @@ export {
   ASSETS_SCHEMA_V1_SQL,
   ASSETS_SCHEMA_V2_SQL,
   ASSETS_SCHEMA_V3_SQL,
+  ASSETS_SCHEMA_V4_SQL,
   DEFAULT_SQLITE_BUSY_TIMEOUT_MS,
   defaultVirtualismDbPath,
   defaultVirtualismRootDir,
@@ -182,6 +184,7 @@ export { VirtualismRpcRouter } from './rpc-router.ts';
 export {
   type ArchiveImportOutcome,
   type ImportArchiveOptions,
+  MAX_SINGLE_MEDIA_UPLOAD_BYTES,
   VirtualismAssetsService,
   type VirtualismAssetsServiceOptions,
 } from './service.ts';

@@ -9,7 +9,12 @@ import {
   parseVirtualismPackageExt,
   type VirtualismPackageExt,
 } from '@virtualism/shared';
-import { type CasStore, computeSha256, extensionToMimeType } from './cas.ts';
+import {
+  type CasStore,
+  computeSha256,
+  extensionToMimeType,
+  type SupportedMediaMime,
+} from './cas.ts';
 import { sanitizeSvgBytes } from './classifier/svg-sanitizer.ts';
 import {
   parseSafeStructuredText,
@@ -76,6 +81,14 @@ export type ClassifyTransition =
   | { readonly kind: 'requires-code-trust'; readonly flow: BundleImportFlow<AwaitingTrustPhase> }
   | { readonly kind: 'rejected'; readonly reason: SecurityViolation };
 
+export interface IngestedMediaEntry {
+  readonly archivePath: string;
+  readonly sha256: CasSha256;
+  readonly uri: CasAssetUri;
+  readonly mimeType: SupportedMediaMime;
+  readonly sizeBytes: number;
+}
+
 export interface IngestedFastDataBundle {
   readonly archiveSha256: CasSha256;
   readonly packageName: string;
@@ -84,6 +97,7 @@ export interface IngestedFastDataBundle {
   readonly rawPackageJson: Readonly<Record<string, unknown>>;
   readonly layers: readonly PromptLayerDef[];
   readonly ingestedMediaUris: readonly CasAssetUri[];
+  readonly ingestedMedia: readonly IngestedMediaEntry[];
   readonly sourceUrl?: string;
 }
 
@@ -316,6 +330,7 @@ export class BundleImportFlow<S> {
 
     const ingestedMediaByPath = new Map<string, CasAssetUri>();
     const ingestedMediaUris: CasAssetUri[] = [];
+    const ingestedMedia: IngestedMediaEntry[] = [];
     const utf8 = new TextDecoder('utf-8', { fatal: true });
 
     const readStructuredEntry = (declaredPath: string): { path: string; data: unknown } => {
@@ -372,6 +387,13 @@ export class BundleImportFlow<S> {
       });
       ingestedMediaByPath.set(archivePath, stored.uri);
       ingestedMediaUris.push(stored.uri);
+      ingestedMedia.push({
+        archivePath,
+        sha256: stored.sha256,
+        uri: stored.uri,
+        mimeType: stored.mimeType,
+        sizeBytes: stored.sizeBytes,
+      });
       return stored.uri;
     };
 
@@ -405,6 +427,7 @@ export class BundleImportFlow<S> {
       rawPackageJson,
       layers,
       ingestedMediaUris,
+      ingestedMedia,
       ...(sourceUrl !== undefined ? { sourceUrl } : {}),
     };
   }

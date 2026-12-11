@@ -1,7 +1,8 @@
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
-import { parseCasSha256, parseLayerId, SessionSeq } from '../ids.ts';
+import { formatCasAssetUri, parseCasSha256, parseLayerId, SessionId, SessionSeq } from '../ids.ts';
 import {
+  mediaAssetSummarySchema,
   PLUGIN_RECORD_TYPES,
   type SqliteDatabaseFace,
   VIRTUALISM_FETCH_CAS_PATH,
@@ -23,11 +24,12 @@ describe('rpc contracts and structural service faces', () => {
       'plugin:virtualism/turn-effects',
       'plugin:virtualism/local-action',
       'plugin:virtualism/room-turn',
+      'plugin:virtualism/studio-session-lock',
     ]);
   });
 
-  it('validates all 22 /virtualism RPC request and response schemas', () => {
-    expect(Object.keys(VIRTUALISM_RPC_SCHEMAS)).toHaveLength(22);
+  it('validates all 26 /virtualism RPC request and response schemas', () => {
+    expect(Object.keys(VIRTUALISM_RPC_SCHEMAS)).toHaveLength(26);
 
     expect(
       VIRTUALISM_RPC_SCHEMAS['models/setDefault'].request.parse({
@@ -77,6 +79,67 @@ describe('rpc contracts and structural service faces', () => {
       ],
       layers: [],
       pendingCodeTrust: [],
+    });
+
+    const sampleMedia = mediaAssetSummarySchema.parse({
+      sha256: VALID_HEX,
+      uri: `cas://sha256/${VALID_HEX}`,
+      mimeType: 'image/png',
+      sizeBytes: 256,
+      label: 'portrait.png',
+      tags: ['portrait'],
+      createdAtMs: 1700000000000,
+    });
+    expect(sampleMedia.uri).toBe(formatCasAssetUri(parseCasSha256(VALID_HEX)));
+
+    expect(
+      VIRTUALISM_RPC_SCHEMAS['assets/list'].response.parse({
+        packages: [],
+        layers: [],
+        pendingCodeTrust: [],
+        media: [sampleMedia],
+      }).media,
+    ).toEqual([sampleMedia]);
+
+    expect(VIRTUALISM_RPC_SCHEMAS['assets/listMedia'].request.parse({})).toEqual({});
+    expect(
+      VIRTUALISM_RPC_SCHEMAS['assets/listMedia'].response.parse({
+        media: [sampleMedia],
+      }),
+    ).toEqual({ media: [sampleMedia] });
+
+    const uploadReqMinimal = VIRTUALISM_RPC_SCHEMAS['assets/uploadMedia'].request.parse({
+      label: '  Hero Avatar  ',
+      bytesBase64: 'iVBORw0KGgo=',
+    });
+    expect(uploadReqMinimal).toEqual({
+      label: 'Hero Avatar',
+      bytesBase64: 'iVBORw0KGgo=',
+    });
+    expect(Object.hasOwn(uploadReqMinimal, 'mimeType')).toBe(false);
+    expect(Object.hasOwn(uploadReqMinimal, 'tags')).toBe(false);
+
+    expect(
+      VIRTUALISM_RPC_SCHEMAS['assets/uploadMedia'].request.parse({
+        label: 'Hero Avatar',
+        mimeType: ' image/png ',
+        bytesBase64: 'iVBORw0KGgo=',
+        tags: [' hero ', 'avatar'],
+      }),
+    ).toEqual({
+      label: 'Hero Avatar',
+      mimeType: 'image/png',
+      bytesBase64: 'iVBORw0KGgo=',
+      tags: ['hero', 'avatar'],
+    });
+    expect(
+      VIRTUALISM_RPC_SCHEMAS['assets/uploadMedia'].response.parse({
+        asset: sampleMedia,
+        deduplicated: false,
+      }),
+    ).toEqual({
+      asset: sampleMedia,
+      deduplicated: false,
     });
 
     expect(
@@ -366,6 +429,54 @@ describe('rpc contracts and structural service faces', () => {
       targetId: parseLayerId('elena'),
       granted: { storage: true, net: ['example.com'], llm: false },
     });
+
+    const studioCreateEmpty = VIRTUALISM_RPC_SCHEMAS['studio/createSession'].request.parse({});
+    expect(studioCreateEmpty).toEqual({});
+    expect(Object.hasOwn(studioCreateEmpty, 'activeProjectId')).toBe(false);
+    expect(
+      VIRTUALISM_RPC_SCHEMAS['studio/createSession'].request.parse({
+        activeProjectId: 'proj-a',
+        focusedLayerId: 'elena',
+        title: '  Studio Workbench  ',
+        provider: ' deepseek ',
+        model: ' deepseek-chat ',
+      }),
+    ).toEqual({
+      activeProjectId: parseLayerId('proj-a'),
+      focusedLayerId: parseLayerId('elena'),
+      title: 'Studio Workbench',
+      provider: 'deepseek',
+      model: 'deepseek-chat',
+    });
+    expect(
+      VIRTUALISM_RPC_SCHEMAS['studio/createSession'].response.parse({
+        sessionId: 'studio-sess-1',
+        title: 'Studio Workbench',
+      }),
+    ).toEqual({
+      sessionId: SessionId('studio-sess-1'),
+      title: 'Studio Workbench',
+    });
+
+    const studioCtxMinimal = VIRTUALISM_RPC_SCHEMAS['studio/setWorkspaceContext'].request.parse({
+      sessionId: 'studio-sess-1',
+    });
+    expect(studioCtxMinimal).toEqual({ sessionId: SessionId('studio-sess-1') });
+    expect(Object.hasOwn(studioCtxMinimal, 'activeProjectId')).toBe(false);
+    expect(
+      VIRTUALISM_RPC_SCHEMAS['studio/setWorkspaceContext'].request.parse({
+        sessionId: 'studio-sess-1',
+        activeProjectId: 'proj-a',
+        focusedLayerId: 'elena',
+      }),
+    ).toEqual({
+      sessionId: SessionId('studio-sess-1'),
+      activeProjectId: parseLayerId('proj-a'),
+      focusedLayerId: parseLayerId('elena'),
+    });
+    expect(
+      VIRTUALISM_RPC_SCHEMAS['studio/setWorkspaceContext'].response.parse({ updated: true }),
+    ).toEqual({ updated: true });
 
     expect(() =>
       VIRTUALISM_RPC_SCHEMAS['branches/swipeTurn'].request.parse({

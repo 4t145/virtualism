@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { mkdir, readFile, rm, unlink, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { dirname, join, posix } from 'node:path';
 import { type Context, Service } from '@deepseek-ai/cordis';
 import {
   type AssetCatalogSnapshot,
@@ -12,6 +12,7 @@ import {
   type ExportBundleRequest,
   type ExportBundleResponse,
   extractCasSha256,
+  formatCasAssetUri,
   type ImportFromUrlOutcome,
   type ImportFromUrlRequest,
   type InstalledPackageSummary,
@@ -19,20 +20,31 @@ import {
   type JsonObject,
   type JsonValue,
   type LayerId,
+  type MediaAssetSummary,
   type MoveLayersFolderResponse,
   normalizeFolderPath,
+  normalizeLayerTags,
   type PendingCodeTrustSummary,
   type PromptLayerDef,
   parseCasAssetUri,
   parseCasSha256,
   parseLayerId,
   parsePromptLayerDef,
+  readCastCapability,
+  type UploadMediaAssetInput,
   type VirtualismAssetsServiceFace,
   type VirtualismDbServiceFace,
 } from '@virtualism/shared';
 import { strToU8, zipSync } from 'fflate';
 import { PNG } from 'pngjs';
-import { CasStore, computeSha256, mimeTypeToExtension } from './cas.ts';
+import {
+  CasStore,
+  computeSha256,
+  mimeTypeToExtension,
+  type SupportedMediaMime,
+  sniffMediaMimeType,
+} from './cas.ts';
+import { sanitizeSvgBytes } from './classifier/svg-sanitizer.ts';
 import { parseSafeStructuredText } from './classifier/yaml-loader.ts';
 import { unpackSafeZip, type ZipGuardOptions } from './classifier/zip-guard.ts';
 import { BundleImportFlow, type SecurityViolation } from './classifier.ts';
@@ -45,6 +57,37 @@ import {
 } from './net-guard.ts';
 import { isPngBytes } from './polyglot/png-chunks.ts';
 import { decodePolyglotOrFallback, encodePolyglotPoster } from './polyglot.ts';
+
+export const MAX_SINGLE_MEDIA_UPLOAD_BYTES = 16 * 1024 * 1024;
+
+const MAX_MEDIA_LABEL_LENGTH = 160;
+const CAS_URI_SCAN_PATTERN = /cas:\/\/sha256\/([0-9a-f]{64})/g;
+
+function normalizeMediaLabel(raw: string | undefined, sha256: CasSha256): string {
+  const trimmed = raw?.trim() ?? '';
+  if (trimmed.length === 0) {
+    return `asset-${sha256.slice(0, 8)}`;
+  }
+  return trimmed.slice(0, MAX_MEDIA_LABEL_LENGTH);
+}
+
+function deriveArchiveMediaLabel(archivePath: string, sha256: CasSha256): string {
+  return normalizeMediaLabel(posix.basename(archivePath), sha256);
+}
+
+function deriveBackfillMediaLabel(
+  hint: string,
+  mimeType: SupportedMediaMime,
+  sha256: CasSha256,
+): string {
+  const ext = mimeTypeToExtension(mimeType);
+  const base = hint.trim();
+  if (base.length === 0) {
+    return `asset-${sha256.slice(0, 8)}${ext}`;
+  }
+  const withExt = base.toLowerCase().endsWith(ext) ? base : `${base}${ext}`;
+  return withExt.slice(0, MAX_MEDIA_LABEL_LENGTH);
+}
 
 export type ArchiveImportOutcome =
   | {
@@ -304,6 +347,219 @@ export class VirtualismAssetsService extends Service implements VirtualismAssets
   }
 
   /**
+   * Validates, sniffs magic bytes (sanitizing SVGs), stores in CAS, and upserts metadata into
+   * `cas_media_assets` (updating explicit `label` and `tags` on deduplicated re-uploads).
+   * @throws {DomainError} `EMPTY_MEDIA_ASSET` | `MEDIA_TOO_LARGE` | `UNSUPPORTED_MEDIA_TYPE`
+   */
+  async uploadMediaAsset(
+    input: Readonly<UploadMediaAssetInput>,
+    signal?: AbortSignal,
+  ): Promise<{ readonly asset: MediaAssetSummary; readonly deduplicated: boolean }> {
+    signal?.throwIfAborted();
+    if (input.bytes.byteLength === 0) {
+      throw new DomainError('EMPTY_MEDIA_ASSET', 'Cannot upload an empty media asset');
+    }
+    if (input.bytes.byteLength > MAX_SINGLE_MEDIA_UPLOAD_BYTES) {
+      throw new DomainError(
+        'MEDIA_TOO_LARGE',
+        `Media upload size ${input.bytes.byteLength} exceeds maximum of ${MAX_SINGLE_MEDIA_UPLOAD_BYTES} bytes`,
+      );
+    }
+
+    const sniffed = sniffMediaMimeType(input.bytes);
+    const bytesToStore =
+      sniffed === 'image/svg+xml' ? sanitizeSvgBytes(input.bytes).bytes : input.bytes;
+
+    const putRes = await this.cas.putAsset(
+      bytesToStore,
+      signal !== undefined ? { signal } : undefined,
+    );
+    signal?.throwIfAborted();
+
+    const normalizedLabel = normalizeMediaLabel(input.label, putRes.sha256);
+    const normalizedTags = normalizeLayerTags(input.tags) ?? [];
+    const nowMs = Date.now();
+
+    const storedRow = this.database.withTransaction((txDb) => {
+      txDb
+        .prepare(
+          `INSERT INTO cas_media_assets (sha256, mime_type, size_bytes, label, tags_json, created_at_ms)
+           VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT(sha256) DO UPDATE SET
+             mime_type = excluded.mime_type,
+             size_bytes = excluded.size_bytes,
+             label = excluded.label,
+             tags_json = excluded.tags_json`,
+        )
+        .run(
+          putRes.sha256,
+          putRes.mimeType,
+          putRes.sizeBytes,
+          normalizedLabel,
+          JSON.stringify(normalizedTags),
+          nowMs,
+        );
+
+      return txDb
+        .prepare(
+          `SELECT created_at_ms
+           FROM cas_media_assets
+           WHERE sha256 = ?`,
+        )
+        .get(putRes.sha256);
+    });
+
+    const createdAtMs =
+      storedRow !== undefined ? requireRowNumber(storedRow, 'created_at_ms') : nowMs;
+
+    return {
+      asset: {
+        sha256: putRes.sha256,
+        uri: putRes.uri,
+        mimeType: putRes.mimeType,
+        sizeBytes: putRes.sizeBytes,
+        label: normalizedLabel,
+        tags: normalizedTags,
+        createdAtMs,
+      },
+      deduplicated: putRes.deduplicated,
+    };
+  }
+
+  /**
+   * Lists all indexed CAS media assets ordered newest-first, running an idempotent backfill pass
+   * over stored layers so pre-existing `cas://sha256/...` references become immediately discoverable.
+   */
+  async listMediaAssets(signal?: AbortSignal): Promise<readonly MediaAssetSummary[]> {
+    await this.backfillLayerMediaAssets(signal);
+    signal?.throwIfAborted();
+
+    const rows = this.database.db
+      .prepare(
+        `SELECT sha256, mime_type, size_bytes, label, tags_json, created_at_ms
+         FROM cas_media_assets
+         ORDER BY created_at_ms DESC, sha256 ASC`,
+      )
+      .all();
+
+    return rows.map((row): MediaAssetSummary => {
+      const sha256 = parseCasSha256(requireRowString(row, 'sha256'));
+      return {
+        sha256,
+        uri: formatCasAssetUri(sha256),
+        mimeType: requireRowString(row, 'mime_type'),
+        sizeBytes: requireRowNumber(row, 'size_bytes'),
+        label: requireRowString(row, 'label'),
+        tags: parseStringArrayJson(requireRowString(row, 'tags_json'), 'tags_json'),
+        createdAtMs: requireRowNumber(row, 'created_at_ms'),
+      };
+    });
+  }
+
+  private async backfillLayerMediaAssets(signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted();
+    const existingRows = this.database.db.prepare('SELECT sha256 FROM cas_media_assets').all();
+    const indexedShas = new Set<CasSha256>();
+    for (const row of existingRows) {
+      indexedShas.add(parseCasSha256(requireRowString(row, 'sha256')));
+    }
+
+    const missingLabelHints = new Map<CasSha256, string>();
+    const recordHint = (sha256: CasSha256, hint: string, preferExisting: boolean): void => {
+      if (indexedShas.has(sha256)) {
+        return;
+      }
+      if (preferExisting && missingLabelHints.has(sha256)) {
+        return;
+      }
+      missingLabelHints.set(sha256, hint);
+    };
+
+    for (const layer of this.listLayers()) {
+      const cast = readCastCapability(layer.capabilities);
+      for (const actor of Object.values(cast.actors)) {
+        const actorLabel = actor.name.trim().length > 0 ? actor.name.trim() : actor.id;
+        const avatar = actor.presentation.avatar;
+        if (avatar?.startsWith(CAS_ASSET_URI_PREFIX)) {
+          recordHint(extractCasSha256(parseCasAssetUri(avatar)), `${actorLabel}-avatar`, false);
+        }
+        if (actor.presentation.sprites !== undefined) {
+          for (const [emotion, spriteUri] of Object.entries(actor.presentation.sprites)) {
+            if (
+              Object.hasOwn(actor.presentation.sprites, emotion) &&
+              spriteUri.startsWith(CAS_ASSET_URI_PREFIX)
+            ) {
+              recordHint(
+                extractCasSha256(parseCasAssetUri(spriteUri)),
+                `${actorLabel}-${emotion}`,
+                false,
+              );
+            }
+          }
+        }
+      }
+
+      const serialized = JSON.stringify(layer);
+      const fallbackHint = layer.title.trim().length > 0 ? layer.title.trim() : layer.id;
+      for (const match of serialized.matchAll(CAS_URI_SCAN_PATTERN)) {
+        const rawSha = match[1];
+        if (rawSha !== undefined) {
+          recordHint(parseCasSha256(rawSha), fallbackHint, true);
+        }
+      }
+    }
+
+    if (missingLabelHints.size === 0) {
+      return;
+    }
+
+    const discovered: Array<{
+      readonly sha256: CasSha256;
+      readonly mimeType: SupportedMediaMime;
+      readonly sizeBytes: number;
+      readonly label: string;
+    }> = [];
+
+    for (const [sha256, hint] of missingLabelHints.entries()) {
+      signal?.throwIfAborted();
+      let blob: Awaited<ReturnType<CasStore['readCasAsset']>>;
+      try {
+        blob = await this.cas.readCasAsset(sha256, signal);
+      } catch (error) {
+        if (error instanceof DomainError && error.code === 'CAS_CORRUPT_ASSET') {
+          continue;
+        }
+        throw error;
+      }
+      if (blob === undefined) {
+        continue;
+      }
+      discovered.push({
+        sha256,
+        mimeType: blob.mimeType,
+        sizeBytes: blob.bytes.byteLength,
+        label: deriveBackfillMediaLabel(hint, blob.mimeType, sha256),
+      });
+    }
+
+    if (discovered.length === 0) {
+      return;
+    }
+
+    const nowMs = Date.now();
+    this.database.withTransaction((txDb) => {
+      const insertStmt = txDb.prepare(
+        `INSERT OR IGNORE INTO cas_media_assets
+           (sha256, mime_type, size_bytes, label, tags_json, created_at_ms)
+         VALUES (?, ?, ?, ?, '[]', ?)`,
+      );
+      for (const item of discovered) {
+        insertStmt.run(item.sha256, item.mimeType, item.sizeBytes, item.label, nowMs);
+      }
+    });
+  }
+
+  /**
    * Imports a raw JSON single-file layer/bundle, `.vlayer`/`.vrecipe`/`.vtavern` ZIP archive,
    * or a Polyglot `PNG + ZIP` poster through the 3-tier Polyglot decoder and the Typestate
    * dual-track classifier (`fast-data` vs `requires-code-trust`).
@@ -415,6 +671,30 @@ export class VirtualismAssetsService extends Service implements VirtualismAssets
 
       for (const layer of layersToSave) {
         this.layers.save(layer, { packageId });
+      }
+
+      if (ingested.ingestedMedia.length > 0) {
+        const upsertMediaStmt = txDb.prepare(
+          `INSERT INTO cas_media_assets
+             (sha256, mime_type, size_bytes, label, tags_json, created_at_ms)
+           VALUES (?, ?, ?, ?, '[]', ?)
+           ON CONFLICT(sha256) DO UPDATE SET
+             mime_type = excluded.mime_type,
+             size_bytes = excluded.size_bytes,
+             label = CASE
+               WHEN length(trim(cas_media_assets.label)) > 0 THEN cas_media_assets.label
+               ELSE excluded.label
+             END`,
+        );
+        for (const media of ingested.ingestedMedia) {
+          upsertMediaStmt.run(
+            media.sha256,
+            media.mimeType,
+            media.sizeBytes,
+            deriveArchiveMediaLabel(media.archivePath, media.sha256),
+            nowMs,
+          );
+        }
       }
     });
 

@@ -920,6 +920,8 @@ describe('Virtualism full-stack Cordis + SQLite E2E narrative engine', () => {
           'assets/exportBundle',
           'assets/importFromUrl',
           'assets/list',
+          'assets/listMedia',
+          'assets/uploadMedia',
           'branches/editAndForkTurn',
           'branches/listSiblings',
           'branches/swipeTurn',

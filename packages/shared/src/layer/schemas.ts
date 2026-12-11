@@ -30,6 +30,7 @@ import {
   readOpeningsCapability,
   type SandboxMechanicScriptDef,
   type SandboxPermissionsDef,
+  type SandboxUiLayoutMode,
   type SandboxUiSurfaceDef,
   type SecondaryAnchorsDef,
   type TriggerLifecycleDef,
@@ -115,17 +116,21 @@ export const sandboxMechanicScriptDefSchema: z.ZodType<SandboxMechanicScriptDef>
     }),
   );
 
+export const sandboxUiLayoutModeSchema: z.ZodType<SandboxUiLayoutMode> = z.enum(['hud', 'stage']);
+
 export const sandboxUiSurfaceDefSchema: z.ZodType<SandboxUiSurfaceDef> = z
   .object({
     title: z.string().min(1).optional(),
     html: z.string(),
     heightPx: z.number().int().positive().optional(),
+    mode: sandboxUiLayoutModeSchema.optional(),
   })
   .transform(
     (raw): SandboxUiSurfaceDef => ({
       ...(raw.title !== undefined ? { title: raw.title } : {}),
       html: raw.html,
       ...(raw.heightPx !== undefined ? { heightPx: raw.heightPx } : {}),
+      ...(raw.mode !== undefined ? { mode: raw.mode } : {}),
     }),
   );
 

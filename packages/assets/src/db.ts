@@ -75,6 +75,20 @@ CREATE INDEX IF NOT EXISTS idx_prompt_layers_owner_project
   ON prompt_layers (owner_project_id, id ASC);
 `;
 
+export const ASSETS_SCHEMA_V4_SQL = `
+CREATE TABLE IF NOT EXISTS cas_media_assets (
+  sha256 TEXT PRIMARY KEY,
+  mime_type TEXT NOT NULL,
+  size_bytes INTEGER NOT NULL,
+  label TEXT NOT NULL,
+  tags_json TEXT NOT NULL DEFAULT '[]',
+  created_at_ms INTEGER NOT NULL
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS idx_cas_media_assets_created
+  ON cas_media_assets (created_at_ms DESC, sha256 ASC);
+`;
+
 const SCHEMA_MIGRATIONS_DDL = `
 CREATE TABLE IF NOT EXISTS schema_migrations (
   module_id TEXT NOT NULL,
@@ -232,6 +246,7 @@ export function registerAssetsSchema(database: VirtualismDbServiceFace): void {
   database.migrate(ASSETS_SCHEMA_MODULE_ID, 1, ASSETS_SCHEMA_V1_SQL);
   database.migrate(ASSETS_SCHEMA_MODULE_ID, 2, ASSETS_SCHEMA_V2_SQL);
   database.migrate(ASSETS_SCHEMA_MODULE_ID, 3, ASSETS_SCHEMA_V3_SQL);
+  database.migrate(ASSETS_SCHEMA_MODULE_ID, 4, ASSETS_SCHEMA_V4_SQL);
 }
 
 /**

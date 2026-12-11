@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { A2UISurfaceSnapshot } from './a2ui.ts';
 import {
+  casAssetUriSchema,
   casSha256Schema,
   characterIdSchema,
   jsonObjectSchema,
@@ -33,6 +34,7 @@ import type {
 } from './layer.ts';
 import { type CharacterDef, type StateContractDef, stateContractDefSchema } from './manifest.ts';
 import type { NarrativeSegment } from './narrative-xml.ts';
+import type { MediaAssetSummary, UploadMediaAssetInput } from './studio-mentions.ts';
 
 export const VIRTUALISM_RPC_CHANNEL = '/virtualism' as const;
 export const VIRTUALISM_FETCH_CAS_PATH = '/api/virtualism/cas' as const;
@@ -44,7 +46,15 @@ export const PLUGIN_RECORD_TYPES = {
   turnEffects: 'plugin:virtualism/turn-effects',
   localAction: 'plugin:virtualism/local-action',
   roomTurn: 'plugin:virtualism/room-turn',
+  studioSessionLock: 'plugin:virtualism/studio-session-lock',
 } as const;
+
+export interface StudioSessionLockPayload {
+  readonly schemaVersion: 1;
+  readonly activeProjectId?: LayerId;
+  readonly focusedLayerId?: LayerId;
+  readonly createdAtMs: number;
+}
 
 export interface ScenarioLockPayload {
   readonly schemaVersion: 1;
@@ -286,6 +296,7 @@ export interface AssetCatalogSnapshot {
   readonly packages: readonly InstalledPackageSummary[];
   readonly layers: readonly PromptLayerDef[];
   readonly pendingCodeTrust: readonly PendingCodeTrustSummary[];
+  readonly media?: readonly MediaAssetSummary[];
 }
 
 export type ExportBundleFormat = 'vlayer' | 'vrecipe' | 'vtavern' | 'polyglot-poster';
@@ -345,10 +356,19 @@ export interface VirtualismAssetsServiceFace {
   saveLayer(layer: Readonly<PromptLayerDef>): PromptLayerDef;
   saveLayersBatch?(layers: readonly PromptLayerDef[]): readonly PromptLayerDef[];
   deleteLayer(id: LayerId): boolean;
+  deleteLayerWithOptions?(
+    id: LayerId,
+    options?: Readonly<{ cascadeProjectLocal?: boolean }>,
+  ): { readonly deleted: boolean; readonly deletedLocalLayerIds: readonly LayerId[] };
   moveFolder?(layerIds: readonly LayerId[], folder: string): MoveLayersFolderResponse;
   readCasAsset(
     sha256: CasSha256,
   ): Promise<{ readonly bytes: Uint8Array; readonly mimeType: string } | undefined>;
+  listMediaAssets?(signal?: AbortSignal): Promise<readonly MediaAssetSummary[]>;
+  uploadMediaAsset?(
+    input: Readonly<UploadMediaAssetInput>,
+    signal?: AbortSignal,
+  ): Promise<{ readonly asset: MediaAssetSummary; readonly deduplicated: boolean }>;
   approveCodeTrust(
     stagingId: string,
     approved: boolean,
@@ -505,6 +525,16 @@ const branchForkResponseSchema = z.object({
   forkAnchorSeq: sessionSeqSchema,
 });
 
+export const mediaAssetSummarySchema: z.ZodType<MediaAssetSummary> = z.object({
+  sha256: casSha256Schema,
+  uri: casAssetUriSchema,
+  mimeType: z.string().min(1),
+  sizeBytes: z.number().int().nonnegative(),
+  label: z.string().min(1),
+  tags: z.array(z.string()),
+  createdAtMs: z.number().int().nonnegative(),
+});
+
 const emptyRequestSchema = z.object({}).default({});
 
 export const VIRTUALISM_RPC_SCHEMAS = {
@@ -515,14 +545,41 @@ export const VIRTUALISM_RPC_SCHEMAS = {
         packages: z.array(installedPackageSummarySchema),
         layers: z.array(promptLayerDefSchema),
         pendingCodeTrust: z.array(pendingCodeTrustSummarySchema),
+        media: z.array(mediaAssetSummarySchema).optional(),
       })
       .transform(
         (raw): AssetCatalogSnapshot => ({
           packages: raw.packages,
           layers: raw.layers,
           pendingCodeTrust: raw.pendingCodeTrust,
+          ...(raw.media !== undefined ? { media: raw.media } : {}),
         }),
       ),
+  },
+  'assets/listMedia': {
+    request: emptyRequestSchema,
+    response: z.object({
+      media: z.array(mediaAssetSummarySchema),
+    }),
+  },
+  'assets/uploadMedia': {
+    request: z
+      .object({
+        label: z.string().trim().min(1).max(160),
+        mimeType: z.string().trim().min(1).optional(),
+        bytesBase64: z.string().min(1),
+        tags: z.array(z.string().trim().min(1).max(32)).max(16).optional(),
+      })
+      .transform((raw) => ({
+        label: raw.label,
+        ...(raw.mimeType !== undefined ? { mimeType: raw.mimeType } : {}),
+        bytesBase64: raw.bytesBase64,
+        ...(raw.tags !== undefined ? { tags: raw.tags } : {}),
+      })),
+    response: z.object({
+      asset: mediaAssetSummarySchema,
+      deduplicated: z.boolean(),
+    }),
   },
   'assets/approveCodeTrust': {
     request: z.object({
@@ -882,6 +939,43 @@ export const VIRTUALISM_RPC_SCHEMAS = {
       granted: sandboxPermissionsDefSchema,
     }),
   },
+  'studio/createSession': {
+    request: z
+      .object({
+        activeProjectId: layerIdSchema.optional(),
+        focusedLayerId: layerIdSchema.optional(),
+        title: z.string().trim().min(1).max(160).optional(),
+        provider: z.string().trim().min(1).optional(),
+        model: z.string().trim().min(1).optional(),
+      })
+      .transform((raw) => ({
+        ...(raw.activeProjectId !== undefined ? { activeProjectId: raw.activeProjectId } : {}),
+        ...(raw.focusedLayerId !== undefined ? { focusedLayerId: raw.focusedLayerId } : {}),
+        ...(raw.title !== undefined ? { title: raw.title } : {}),
+        ...(raw.provider !== undefined ? { provider: raw.provider } : {}),
+        ...(raw.model !== undefined ? { model: raw.model } : {}),
+      })),
+    response: z.object({
+      sessionId: sessionIdSchema,
+      title: z.string().min(1),
+    }),
+  },
+  'studio/setWorkspaceContext': {
+    request: z
+      .object({
+        sessionId: sessionIdSchema,
+        activeProjectId: layerIdSchema.optional(),
+        focusedLayerId: layerIdSchema.optional(),
+      })
+      .transform((raw) => ({
+        sessionId: raw.sessionId,
+        ...(raw.activeProjectId !== undefined ? { activeProjectId: raw.activeProjectId } : {}),
+        ...(raw.focusedLayerId !== undefined ? { focusedLayerId: raw.focusedLayerId } : {}),
+      })),
+    response: z.object({
+      updated: z.literal(true),
+    }),
+  },
 } as const;
 
 export type VirtualismRpcEndpoint = keyof typeof VIRTUALISM_RPC_SCHEMAS;
@@ -916,6 +1010,10 @@ declare module '@deepseek-ai/dsh-llm' {
       readonly kind: 'virtualism:ephemeral-tail';
       readonly turn: number;
     };
+    'virtualism:studio-context': {
+      readonly kind: 'virtualism:studio-context';
+      readonly turn: number;
+    };
   }
 }
 
@@ -926,5 +1024,6 @@ declare module '@deepseek-ai/dsh-session/types' {
     'plugin:virtualism/turn-effects': TurnEffectsPayload;
     'plugin:virtualism/local-action': LocalActionPayload;
     'plugin:virtualism/room-turn': RoomTurnPayload;
+    'plugin:virtualism/studio-session-lock': StudioSessionLockPayload;
   }
 }
