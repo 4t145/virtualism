@@ -31,6 +31,7 @@ import {
   createBranchRpcAdapter,
 } from '../features/branch-navigation.ts';
 import { createSendTurnController } from '../features/send-turn.ts';
+import { isStudioAgentSessionSummary } from '../features/studio-agent.ts';
 import { formatFluentAttribute, formatFluentMessage } from '../shared/i18n.ts';
 import type {
   StoryActionOutcome,
@@ -255,13 +256,16 @@ export function ChatPage() {
       try {
         const res = await remote.session.list({}, signal);
         if (res.ok) {
-          setSessions(res.value.items);
+          const storySessions = res.value.items.filter(
+            (item) => !isStudioAgentSessionSummary(item),
+          );
+          setSessions(storySessions);
           if (
             !userChoseLauncherRef.current &&
             activeSessionIdRef.current === undefined &&
-            res.value.items[0] !== undefined
+            storySessions[0] !== undefined
           ) {
-            setActiveSessionId(res.value.items[0].sessionId);
+            setActiveSessionId(storySessions[0].sessionId);
           }
         }
       } finally {

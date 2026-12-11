@@ -38,6 +38,7 @@ lanes-studio-telemetry-tools =
        *[other] { $count } tools
     }
 lanes-studio-compile-preview-btn = Compile Preview
+lanes-studio-ai-agent-btn = AI Copilot
 lanes-studio-save-btn = Save
 lanes-studio-save-copy-btn = Save As Copy…
 lanes-studio-opening-select-aria = Select opening scene for test play

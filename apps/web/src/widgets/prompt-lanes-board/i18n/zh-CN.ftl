@@ -29,6 +29,7 @@ lanes-studio-telemetry-layers = 共 { $count } 层
 lanes-studio-telemetry-tokens = ~{ $tokens } tok
 lanes-studio-telemetry-tools = { $count } 个工具
 lanes-studio-compile-preview-btn = 编译预览
+lanes-studio-ai-agent-btn = AI 助手
 lanes-studio-save-btn = 保存
 lanes-studio-save-copy-btn = 另存为…
 lanes-studio-opening-select-aria = 选择试玩开局序幕

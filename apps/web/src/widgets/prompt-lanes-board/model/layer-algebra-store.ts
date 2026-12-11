@@ -241,6 +241,11 @@ export interface OpenLayerOptions {
   readonly tab?: StudioPrimitiveKey;
 }
 
+export interface ExternalLayerMutationsInput {
+  readonly mutatedLayers?: readonly PromptLayerDef[];
+  readonly deletedLayerIds?: readonly LayerId[];
+}
+
 export interface LayerAlgebraWorkbenchState {
   readonly catalog: readonly PromptLayerDef[];
   /** Active workspace root (`vrecipe` Project or standalone `vlayer` Shared Library module). */
@@ -319,6 +324,7 @@ export interface LayerAlgebraWorkbenchStore extends ObservableSnapshot<LayerAlge
     savedLayers: readonly PromptLayerDef[],
     options?: Readonly<{ readonly activeRootId?: LayerId; readonly focus?: StudioStackFocus }>,
   ): void;
+  applyExternalLayerMutations(input: Readonly<ExternalLayerMutationsInput>): void;
   removeCatalogLayer(layerId: LayerId): void;
   removeCatalogLayers(layerIds: readonly LayerId[]): void;
 
@@ -1193,6 +1199,15 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
           ...nextWork,
           draft: { ...nextWork.draft, id: nonCollidingId },
         };
+      } else if (!nextWork.isNew && !dirtyVersions.has(nextWork.draft.id)) {
+        const refreshed = mergedMap.get(nextWork.draft.id);
+        if (refreshed !== undefined) {
+          nextWork = {
+            ...nextWork,
+            draft: refreshed,
+            isDirty: false,
+          };
+        }
       }
 
       recompute({
@@ -1429,6 +1444,106 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
         ...(options?.focus !== undefined ? { focus: options.focus } : {}),
         savedRevision: prev.savedRevision + 1,
         autoSaveStatus: dirtyVersions.size === 0 ? 'saved' : prev.autoSaveStatus,
+        autoSaveError: undefined,
+        gateRejection: undefined,
+      });
+    },
+
+    applyExternalLayerMutations(input: Readonly<ExternalLayerMutationsInput>): void {
+      const mutatedLayers = input.mutatedLayers ?? [];
+      const deletedLayerIds = input.deletedLayerIds ?? [];
+      if (mutatedLayers.length === 0 && deletedLayerIds.length === 0) {
+        return;
+      }
+
+      const prev = store.getSnapshot();
+      let nextCatalog = prev.catalog;
+      const mutatedMap = new Map<LayerId, PromptLayerDef>();
+
+      for (const rawLayer of mutatedLayers) {
+        const cleaned = normalizePromptLayer(structuredClone(rawLayer));
+        dirtyVersions.delete(cleaned.id);
+        nextCatalog = upsertLayerInCatalog(nextCatalog, cleaned);
+        mutatedMap.set(cleaned.id, cleaned);
+      }
+
+      const removedSet = new Set<LayerId>(deletedLayerIds);
+      if (removedSet.size > 0) {
+        for (const deletedId of removedSet) {
+          dirtyVersions.delete(deletedId);
+          mutatedMap.delete(deletedId);
+        }
+        nextCatalog = nextCatalog
+          .filter((item) => !removedSet.has(item.id))
+          .map((item) => {
+            if (item.includes === undefined || !item.includes.some((dep) => removedSet.has(dep))) {
+              return item;
+            }
+            const filtered = item.includes.filter((dep) => !removedSet.has(dep));
+            const { includes: _old, ...rest } = item;
+            return normalizePromptLayer(
+              filtered.length > 0 ? { ...rest, includes: filtered } : rest,
+            );
+          });
+      }
+
+      const activeId = prev.activeWork.draft.id;
+      const activeWasRemoved =
+        removedSet.has(activeId) ||
+        (prev.activeWork.originalId !== undefined && removedSet.has(prev.activeWork.originalId));
+
+      let nextWork: ActiveLayerEditorState = prev.activeWork;
+      let nextFocus: StudioStackFocus | undefined;
+
+      if (activeWasRemoved) {
+        const fallbackRoot =
+          nextCatalog.find((layer) => isTopLevelProject(layer)) ??
+          nextCatalog.find((layer) => layer.ownerProjectId === undefined) ??
+          nextCatalog[0];
+        if (fallbackRoot !== undefined) {
+          nextWork = {
+            isNew: false,
+            originalId: fallbackRoot.id,
+            draft: fallbackRoot,
+            isDirty: dirtyVersions.has(fallbackRoot.id),
+            hasCustomId: true,
+          };
+        } else {
+          nextWork = createBlankWork(nextCatalog.map((layer) => layer.id));
+        }
+        nextFocus = { kind: 'self' };
+      } else {
+        const updatedActive = mutatedMap.get(activeId);
+        if (updatedActive !== undefined) {
+          nextWork = {
+            isNew: false,
+            originalId: updatedActive.id,
+            draft: updatedActive,
+            isDirty: false,
+            hasCustomId: true,
+          };
+        } else if (
+          prev.activeWork.isNew &&
+          removedSet.size > 0 &&
+          prev.activeWork.draft.includes !== undefined
+        ) {
+          const filtered = prev.activeWork.draft.includes.filter((id) => !removedSet.has(id));
+          const { includes: _removed, ...restDraft } = prev.activeWork.draft;
+          nextWork = {
+            ...prev.activeWork,
+            draft: normalizePromptLayer(
+              filtered.length > 0 ? { ...restDraft, includes: filtered } : restDraft,
+            ),
+          };
+        }
+      }
+
+      recompute({
+        catalog: nextCatalog,
+        activeWork: nextWork,
+        ...(nextFocus !== undefined ? { focus: nextFocus } : {}),
+        savedRevision: prev.savedRevision + 1,
+        autoSaveStatus: 'saved',
         autoSaveError: undefined,
         gateRejection: undefined,
       });

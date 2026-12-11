@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import * as CordisNamespace from '@deepseek-ai/cordis';
 import { Context, type Plugin } from '@deepseek-ai/cordis';
+import type { ClientRemote, SessionSummary } from '@deepseek-ai/dsh-api-remotes/client';
 import * as UiPrimitivesNamespace from '@deepseek-ai/dsh-client-ui-primitives/client';
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client';
 import type {
@@ -118,6 +119,8 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
     expect(formatFluentMessage(zh, 'lanes-explorer-heading')).toBe('资源目录');
     expect(formatFluentMessage(zh, 'lanes-tools-heading')).toBe('自动挂载工具');
     expect(formatFluentMessage(zh, 'lanes-studio-identity-title')).toBe('纯净原生对话');
+    expect(formatFluentMessage(zh, 'lanes-studio-ai-agent-btn')).toBe('AI 助手');
+    expect(formatFluentMessage(zh, 'studio-agent-title')).toBe('AI 创作助手');
     expect(formatFluentMessage(zh, 'cache-diag-title')).toContain('水位线');
 
     i18nController.service.setLocale('en-US');
@@ -134,6 +137,8 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
     expect(formatFluentMessage(en, 'lanes-explorer-heading')).toBe('Explorer');
     expect(formatFluentMessage(en, 'lanes-tools-heading')).toBe('Auto-Mounted Tools');
     expect(formatFluentMessage(en, 'lanes-studio-identity-title')).toBe('Pure Native Chat');
+    expect(formatFluentMessage(en, 'lanes-studio-ai-agent-btn')).toBe('AI Copilot');
+    expect(formatFluentMessage(en, 'studio-agent-title')).toBe('AI Studio Copilot');
     expect(formatFluentMessage(en, 'cache-diag-title')).toContain('KV Cache');
     expect(formatFluentMessage(en, 'chat-composer-visibility-public')).toContain('Public');
     expect(
@@ -5302,6 +5307,473 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       disposeSlices();
       i18nCtrl.dispose();
       themeCtrl.dispose();
+    }
+  });
+
+  it('integrates Studio AI Copilot in CanvasPage (toggle, @layer & @cas upload/mention, live studio_design_frontend sync, 1-click Preview UI) and filters Studio sessions out of ChatPage', async () => {
+    clearPersistedWorkspace();
+    const themeCtrl = createTavernThemeService({ initialPreference: 'dark' });
+    const i18nCtrl = createTavernI18nService({ initialLocale: 'en-US' });
+    const disposeSlices = registerBuiltInSliceI18nResources(i18nCtrl.service);
+    const a2ui = createTavernA2UIService();
+    const studioService = createTavernStudioService();
+    const disposeRpCaps = registerBuiltInRpCapabilities(studioService, i18nCtrl.service);
+    const liveSession = createTavernLiveSessionBridge();
+    const navStore = createShellNavigationStore({ initialPanel: 'canvas' });
+
+    const projId = parseLayerId('proj-starlight');
+    const sharedId = parseLayerId('shared-rules');
+    const uploadedSha = parseCasSha256('d'.repeat(64));
+    const studioSessionId = SessionId('vt-studio-copilot-e2e');
+    const storySessionId = SessionId('story-e2e-1');
+
+    const starterProject: PromptLayerDef = {
+      id: projId,
+      version: '1.0.0',
+      title: 'Starlight Chronicle',
+      kind: 'vrecipe',
+      sections: {
+        'world:seed': { mode: 'replace', content: 'A floating astronomical observatory.' },
+      },
+    };
+    const sharedLayer: PromptLayerDef = {
+      id: sharedId,
+      version: '1.0.0',
+      title: 'Shared Dice Rules',
+      kind: 'vlayer',
+    };
+    const mutatedProject: PromptLayerDef = {
+      ...starterProject,
+      sections: {
+        ...starterProject.sections,
+        'stage:guide': { mode: 'replace', content: 'Custom starlight stage narrative guide.' },
+      },
+      sandboxUi: {
+        mode: 'stage',
+        title: 'Starlight Observatory Stage',
+        html: '<main id="starlight-stage">Observatory Deck</main>',
+      },
+    };
+
+    const uploadedAsset = {
+      sha256: uploadedSha,
+      uri: formatCasAssetUri(uploadedSha),
+      mimeType: 'image/png',
+      sizeBytes: 32,
+      label: 'observatory.png',
+      tags: [] as string[],
+      createdAtMs: 5000,
+    };
+
+    const backendLayers = new Map<string, PromptLayerDef>([
+      [starterProject.id, starterProject],
+      [sharedLayer.id, sharedLayer],
+    ]);
+    const mediaLibrary: Array<typeof uploadedAsset> = [];
+    const sentPrompts: Array<{ readonly sessionId: string; readonly text: string }> = [];
+
+    type FollowStream = ReturnType<ClientRemote['session']['follow']>;
+    type FollowFrame = FollowStream extends AsyncIterable<infer F> ? F : never;
+
+    const studioBuffered: FollowFrame[] = [];
+    const studioWaiters: Array<(res: IteratorResult<FollowFrame>) => void> = [];
+    let studioClosed = false;
+    const pushStudioFrame = (frame: FollowFrame): void => {
+      if (studioClosed) {
+        return;
+      }
+      const waiter = studioWaiters.shift();
+      if (waiter !== undefined) {
+        waiter({ value: frame, done: false });
+      } else {
+        studioBuffered.push(frame);
+      }
+    };
+    const closeStudioQueue = (): void => {
+      studioClosed = true;
+      while (studioWaiters.length > 0) {
+        studioWaiters.shift()?.({ value: undefined as unknown as FollowFrame, done: true });
+      }
+    };
+    const studioIterable: AsyncIterable<FollowFrame> = {
+      [Symbol.asyncIterator]() {
+        return {
+          next() {
+            const item = studioBuffered.shift();
+            if (item !== undefined) {
+              return Promise.resolve({ value: item, done: false });
+            }
+            if (studioClosed) {
+              return Promise.resolve({ value: undefined as unknown as FollowFrame, done: true });
+            }
+            return new Promise<IteratorResult<FollowFrame>>((resolve) => {
+              studioWaiters.push(resolve);
+            });
+          },
+        };
+      },
+    };
+
+    const rpc = createTavernRpcClient({
+      async call(_channel, endpoint, payload) {
+        if (endpoint === 'layers/list') {
+          return { ok: true, value: { layers: [...backendLayers.values()] } };
+        }
+        if (endpoint === 'assets/list') {
+          return {
+            ok: true,
+            value: { packages: [], layers: [...backendLayers.values()], pendingCodeTrust: [] },
+          };
+        }
+        if (endpoint === 'assets/listMedia') {
+          return { ok: true, value: { media: [...mediaLibrary] } };
+        }
+        if (endpoint === 'assets/uploadMedia') {
+          VIRTUALISM_RPC_SCHEMAS['assets/uploadMedia'].request.parse(payload);
+          if (!mediaLibrary.some((item) => item.sha256 === uploadedAsset.sha256)) {
+            mediaLibrary.unshift(uploadedAsset);
+          }
+          return { ok: true, value: { asset: uploadedAsset, deduplicated: false } };
+        }
+        if (endpoint === 'studio/createSession') {
+          return {
+            ok: true,
+            value: { sessionId: studioSessionId, title: 'Studio: Starlight Chronicle' },
+          };
+        }
+        if (endpoint === 'studio/setWorkspaceContext') {
+          VIRTUALISM_RPC_SCHEMAS['studio/setWorkspaceContext'].request.parse(payload);
+          return { ok: true, value: { updated: true } };
+        }
+        if (endpoint === 'layers/previewStack') {
+          return {
+            ok: true,
+            value: {
+              linearizedLayers: [],
+              folded: foldLayerStack([...backendLayers.values()]),
+              compiledTier0: '<world />',
+              estimatedPrefixTokens: 42,
+            },
+          };
+        }
+        if (endpoint === 'sandbox/getPermissions') {
+          const parsed = VIRTUALISM_RPC_SCHEMAS['sandbox/getPermissions'].request.parse(payload);
+          return { ok: true, value: { targetId: parsed.targetId, granted: {} } };
+        }
+        return { ok: false, error: { code: 'UNKNOWN', message: endpoint, details: {} } };
+      },
+    });
+
+    const studioSummary = {
+      sessionId: studioSessionId,
+      running: false,
+      updatedAt: 9000,
+      projections: {
+        kind: 'exact',
+        asOfSeq: 0,
+        values: {
+          title: 'Studio: Starlight Chronicle',
+          virtualismStudioSession: {
+            schemaVersion: 1,
+            activeProjectId: projId,
+            createdAtMs: 9000,
+          },
+        },
+      },
+    } as unknown as SessionSummary;
+
+    const storySummary = {
+      sessionId: storySessionId,
+      running: false,
+      updatedAt: 8000,
+      projections: {
+        kind: 'exact',
+        asOfSeq: 0,
+        values: {
+          title: 'Playable Story Session',
+          virtualismStudioSession: null,
+        },
+      },
+    } as unknown as SessionSummary;
+
+    const remote = {
+      session: {
+        list: async () => ({
+          ok: true,
+          value: { items: [studioSummary, storySummary], hasMore: false },
+        }),
+        follow: (req: { readonly address: { readonly sessionId: string } }) => {
+          if (req.address.sessionId === studioSessionId) {
+            return studioIterable as unknown as FollowStream;
+          }
+          // Empty finite stream for Story session when testing ChatPage
+          return {
+            async *[Symbol.asyncIterator]() {
+              yield { type: 'snapshot', records: [] } as unknown as FollowFrame;
+            },
+          } as unknown as FollowStream;
+        },
+        prompt: async (req: {
+          readonly sessionId: string;
+          readonly content: ReadonlyArray<{ readonly type: string; readonly text?: string }>;
+        }) => {
+          const text = req.content.map((b) => b.text ?? '').join('');
+          sentPrompts.push({ sessionId: req.sessionId, text });
+          return { ok: true, value: { accepted: true } };
+        },
+        cancel: async () => ({ ok: true, value: { cancelled: true } }),
+        selectModel: async () => ({ ok: true, value: { selected: true } }),
+      },
+      models: {
+        catalog: async () => ({
+          ok: true,
+          value: {
+            default: { provider: 'deepseek', model: 'deepseek-chat' },
+            routableProviders: ['deepseek'],
+            groups: [
+              {
+                id: 'deepseek',
+                name: 'DeepSeek',
+                models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat' }],
+              },
+            ],
+            failures: [],
+          },
+        }),
+      },
+    } as unknown as TavernShellContextValue['remote'];
+
+    let activeChatSessionId: ReturnType<typeof SessionId> | undefined;
+    const makeShell = (): TavernShellContextValue => ({
+      theme: themeCtrl.service,
+      i18n: i18nCtrl.service,
+      a2ui,
+      tavernStudio: studioService,
+      liveSession,
+      rpc,
+      remote,
+      activePanel: 'canvas',
+      previousWorkspacePanel: 'canvas',
+      activeSettingsSection: 'appearance',
+      setActivePanel: navStore.setActivePanel,
+      openSettings: navStore.openSettings,
+      setSettingsSection: navStore.setSettingsSection,
+      exitSettings: navStore.exitSettings,
+      activeSessionId: activeChatSessionId,
+      setActiveSessionId: (sid) => {
+        activeChatSessionId = sid;
+        navStore.setActiveSessionId(sid);
+      },
+      renderSlot: () => null,
+      SessionProvider: ({ children }) => <>{children}</>,
+    });
+
+    try {
+      // 1. Mount CanvasPage and toggle AI Copilot dock open
+      const canvasView = render(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <TavernShellProvider value={makeShell()}>
+            <CanvasPage />
+          </TavernShellProvider>
+        </LocalizationProvider>,
+      );
+
+      const toggleBtn = await waitFor(() => {
+        expect(
+          canvasView.container.querySelector('[data-draft-section="world:seed"]'),
+        ).not.toBeNull();
+        const btn = canvasView.container.querySelector('[data-toggle-studio-agent="true"]');
+        expect(btn).not.toBeNull();
+        return btn as HTMLElement;
+      });
+      fireEvent.click(toggleBtn);
+
+      const agentPane = await waitFor(() => {
+        const pane = canvasView.container.querySelector('[data-studio-agent-pane="true"]');
+        expect(pane).not.toBeNull();
+        return pane as HTMLElement;
+      });
+
+      // 2. Upload PNG media asset -> inserts `@cas:<sha>` into composer
+      const mediaFileInput = agentPane.querySelector(
+        '[data-studio-upload-media-input="true"]',
+      ) as HTMLInputElement;
+      const pngFile = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'observatory.png', {
+        type: 'image/png',
+      });
+      fireEvent.change(mediaFileInput, { target: { files: [pngFile] } });
+
+      const composerInput = agentPane.querySelector(
+        '[data-studio-agent-input="true"]',
+      ) as HTMLTextAreaElement;
+      await waitFor(() => {
+        expect(composerInput.value).toContain(`@cas:${uploadedSha}`);
+      });
+
+      // 3. Type `@starlight` to open AssetMentionPopover and insert `@layer:proj-starlight`
+      const typedWithMention = `${composerInput.value}@starlight`;
+      fireEvent.change(composerInput, {
+        target: { value: typedWithMention, selectionStart: typedWithMention.length },
+      });
+      const layerOption = await waitFor(() => {
+        const el = agentPane.querySelector(`[data-studio-mention-item="layer:${projId}"]`);
+        expect(el).not.toBeNull();
+        return el as HTMLElement;
+      });
+      fireEvent.click(layerOption);
+
+      await waitFor(() => {
+        expect(composerInput.value).toContain(`@layer:${projId}`);
+        expect(composerInput.value).toContain(`@cas:${uploadedSha}`);
+      });
+
+      // 4. Send prompt -> auto-creates Studio session and sends prompt containing both mentions
+      const sendBtn = agentPane.querySelector('[data-studio-agent-send="true"]') as HTMLElement;
+      fireEvent.click(sendBtn);
+
+      await waitFor(() => {
+        expect(sentPrompts).toHaveLength(1);
+        expect(sentPrompts[0]?.sessionId).toBe(studioSessionId);
+        expect(sentPrompts[0]?.text).toContain(`@layer:${projId}`);
+        expect(sentPrompts[0]?.text).toContain(`@cas:${uploadedSha}`);
+      });
+
+      // 5. Emit live follow events including synthetic studio-context + studio_design_frontend tool result
+      backendLayers.set(mutatedProject.id, mutatedProject);
+      pushStudioFrame({
+        type: 'event',
+        event: { type: 'turn/start', data: { turn: 1 } },
+      } as unknown as FollowFrame);
+      pushStudioFrame({
+        type: 'event',
+        event: {
+          type: 'user/message',
+          data: {
+            source: { kind: 'user' },
+            content: [{ type: 'text', text: sentPrompts[0]?.text ?? '' }],
+          },
+        },
+      } as unknown as FollowFrame);
+      pushStudioFrame({
+        type: 'event',
+        event: {
+          type: 'user/message',
+          data: {
+            source: { kind: 'virtualism:studio-context', turn: 1 },
+            content: [
+              { type: 'text', text: '<studio_context>SYNTHETIC_INTERNAL</studio_context>' },
+            ],
+          },
+        },
+      } as unknown as FollowFrame);
+      pushStudioFrame({
+        type: 'event',
+        event: {
+          type: 'tool/call',
+          data: {
+            turn: 1,
+            step: 1,
+            callId: 'e2e-design-1',
+            name: 'studio_design_frontend',
+            arguments: JSON.stringify({ layerId: projId, mode: 'stage' }),
+          },
+        },
+      } as unknown as FollowFrame);
+      pushStudioFrame({
+        type: 'event',
+        event: {
+          type: 'tool/result',
+          data: {
+            turn: 1,
+            step: 1,
+            message: {
+              source: { callId: 'e2e-design-1' },
+              content: [
+                {
+                  type: 'text',
+                  text: JSON.stringify({
+                    ok: true,
+                    layerId: projId,
+                    mode: 'stage',
+                    mutatedLayers: [mutatedProject],
+                    referencedCasUris: [uploadedAsset.uri],
+                  }),
+                },
+              ],
+            },
+          },
+        },
+      } as unknown as FollowFrame);
+      pushStudioFrame({
+        type: 'event',
+        event: {
+          type: 'assistant/message',
+          data: {
+            turn: 1,
+            step: 1,
+            message: {
+              content: [{ type: 'text', text: 'Designed the full-stage Observatory UI.' }],
+            },
+          },
+        },
+      } as unknown as FollowFrame);
+      pushStudioFrame({
+        type: 'event',
+        event: { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+      } as unknown as FollowFrame);
+
+      // 6. Verify Studio IDE updated LIVE (new section visible immediately) & synthetic context never rendered
+      await waitFor(() => {
+        expect(
+          canvasView.container.querySelector('[data-draft-section="stage:guide"]'),
+        ).not.toBeNull();
+        expect(
+          agentPane.querySelector(`[data-studio-preview-frontend="${projId}"]`),
+        ).not.toBeNull();
+      });
+      expect(agentPane.textContent).not.toContain('SYNTHETIC_INTERNAL');
+
+      // 7. Click 1-click `Preview UI` -> jumps to Tab 4 (`scripts`) with live Stage preview open!
+      const previewUiBtn = agentPane.querySelector(
+        `[data-studio-preview-frontend="${projId}"]`,
+      ) as HTMLElement;
+      fireEvent.click(previewUiBtn);
+
+      await waitFor(() => {
+        expect(
+          canvasView.container.querySelector('[data-sandbox-ui-live-preview="true"]'),
+        ).not.toBeNull();
+        expect(
+          canvasView.container.querySelector('[data-sandbox-preview-stage-viewport="true"]'),
+        ).not.toBeNull();
+      });
+
+      canvasView.unmount();
+
+      // 8. Mount ChatPage (`Theater`) and verify Studio Agent session is filtered out & NEVER auto-opened!
+      const chatView = render(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <TavernShellProvider value={makeShell()}>
+            <ChatPage />
+          </TavernShellProvider>
+        </LocalizationProvider>,
+      );
+
+      await waitFor(() => {
+        expect(within(chatView.container).getByText('Playable Story Session')).toBeTruthy();
+      });
+      expect(within(chatView.container).queryByText('Studio: Starlight Chronicle')).toBeNull();
+      expect(activeChatSessionId).toBe(storySessionId);
+
+      chatView.unmount();
+    } finally {
+      closeStudioQueue();
+      disposeRpCaps();
+      navStore.dispose();
+      disposeSlices();
+      i18nCtrl.dispose();
+      themeCtrl.dispose();
+      clearPersistedWorkspace();
     }
   });
 });

@@ -14,6 +14,7 @@ import {
 import { ShieldAlert } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createBundleImportApi, createBundleImportFlowStore } from '../features/bundle-import.ts';
+import { createStudioAgentStore, StudioAgentPane } from '../features/studio-agent.ts';
 import { formatFluentMessage } from '../shared/i18n.ts';
 import { Badge, Button, type CanvasNavigationIntent, useTavernShell } from '../shared/ui.ts';
 import {
@@ -86,6 +87,7 @@ export {
   type DirtyLayersBatchPayload,
   type DraftLayerMetaPatch,
   deriveLayerSlugId,
+  type ExternalLayerMutationsInput,
   estimateFoldedPrefixTokens,
   type FocusedLocalLayerContext,
   hasOwnLayerPatches,
@@ -204,7 +206,7 @@ export function PromptLanesBoardWidget({
   const l10nRef = useRef(l10n);
   l10nRef.current = l10n;
 
-  const { rpc, setActiveSessionId, setActivePanel } = useTavernShell();
+  const { rpc, remote, setActiveSessionId, setActivePanel } = useTavernShell();
   const store = useMemo(
     () => externalAlgebraStore ?? createLayerAlgebraStore(),
     [externalAlgebraStore],
@@ -215,6 +217,8 @@ export function PromptLanesBoardWidget({
   onRefreshCatalogRef.current = onRefreshCatalog;
   const onLayersPersistedRef = useRef(onLayersPersisted);
   onLayersPersistedRef.current = onLayersPersisted;
+  const onDeletedLayersRef = useRef(onDeletedLayers);
+  onDeletedLayersRef.current = onDeletedLayers;
 
   const importStore = useMemo(
     () =>
@@ -230,6 +234,69 @@ export function PromptLanesBoardWidget({
   const [explorerOpen, setExplorerOpen] = useState<boolean>(
     () => readPersistedWorkspace()?.explorerOpen ?? true,
   );
+  const [studioAgentOpen, setStudioAgentOpen] = useState<boolean>(
+    () => readPersistedWorkspace()?.studioAgentOpen ?? false,
+  );
+  const [studioAgentSessionId, setStudioAgentSessionId] = useState<SessionId | undefined>(
+    () => readPersistedWorkspace()?.studioAgentSessionId,
+  );
+  const initialStudioSessionIdRef = useRef<SessionId | undefined>(studioAgentSessionId);
+
+  const studioAgentController = useMemo(
+    () =>
+      createStudioAgentStore({
+        rpc,
+        remote,
+        ...(initialStudioSessionIdRef.current !== undefined
+          ? { initialSessionId: initialStudioSessionIdRef.current }
+          : {}),
+        onLayersMutated: (mutated) => {
+          store.applyExternalLayerMutations({ mutatedLayers: mutated });
+          onLayersPersistedRef.current?.(mutated);
+        },
+        onLayersDeleted: (deletedIds) => {
+          store.applyExternalLayerMutations({ deletedLayerIds: deletedIds });
+          onDeletedLayersRef.current?.(deletedIds);
+        },
+        onSessionChange: (nextSessionId) => {
+          setStudioAgentSessionId(nextSessionId);
+        },
+      }),
+    [rpc, remote, store],
+  );
+
+  useEffect(
+    () => () => {
+      studioAgentController.dispose();
+    },
+    [studioAgentController],
+  );
+
+  useEffect(() => {
+    if (!studioAgentOpen) {
+      return undefined;
+    }
+    const controller = new AbortController();
+    void studioAgentController.bootstrap(controller.signal);
+    return () => {
+      controller.abort();
+    };
+  }, [studioAgentOpen, studioAgentController]);
+
+  const studioActiveProjectId = !state.activeWork.isNew ? state.activeWork.draft.id : undefined;
+  const studioFocusedLayerId =
+    state.focus.kind === 'local-layer'
+      ? state.focus.layerId
+      : state.focus.kind === 'base'
+        ? state.focus.layerId
+        : studioActiveProjectId;
+
+  useEffect(() => {
+    void studioAgentController.syncWorkspaceContext({
+      ...(studioActiveProjectId !== undefined ? { activeProjectId: studioActiveProjectId } : {}),
+      ...(studioFocusedLayerId !== undefined ? { focusedLayerId: studioFocusedLayerId } : {}),
+    });
+  }, [studioAgentController, studioActiveProjectId, studioFocusedLayerId]);
   const [docPropsOpen, setDocPropsOpen] = useState(false);
   const [layerPickerMode, setLayerPickerMode] = useState<LayerPickerMode | null>(null);
   const [compilePreviewOpen, setCompilePreviewOpen] = useState(false);
@@ -517,6 +584,8 @@ export function PromptLanesBoardWidget({
       focus: state.focus,
       activeTab: state.activePrimitiveTab,
       explorerOpen,
+      studioAgentOpen,
+      ...(studioAgentSessionId !== undefined ? { studioAgentSessionId } : {}),
     });
   }, [
     state.activeWork.isNew,
@@ -524,6 +593,8 @@ export function PromptLanesBoardWidget({
     state.focus,
     state.activePrimitiveTab,
     explorerOpen,
+    studioAgentOpen,
+    studioAgentSessionId,
   ]);
 
   // Live host compilation preview via `layers/previewStack`
@@ -580,6 +651,16 @@ export function PromptLanesBoardWidget({
       store.openLayerForEditing(layerId);
     });
   };
+
+  const handleStudioPreviewFrontend = useCallback(
+    (layerId: LayerId): void => {
+      const opened = store.openLayerForEditing(layerId, 'scripts');
+      if (!opened && layerId === store.getSnapshot().activeWork.draft.id) {
+        store.setActivePrimitiveTab('scripts');
+      }
+    },
+    [store],
+  );
 
   const handleOpenProjectLocalLayer = (projectId: LayerId, localLayerId: LayerId): void => {
     setStatusNotice(null);
@@ -1142,6 +1223,7 @@ export function PromptLanesBoardWidget({
           : {})}
         explorerOpen={explorerOpen}
         docPropsOpen={docPropsOpen}
+        studioAgentOpen={studioAgentOpen}
         autoSaveStatus={state.autoSaveStatus}
         hasPendingDirty={state.dirtyLayerIds.length > 0}
         {...(state.autoSaveError !== undefined ? { autoSaveError: state.autoSaveError } : {})}
@@ -1150,6 +1232,7 @@ export function PromptLanesBoardWidget({
         selectedOpeningId={effectiveOpeningId}
         onToggleExplorer={() => setExplorerOpen((prev) => !prev)}
         onToggleDocProps={() => setDocPropsOpen((prev) => !prev)}
+        onToggleStudioAgent={() => setStudioAgentOpen((prev) => !prev)}
         onSelectProjectRoot={() => store.selectSelfLayer()}
         onUpdateTitle={(title) => store.updateDraftMeta({ title })}
         onUpdateKind={(kind) => store.updateDraftMeta({ kind })}
@@ -1292,6 +1375,19 @@ export function PromptLanesBoardWidget({
 
           {renderRightDetailPane()}
         </section>
+
+        {/* ⑤ Column 5: Collapsible Studio AI Agent Copilot Dock */}
+        {studioAgentOpen && (
+          <StudioAgentPane
+            controller={studioAgentController}
+            catalog={state.catalog}
+            onFocusLayer={(layerId) => {
+              store.openLayerForEditing(layerId);
+            }}
+            onPreviewFrontend={handleStudioPreviewFrontend}
+            onClose={() => setStudioAgentOpen(false)}
+          />
+        )}
       </div>
 
       {/* Document / Layer Properties Modal Dialog */}

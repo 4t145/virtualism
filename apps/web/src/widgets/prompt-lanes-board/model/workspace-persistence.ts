@@ -1,4 +1,4 @@
-import { type LayerId, layerIdSchema } from '@virtualism/shared';
+import { type LayerId, layerIdSchema, type SessionId, sessionIdSchema } from '@virtualism/shared';
 import { z } from 'zod';
 import type { StudioPrimitiveKey } from './geometric-matrix.ts';
 import type { StudioStackFocus } from './layer-algebra-store.ts';
@@ -25,6 +25,8 @@ const persistedIdeWorkspaceSchema = z.object({
   focus: studioStackFocusSchema.optional(),
   activeTab: studioPrimitiveKeySchema.optional(),
   explorerOpen: z.boolean().optional(),
+  studioAgentOpen: z.boolean().optional(),
+  studioAgentSessionId: sessionIdSchema.optional(),
 });
 
 export interface PersistedIdeWorkspace {
@@ -32,6 +34,8 @@ export interface PersistedIdeWorkspace {
   readonly focus?: StudioStackFocus;
   readonly activeTab?: StudioPrimitiveKey;
   readonly explorerOpen?: boolean;
+  readonly studioAgentOpen?: boolean;
+  readonly studioAgentSessionId?: SessionId;
 }
 
 function getSafeStorage(): Storage | undefined {
@@ -69,6 +73,10 @@ export function readPersistedWorkspace(): PersistedIdeWorkspace | undefined {
       ...(data.focus !== undefined ? { focus: data.focus } : {}),
       ...(data.activeTab !== undefined ? { activeTab: data.activeTab } : {}),
       ...(data.explorerOpen !== undefined ? { explorerOpen: data.explorerOpen } : {}),
+      ...(data.studioAgentOpen !== undefined ? { studioAgentOpen: data.studioAgentOpen } : {}),
+      ...(data.studioAgentSessionId !== undefined
+        ? { studioAgentSessionId: data.studioAgentSessionId }
+        : {}),
     };
   } catch {
     return undefined;
@@ -86,6 +94,12 @@ export function writePersistedWorkspace(workspace: Readonly<PersistedIdeWorkspac
       ...(workspace.focus !== undefined ? { focus: workspace.focus } : {}),
       ...(workspace.activeTab !== undefined ? { activeTab: workspace.activeTab } : {}),
       ...(workspace.explorerOpen !== undefined ? { explorerOpen: workspace.explorerOpen } : {}),
+      ...(workspace.studioAgentOpen !== undefined
+        ? { studioAgentOpen: workspace.studioAgentOpen }
+        : {}),
+      ...(workspace.studioAgentSessionId !== undefined
+        ? { studioAgentSessionId: workspace.studioAgentSessionId }
+        : {}),
     };
     storage.setItem(WORKSPACE_STORAGE_KEY, JSON.stringify(payload));
   } catch {

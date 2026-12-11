@@ -10,6 +10,7 @@ import {
   PanelLeft,
   Play,
   SlidersHorizontal,
+  Sparkles,
 } from 'lucide-react';
 import { formatFluentAttribute, formatFluentMessage } from '../../../shared/i18n.ts';
 import {
@@ -36,6 +37,7 @@ export interface StudioHeaderBarProps {
   readonly focusedLocalLayer?: PromptLayerDef;
   readonly explorerOpen: boolean;
   readonly docPropsOpen: boolean;
+  readonly studioAgentOpen?: boolean;
   readonly autoSaveStatus: AutoSaveStatus;
   readonly hasPendingDirty: boolean;
   readonly autoSaveError?: string;
@@ -44,6 +46,7 @@ export interface StudioHeaderBarProps {
   readonly selectedOpeningId: string;
   readonly onToggleExplorer: () => void;
   readonly onToggleDocProps: () => void;
+  readonly onToggleStudioAgent?: () => void;
   readonly onSelectProjectRoot: () => void;
   readonly onUpdateTitle: (title: string) => void;
   readonly onUpdateKind: (kind: LayerKind) => void;
@@ -64,6 +67,7 @@ export function StudioHeaderBar({
   focusedLocalLayer,
   explorerOpen,
   docPropsOpen,
+  studioAgentOpen = false,
   autoSaveStatus,
   hasPendingDirty,
   autoSaveError,
@@ -72,6 +76,7 @@ export function StudioHeaderBar({
   selectedOpeningId,
   onToggleExplorer,
   onToggleDocProps,
+  onToggleStudioAgent,
   onSelectProjectRoot,
   onUpdateTitle,
   onUpdateKind,
@@ -252,6 +257,20 @@ export function StudioHeaderBar({
           <FileCode2 className="h-3.5 w-3.5" aria-hidden="true" />
           <span>{formatFluentMessage(l10n, 'lanes-studio-compile-preview-btn')}</span>
         </Button>
+
+        {onToggleStudioAgent !== undefined && (
+          <Button
+            variant={studioAgentOpen ? 'secondary' : 'ghost'}
+            size="sm"
+            className="h-8 gap-1.5 px-2.5 text-xs"
+            data-toggle-studio-agent="true"
+            aria-pressed={studioAgentOpen}
+            onClick={onToggleStudioAgent}
+          >
+            <Sparkles className="h-3.5 w-3.5 text-accent-primary" aria-hidden="true" />
+            <span>{formatFluentMessage(l10n, 'lanes-studio-ai-agent-btn')}</span>
+          </Button>
+        )}
 
         {availableOpenings.length > 1 && (
           <div className="w-36">

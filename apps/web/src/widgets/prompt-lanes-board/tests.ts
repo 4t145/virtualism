@@ -11,6 +11,7 @@ import {
   promptLayerDefSchema,
   readCastCapability,
   readOpeningsCapability,
+  SessionId,
   SLUG_ID_PATTERN,
 } from '@virtualism/shared';
 import { createElement } from 'react';
@@ -73,6 +74,7 @@ import {
 import {
   clearPersistedWorkspace,
   readPersistedWorkspace,
+  WORKSPACE_STORAGE_KEY,
   writePersistedWorkspace,
 } from './model/workspace-persistence.ts';
 import { AdvancedSandboxEditor } from './ui/editors/advanced-sandbox-editor.tsx';
@@ -2141,5 +2143,165 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
       i18nCtrl.dispose();
       themeCtrl.dispose();
     }
+  });
+
+  it('applies live external AI Agent mutations onto open projects, owned local layers, and deletions without losing sync', () => {
+    const store = createLayerAlgebraStore();
+    const projId = parseLayerId('proj-atelier');
+    const otherProjId = parseLayerId('proj-fallback');
+    const localId = parseLayerId('local-atelier-rules');
+
+    const initialProject: PromptLayerDef = {
+      id: projId,
+      version: '1.0.0',
+      title: 'Atelier Project',
+      kind: 'vrecipe',
+      includes: [localId],
+      sections: {
+        'core:intro': { mode: 'replace', content: 'Initial intro.' },
+      },
+    };
+    const initialLocal: PromptLayerDef = {
+      id: localId,
+      version: '1.0.0',
+      title: 'Atelier Rules',
+      kind: 'vlayer',
+      ownerProjectId: projId,
+      sections: {
+        'rules:base': { mode: 'replace', content: 'Old rule text.' },
+      },
+    };
+    const fallbackProject: PromptLayerDef = {
+      id: otherProjId,
+      version: '1.0.0',
+      title: 'Fallback Story',
+      kind: 'vrecipe',
+    };
+
+    store.loadCatalog([initialProject, initialLocal, fallbackProject]);
+    expect(store.openLayerForEditing(projId)).toBe(true);
+
+    // Clean catalog refresh updates open project draft immediately
+    store.loadCatalog([
+      {
+        ...initialProject,
+        title: 'Atelier Project Refreshed',
+      },
+      initialLocal,
+      fallbackProject,
+    ]);
+    expect(store.getSnapshot().activeWork.draft.title).toBe('Atelier Project Refreshed');
+    expect(store.getSnapshot().activeWork.isDirty).toBe(false);
+
+    // Dirty an edit locally, then receive authoritative external AI Agent mutation -> supersedes draft & clears dirty
+    store.upsertDraftSection('temp:draft', { mode: 'replace', content: 'Unsaved scratch' });
+    expect(store.getSnapshot().dirtyLayerIds).toContain(projId);
+
+    const prevSavedRev = store.getSnapshot().savedRevision;
+    const agentUpdatedProject: PromptLayerDef = {
+      ...initialProject,
+      title: 'Atelier Stage Edition',
+      sections: {
+        'core:intro': { mode: 'replace', content: 'Expanded intro by Studio Agent.' },
+        'world:mood': { mode: 'replace', content: 'Warm twilight studio.' },
+      },
+      sandboxUi: {
+        mode: 'stage',
+        title: 'Atelier Full Stage',
+        html: '<main id="atelier-stage">Stage Ready</main>',
+      },
+    };
+
+    store.applyExternalLayerMutations({ mutatedLayers: [agentUpdatedProject] });
+
+    const afterProjectMutation = store.getSnapshot();
+    expect(afterProjectMutation.activeWork.isNew).toBe(false);
+    expect(afterProjectMutation.activeWork.isDirty).toBe(false);
+    expect(afterProjectMutation.dirtyLayerIds).toEqual([]);
+    expect(afterProjectMutation.savedRevision).toBe(prevSavedRev + 1);
+    expect(afterProjectMutation.autoSaveStatus).toBe('saved');
+    expect(afterProjectMutation.activeWork.draft.title).toBe('Atelier Stage Edition');
+    expect(afterProjectMutation.activeWork.draft.sections?.['world:mood']?.content).toBe(
+      'Warm twilight studio.',
+    );
+    expect(afterProjectMutation.activeWork.draft.sandboxUi?.mode).toBe('stage');
+    expect(afterProjectMutation.folded.sandboxUi?.mode).toBe('stage');
+    expect(afterProjectMutation.folded.sections.map((s) => s.id)).toContain('world:mood');
+
+    // Focus owned local layer -> apply external mutation to local layer -> updates focusedLocalLayer & folded live
+    expect(store.openProjectLocalLayer(projId, localId)).toBe(true);
+    store.applyExternalLayerMutations({
+      mutatedLayers: [
+        {
+          ...initialLocal,
+          sections: {
+            'rules:base': { mode: 'replace', content: 'Updated deterministic rule text.' },
+          },
+        },
+      ],
+    });
+    const afterLocalMutation = store.getSnapshot();
+    expect(afterLocalMutation.focus).toEqual({ kind: 'local-layer', layerId: localId });
+    expect(afterLocalMutation.focusedLocalLayer?.layer.sections?.['rules:base']?.content).toBe(
+      'Updated deterministic rule text.',
+    );
+    expect(afterLocalMutation.folded.sections.find((s) => s.id === 'rules:base')?.content).toBe(
+      'Updated deterministic rule text.',
+    );
+
+    // External deletion of active project switches activeWork cleanly to fallback project
+    store.applyExternalLayerMutations({ deletedLayerIds: [projId, localId] });
+    const afterDelete = store.getSnapshot();
+    expect(afterDelete.activeWork.draft.id).toBe(otherProjId);
+    expect(afterDelete.focus).toEqual({ kind: 'self' });
+    expect(afterDelete.catalog.map((l) => l.id)).toEqual([otherProjId]);
+
+    // External deletion of last remaining project creates blank work cleanly
+    store.applyExternalLayerMutations({ deletedLayerIds: [otherProjId] });
+    expect(store.getSnapshot().activeWork.isNew).toBe(true);
+    expect(store.getSnapshot().catalog).toEqual([]);
+  });
+
+  it('persists studioAgentOpen and studioAgentSessionId while remaining backward-compatible with legacy workspace JSON', () => {
+    clearPersistedWorkspace();
+    const legacyRootId = parseLayerId('legacy-proj');
+    window.localStorage.setItem(
+      WORKSPACE_STORAGE_KEY,
+      JSON.stringify({
+        activeRootId: legacyRootId,
+        focus: { kind: 'self' },
+        activeTab: 'sections',
+        explorerOpen: true,
+      }),
+    );
+
+    const parsedLegacy = readPersistedWorkspace();
+    expect(parsedLegacy).toEqual({
+      activeRootId: legacyRootId,
+      focus: { kind: 'self' },
+      activeTab: 'sections',
+      explorerOpen: true,
+    });
+    expect(parsedLegacy?.studioAgentOpen).toBeUndefined();
+    expect(parsedLegacy?.studioAgentSessionId).toBeUndefined();
+
+    const studioSid = SessionId('vt-studio-persist-1');
+    writePersistedWorkspace({
+      activeRootId: legacyRootId,
+      focus: { kind: 'self' },
+      activeTab: 'scripts',
+      explorerOpen: false,
+      studioAgentOpen: true,
+      studioAgentSessionId: studioSid,
+    });
+    expect(readPersistedWorkspace()).toEqual({
+      activeRootId: legacyRootId,
+      focus: { kind: 'self' },
+      activeTab: 'scripts',
+      explorerOpen: false,
+      studioAgentOpen: true,
+      studioAgentSessionId: studioSid,
+    });
+    clearPersistedWorkspace();
   });
 });
