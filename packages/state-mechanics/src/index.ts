@@ -16,6 +16,7 @@ import {
 } from './projection.ts';
 import { registerStateMechanicsRpcHandlers } from './rpc-handlers.ts';
 import { SandboxRuntime } from './sandbox.ts';
+import { VirtualismStudioAgent } from './studio-agent.ts';
 import { createVirtualismTools } from './tools.ts';
 
 export {
@@ -58,6 +59,7 @@ export {
 export {
   registerSandboxRpcHandlers,
   registerStateMechanicsRpcHandlers,
+  registerStudioRpcHandlers,
 } from './rpc-handlers.ts';
 export {
   computeEffectiveSandboxCapabilities,
@@ -113,6 +115,28 @@ export {
   WORKER_BOOTSTRAP_SOURCE,
 } from './sandbox.ts';
 export {
+  buildStudioArchitectSystemPrompt,
+  createStudioTools,
+  type FoldedCompositionSummary,
+  MAX_HYDRATED_CAS_ASSETS_PER_TURN,
+  MAX_HYDRATED_LAYERS_PER_TURN,
+  MAX_INLINE_SVG_BYTES,
+  STUDIO_DELETE_LAYER_TOOL_NAME,
+  STUDIO_DESIGN_FRONTEND_TOOL_NAME,
+  STUDIO_INSPECT_WORKSPACE_TOOL_NAME,
+  STUDIO_READ_LAYER_TOOL_NAME,
+  STUDIO_TEST_MECHANIC_TOOL_NAME,
+  STUDIO_TOOL_NAMES,
+  STUDIO_UPSERT_LAYER_TOOL_NAME,
+  type StudioAgentDeps,
+  type StudioAttachmentsFace,
+  type StudioToolName,
+  type StudioToolsBundle,
+  type StudioToolsDeps,
+  summarizeFoldedComposition,
+  VirtualismStudioAgent,
+} from './studio-agent.ts';
+export {
   COMMIT_TURN_EFFECTS_TOOL_NAME,
   createVirtualismTools,
   MAX_EMPTY_PROSE_CONTINUATIONS,
@@ -164,6 +188,7 @@ export class VirtualismStateService extends Service {
   private mechanicsRegistry: VirtualismMechanicsRegistry | undefined;
   private branchOrchestrator: VirtualismBranchOrchestrator | undefined;
   private sandboxRuntime: SandboxRuntime | undefined;
+  private studioAgentService: VirtualismStudioAgent | undefined;
 
   constructor(ctx: Context, config: Config = {}) {
     super(ctx, 'virtualismState');
@@ -206,6 +231,23 @@ export class VirtualismStateService extends Service {
 
     this.ctx.effect(() => this.ctx.tools.include(tools.toolRegistry));
 
+    const validateModelSelection = async (selection: {
+      readonly provider: string;
+      readonly model: string;
+    }): Promise<void> => {
+      const llm: unknown = this.ctx.get('llm');
+      if (
+        typeof llm === 'object' &&
+        llm !== null &&
+        typeof Reflect.get(llm, 'resolveCallConfig') === 'function'
+      ) {
+        const resolveFn = Reflect.get(llm, 'resolveCallConfig') as (
+          sel: Readonly<{ provider: string; model: string }>,
+        ) => Promise<unknown>;
+        await resolveFn.call(llm, selection);
+      }
+    };
+
     const orchestrator = new VirtualismBranchOrchestrator({
       db: this.ctx.virtualismDb,
       assets: this.ctx.virtualismAssets,
@@ -213,19 +255,7 @@ export class VirtualismStateService extends Service {
       sessions: this.ctx.sessions,
       sessionQuery: this.ctx.sessionQuery,
       getAgentDefaultModel: () => this.ctx.get('agentDefaultModel'),
-      validateModelSelection: async (selection) => {
-        const llm: unknown = this.ctx.get('llm');
-        if (
-          typeof llm === 'object' &&
-          llm !== null &&
-          typeof Reflect.get(llm, 'resolveCallConfig') === 'function'
-        ) {
-          const resolveFn = Reflect.get(llm, 'resolveCallConfig') as (
-            sel: Readonly<{ provider: string; model: string }>,
-          ) => Promise<unknown>;
-          await resolveFn.call(llm, selection);
-        }
-      },
+      validateModelSelection,
       prompts: this.ctx.virtualismPrompts,
       worldStateHandle,
       ...(this.pluginConfig.sessionsRoot !== undefined
@@ -234,8 +264,26 @@ export class VirtualismStateService extends Service {
     });
     this.branchOrchestrator = orchestrator;
 
+    const studioAgent = new VirtualismStudioAgent({
+      assets: this.ctx.virtualismAssets,
+      prompts: this.ctx.virtualismPrompts,
+      sessions: this.ctx.sessions,
+      agents: this.ctx.agents,
+      sandboxRunner: sandbox.runner,
+      getAgentDefaultModel: () => this.ctx.get('agentDefaultModel'),
+      getAttachments: () => this.ctx.get('attachments'),
+      getSessionTitle: () => this.ctx.get('sessionTitle'),
+      validateModelSelection,
+    });
+    this.studioAgentService = studioAgent;
+
+    this.ctx.effect(() => this.ctx.tools.include(studioAgent.toolRegistry));
     this.ctx.effect(() =>
-      registerStateMechanicsRpcHandlers(this.ctx.virtualismRpc, orchestrator, sandbox),
+      this.ctx.virtualismPrompts.registerStudioAgentHooks(studioAgent.lifecycleHooks),
+    );
+
+    this.ctx.effect(() =>
+      registerStateMechanicsRpcHandlers(this.ctx.virtualismRpc, orchestrator, sandbox, studioAgent),
     );
   }
 
@@ -277,6 +325,16 @@ export class VirtualismStateService extends Service {
       );
     }
     return this.sandboxRuntime;
+  }
+
+  get studioAgent(): VirtualismStudioAgent {
+    if (this.studioAgentService === undefined) {
+      throw new DomainError(
+        'STATE_NOT_INITIALIZED',
+        'VirtualismStateService studio agent is not initialized',
+      );
+    }
+    return this.studioAgentService;
   }
 }
 

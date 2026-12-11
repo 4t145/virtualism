@@ -1,6 +1,37 @@
 import { VIRTUALISM_RPC_SCHEMAS, type VirtualismRpcRegistryFace } from '@virtualism/shared';
 import type { VirtualismBranchOrchestrator } from './branches.ts';
 import type { SandboxRuntime } from './sandbox.ts';
+import type { VirtualismStudioAgent } from './studio-agent.ts';
+
+/**
+ * Reversibly registers Studio Agent session & workspace context endpoints
+ * (`studio/createSession`, `studio/setWorkspaceContext`) onto `ctx.virtualismRpc`.
+ */
+export function registerStudioRpcHandlers(
+  rpc: VirtualismRpcRegistryFace,
+  studioAgent: VirtualismStudioAgent,
+): () => void {
+  const disposers: Array<() => void> = [
+    rpc.register(
+      'studio/createSession',
+      VIRTUALISM_RPC_SCHEMAS['studio/createSession'].request,
+      VIRTUALISM_RPC_SCHEMAS['studio/createSession'].response,
+      (req, signal) => studioAgent.createSession(req, signal),
+    ),
+    rpc.register(
+      'studio/setWorkspaceContext',
+      VIRTUALISM_RPC_SCHEMAS['studio/setWorkspaceContext'].request,
+      VIRTUALISM_RPC_SCHEMAS['studio/setWorkspaceContext'].response,
+      (req, signal) => studioAgent.setWorkspaceContext(req, signal),
+    ),
+  ];
+
+  return () => {
+    for (let i = disposers.length - 1; i >= 0; i -= 1) {
+      disposers[i]?.();
+    }
+  };
+}
 
 /**
  * Reversibly registers Tier-1 sandbox permissions and script test endpoints
@@ -40,13 +71,15 @@ export function registerSandboxRpcHandlers(
 }
 
 /**
- * Reversibly registers all Phase 2 session, branch, diagnostics, and optional
- * Tier-1 sandbox endpoints onto `ctx.virtualismRpc` (`/virtualism` authenticated RPC channel).
+ * Reversibly registers all Phase 2 session, branch, diagnostics, optional
+ * Tier-1 sandbox, and Studio Agent endpoints onto `ctx.virtualismRpc`
+ * (`/virtualism` authenticated RPC channel).
  */
 export function registerStateMechanicsRpcHandlers(
   rpc: VirtualismRpcRegistryFace,
   orchestrator: VirtualismBranchOrchestrator,
   sandbox?: SandboxRuntime,
+  studioAgent?: VirtualismStudioAgent,
 ): () => void {
   const disposers: Array<() => void> = [
     rpc.register(
@@ -107,6 +140,9 @@ export function registerStateMechanicsRpcHandlers(
 
   if (sandbox !== undefined) {
     disposers.push(registerSandboxRpcHandlers(rpc, sandbox));
+  }
+  if (studioAgent !== undefined) {
+    disposers.push(registerStudioRpcHandlers(rpc, studioAgent));
   }
 
   return () => {

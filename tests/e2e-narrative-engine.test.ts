@@ -939,6 +939,8 @@ describe('Virtualism full-stack Cordis + SQLite E2E narrative engine', () => {
           'sandbox/testScript',
           'sessions/createFromLayers',
           'sessions/submitLocalAction',
+          'studio/createSession',
+          'studio/setWorkspaceContext',
           'triggers/probe',
         ]);
 
