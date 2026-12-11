@@ -89,6 +89,7 @@ export interface FoldedPrimitivesViewProps {
   readonly onPromoteToRecipe?: () => void;
   readonly onOpenFullFrontendPreview?: (surface: SandboxUiSurfaceDef) => void;
   readonly onJumpToEditSandboxUi?: () => void;
+  readonly onRequestAiFullStageDesign?: (targetLayerId?: LayerId) => void;
 }
 
 function isStudioPrimitiveKey(value: string): value is StudioPrimitiveKey {
@@ -135,6 +136,7 @@ export function FoldedPrimitivesView({
   onPromoteToRecipe,
   onOpenFullFrontendPreview,
   onJumpToEditSandboxUi,
+  onRequestAiFullStageDesign,
 }: FoldedPrimitivesViewProps) {
   const { l10n } = useLocalization();
   const { service: studioService } = useTavernStudioState();
@@ -669,17 +671,45 @@ export function FoldedPrimitivesView({
           )}
 
           {folded.sandboxUi !== undefined ? (
-            <SandboxPreviewWorkbench
-              surface={folded.sandboxUi}
-              folded={folded}
-              worldTitle={selfDraft.title}
-              {...(onOpenFullFrontendPreview !== undefined
-                ? { onExpandFullPreview: onOpenFullFrontendPreview }
-                : {})}
-              {...(onJumpToEditSandboxUi !== undefined
-                ? { onEditHtml: onJumpToEditSandboxUi }
-                : {})}
-            />
+            <div className="space-y-2">
+              {onRequestAiFullStageDesign !== undefined && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border-subtle bg-surface-canvas px-3 py-2">
+                  <div className="flex min-w-0 items-center gap-1.5 font-medium text-fg-primary">
+                    <LayoutPanelTop
+                      className="h-3.5 w-3.5 shrink-0 text-accent-primary"
+                      aria-hidden="true"
+                    />
+                    <span className="truncate">
+                      {formatFluentMessage(l10n, 'lanes-sandbox-ui-heading')}
+                    </span>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="default"
+                    size="sm"
+                    className="h-7 shrink-0 px-2.5 text-xs"
+                    data-ai-design-full-stage="true"
+                    onClick={() => onRequestAiFullStageDesign()}
+                  >
+                    <Sparkles className="h-3 w-3" aria-hidden="true" />
+                    <span>
+                      {formatFluentMessage(l10n, 'lanes-sandbox-ui-ai-upgrade-full-stage-btn')}
+                    </span>
+                  </Button>
+                </div>
+              )}
+              <SandboxPreviewWorkbench
+                surface={folded.sandboxUi}
+                folded={folded}
+                worldTitle={selfDraft.title}
+                {...(onOpenFullFrontendPreview !== undefined
+                  ? { onExpandFullPreview: onOpenFullFrontendPreview }
+                  : {})}
+                {...(onJumpToEditSandboxUi !== undefined
+                  ? { onEditHtml: onJumpToEditSandboxUi }
+                  : {})}
+              />
+            </div>
           ) : (
             <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-dashed border-border-subtle bg-surface-canvas/50 p-3.5">
               <div className="flex min-w-0 items-start gap-2">
@@ -701,19 +731,38 @@ export function FoldedPrimitivesView({
                   </p>
                 </div>
               </div>
-              {onJumpToEditSandboxUi !== undefined && (
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  className="h-7 shrink-0 px-2.5 text-xs"
-                  data-merged-configure-sandbox-ui="true"
-                  onClick={onJumpToEditSandboxUi}
-                >
-                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{formatFluentMessage(l10n, 'lanes-merged-configure-sandbox-ui-btn')}</span>
-                </Button>
-              )}
+              <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                {onRequestAiFullStageDesign !== undefined && (
+                  <Button
+                    type="button"
+                    variant="default"
+                    size="sm"
+                    className="h-7 shrink-0 px-2.5 text-xs"
+                    data-ai-design-full-stage="true"
+                    onClick={() => onRequestAiFullStageDesign()}
+                  >
+                    <Sparkles className="h-3 w-3" aria-hidden="true" />
+                    <span>
+                      {formatFluentMessage(l10n, 'lanes-sandbox-ui-ai-design-full-stage-btn')}
+                    </span>
+                  </Button>
+                )}
+                {onJumpToEditSandboxUi !== undefined && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    className="h-7 shrink-0 px-2.5 text-xs"
+                    data-merged-configure-sandbox-ui="true"
+                    onClick={onJumpToEditSandboxUi}
+                  >
+                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>
+                      {formatFluentMessage(l10n, 'lanes-merged-configure-sandbox-ui-btn')}
+                    </span>
+                  </Button>
+                )}
+              </div>
             </div>
           )}
 

@@ -511,6 +511,22 @@ lanes-sandbox-ui-preview-turns-badge =
         [one] 1 preview turn
        *[other] { $count } preview turns
     }
+lanes-sandbox-ui-preview-host-chat-badge = Native Main Dialogue Preview
+lanes-sandbox-ui-preview-host-chat-empty = No story turns yet. Send a test action below or trigger sendPrompt from your custom interface.
+lanes-sandbox-ui-preview-host-chat-input =
+    .placeholder = Type a test action in the preview dialogue box…
+    .aria-label = Preview main dialogue test input
+lanes-sandbox-ui-preview-host-chat-send = Send
+lanes-sandbox-ui-preview-missing-bridge-notice = This custom HTML does not embed story dialogue yet (snap.turns / sendPrompt), so Virtualism preserves the native main dialogue box automatically.
+lanes-sandbox-ui-preview-log-cancel = Frontend requested cancelTurn()
+lanes-sandbox-ui-preview-log-regenerate = Frontend requested regenerateTurn({ $turn })
+lanes-sandbox-ui-ai-design-full-stage-btn = Design Full-Screen UI with AI
+lanes-sandbox-ui-ai-upgrade-full-stage-btn = Upgrade to Full-Screen UI with AI
+lanes-sandbox-ui-stage-missing-bridge-desc = This full-screen HTML does not yet reference snap.turns dialogue rendering or window.Virtualism.sendPrompt input submission. Until integrated, Virtualism automatically keeps a fallback native dialogue column alongside it so the main dialogue box never disappears.
+lanes-sandbox-ui-ai-integrate-dialogue-btn = Ask AI to Integrate Main Dialogue Box
+lanes-ai-design-full-stage-upgrade-prompt = Based on the theme, world state, and mechanics of { $project }, upgrade/redesign { $ui } into a 100% full-viewport custom game interface (mode: "stage") that natively integrates the story dialogue stream (rendering snap.turns narration and actor speech), the main player composer (calling window.Virtualism.sendPrompt, plus cancelTurn and regenerateTurn controls), and the existing custom panels using adaptive light/dark theme tokens.
+lanes-ai-design-full-stage-create-prompt = Based on the theme, world state, cast, and mechanics of { $target }, design a 100% full-viewport custom game interface (mode: "stage") taking over the entire screen, natively integrating the story dialogue stream (rendering snap.turns narration and actor speech), the main player composer (calling window.Virtualism.sendPrompt, plus cancelTurn and regenerateTurn controls), and custom interactive panels using adaptive light/dark theme tokens.
+lanes-ai-design-full-stage-create-prompt-generic = Based on the active project's theme, world state, cast, and mechanics, design a 100% full-viewport custom game interface (mode: "stage") taking over the entire screen, natively integrating the story dialogue stream (rendering snap.turns narration and actor speech), the main player composer (calling window.Virtualism.sendPrompt, plus cancelTurn and regenerateTurn controls), and custom interactive panels using adaptive light/dark theme tokens.
 lanes-frontend-preview-dialog-title = Live Custom HTML UI Preview
 lanes-frontend-preview-dialog-desc = Interact with this custom HTML surface inside a cross-origin-isolated sandbox with viewport presets, reload, state inspection, and simulated narrative turns.
 lanes-frontend-preview-jump-editor-btn = Edit HTML Code

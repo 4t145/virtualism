@@ -649,6 +649,8 @@ describe('VirtualismStudioAgent, scoped Studio tools, and multimodal hydration',
       expect(assembledStudioPrompt).toContain('mode: "hud"');
       expect(assembledStudioPrompt).toContain('snap.turns');
       expect(assembledStudioPrompt).toContain('window.Virtualism.sendPrompt');
+      expect(assembledStudioPrompt).toContain('window.Virtualism.cancelTurn');
+      expect(assembledStudioPrompt).toContain('window.Virtualism.regenerateTurn');
       expect(assembledStudioPrompt).toContain('window.Virtualism.onState');
       expect(assembledStudioPrompt).toContain('var(--vt-surface-canvas)');
       expect(assembledStudioPrompt).not.toContain('STORY_PREFIX');

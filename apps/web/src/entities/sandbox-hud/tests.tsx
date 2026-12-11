@@ -112,8 +112,35 @@ describe('entities/sandbox-hud', () => {
       uri: `cas://sha256/${SHA_A}`,
     });
 
-    // Rejects unknown types, empty prompts, empty resolve-cas fields, or non-object stateMerge
+    expect(
+      parseSandboxInboundMessage({
+        type: 'virtualism:cancel-turn',
+      }),
+    ).toEqual({
+      type: 'virtualism:cancel-turn',
+    });
+
+    expect(
+      parseSandboxInboundMessage({
+        type: 'virtualism:regenerate-turn',
+        turn: 2,
+      }),
+    ).toEqual({
+      type: 'virtualism:regenerate-turn',
+      turn: 2,
+    });
+
+    // Rejects unknown types, empty prompts, invalid regenerate turns, empty resolve-cas fields, or non-object stateMerge
     expect(parseSandboxInboundMessage({ type: 'unknown', prompt: 'hi' })).toBeUndefined();
+    expect(
+      parseSandboxInboundMessage({ type: 'virtualism:regenerate-turn', turn: 0 }),
+    ).toBeUndefined();
+    expect(
+      parseSandboxInboundMessage({ type: 'virtualism:regenerate-turn', turn: 1.5 }),
+    ).toBeUndefined();
+    expect(
+      parseSandboxInboundMessage({ type: 'virtualism:regenerate-turn', turn: -2 }),
+    ).toBeUndefined();
     expect(
       parseSandboxInboundMessage({ type: 'virtualism:prompt', prompt: '   ' }),
     ).toBeUndefined();
@@ -155,6 +182,8 @@ describe('entities/sandbox-hud', () => {
     const fakeWin: {
       Virtualism?: {
         onState: (cb: (s: Record<string, unknown>) => void) => () => void;
+        cancelTurn: () => void;
+        regenerateTurn: (turnNum: unknown) => void;
         resolveAsset: (uri: unknown) => Promise<unknown>;
       };
       addEventListener: (name: string, fn: (event: { data: unknown }) => void) => void;
@@ -273,6 +302,21 @@ describe('entities/sandbox-hud', () => {
       });
     }
     expect(await missingPromise).toBe('');
+
+    // cancelTurn and regenerateTurn bridge helpers post validated messages and ignore invalid turns
+    const postedBeforeControls = postedToParent.length;
+    fakeWin.Virtualism?.cancelTurn();
+    fakeWin.Virtualism?.regenerateTurn(3);
+    fakeWin.Virtualism?.regenerateTurn(4.9);
+    fakeWin.Virtualism?.regenerateTurn(0);
+    fakeWin.Virtualism?.regenerateTurn(-1);
+    fakeWin.Virtualism?.regenerateTurn('not-a-number');
+
+    expect(postedToParent.slice(postedBeforeControls)).toEqual([
+      { type: 'virtualism:cancel-turn' },
+      { type: 'virtualism:regenerate-turn', turn: 3 },
+      { type: 'virtualism:regenerate-turn', turn: 4 },
+    ]);
   });
 
   it('extracts, fetches with same-origin credentials, caches, and substitutes CAS URIs in HTML and actors', async () => {
@@ -350,6 +394,8 @@ describe('entities/sandbox-hud', () => {
 
     const onLocalAction = vi.fn();
     const onSendPrompt = vi.fn();
+    const onCancelTurn = vi.fn();
+    const onRegenerateTurn = vi.fn();
     const elenaId = parseCharacterId('elena');
 
     try {
@@ -374,6 +420,8 @@ describe('entities/sandbox-hud', () => {
             }}
             onLocalAction={onLocalAction}
             onSendPrompt={onSendPrompt}
+            onCancelTurn={onCancelTurn}
+            onRegenerateTurn={onRegenerateTurn}
           />
         </LocalizationProvider>,
       );
@@ -450,6 +498,31 @@ describe('entities/sandbox-hud', () => {
         }),
       );
       expect(onSendPrompt).toHaveBeenCalledWith('Step onto the rain-slicked pier.');
+
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          source: fakeIframeWindow,
+          data: { type: 'virtualism:cancel-turn' },
+        }),
+      );
+      expect(onCancelTurn).toHaveBeenCalledTimes(1);
+
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          source: fakeIframeWindow,
+          data: { type: 'virtualism:regenerate-turn', turn: 3 },
+        }),
+      );
+      expect(onRegenerateTurn).toHaveBeenCalledWith(3);
+
+      // Invalid turn number is rejected before reaching callback
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          source: fakeIframeWindow,
+          data: { type: 'virtualism:regenerate-turn', turn: 0 },
+        }),
+      );
+      expect(onRegenerateTurn).toHaveBeenCalledTimes(1);
 
       // Collapsing unmounts the iframe cleanly
       const toggleBtn = container.querySelector('[data-sandbox-ui-toggle="true"]');

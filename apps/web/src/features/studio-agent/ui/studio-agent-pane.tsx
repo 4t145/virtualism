@@ -5,6 +5,7 @@ import {
   type FoldedLayerComposition,
   formatLayerMention,
   formatProjectMention,
+  formatUiMention,
   isTopLevelProject,
   type LayerId,
   type ParsedStudioElementMention,
@@ -223,6 +224,11 @@ function renderChipIcon(kind: ParsedStudioElementMention['kind']) {
   }
 }
 
+export interface StudioAgentComposerInject {
+  readonly nonce: number;
+  readonly text: string;
+}
+
 export interface StudioAgentPaneProps {
   readonly controller: StudioAgentStore;
   readonly catalog: readonly PromptLayerDef[];
@@ -230,6 +236,7 @@ export interface StudioAgentPaneProps {
   readonly activeRootDraft?: PromptLayerDef;
   readonly focusedLayer?: PromptLayerDef;
   readonly layerTitles?: ReadonlyMap<LayerId, string>;
+  readonly pendingComposerInject?: StudioAgentComposerInject;
   readonly onFocusLayer: (layerId: LayerId) => void;
   readonly onPreviewFrontend: (layerId: LayerId) => void;
   readonly onNavigateToMention?: (mention: ParsedStudioElementMention) => void;
@@ -243,6 +250,7 @@ export function StudioAgentPane({
   activeRootDraft,
   focusedLayer: focusedLayerProp,
   layerTitles,
+  pendingComposerInject,
   onFocusLayer,
   onPreviewFrontend,
   onNavigateToMention,
@@ -267,6 +275,31 @@ export function StudioAgentPane({
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const lastAppliedInjectNonceRef = useRef<number | null>(null);
+
+  const populateComposerAndFocus = useCallback((nextText: string): void => {
+    setComposerText(nextText);
+    setCaretOffset(nextText.length);
+    setDismissedAtOffset(null);
+    requestAnimationFrame(() => {
+      const input = textareaRef.current;
+      if (input !== null) {
+        input.focus();
+        input.setSelectionRange(nextText.length, nextText.length);
+      }
+    });
+  }, []);
+
+  useEffect(() => {
+    if (
+      pendingComposerInject === undefined ||
+      lastAppliedInjectNonceRef.current === pendingComposerInject.nonce
+    ) {
+      return;
+    }
+    lastAppliedInjectNonceRef.current = pendingComposerInject.nonce;
+    populateComposerAndFocus(pendingComposerInject.text);
+  }, [pendingComposerInject, populateComposerAndFocus]);
 
   const layerById = useMemo(() => {
     const map = new Map<LayerId, PromptLayerDef>();
@@ -646,6 +679,43 @@ export function StudioAgentPane({
           ? formatProjectMention(focusedLayer.id)
           : formatLayerMention(focusedLayer.id)
         : undefined;
+
+  const activeSandboxUiLayerId = useMemo<LayerId | undefined>(() => {
+    if (activeFolded !== undefined && activeFolded.sandboxUi !== undefined) {
+      for (let i = activeFolded.layerOrder.length - 1; i >= 0; i -= 1) {
+        const candidateId = activeFolded.layerOrder[i];
+        if (candidateId === undefined) {
+          continue;
+        }
+        const candidate = layerById.get(candidateId);
+        if (candidate?.sandboxUi !== undefined) {
+          return candidate.sandboxUi === null ? undefined : candidate.id;
+        }
+      }
+    }
+    if (focusedLayer?.sandboxUi !== undefined && focusedLayer.sandboxUi !== null) {
+      return focusedLayer.id;
+    }
+    if (activeProject?.sandboxUi !== undefined && activeProject.sandboxUi !== null) {
+      return activeProject.id;
+    }
+    return undefined;
+  }, [activeFolded, layerById, focusedLayer, activeProject]);
+
+  const quickFullStagePrompt = useMemo(() => {
+    if (activeSandboxUiLayerId !== undefined && starterTargetMention !== undefined) {
+      return formatFluentMessage(l10n, 'studio-agent-quick-full-stage-prompt-upgrade', {
+        project: starterTargetMention,
+        ui: formatUiMention(activeSandboxUiLayerId),
+      });
+    }
+    if (starterTargetMention !== undefined) {
+      return formatFluentMessage(l10n, 'studio-agent-quick-full-stage-prompt', {
+        target: starterTargetMention,
+      });
+    }
+    return formatFluentMessage(l10n, 'studio-agent-quick-full-stage-prompt-generic');
+  }, [activeSandboxUiLayerId, starterTargetMention, l10n]);
 
   const starterPrompts = useMemo(
     () => [
@@ -1071,6 +1141,23 @@ export function StudioAgentPane({
             </div>
 
             <div className="space-y-1.5">
+              <button
+                type="button"
+                data-copilot-quick-full-stage="true"
+                disabled={snapshot.creatingSession || snapshot.isStreaming}
+                onClick={() => populateComposerAndFocus(quickFullStagePrompt)}
+                className="flex w-full items-center justify-between gap-2 rounded-lg border border-accent-primary/45 bg-accent-primary/10 px-2.5 py-2 text-left text-xs font-medium text-fg-primary transition-colors hover:border-accent-primary hover:bg-accent-primary/15 disabled:opacity-50 cursor-pointer"
+              >
+                <span className="flex min-w-0 items-center gap-1.5 leading-snug">
+                  <Sparkles
+                    className="h-3.5 w-3.5 shrink-0 text-accent-primary"
+                    aria-hidden="true"
+                  />
+                  <span>{formatFluentMessage(l10n, 'studio-agent-quick-full-stage-chip')}</span>
+                </span>
+                <ArrowUp className="h-3.5 w-3.5 shrink-0 text-accent-primary" aria-hidden="true" />
+              </button>
+
               {starterPrompts.map((starter) => (
                 <button
                   key={starter.id}

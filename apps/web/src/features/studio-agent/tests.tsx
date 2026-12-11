@@ -2098,4 +2098,103 @@ describe('features/studio-agent', () => {
       i18nCtrl.dispose();
     }
   });
+
+  it('supports quick full-stage design starter chip and pendingComposerInject draft population', async () => {
+    const i18nCtrl = createTavernI18nService({ initialLocale: 'en-US' });
+    const disposeI18n = i18nCtrl.service.registerResources({
+      namespace: 'features.studio-agent',
+      resources: { 'zh-CN': studioAgentZhCn, 'en-US': studioAgentEnUs },
+    });
+
+    const projId = parseLayerId('proj-quick-stage');
+    const projectWithUi = makeLayer('proj-quick-stage', 'Quick Stage World', {
+      sandboxUi: {
+        mode: 'sidebar',
+        title: 'Old Sidebar',
+        html: '<aside>Phone</aside>',
+      },
+    });
+    const folded = foldLayerStack([projectWithUi]);
+
+    const rpc = createTavernRpcClient({
+      async call(_channel, endpoint) {
+        if (endpoint === 'assets/listMedia') {
+          return { ok: true, value: { media: [] } };
+        }
+        return { ok: false, error: { code: 'UNKNOWN', message: endpoint, details: {} } };
+      },
+    });
+    const remote: StudioAgentRemoteFace = {
+      session: {
+        list: async () => ({ ok: true, value: { items: [], hasMore: false } }),
+      },
+    };
+
+    const controller = createStudioAgentStore({
+      rpc,
+      remote,
+      initialWorkspaceFocus: { activeProjectId: projId, focusedLayerId: projId },
+    });
+
+    try {
+      const { container, rerender } = render(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <StudioAgentPane
+            controller={controller}
+            catalog={[projectWithUi]}
+            activeFolded={folded}
+            activeRootDraft={projectWithUi}
+            focusedLayer={projectWithUi}
+            onFocusLayer={() => undefined}
+            onPreviewFrontend={() => undefined}
+            onClose={() => undefined}
+          />
+        </LocalizationProvider>,
+      );
+
+      // Quick full-stage starter chip populates composer with @project and @ui references without auto-sending
+      const quickChip = container.querySelector(
+        '[data-copilot-quick-full-stage="true"]',
+      ) as HTMLElement | null;
+      expect(quickChip).not.toBeNull();
+      if (quickChip !== null) {
+        fireEvent.click(quickChip);
+      }
+
+      const textarea = container.querySelector(
+        '[data-studio-agent-input="true"]',
+      ) as HTMLTextAreaElement;
+      expect(textarea.value).toContain(`@project:${projId}`);
+      expect(textarea.value).toContain(`@ui:${projId}`);
+      expect(textarea.value).toContain('mode: "stage"');
+
+      // pendingComposerInject updates composer programmatically whenever nonce increments
+      rerender(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <StudioAgentPane
+            controller={controller}
+            catalog={[projectWithUi]}
+            activeFolded={folded}
+            activeRootDraft={projectWithUi}
+            focusedLayer={projectWithUi}
+            pendingComposerInject={{
+              nonce: 1,
+              text: `Custom injected prompt for @project:${projId}`,
+            }}
+            onFocusLayer={() => undefined}
+            onPreviewFrontend={() => undefined}
+            onClose={() => undefined}
+          />
+        </LocalizationProvider>,
+      );
+
+      await waitFor(() => {
+        expect(textarea.value).toBe(`Custom injected prompt for @project:${projId}`);
+      });
+    } finally {
+      controller.dispose();
+      disposeI18n();
+      i18nCtrl.dispose();
+    }
+  });
 });

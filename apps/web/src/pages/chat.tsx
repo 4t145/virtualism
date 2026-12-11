@@ -11,11 +11,13 @@ import {
   type LayerId,
   type LayerOpeningDef,
   type LocalActionPayload,
+  layerIdSchema,
   linearizeLayerIncludes,
   PLUGIN_RECORD_TYPES,
   type PromptLayerDef,
   readCastCapability,
   readOpeningsCapability,
+  type SandboxUiSurfaceDef,
   type ScenarioLockPayload,
   type SessionId,
   type TurnEffectsPayload,
@@ -191,6 +193,7 @@ export function ChatPage() {
   const activeSessionIdRef = useRef(activeSessionId);
   activeSessionIdRef.current = activeSessionId;
   const userChoseLauncherRef = useRef(false);
+  const lastAutoCollapsedSessionKeyRef = useRef<string | null>(null);
 
   const turnStore = useMemo(() => createTurnStreamStore(), []);
   const worldStateStore = useMemo(() => createWorldStateDiffStore(), []);
@@ -369,6 +372,60 @@ export function ChatPage() {
     [a2uiSurfaces],
   );
 
+  const availableLayerById = useMemo(() => {
+    const map = new Map<LayerId, PromptLayerDef>();
+    for (const layer of availableLayers) {
+      map.set(layer.id, layer);
+    }
+    return map;
+  }, [availableLayers]);
+
+  // Live hot-sync of `sandboxUi` from current workspace layers so Studio frontend edits take effect
+  // immediately on existing sessions without touching `compiledTier0` or Prefix KV Cache stability.
+  const effectiveSandboxUi = useMemo<SandboxUiSurfaceDef | undefined>(() => {
+    if (availableLayerById.size === 0) {
+      return timeline.sandboxUi;
+    }
+    if (timeline.layerOrder !== undefined && timeline.layerOrder.length > 0) {
+      const orderedLayers: PromptLayerDef[] = [];
+      for (const layerId of timeline.layerOrder) {
+        const layer = availableLayerById.get(layerId);
+        if (layer === undefined) {
+          return timeline.sandboxUi;
+        }
+        orderedLayers.push(layer);
+      }
+      return foldLayerStack(orderedLayers).sandboxUi;
+    }
+    if (timeline.scenarioId !== undefined) {
+      const parsedScenarioLayerId = layerIdSchema.safeParse(timeline.scenarioId);
+      if (parsedScenarioLayerId.success) {
+        const scenarioLayer = availableLayerById.get(parsedScenarioLayerId.data);
+        if (scenarioLayer !== undefined) {
+          return previewStoryFold(scenarioLayer, availableLayerById).sandboxUi;
+        }
+      }
+    }
+    return timeline.sandboxUi;
+  }, [availableLayerById, timeline.layerOrder, timeline.scenarioId, timeline.sandboxUi]);
+
+  // Auto-collapse the 256px left Sessions drawer once per `(sessionId, mode)` transition when
+  // entering `stage` or `sidebar` sessions so the custom interface & main dialogue stay spacious.
+  const activeSandboxUiMode = effectiveSandboxUi?.mode;
+  useEffect(() => {
+    if (activeSessionId === undefined) {
+      lastAutoCollapsedSessionKeyRef.current = null;
+      return;
+    }
+    if (activeSandboxUiMode === 'stage' || activeSandboxUiMode === 'sidebar') {
+      const transitionKey = `${activeSessionId}:${activeSandboxUiMode}`;
+      if (lastAutoCollapsedSessionKeyRef.current !== transitionKey) {
+        lastAutoCollapsedSessionKeyRef.current = transitionKey;
+        setShowSessions(false);
+      }
+    }
+  }, [activeSessionId, activeSandboxUiMode]);
+
   const storyData = useMemo<StoryRenderData>(
     () => ({
       ...(activeSessionId !== undefined ? { sessionId: activeSessionId } : {}),
@@ -387,7 +444,7 @@ export function ChatPage() {
       worldState,
       hudSurfaces,
       a2uiSurfaces,
-      ...(timeline.sandboxUi !== undefined ? { sandboxUi: timeline.sandboxUi } : {}),
+      ...(effectiveSandboxUi !== undefined ? { sandboxUi: effectiveSandboxUi } : {}),
     }),
     [
       activeSessionId,
@@ -399,7 +456,7 @@ export function ChatPage() {
       timeline.turns,
       timeline.dramaXmlEnabled,
       timeline.characters,
-      timeline.sandboxUi,
+      effectiveSandboxUi,
       isStreaming,
       streamError,
       worldState,

@@ -116,7 +116,7 @@ describe('widgets/story-stage DefaultStoryRenderer stage & hud modes', () => {
     const stageSurface: SandboxUiSurfaceDef = {
       title: 'Custom Harbor VN',
       mode: 'stage',
-      html: '<main id="vn-root">Stage Canvas</main>',
+      html: '<main id="vn-root">Stage Canvas</main><script>window.Virtualism.onState(s => s.turns); const go = (t) => window.Virtualism.sendPrompt(t);</script>',
     };
 
     try {
@@ -136,6 +136,7 @@ describe('widgets/story-stage DefaultStoryRenderer stage & hud modes', () => {
           .querySelector('[data-default-story-renderer="true"]')
           ?.getAttribute('data-story-stage-mode'),
       ).toBe('stage');
+      expect(container.querySelector('[data-stage-fallback-narrative-pane="true"]')).toBeNull();
       expect(
         container
           .querySelector('[data-sandbox-ui-frame="true"]')
@@ -172,6 +173,22 @@ describe('widgets/story-stage DefaultStoryRenderer stage & hud modes', () => {
         }),
         '*',
       );
+
+      // Verify full-parity cancelTurn & regenerateTurn bridge messages route cleanly to story actions
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          source: fakeIframeWindow,
+          data: { type: 'virtualism:cancel-turn' },
+        }),
+      );
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          source: fakeIframeWindow,
+          data: { type: 'virtualism:regenerate-turn', turn: 1 },
+        }),
+      );
+      expect(actions.cancelTurn).toHaveBeenCalledTimes(1);
+      expect(actions.regenerateTurn).toHaveBeenCalledWith(1);
 
       // 1-click escape hatch switches to Classic View with stream, composer, and return bar
       const switchClassicBtn = container.querySelector('[data-toggle-stage-classic="true"]');
@@ -337,11 +354,9 @@ describe('widgets/story-stage DefaultStoryRenderer stage & hud modes', () => {
         </LocalizationProvider>,
       );
 
-      expect(
-        container
-          .querySelector('[data-default-story-renderer="true"]')
-          ?.getAttribute('data-story-stage-mode'),
-      ).toBe('sidebar');
+      const rootRenderer = container.querySelector('[data-default-story-renderer="true"]');
+      expect(rootRenderer?.getAttribute('data-story-stage-mode')).toBe('sidebar');
+      expect(rootRenderer?.className).toContain('md:flex-row');
       expect(container.querySelector('[data-story-sidebar-pane="true"]')).not.toBeNull();
       expect(container.querySelector('[data-story-narrative-pane="true"]')).not.toBeNull();
       expect(
@@ -355,6 +370,111 @@ describe('widgets/story-stage DefaultStoryRenderer stage & hud modes', () => {
       const iframe = container.querySelector('iframe');
       expect(iframe).not.toBeNull();
       expect(iframe?.style.height).toBe('');
+
+      // Collapsing & re-expanding sidebar keeps narrative stream & composer uninterrupted
+      const collapseSidebarBtn = container.querySelector(
+        '[data-toggle-story-sidebar="true"]',
+      ) as HTMLElement | null;
+      expect(collapseSidebarBtn).not.toBeNull();
+      if (collapseSidebarBtn !== null) {
+        fireEvent.click(collapseSidebarBtn);
+      }
+      expect(container.querySelector('[data-story-sidebar-collapsed="true"]')).not.toBeNull();
+      expect(container.querySelector('[data-test-stream="true"]')).not.toBeNull();
+      expect(container.querySelector('[data-test-composer="true"]')).not.toBeNull();
+
+      const expandSidebarBtn = container.querySelector(
+        '[data-toggle-story-sidebar="true"]',
+      ) as HTMLElement | null;
+      if (expandSidebarBtn !== null) {
+        fireEvent.click(expandSidebarBtn);
+      }
+      expect(container.querySelector('[data-story-sidebar-pane="true"]')).not.toBeNull();
+    } finally {
+      disposeStage();
+      disposeHud();
+      i18nCtrl.dispose();
+    }
+  });
+
+  it('preserves native main dialogue box automatically when mode="stage" HTML omits turns/sendPrompt, with hide/restore controls', () => {
+    const i18nCtrl = createTavernI18nService({ initialLocale: 'en-US' });
+    const disposeHud = i18nCtrl.service.registerResources({
+      namespace: 'entities.sandbox-hud',
+      resources: { 'en-US': sandboxHudEnUs, 'zh-CN': sandboxHudZhCn },
+    });
+    const disposeStage = i18nCtrl.service.registerResources({
+      namespace: 'widgets.story-stage',
+      resources: { 'en-US': storyStageEnUs, 'zh-CN': storyStageZhCn },
+    });
+
+    const actions = createStubActions();
+    const parts: StoryStageParts = {
+      conversationStream: <div data-test-stream="true">Native Main Stream</div>,
+      composer: <div data-test-composer="true">Native Main Composer</div>,
+    };
+
+    const incompleteStageSurface: SandboxUiSurfaceDef = {
+      title: 'Phone Widget Only',
+      mode: 'stage',
+      html: '<aside id="phone-only">Stats and Phone Widget</aside>',
+    };
+
+    try {
+      const { container, rerender } = render(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <DefaultStoryRenderer
+            data={createStageData(incompleteStageSurface, 'sess-fallback-1')}
+            actions={actions}
+            parts={parts}
+          />
+        </LocalizationProvider>,
+      );
+
+      // Native main dialogue column is automatically preserved alongside the custom stage frame
+      expect(container.querySelector('[data-stage-fallback-narrative-pane="true"]')).not.toBeNull();
+      expect(container.querySelector('[data-stage-fallback-banner="true"]')).not.toBeNull();
+      expect(container.querySelector('[data-test-stream="true"]')).not.toBeNull();
+      expect(container.querySelector('[data-test-composer="true"]')).not.toBeNull();
+      expect(container.querySelector('iframe')).not.toBeNull();
+
+      // Creator can hide the fallback column temporarily and restore it via floating pill
+      const hideBtn = container.querySelector('[data-hide-stage-fallback-chat="true"]');
+      expect(hideBtn).not.toBeNull();
+      if (hideBtn instanceof HTMLElement) {
+        fireEvent.click(hideBtn);
+      }
+      expect(container.querySelector('[data-stage-fallback-narrative-pane="true"]')).toBeNull();
+      expect(container.querySelector('[data-test-composer="true"]')).toBeNull();
+
+      const restoreBtn = container.querySelector('[data-restore-stage-fallback-chat="true"]');
+      expect(restoreBtn).not.toBeNull();
+      if (restoreBtn instanceof HTMLElement) {
+        fireEvent.click(restoreBtn);
+      }
+      expect(container.querySelector('[data-stage-fallback-narrative-pane="true"]')).not.toBeNull();
+      expect(container.querySelector('[data-test-composer="true"]')).not.toBeNull();
+
+      // Upgrading HTML to integrate turns + sendPrompt transitions cleanly to 100% full-bleed stage
+      rerender(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <DefaultStoryRenderer
+            data={createStageData(
+              {
+                title: 'Upgraded Full Stage',
+                mode: 'stage',
+                html: '<main><script>window.Virtualism.onState(s => s.turns); window.Virtualism.sendPrompt("hi");</script></main>',
+              },
+              'sess-fallback-1',
+            )}
+            actions={actions}
+            parts={parts}
+          />
+        </LocalizationProvider>,
+      );
+      expect(container.querySelector('[data-stage-fallback-narrative-pane="true"]')).toBeNull();
+      expect(container.querySelector('[data-restore-stage-fallback-chat="true"]')).toBeNull();
+      expect(container.querySelector('[data-test-composer="true"]')).toBeNull();
     } finally {
       disposeStage();
       disposeHud();
@@ -419,7 +539,7 @@ describe('widgets/story-stage DefaultStoryRenderer stage & hud modes', () => {
     const stageSurface: SandboxUiSurfaceDef = {
       title: 'Agent Custom Stage',
       mode: 'stage',
-      html: '<main id="custom">Custom Full-Bleed UI</main>',
+      html: '<main id="custom">Custom Full-Bleed UI</main><script>window.Virtualism.onState(s => s.turns); window.Virtualism.sendPrompt("go");</script>',
     };
 
     try {
@@ -448,9 +568,31 @@ describe('widgets/story-stage DefaultStoryRenderer stage & hud modes', () => {
       expect(container.querySelector('[data-sandbox-ui-header="true"]')).toBeNull();
       expect(container.querySelector('iframe')).not.toBeNull();
 
-      // 2. Top 48px header hosts 1-click Switch to Classic View button
+      // 1b. Immersive Fullscreen hides the 48px header and exposes the floating exit/classic pill
       const header = container.querySelector('header');
-      const classicBtn = header?.querySelector('[data-toggle-stage-classic="true"]');
+      const immersiveBtn = header?.querySelector('[data-toggle-immersive-stage="true"]');
+      expect(immersiveBtn).not.toBeNull();
+      if (immersiveBtn instanceof HTMLElement) {
+        fireEvent.click(immersiveBtn);
+      }
+
+      expect(stageSection?.getAttribute('data-story-immersive')).toBe('true');
+      expect(container.querySelector('header')).toBeNull();
+      const floatingBar = container.querySelector('[data-immersive-floating-bar="true"]');
+      expect(floatingBar).not.toBeNull();
+      expect(floatingBar?.querySelector('[data-toggle-stage-classic="true"]')).not.toBeNull();
+
+      const exitImmersiveBtn = floatingBar?.querySelector('[data-exit-immersive-stage="true"]');
+      expect(exitImmersiveBtn).not.toBeNull();
+      if (exitImmersiveBtn instanceof HTMLElement) {
+        fireEvent.click(exitImmersiveBtn);
+      }
+      expect(stageSection?.getAttribute('data-story-immersive')).toBe('false');
+      expect(container.querySelector('header')).not.toBeNull();
+
+      // 2. Top 48px header hosts 1-click Switch to Classic View button
+      const restoredHeader = container.querySelector('header');
+      const classicBtn = restoredHeader?.querySelector('[data-toggle-stage-classic="true"]');
       expect(classicBtn).not.toBeNull();
       if (classicBtn instanceof HTMLElement) {
         fireEvent.click(classicBtn);
@@ -461,10 +603,10 @@ describe('widgets/story-stage DefaultStoryRenderer stage & hud modes', () => {
       expect(container.querySelector('iframe')).toBeNull();
       // Controlled by StoryStageWidget header -> no duplicate return bar inside DefaultStoryRenderer
       expect(container.querySelector('[data-story-stage-return-bar="true"]')).toBeNull();
-      expect(header?.querySelector('[data-return-custom-stage="true"]')).not.toBeNull();
+      expect(restoredHeader?.querySelector('[data-return-custom-stage="true"]')).not.toBeNull();
 
       // 3. Top 48px header allows switching to the matching plugin renderer on demand
-      const pluginBtn = header?.querySelector('[data-toggle-plugin-renderer="true"]');
+      const pluginBtn = restoredHeader?.querySelector('[data-toggle-plugin-renderer="true"]');
       expect(pluginBtn).not.toBeNull();
       if (pluginBtn instanceof HTMLElement) {
         fireEvent.click(pluginBtn);
@@ -473,7 +615,7 @@ describe('widgets/story-stage DefaultStoryRenderer stage & hud modes', () => {
       expect(container.querySelector('[data-plugin-tabletop-stage="true"]')).not.toBeNull();
 
       // 4. Clicking Return to Custom Stage restores full-bleed custom stage immediately
-      const returnBtn = header?.querySelector('[data-return-custom-stage="true"]');
+      const returnBtn = restoredHeader?.querySelector('[data-return-custom-stage="true"]');
       expect(returnBtn).not.toBeNull();
       if (returnBtn instanceof HTMLElement) {
         fireEvent.click(returnBtn);

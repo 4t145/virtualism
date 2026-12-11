@@ -3,6 +3,7 @@ import {
   assertNever,
   casSha256Schema,
   type FoldedLayerComposition,
+  hasStageNarrativeBridge,
   type JsonObject,
   jsonObjectSchema,
   type LayerId,
@@ -15,6 +16,7 @@ import {
   type SandboxUiSurfaceDef,
 } from '@virtualism/shared';
 import {
+  AlertTriangle,
   Code2,
   Eye,
   EyeOff,
@@ -28,6 +30,7 @@ import {
   Pencil,
   Play,
   Plus,
+  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
@@ -56,6 +59,7 @@ export interface AdvancedSandboxEditorProps {
   readonly onSetPermissions: (permissions: SandboxPermissionsDef | null | undefined) => void;
   readonly onSetRemoteInput: (layerId: LayerId, lock: RemoteLayerInputLock | undefined) => void;
   readonly onOpenFullFrontendPreview?: (surface: SandboxUiSurfaceDef) => void;
+  readonly onRequestAiFullStageDesign?: (targetLayerId?: LayerId) => void;
 }
 
 type ScriptTestRunState =
@@ -101,6 +105,7 @@ export function AdvancedSandboxEditor({
   onSetPermissions,
   onSetRemoteInput,
   onOpenFullFrontendPreview,
+  onRequestAiFullStageDesign,
 }: AdvancedSandboxEditorProps) {
   const { l10n } = useLocalization();
   const { rpc } = useTavernShell();
@@ -780,6 +785,27 @@ export function AdvancedSandboxEditor({
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
+            {onRequestAiFullStageDesign !== undefined && (
+              <Button
+                type="button"
+                variant="default"
+                size="sm"
+                className="h-7 px-2.5 text-xs"
+                data-ai-design-full-stage="true"
+                onClick={() => onRequestAiFullStageDesign(draft.id)}
+              >
+                <Sparkles className="h-3 w-3" aria-hidden="true" />
+                <span>
+                  {formatFluentMessage(
+                    l10n,
+                    hasSandboxUi
+                      ? 'lanes-sandbox-ui-ai-upgrade-full-stage-btn'
+                      : 'lanes-sandbox-ui-ai-design-full-stage-btn',
+                  )}
+                </span>
+              </Button>
+            )}
+
             {canPreviewSandboxUi && (
               <Button
                 variant={isPreviewVisible ? 'secondary' : 'outline'}
@@ -952,6 +978,40 @@ export function AdvancedSandboxEditor({
                 </button>
               </div>
             </fieldset>
+
+            {uiModeInput === 'stage' &&
+              uiHtmlInput.trim().length > 0 &&
+              !hasStageNarrativeBridge(uiHtmlInput) && (
+                <div
+                  data-stage-missing-bridge-warning="true"
+                  className="flex flex-wrap items-start justify-between gap-2.5 rounded-md border border-status-warning/45 bg-status-warning/10 p-2.5 text-[11px] text-fg-secondary"
+                >
+                  <div className="flex min-w-0 flex-1 items-start gap-2">
+                    <AlertTriangle
+                      className="mt-0.5 h-3.5 w-3.5 shrink-0 text-status-warning"
+                      aria-hidden="true"
+                    />
+                    <p className="leading-relaxed">
+                      {formatFluentMessage(l10n, 'lanes-sandbox-ui-stage-missing-bridge-desc')}
+                    </p>
+                  </div>
+                  {onRequestAiFullStageDesign !== undefined && (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      className="h-7 shrink-0 px-2.5 text-xs"
+                      data-ai-integrate-stage-dialogue="true"
+                      onClick={() => onRequestAiFullStageDesign(draft.id)}
+                    >
+                      <Sparkles className="h-3 w-3 text-accent-primary" aria-hidden="true" />
+                      <span>
+                        {formatFluentMessage(l10n, 'lanes-sandbox-ui-ai-integrate-dialogue-btn')}
+                      </span>
+                    </Button>
+                  )}
+                </div>
+              )}
 
             <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_140px]">
               <Input

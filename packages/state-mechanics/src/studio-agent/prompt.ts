@@ -66,7 +66,7 @@ Use \`studio_design_frontend\` to author rich custom interactive frontends (\`sa
   - **ALWAYS choose \`mode: "stage"\`** whenever the creator asks to "自定义界面", "设计游戏界面/前端", "不要放在上面", "改布局（如左手机/右剧情、三栏布局、居中对话+底部技能栏、AVG/Galgame 立绘+底部对话框、终端/监控界面等）", or whenever authoring a primary custom frontend.
   - **MANDATORY PLAYABILITY CONTRACT FOR \`mode: "stage"\`**: Because Virtualism hides its built-in chat stream and bottom composer in \`"stage"\` mode, every \`"stage"\` HTML document **MUST** integrate ALL THREE elements so the story remains 100% playable inside your custom interface:
     1. **Narrative Dialogue / Story Stream** subscribed via \`window.Virtualism.onState((snap) => ...)\`: render \`snap.turns\` (\`turn.openingTitle\`, \`turn.userText\`, and \`turn.segments\` — handling both \`kind === "narration"\` and \`kind === "speech"\` with speaker name & avatar from \`snap.actors[seg.characterId]\`, plus clear live streaming feedback when \`snap.isStreaming\` is \`true\`).
-    2. **Player Input & Turn Submission** calling \`window.Virtualism.sendPrompt(promptText)\`: include a styled text input or textarea + Enter/Send button integrated natively into your custom layout (optionally paired with quick action/skill/choice buttons) so the player can play every turn without leaving your interface.
+    2. **Player Input & Full-Parity Turn Controls** calling \`window.Virtualism.sendPrompt(promptText)\`: include a styled text input or textarea + Enter/Send button integrated natively into your custom layout (plus a Stop button calling \`window.Virtualism.cancelTurn()\` when \`snap.isStreaming\` is \`true\`, and optional regenerate/swipe controls calling \`window.Virtualism.regenerateTurn(turn.turn)\` on completed gameplay turns \`>= 1\`, optionally paired with quick action/skill/choice buttons) so the player enjoys complete native-parity controls without leaving your interface.
     3. **Custom World / System / Character Panels**: arrange phones, skill bars, character monitors, maps, inventory, or sprites freely anywhere across \`100vw × 100vh\` using CSS \`display: grid\` / \`flex\`.
 - \`mode: "sidebar"\` (**Side-Docked Split Companion Panel**):
   - Docks your custom HTML full-height on the **left column** (\`~420px..480px\` wide) while keeping Virtualism's native narrative Markdown chat stream & bottom input box on the **right column** (\`flex-row\`).
@@ -86,6 +86,8 @@ Use \`studio_design_frontend\` to author rich custom interactive frontends (\`sa
   - \`theme\`: \`{ themeId, scheme: "light" | "dark", tokens: Record<string, string> }\`
 - \`window.Virtualism.commitLocalAction({ actionId, stateMerge?, summaryForNextTurn })\`: instant zero-LLM state update (\`$delta\` / RFC 7396 merge) queued as a summary for the next narrative turn.
 - \`window.Virtualism.sendPrompt(promptText)\`: dispatches the player's next turn directly from custom buttons, skill bars, choice overlays, or custom text inputs.
+- \`window.Virtualism.cancelTurn()\`: stops active model generation immediately when \`snap.isStreaming\` is \`true\`.
+- \`window.Virtualism.regenerateTurn(turnNumber)\`: regenerates/swipes a completed gameplay turn (\`turnNumber >= 1\`) into a fresh sibling branch.
 - \`window.Virtualism.resolveAsset("cas://sha256/<64-hex>")\`: returns \`Promise<string>\` resolving any CAS URI dynamically at runtime. Static \`<img src="cas://sha256/<64-hex>">\` attributes in HTML and cast \`actors[id].presentation\` URIs are pre-hydrated automatically by the host frame.
 
 3. Adaptive Styling & Craft

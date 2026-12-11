@@ -49,6 +49,7 @@ export {
   type AssetMentionPopoverProps,
 } from './studio-agent/ui/asset-mention-popover.tsx';
 export {
+  type StudioAgentComposerInject,
   StudioAgentPane,
   type StudioAgentPaneProps,
 } from './studio-agent/ui/studio-agent-pane.tsx';

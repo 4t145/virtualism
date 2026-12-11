@@ -5,6 +5,7 @@ import {
   type CharacterDef,
   characterDefSchema,
   type FoldedLayerComposition,
+  hasStageNarrativeBridge,
   type JsonObject,
   mergeWorldState,
   readCastCapability,
@@ -13,11 +14,13 @@ import {
   type SandboxUiSurfaceDef,
 } from '@virtualism/shared';
 import {
+  AlertTriangle,
   Check,
   Code2,
   Copy,
   Eye,
   Maximize2,
+  MessageSquareText,
   Monitor,
   Pencil,
   RefreshCw,
@@ -185,6 +188,7 @@ export function SandboxPreviewWorkbench({
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [inspectorTab, setInspectorTab] = useState<PreviewInspectorTab>('simulator');
   const [simulatedNarrationInput, setSimulatedNarrationInput] = useState('');
+  const [hostChatInput, setHostChatInput] = useState('');
   const [copiedSource, setCopiedSource] = useState(false);
 
   const actionSeqRef = useRef(0);
@@ -303,7 +307,35 @@ export function SandboxPreviewWorkbench({
     [l10n, appendLogEntry],
   );
 
+  const handlePreviewCancelTurn = useCallback((): void => {
+    appendLogEntry(
+      'local-action',
+      formatFluentMessage(l10n, 'lanes-sandbox-ui-preview-log-cancel'),
+    );
+  }, [l10n, appendLogEntry]);
+
+  const handlePreviewRegenerateTurn = useCallback(
+    (turn: number): void => {
+      appendLogEntry(
+        'simulated-turn',
+        formatFluentMessage(l10n, 'lanes-sandbox-ui-preview-log-regenerate', { turn }),
+      );
+    },
+    [l10n, appendLogEntry],
+  );
+
+  const handleHostChatSubmit = useCallback((): void => {
+    const trimmed = hostChatInput.trim();
+    if (trimmed.length === 0) {
+      return;
+    }
+    handlePreviewSendPrompt(trimmed);
+    setHostChatInput('');
+  }, [hostChatInput, handlePreviewSendPrompt]);
+
   const previewMode: SandboxUiLayoutMode = surface.mode ?? 'hud';
+  const stageHasNarrativeBridge = hasStageNarrativeBridge(surface.html);
+  const isIncompleteStage = previewMode === 'stage' && !stageHasNarrativeBridge;
   const previewCurrentTurn = useMemo(
     () => previewTurns.reduce((max, item) => Math.max(max, item.turn), 0),
     [previewTurns],
@@ -358,6 +390,136 @@ export function SandboxPreviewWorkbench({
     worldTitle !== undefined && worldTitle.trim().length > 0 ? worldTitle.trim() : undefined;
   const viewportWidthClass = resolveViewportWidthClass(viewportPreset);
   const hasWorldStateKeys = Object.keys(previewWorldState).length > 0;
+
+  const simulatedHostChatPane = (
+    <div
+      data-sandbox-preview-host-chat="true"
+      className="flex min-h-0 flex-1 flex-col overflow-hidden bg-surface-canvas"
+    >
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border-subtle bg-surface-panel px-2.5 py-1.5">
+        <div className="flex min-w-0 items-center gap-1.5 text-[11px] font-medium text-fg-primary">
+          <MessageSquareText
+            className="h-3.5 w-3.5 shrink-0 text-accent-primary"
+            aria-hidden="true"
+          />
+          <span className="truncate">
+            {formatFluentMessage(l10n, 'lanes-sandbox-ui-preview-host-chat-badge')}
+          </span>
+        </div>
+        {previewTurns.length > 0 && (
+          <Badge variant="muted" className="font-mono text-[10px]">
+            {formatFluentMessage(l10n, 'lanes-sandbox-ui-preview-turns-badge', {
+              count: previewTurns.length,
+            })}
+          </Badge>
+        )}
+      </div>
+
+      {isIncompleteStage && (
+        <div
+          data-sandbox-preview-missing-bridge-notice="true"
+          className="flex shrink-0 items-start gap-1.5 border-b border-status-warning/35 bg-status-warning/10 px-2.5 py-1.5 text-[11px] leading-snug text-fg-secondary"
+        >
+          <AlertTriangle
+            className="mt-0.5 h-3.5 w-3.5 shrink-0 text-status-warning"
+            aria-hidden="true"
+          />
+          <span>{formatFluentMessage(l10n, 'lanes-sandbox-ui-preview-missing-bridge-notice')}</span>
+        </div>
+      )}
+
+      <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-2.5">
+        {previewTurns.length === 0 ? (
+          <p className="rounded-md border border-dashed border-border-subtle bg-surface-panel/60 px-2.5 py-3 text-center text-[11px] text-fg-muted">
+            {formatFluentMessage(l10n, 'lanes-sandbox-ui-preview-host-chat-empty')}
+          </p>
+        ) : (
+          previewTurns.map((turnItem) => (
+            <div key={`preview-host-turn-${turnItem.turn}`} className="space-y-1.5">
+              {turnItem.openingTitle !== undefined && turnItem.openingTitle.trim().length > 0 && (
+                <div className="flex justify-center">
+                  <Badge variant="muted" className="text-[10px]">
+                    {turnItem.openingTitle}
+                  </Badge>
+                </div>
+              )}
+
+              {turnItem.userText !== undefined && turnItem.userText.trim().length > 0 && (
+                <div className="flex justify-end">
+                  <div className="max-w-[85%] rounded-xl rounded-tr-sm bg-bubble-user px-2.5 py-1.5 text-xs leading-relaxed text-bubble-user-fg">
+                    {turnItem.userText}
+                  </div>
+                </div>
+              )}
+
+              {turnItem.segments.map((segment) => {
+                if (segment.kind === 'speech') {
+                  const speakerName =
+                    previewActors[segment.characterId]?.name ?? segment.characterId;
+                  return (
+                    <div
+                      key={segment.id}
+                      className="max-w-[92%] space-y-0.5 rounded-xl rounded-tl-sm border border-border-subtle bg-surface-elevated px-2.5 py-1.5 text-xs"
+                    >
+                      <div className="font-semibold text-accent-primary">{speakerName}</div>
+                      <p className="leading-relaxed whitespace-pre-wrap text-fg-primary">
+                        {segment.markdown}
+                      </p>
+                    </div>
+                  );
+                }
+                return (
+                  <div
+                    key={segment.id}
+                    className="rounded-lg border border-border-subtle bg-surface-panel px-2.5 py-1.5 text-xs leading-relaxed whitespace-pre-wrap text-fg-primary"
+                  >
+                    {segment.markdown}
+                  </div>
+                );
+              })}
+            </div>
+          ))
+        )}
+      </div>
+
+      <div className="flex shrink-0 items-center gap-1.5 border-t border-border-subtle bg-surface-panel p-2">
+        <Input
+          value={hostChatInput}
+          data-sandbox-preview-host-chat-input="true"
+          onChange={(event) => setHostChatInput(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter' && !event.shiftKey) {
+              event.preventDefault();
+              handleHostChatSubmit();
+            }
+          }}
+          placeholder={formatFluentAttribute(
+            l10n,
+            'lanes-sandbox-ui-preview-host-chat-input',
+            'placeholder',
+          )}
+          aria-label={formatFluentAttribute(
+            l10n,
+            'lanes-sandbox-ui-preview-host-chat-input',
+            'aria-label',
+          )}
+          className="h-8 text-xs"
+        />
+        <Button
+          type="button"
+          variant="default"
+          size="sm"
+          className="h-8 shrink-0 px-2.5 text-xs"
+          data-sandbox-preview-host-chat-send="true"
+          disabled={hostChatInput.trim().length === 0}
+          onClick={handleHostChatSubmit}
+        >
+          <SendHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>{formatFluentMessage(l10n, 'lanes-sandbox-ui-preview-host-chat-send')}</span>
+        </Button>
+      </div>
+    </div>
+  );
 
   const viewportOptions: readonly {
     readonly id: SandboxPreviewViewportPreset;
@@ -517,10 +679,9 @@ export function SandboxPreviewWorkbench({
           fullModal && previewMode === 'hud' && 'overflow-y-auto',
         )}
       >
-        {previewMode === 'stage' || previewMode === 'sidebar' ? (
+        {previewMode === 'stage' && stageHasNarrativeBridge ? (
           <div
-            data-sandbox-preview-stage-viewport={previewMode === 'stage' ? 'true' : undefined}
-            data-sandbox-preview-sidebar-viewport={previewMode === 'sidebar' ? 'true' : undefined}
+            data-sandbox-preview-stage-viewport="true"
             className={cn(
               'flex flex-col overflow-hidden rounded-lg border border-border-subtle',
               fullModal ? 'min-h-[420px] flex-1' : 'h-[500px]',
@@ -529,7 +690,8 @@ export function SandboxPreviewWorkbench({
             <SandboxUiFrame
               key={reloadNonce}
               surface={surface}
-              layoutMode={previewMode}
+              layoutMode="stage"
+              hideChrome={true}
               publicWorldState={previewWorldState}
               turn={previewCurrentTurn}
               actors={previewActors}
@@ -538,22 +700,98 @@ export function SandboxPreviewWorkbench({
               {...(resolvedWorldTitle !== undefined ? { worldTitle: resolvedWorldTitle } : {})}
               onLocalAction={handlePreviewLocalAction}
               onSendPrompt={handlePreviewSendPrompt}
+              onCancelTurn={handlePreviewCancelTurn}
+              onRegenerateTurn={handlePreviewRegenerateTurn}
             />
           </div>
+        ) : previewMode === 'stage' ? (
+          <div
+            data-sandbox-preview-stage-viewport="true"
+            className={cn(
+              'flex flex-col overflow-hidden rounded-lg border border-border-subtle md:flex-row',
+              fullModal ? 'min-h-[420px] flex-1' : 'h-[500px]',
+            )}
+          >
+            <div className="flex min-h-[220px] min-w-0 flex-1 flex-col overflow-hidden">
+              <SandboxUiFrame
+                key={reloadNonce}
+                surface={surface}
+                layoutMode="stage"
+                hideChrome={true}
+                publicWorldState={previewWorldState}
+                turn={previewCurrentTurn}
+                actors={previewActors}
+                turns={previewTurns}
+                isStreaming={false}
+                {...(resolvedWorldTitle !== undefined ? { worldTitle: resolvedWorldTitle } : {})}
+                onLocalAction={handlePreviewLocalAction}
+                onSendPrompt={handlePreviewSendPrompt}
+                onCancelTurn={handlePreviewCancelTurn}
+                onRegenerateTurn={handlePreviewRegenerateTurn}
+              />
+            </div>
+            <div className="flex min-h-[220px] min-w-0 flex-1 flex-col overflow-hidden border-t border-border-subtle md:w-[340px] md:flex-none md:border-t-0 md:border-l xl:w-[380px]">
+              {simulatedHostChatPane}
+            </div>
+          </div>
+        ) : previewMode === 'sidebar' ? (
+          <div
+            data-sandbox-preview-sidebar-viewport="true"
+            className={cn(
+              'flex flex-col overflow-hidden rounded-lg border border-border-subtle md:flex-row',
+              fullModal ? 'min-h-[420px] flex-1' : 'h-[500px]',
+            )}
+          >
+            <div className="flex h-[240px] w-full shrink-0 flex-col overflow-hidden border-b border-border-subtle md:h-full md:w-[280px] md:border-r md:border-b-0 lg:w-[340px]">
+              <SandboxUiFrame
+                key={reloadNonce}
+                surface={surface}
+                layoutMode="sidebar"
+                publicWorldState={previewWorldState}
+                turn={previewCurrentTurn}
+                actors={previewActors}
+                turns={previewTurns}
+                isStreaming={false}
+                {...(resolvedWorldTitle !== undefined ? { worldTitle: resolvedWorldTitle } : {})}
+                onLocalAction={handlePreviewLocalAction}
+                onSendPrompt={handlePreviewSendPrompt}
+                onCancelTurn={handlePreviewCancelTurn}
+                onRegenerateTurn={handlePreviewRegenerateTurn}
+              />
+            </div>
+            <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+              {simulatedHostChatPane}
+            </div>
+          </div>
         ) : (
-          <SandboxUiFrame
-            key={reloadNonce}
-            surface={surface}
-            layoutMode="hud"
-            publicWorldState={previewWorldState}
-            turn={previewCurrentTurn}
-            actors={previewActors}
-            turns={previewTurns}
-            isStreaming={false}
-            {...(resolvedWorldTitle !== undefined ? { worldTitle: resolvedWorldTitle } : {})}
-            onLocalAction={handlePreviewLocalAction}
-            onSendPrompt={handlePreviewSendPrompt}
-          />
+          <div
+            data-sandbox-preview-hud-viewport="true"
+            className={cn(
+              'flex flex-col overflow-hidden rounded-lg border border-border-subtle bg-surface-canvas',
+              fullModal ? 'min-h-[420px] flex-1' : 'min-h-[420px]',
+            )}
+          >
+            <div className="shrink-0 border-b border-border-subtle p-2">
+              <SandboxUiFrame
+                key={reloadNonce}
+                surface={surface}
+                layoutMode="hud"
+                publicWorldState={previewWorldState}
+                turn={previewCurrentTurn}
+                actors={previewActors}
+                turns={previewTurns}
+                isStreaming={false}
+                {...(resolvedWorldTitle !== undefined ? { worldTitle: resolvedWorldTitle } : {})}
+                onLocalAction={handlePreviewLocalAction}
+                onSendPrompt={handlePreviewSendPrompt}
+                onCancelTurn={handlePreviewCancelTurn}
+                onRegenerateTurn={handlePreviewRegenerateTurn}
+              />
+            </div>
+            <div className="flex min-h-[220px] flex-1 flex-col overflow-hidden">
+              {simulatedHostChatPane}
+            </div>
+          </div>
         )}
       </div>
 

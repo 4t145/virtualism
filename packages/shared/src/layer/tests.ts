@@ -6,6 +6,7 @@ import {
   DomainError,
   foldedLayerCompositionSchema,
   foldLayerStack,
+  hasStageNarrativeBridge,
   inferSectionSlotFromLegacyOrder,
   inspectLayerPrimitives,
   isPlayableLayer,
@@ -1079,5 +1080,38 @@ describe('3-Tier Zero-Magic-Number Prompt & Trigger Ordering Algebra', () => {
       html: '<main>Stage UI</main>',
     });
     expect(foldedLayerCompositionSchema.parse(foldedStage)).toEqual(foldedStage);
+  });
+
+  it('detects complete stage narrative bridge (turns + sendPrompt) accurately via hasStageNarrativeBridge', () => {
+    expect(
+      hasStageNarrativeBridge(
+        '<main><div id="log"></div><script>window.Virtualism.onState(s => render(s.turns)); btn.onclick = () => window.Virtualism.sendPrompt(input.value);</script></main>',
+      ),
+    ).toBe(true);
+
+    // Missing sendPrompt
+    expect(
+      hasStageNarrativeBridge(
+        '<main><script>window.Virtualism.onState(s => console.log(s.turns));</script></main>',
+      ),
+    ).toBe(false);
+
+    // Missing turns (e.g. phone/stats widget only)
+    expect(
+      hasStageNarrativeBridge(
+        '<aside><button onclick="window.Virtualism.sendPrompt(\'ping\')">Ping</button></aside>',
+      ),
+    ).toBe(false);
+
+    // Substring lookalikes must not trigger word-boundary match
+    expect(
+      hasStageNarrativeBridge(
+        '<script>function returnsValue() { return sendPromptAsync(); }</script>',
+      ),
+    ).toBe(false);
+
+    // Empty or plain markup
+    expect(hasStageNarrativeBridge('')).toBe(false);
+    expect(hasStageNarrativeBridge('<div>Plain Stats HUD</div>')).toBe(false);
   });
 });

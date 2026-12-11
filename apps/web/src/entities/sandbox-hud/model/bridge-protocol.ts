@@ -59,6 +59,13 @@ export type SandboxInboundMessage =
       readonly prompt: string;
     }
   | {
+      readonly type: 'virtualism:cancel-turn';
+    }
+  | {
+      readonly type: 'virtualism:regenerate-turn';
+      readonly turn: number;
+    }
+  | {
       readonly type: 'virtualism:resolve-cas';
       readonly requestId: string;
       readonly uri: string;
@@ -92,6 +99,28 @@ const promptInboundSchema = z
     }),
   );
 
+const cancelTurnInboundSchema = z
+  .object({
+    type: z.literal('virtualism:cancel-turn'),
+  })
+  .transform(
+    (raw): Extract<SandboxInboundMessage, { readonly type: 'virtualism:cancel-turn' }> => ({
+      type: raw.type,
+    }),
+  );
+
+const regenerateTurnInboundSchema = z
+  .object({
+    type: z.literal('virtualism:regenerate-turn'),
+    turn: z.number().int().min(1),
+  })
+  .transform(
+    (raw): Extract<SandboxInboundMessage, { readonly type: 'virtualism:regenerate-turn' }> => ({
+      type: raw.type,
+      turn: raw.turn,
+    }),
+  );
+
 const resolveCasInboundSchema = z
   .object({
     type: z.literal('virtualism:resolve-cas'),
@@ -108,7 +137,13 @@ const resolveCasInboundSchema = z
 
 export const sandboxInboundMessageSchema: z.ZodType<SandboxInboundMessage> = z.discriminatedUnion(
   'type',
-  [localActionInboundSchema, promptInboundSchema, resolveCasInboundSchema],
+  [
+    localActionInboundSchema,
+    promptInboundSchema,
+    cancelTurnInboundSchema,
+    regenerateTurnInboundSchema,
+    resolveCasInboundSchema,
+  ],
 );
 
 /**
@@ -225,7 +260,7 @@ function buildHostThemePreamble(theme: Readonly<SandboxThemeSnapshot>): string {
   return `<style id="vt-host-theme-vars">:root{${declarations.join(';')};}</style><script>(function(){var r=document.documentElement;if(!r){return;}r.dataset.vtScheme=${safeScheme};var tid=${safeThemeId};if(tid){r.dataset.vtTheme=tid;}})();</script>`;
 }
 
-const VIRTUALISM_BRIDGE_INLINE_SCRIPT = `<script>(function(){if(window.Virtualism){return;}var listeners=[];var latestState=null;var casCache=new Map();var pendingCas=new Map();var casSeq=0;function notify(payload){for(var i=0;i<listeners.length;i+=1){try{listeners[i](payload);}catch(_err){}}}function applyTheme(theme){if(!theme||typeof theme!=='object'){return;}var root=document.documentElement;if(!root){return;}if(theme.scheme==='light'||theme.scheme==='dark'){root.dataset.vtScheme=theme.scheme;root.style.colorScheme=theme.scheme;}if(typeof theme.themeId==='string'&&theme.themeId.length>0){root.dataset.vtTheme=theme.themeId;}if(theme.tokens&&typeof theme.tokens==='object'){var keys=Object.keys(theme.tokens);for(var i=0;i<keys.length;i+=1){var k=keys[i];var v=theme.tokens[k];if(k&&k.indexOf('--')===0&&typeof v==='string'){root.style.setProperty(k,v);}}}}window.addEventListener('message',function(event){var data=event&&event.data;if(!data||typeof data!=='object'){return;}if(data.type==='virtualism:state'){if(data.theme&&typeof data.theme==='object'){applyTheme(data.theme);}latestState={publicWorldState:data.publicWorldState||{},turn:typeof data.turn==='number'?data.turn:0,actors:data.actors||{},turns:Array.isArray(data.turns)?data.turns:[],isStreaming:Boolean(data.isStreaming),worldTitle:typeof data.worldTitle==='string'?data.worldTitle:'',theme:data.theme&&typeof data.theme==='object'?data.theme:null};notify(latestState);return;}if(data.type==='virtualism:cas-resolved'){var reqId=typeof data.requestId==='string'?data.requestId:'';var pending=pendingCas.get(reqId);if(!pending){return;}pendingCas.delete(reqId);clearTimeout(pending.timer);var resolvedUrl=typeof data.resolvedUrl==='string'?data.resolvedUrl:'';if(resolvedUrl.length>0){casCache.set(pending.uri,resolvedUrl);}pending.resolve(resolvedUrl);}});window.Virtualism=Object.freeze({onState:function(cb){if(typeof cb!=='function'){return function(){};}listeners.push(cb);if(latestState!==null){try{cb(latestState);}catch(_err){}}return function(){var idx=listeners.indexOf(cb);if(idx!==-1){listeners.splice(idx,1);}};},commitLocalAction:function(input){if(!input||typeof input!=='object'){return;}var payload={type:'virtualism:local-action',actionId:String(input.actionId||''),summaryForNextTurn:String(input.summaryForNextTurn||'')};if(input.stateMerge&&typeof input.stateMerge==='object'&&!Array.isArray(input.stateMerge)){payload.stateMerge=input.stateMerge;}window.parent.postMessage(payload,'*');},sendPrompt:function(promptText){if(typeof promptText!=='string'||promptText.trim().length===0){return;}window.parent.postMessage({type:'virtualism:prompt',prompt:promptText},'*');},resolveAsset:function(uri){if(typeof uri!=='string'||uri.indexOf('cas://sha256/')!==0){return Promise.resolve(uri);}if(casCache.has(uri)){return Promise.resolve(casCache.get(uri));}casSeq+=1;var requestId='cas-'+casSeq+'-'+Date.now();return new Promise(function(resolve){var timer=setTimeout(function(){if(pendingCas.has(requestId)){pendingCas.delete(requestId);resolve('');}},10000);pendingCas.set(requestId,{uri:uri,resolve:resolve,timer:timer});window.parent.postMessage({type:'virtualism:resolve-cas',requestId:requestId,uri:uri},'*');});}});})();</script>`;
+const VIRTUALISM_BRIDGE_INLINE_SCRIPT = `<script>(function(){if(window.Virtualism){return;}var listeners=[];var latestState=null;var casCache=new Map();var pendingCas=new Map();var casSeq=0;function notify(payload){for(var i=0;i<listeners.length;i+=1){try{listeners[i](payload);}catch(_err){}}}function applyTheme(theme){if(!theme||typeof theme!=='object'){return;}var root=document.documentElement;if(!root){return;}if(theme.scheme==='light'||theme.scheme==='dark'){root.dataset.vtScheme=theme.scheme;root.style.colorScheme=theme.scheme;}if(typeof theme.themeId==='string'&&theme.themeId.length>0){root.dataset.vtTheme=theme.themeId;}if(theme.tokens&&typeof theme.tokens==='object'){var keys=Object.keys(theme.tokens);for(var i=0;i<keys.length;i+=1){var k=keys[i];var v=theme.tokens[k];if(k&&k.indexOf('--')===0&&typeof v==='string'){root.style.setProperty(k,v);}}}}window.addEventListener('message',function(event){var data=event&&event.data;if(!data||typeof data!=='object'){return;}if(data.type==='virtualism:state'){if(data.theme&&typeof data.theme==='object'){applyTheme(data.theme);}latestState={publicWorldState:data.publicWorldState||{},turn:typeof data.turn==='number'?data.turn:0,actors:data.actors||{},turns:Array.isArray(data.turns)?data.turns:[],isStreaming:Boolean(data.isStreaming),worldTitle:typeof data.worldTitle==='string'?data.worldTitle:'',theme:data.theme&&typeof data.theme==='object'?data.theme:null};notify(latestState);return;}if(data.type==='virtualism:cas-resolved'){var reqId=typeof data.requestId==='string'?data.requestId:'';var pending=pendingCas.get(reqId);if(!pending){return;}pendingCas.delete(reqId);clearTimeout(pending.timer);var resolvedUrl=typeof data.resolvedUrl==='string'?data.resolvedUrl:'';if(resolvedUrl.length>0){casCache.set(pending.uri,resolvedUrl);}pending.resolve(resolvedUrl);}});window.Virtualism=Object.freeze({onState:function(cb){if(typeof cb!=='function'){return function(){};}listeners.push(cb);if(latestState!==null){try{cb(latestState);}catch(_err){}}return function(){var idx=listeners.indexOf(cb);if(idx!==-1){listeners.splice(idx,1);}};},commitLocalAction:function(input){if(!input||typeof input!=='object'){return;}var payload={type:'virtualism:local-action',actionId:String(input.actionId||''),summaryForNextTurn:String(input.summaryForNextTurn||'')};if(input.stateMerge&&typeof input.stateMerge==='object'&&!Array.isArray(input.stateMerge)){payload.stateMerge=input.stateMerge;}window.parent.postMessage(payload,'*');},sendPrompt:function(promptText){if(typeof promptText!=='string'||promptText.trim().length===0){return;}window.parent.postMessage({type:'virtualism:prompt',prompt:promptText},'*');},cancelTurn:function(){window.parent.postMessage({type:'virtualism:cancel-turn'},'*');},regenerateTurn:function(turnNum){var n=Math.trunc(Number(turnNum));if(!Number.isFinite(n)||n<1){return;}window.parent.postMessage({type:'virtualism:regenerate-turn',turn:n},'*');},resolveAsset:function(uri){if(typeof uri!=='string'||uri.indexOf('cas://sha256/')!==0){return Promise.resolve(uri);}if(casCache.has(uri)){return Promise.resolve(casCache.get(uri));}casSeq+=1;var requestId='cas-'+casSeq+'-'+Date.now();return new Promise(function(resolve){var timer=setTimeout(function(){if(pendingCas.has(requestId)){pendingCas.delete(requestId);resolve('');}},10000);pendingCas.set(requestId,{uri:uri,resolve:resolve,timer:timer});window.parent.postMessage({type:'virtualism:resolve-cas',requestId:requestId,uri:uri},'*');});}});})();</script>`;
 
 /**
  * Composes an isolated `srcDoc` HTML document by prepending host `--vt-*` theme CSS variables

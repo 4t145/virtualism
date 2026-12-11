@@ -8,6 +8,7 @@ import {
   type FoldedLayerComposition,
   foldLayerStack,
   formatCasAssetUri,
+  hasStageNarrativeBridge,
   inspectLayerPrimitives,
   isPlainObject,
   isProjectLocalLayer,
@@ -1465,7 +1466,7 @@ export function createStudioTools(deps: Readonly<StudioToolsDeps>): StudioToolsB
               : existingUi?.title;
           const nextHeightPx = args.heightPx ?? existingUi?.heightPx;
 
-          if (nextMode === 'stage') {
+          if (nextMode === 'stage' && !hasStageNarrativeBridge(nextHtml)) {
             const missing: string[] = [];
             if (!/\bturns\b/.test(nextHtml)) {
               missing.push('snap.turns rendering');

@@ -2,6 +2,9 @@ import { useLocalization } from '@fluent/react';
 import {
   assertNever,
   type ExportBundleFormat,
+  formatLayerMention,
+  formatProjectMention,
+  formatUiMention,
   isProjectLocalLayer,
   isTopLevelProject,
   type LayerId,
@@ -16,7 +19,11 @@ import {
 import { ShieldAlert } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createBundleImportApi, createBundleImportFlowStore } from '../features/bundle-import.ts';
-import { createStudioAgentStore, StudioAgentPane } from '../features/studio-agent.ts';
+import {
+  createStudioAgentStore,
+  type StudioAgentComposerInject,
+  StudioAgentPane,
+} from '../features/studio-agent.ts';
 import { formatFluentMessage } from '../shared/i18n.ts';
 import { Badge, Button, type CanvasNavigationIntent, useTavernShell } from '../shared/ui.ts';
 import {
@@ -244,6 +251,10 @@ export function PromptLanesBoardWidget({
   const [studioAgentSessionId, setStudioAgentSessionId] = useState<SessionId | undefined>(
     () => readPersistedWorkspace()?.studioAgentSessionId,
   );
+  const [pendingComposerInject, setPendingComposerInject] = useState<
+    StudioAgentComposerInject | undefined
+  >(undefined);
+  const composerInjectNonceRef = useRef(0);
   const initialStudioSessionIdRef = useRef<SessionId | undefined>(studioAgentSessionId);
 
   const studioAgentController = useMemo(
@@ -663,6 +674,88 @@ export function PromptLanesBoardWidget({
     setFrontendPreviewOverride(surface);
     setFrontendPreviewOpen(true);
   }, []);
+
+  const handleRequestAiFullStageDesign = useCallback(
+    (targetLayerId?: LayerId): void => {
+      const snap = store.getSnapshot();
+      const rootDraft = snap.activeWork.draft;
+      const rootMention = !snap.activeWork.isNew
+        ? isTopLevelProject(rootDraft)
+          ? formatProjectMention(rootDraft.id)
+          : formatLayerMention(rootDraft.id)
+        : undefined;
+
+      const resolveLayerById = (id: LayerId): PromptLayerDef | undefined => {
+        if (snap.focusedLocalLayer?.layer.id === id) {
+          return snap.focusedLocalLayer.layer;
+        }
+        if (rootDraft.id === id) {
+          return rootDraft;
+        }
+        return snap.catalog.find((item) => item.id === id);
+      };
+
+      let resolvedTargetLayer: PromptLayerDef | undefined;
+      if (targetLayerId !== undefined) {
+        resolvedTargetLayer = resolveLayerById(targetLayerId);
+      } else {
+        for (let i = snap.effectiveLayers.length - 1; i >= 0; i -= 1) {
+          const candidate = snap.effectiveLayers[i];
+          if (candidate !== undefined && candidate.sandboxUi !== undefined) {
+            resolvedTargetLayer = candidate.sandboxUi === null ? undefined : candidate;
+            break;
+          }
+        }
+        if (resolvedTargetLayer === undefined) {
+          resolvedTargetLayer =
+            snap.focus.kind === 'local-layer' && snap.focusedLocalLayer !== undefined
+              ? snap.focusedLocalLayer.layer
+              : rootDraft;
+        }
+      }
+
+      const targetHasUi =
+        resolvedTargetLayer !== undefined &&
+        resolvedTargetLayer.sandboxUi !== undefined &&
+        resolvedTargetLayer.sandboxUi !== null;
+
+      let promptText: string;
+      if (targetHasUi && resolvedTargetLayer !== undefined) {
+        const uiMention = formatUiMention(resolvedTargetLayer.id);
+        const projectMention = rootMention ?? formatLayerMention(resolvedTargetLayer.id);
+        promptText = formatFluentMessage(
+          l10nRef.current,
+          'lanes-ai-design-full-stage-upgrade-prompt',
+          {
+            project: projectMention,
+            ui: uiMention,
+          },
+        );
+      } else {
+        const targetMention =
+          resolvedTargetLayer !== undefined && resolvedTargetLayer.id !== rootDraft.id
+            ? formatLayerMention(resolvedTargetLayer.id)
+            : rootMention;
+        promptText =
+          targetMention !== undefined
+            ? formatFluentMessage(l10nRef.current, 'lanes-ai-design-full-stage-create-prompt', {
+                target: targetMention,
+              })
+            : formatFluentMessage(
+                l10nRef.current,
+                'lanes-ai-design-full-stage-create-prompt-generic',
+              );
+      }
+
+      setStudioAgentOpen(true);
+      composerInjectNonceRef.current += 1;
+      setPendingComposerInject({
+        nonce: composerInjectNonceRef.current,
+        text: promptText,
+      });
+    },
+    [store],
+  );
 
   const handleJumpToEditSandboxUi = useCallback((): void => {
     const snap = store.getSnapshot();
@@ -1166,6 +1259,7 @@ export function PromptLanesBoardWidget({
             onSetPermissions={(permissions) => store.setDraftPermissions(permissions)}
             onSetRemoteInput={(layerId, lock) => store.setDraftRemoteInput(layerId, lock)}
             onOpenFullFrontendPreview={handleOpenFullFrontendPreview}
+            onRequestAiFullStageDesign={handleRequestAiFullStageDesign}
           />
         );
 
@@ -1223,6 +1317,7 @@ export function PromptLanesBoardWidget({
             onPublishLocalToLibrary={handlePublishLocalToLibrary}
             onExportLocalLayer={(layerId) => handleExportLayer(layerId, 'vlayer')}
             onOpenFullFrontendPreview={handleOpenFullFrontendPreview}
+            onRequestAiFullStageDesign={handleRequestAiFullStageDesign}
           />
         );
       }
@@ -1277,6 +1372,7 @@ export function PromptLanesBoardWidget({
               onPromoteToRecipe={() => store.promoteToRecipe()}
               onOpenFullFrontendPreview={handleOpenFullFrontendPreview}
               onJumpToEditSandboxUi={handleJumpToEditSandboxUi}
+              onRequestAiFullStageDesign={handleRequestAiFullStageDesign}
             />
           </>
         );
@@ -1484,6 +1580,7 @@ export function PromptLanesBoardWidget({
             activeRootDraft={state.activeWork.draft}
             focusedLayer={focusedBaseLayer ?? focusedEditableLayer}
             layerTitles={layerTitles}
+            {...(pendingComposerInject !== undefined ? { pendingComposerInject } : {})}
             onFocusLayer={(layerId) => {
               store.openLayerForEditing(layerId);
             }}

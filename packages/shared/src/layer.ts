@@ -119,6 +119,18 @@ export interface SandboxMechanicScriptDef {
 
 export type SandboxUiLayoutMode = 'hud' | 'sidebar' | 'stage';
 
+const STAGE_TURNS_REF_PATTERN = /\bturns\b/;
+const STAGE_SEND_PROMPT_PATTERN = /\bsendPrompt\b/;
+
+/**
+ * Returns `true` iff a custom HTML surface references both narrative turn snapshots (`snap.turns`)
+ * and turn submission (`window.Virtualism.sendPrompt`), indicating it embeds its own main dialogue
+ * box and can take over 100% of the Story Stage without needing Virtualism's fallback chat column.
+ */
+export function hasStageNarrativeBridge(html: string): boolean {
+  return STAGE_TURNS_REF_PATTERN.test(html) && STAGE_SEND_PROMPT_PATTERN.test(html);
+}
+
 export interface SandboxUiSurfaceDef {
   readonly title?: string;
   readonly html: string;

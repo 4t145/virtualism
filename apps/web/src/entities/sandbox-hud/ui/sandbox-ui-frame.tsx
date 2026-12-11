@@ -48,6 +48,8 @@ export interface SandboxUiFrameProps {
   readonly fetchImpl?: typeof fetch;
   readonly onLocalAction: (input: Readonly<StoryLocalActionInput>) => Promise<void> | void;
   readonly onSendPrompt: (prompt: string) => Promise<void> | void;
+  readonly onCancelTurn?: () => Promise<void> | void;
+  readonly onRegenerateTurn?: (turn: number) => Promise<void> | void;
   readonly defaultOpen?: boolean;
   readonly className?: string;
 }
@@ -77,6 +79,8 @@ export function SandboxUiFrame({
   fetchImpl,
   onLocalAction,
   onSendPrompt,
+  onCancelTurn,
+  onRegenerateTurn,
   defaultOpen = true,
   className,
 }: SandboxUiFrameProps) {
@@ -219,6 +223,10 @@ export function SandboxUiFrame({
   onLocalActionRef.current = onLocalAction;
   const onSendPromptRef = useRef(onSendPrompt);
   onSendPromptRef.current = onSendPrompt;
+  const onCancelTurnRef = useRef(onCancelTurn);
+  onCancelTurnRef.current = onCancelTurn;
+  const onRegenerateTurnRef = useRef(onRegenerateTurn);
+  onRegenerateTurnRef.current = onRegenerateTurn;
   const fetchImplRef = useRef(fetchImpl);
   fetchImplRef.current = fetchImpl;
   const resolvedCasByShaRef = useRef(resolvedCasBySha);
@@ -304,6 +312,12 @@ export function SandboxUiFrame({
           return;
         case 'virtualism:prompt':
           void onSendPromptRef.current(parsed.prompt);
+          return;
+        case 'virtualism:cancel-turn':
+          void onCancelTurnRef.current?.();
+          return;
+        case 'virtualism:regenerate-turn':
+          void onRegenerateTurnRef.current?.(parsed.turn);
           return;
         case 'virtualism:resolve-cas': {
           const sha256 = extractCasSha256FromUri(parsed.uri);

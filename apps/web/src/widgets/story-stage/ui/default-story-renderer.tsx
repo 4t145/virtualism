@@ -1,18 +1,24 @@
 import { useLocalization } from '@fluent/react';
-import type {
-  CharacterDef,
-  JsonObject,
-  JsonValue,
-  SandboxUiLayoutMode,
-  StateFieldSchema,
+import {
+  type CharacterDef,
+  hasStageNarrativeBridge,
+  type JsonObject,
+  type JsonValue,
+  type SandboxUiLayoutMode,
+  type StateFieldSchema,
 } from '@virtualism/shared';
 import {
   Activity,
+  AlertTriangle,
   BookOpen,
   ChevronDown,
   ChevronUp,
   Layers,
   Maximize2,
+  MessageSquareText,
+  PanelLeftClose,
+  PanelLeftOpen,
+  PanelRightClose,
   Sparkles,
 } from 'lucide-react';
 import { type CSSProperties, type ReactNode, useEffect, useMemo, useState } from 'react';
@@ -504,11 +510,24 @@ export function DefaultStoryRenderer({
 
   const effectiveSandboxMode: SandboxUiLayoutMode | undefined =
     data.sandboxUi !== undefined ? (data.sandboxUi.mode ?? 'hud') : undefined;
+  const stageHasNarrativeBridge =
+    data.sandboxUi !== undefined && hasStageNarrativeBridge(data.sandboxUi.html);
   const [internalStageOverrideClassic, setInternalStageOverrideClassic] = useState(false);
+  const [dismissedStageFallbackChat, setDismissedStageFallbackChat] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
 
   // Reset the temporary classic-view override whenever switching sessions or sandbox mode.
   useEffect(() => {
     setInternalStageOverrideClassic(false);
+  }, [data.sessionId, effectiveSandboxMode]);
+
+  // Reset fallback dialogue dismissal whenever switching sessions or updating the custom stage HTML.
+  useEffect(() => {
+    setDismissedStageFallbackChat(false);
+  }, [data.sessionId, data.sandboxUi?.html]);
+
+  useEffect(() => {
+    setSidebarCollapsed(false);
   }, [data.sessionId, effectiveSandboxMode]);
 
   const isControlledStageOverride = stageClassicOverride !== undefined;
@@ -536,52 +555,136 @@ export function DefaultStoryRenderer({
     ) : null;
 
   if (isConfiguredStage && !effectiveStageOverrideClassic && data.sandboxUi !== undefined) {
+    const stageFrame = (
+      <SandboxUiFrame
+        surface={data.sandboxUi}
+        layoutMode="stage"
+        hideChrome={hideStageChrome}
+        publicWorldState={data.worldState.publicState}
+        turn={currentTurn}
+        actors={data.characters}
+        turns={sandboxTurns}
+        isStreaming={data.conversation.isStreaming}
+        {...(data.worldTitle !== undefined ? { worldTitle: data.worldTitle } : {})}
+        onLocalAction={actions.submitLocalAction}
+        onSendPrompt={(prompt) => {
+          void actions.sendTurn(prompt);
+        }}
+        onCancelTurn={() => {
+          void actions.cancelTurn();
+        }}
+        onRegenerateTurn={(turn) => {
+          void actions.regenerateTurn(turn);
+        }}
+        {...(!hideStageChrome
+          ? {
+              headerActions: (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-6 px-2 text-[11px]"
+                  data-toggle-stage-classic="true"
+                  onClick={handleToggleStageClassic}
+                >
+                  <BookOpen className="h-3 w-3" aria-hidden="true" />
+                  <span>{formatFluentMessage(l10n, 'story-stage-switch-classic-btn')}</span>
+                </Button>
+              ),
+            }
+          : {})}
+      />
+    );
+
+    if (stageHasNarrativeBridge || dismissedStageFallbackChat) {
+      return (
+        <div
+          data-default-story-renderer="true"
+          data-story-stage-mode="stage"
+          className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-surface-canvas"
+        >
+          {streamErrorBanner}
+
+          {/* Keep session-scoped Cordis extensions slot mounted while full-viewport stage is active */}
+          {parts.extensionsSlot !== undefined && (
+            <div className="hidden" aria-hidden="true">
+              {parts.extensionsSlot}
+            </div>
+          )}
+
+          {stageFrame}
+
+          {!stageHasNarrativeBridge && dismissedStageFallbackChat && (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              data-restore-stage-fallback-chat="true"
+              className="absolute right-3 bottom-3 z-20 h-8 rounded-full border border-border-subtle bg-surface-panel/90 px-3 text-xs shadow-sm backdrop-blur-xs"
+              onClick={() => setDismissedStageFallbackChat(false)}
+            >
+              <MessageSquareText className="h-3.5 w-3.5 text-accent-primary" aria-hidden="true" />
+              <span>{formatFluentMessage(l10n, 'story-stage-fallback-restore-btn')}</span>
+            </Button>
+          )}
+        </div>
+      );
+    }
+
+    // Incomplete stage HTML (missing `snap.turns` or `sendPrompt`): preserve native main dialogue
+    // in a responsive docked column so the creator never loses the ability to converse or play.
     return (
       <div
         data-default-story-renderer="true"
         data-story-stage-mode="stage"
-        className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-surface-canvas"
+        className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-surface-canvas md:flex-row"
       >
-        {streamErrorBanner}
-
-        {/* Keep session-scoped Cordis extensions slot mounted while full-viewport stage is active */}
+        {/* Keep session-scoped Cordis extensions slot mounted while stage is active */}
         {parts.extensionsSlot !== undefined && (
           <div className="hidden" aria-hidden="true">
             {parts.extensionsSlot}
           </div>
         )}
 
-        <SandboxUiFrame
-          surface={data.sandboxUi}
-          layoutMode="stage"
-          hideChrome={hideStageChrome}
-          publicWorldState={data.worldState.publicState}
-          turn={currentTurn}
-          actors={data.characters}
-          turns={sandboxTurns}
-          isStreaming={data.conversation.isStreaming}
-          {...(data.worldTitle !== undefined ? { worldTitle: data.worldTitle } : {})}
-          onLocalAction={actions.submitLocalAction}
-          onSendPrompt={(prompt) => {
-            void actions.sendTurn(prompt);
-          }}
-          {...(!hideStageChrome
-            ? {
-                headerActions: (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    className="h-6 px-2 text-[11px]"
-                    data-toggle-stage-classic="true"
-                    onClick={handleToggleStageClassic}
-                  >
-                    <BookOpen className="h-3 w-3" aria-hidden="true" />
-                    <span>{formatFluentMessage(l10n, 'story-stage-switch-classic-btn')}</span>
-                  </Button>
-                ),
-              }
-            : {})}
-        />
+        <div className="flex min-h-[300px] min-w-0 flex-1 flex-col overflow-hidden">
+          {stageFrame}
+        </div>
+
+        <div
+          data-stage-fallback-narrative-pane="true"
+          className="flex min-h-0 min-w-[320px] flex-1 flex-col overflow-hidden border-t border-border-subtle bg-surface-canvas md:w-[420px] md:flex-none md:border-t-0 md:border-l xl:w-[460px]"
+        >
+          <div
+            data-stage-fallback-banner="true"
+            className="flex shrink-0 items-start justify-between gap-2 border-b border-status-warning/35 bg-status-warning/10 px-3 py-2 text-xs text-fg-secondary"
+          >
+            <div className="flex min-w-0 items-start gap-1.5">
+              <AlertTriangle
+                className="mt-0.5 h-3.5 w-3.5 shrink-0 text-status-warning"
+                aria-hidden="true"
+              />
+              <span className="leading-relaxed">
+                {formatFluentMessage(l10n, 'story-stage-fallback-chat-notice')}
+              </span>
+            </div>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-6 shrink-0 px-2 text-[11px]"
+              data-hide-stage-fallback-chat="true"
+              onClick={() => setDismissedStageFallbackChat(true)}
+            >
+              <PanelRightClose className="h-3 w-3" aria-hidden="true" />
+              <span>{formatFluentMessage(l10n, 'story-stage-fallback-hide-btn')}</span>
+            </Button>
+          </div>
+
+          {streamErrorBanner}
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+            {parts.conversationStream}
+          </div>
+          {parts.composer}
+        </div>
       </div>
     );
   }
@@ -804,33 +907,81 @@ export function DefaultStoryRenderer({
       <div
         data-default-story-renderer="true"
         data-story-stage-mode="sidebar"
-        className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-surface-canvas lg:flex-row"
+        className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-surface-canvas md:flex-row"
       >
         {/* Left Side-Docked Full-Height Custom Companion Panel */}
-        <div
-          data-story-sidebar-pane="true"
-          className="flex h-[320px] w-full shrink-0 flex-col border-b border-border-subtle lg:h-full lg:w-[420px] lg:border-r lg:border-b-0 xl:w-[480px]"
-        >
-          <SandboxUiFrame
-            surface={data.sandboxUi}
-            layoutMode="sidebar"
-            publicWorldState={data.worldState.publicState}
-            turn={currentTurn}
-            actors={data.characters}
-            turns={sandboxTurns}
-            isStreaming={data.conversation.isStreaming}
-            {...(data.worldTitle !== undefined ? { worldTitle: data.worldTitle } : {})}
-            onLocalAction={actions.submitLocalAction}
-            onSendPrompt={(prompt) => {
-              void actions.sendTurn(prompt);
-            }}
-          />
-        </div>
+        {sidebarCollapsed ? (
+          <div
+            data-story-sidebar-collapsed="true"
+            className="flex shrink-0 items-center justify-center border-b border-border-subtle bg-surface-panel px-2 py-1.5 md:h-full md:w-10 md:flex-col md:justify-start md:border-r md:border-b-0 md:px-1 md:py-2"
+          >
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="h-7 w-7 shrink-0"
+              data-toggle-story-sidebar="true"
+              aria-label={formatFluentAttribute(
+                l10n,
+                'story-stage-sidebar-expand-btn',
+                'aria-label',
+              )}
+              title={formatFluentAttribute(l10n, 'story-stage-sidebar-expand-btn', 'title')}
+              onClick={() => setSidebarCollapsed(false)}
+            >
+              <PanelLeftOpen className="h-4 w-4 text-accent-primary" aria-hidden="true" />
+            </Button>
+          </div>
+        ) : (
+          <div
+            data-story-sidebar-pane="true"
+            className="flex h-[300px] w-full shrink-0 flex-col border-b border-border-subtle md:h-full md:w-[380px] md:border-r md:border-b-0 lg:w-[430px] xl:w-[480px]"
+          >
+            <SandboxUiFrame
+              surface={data.sandboxUi}
+              layoutMode="sidebar"
+              publicWorldState={data.worldState.publicState}
+              turn={currentTurn}
+              actors={data.characters}
+              turns={sandboxTurns}
+              isStreaming={data.conversation.isStreaming}
+              {...(data.worldTitle !== undefined ? { worldTitle: data.worldTitle } : {})}
+              onLocalAction={actions.submitLocalAction}
+              onSendPrompt={(prompt) => {
+                void actions.sendTurn(prompt);
+              }}
+              onCancelTurn={() => {
+                void actions.cancelTurn();
+              }}
+              onRegenerateTurn={(turn) => {
+                void actions.regenerateTurn(turn);
+              }}
+              headerActions={
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className="h-6 w-6 shrink-0"
+                  data-toggle-story-sidebar="true"
+                  aria-label={formatFluentAttribute(
+                    l10n,
+                    'story-stage-sidebar-collapse-btn',
+                    'aria-label',
+                  )}
+                  title={formatFluentAttribute(l10n, 'story-stage-sidebar-collapse-btn', 'title')}
+                  onClick={() => setSidebarCollapsed(true)}
+                >
+                  <PanelLeftClose className="h-3.5 w-3.5" aria-hidden="true" />
+                </Button>
+              }
+            />
+          </div>
+        )}
 
         {/* Right Native Narrative Stream & Composer Column */}
         <div
           data-story-narrative-pane="true"
-          className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+          className="flex min-h-0 min-w-[320px] flex-1 flex-col overflow-hidden"
         >
           {streamErrorBanner}
           {inStageHudDeck}
@@ -892,6 +1043,12 @@ export function DefaultStoryRenderer({
               onLocalAction={actions.submitLocalAction}
               onSendPrompt={(prompt) => {
                 void actions.sendTurn(prompt);
+              }}
+              onCancelTurn={() => {
+                void actions.cancelTurn();
+              }}
+              onRegenerateTurn={(turn) => {
+                void actions.regenerateTurn(turn);
               }}
             />
           </div>

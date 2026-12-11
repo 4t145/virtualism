@@ -5971,4 +5971,332 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       clearPersistedWorkspace();
     }
   });
+
+  it('renders WYSIWYG host dialogue preview across modes, surfaces missing-bridge warnings & 1-click AI full-stage design in Studio, and live-syncs sandboxUi + auto-collapses sessions in ChatPage', async () => {
+    const i18nCtrl = createTavernI18nService({ initialLocale: 'en-US' });
+    const disposeSlices = registerBuiltInSliceI18nResources(i18nCtrl.service);
+    const themeCtrl = createTavernThemeService({ initialPreference: 'dark' });
+    const a2ui = createTavernA2UIService();
+    const storyUI = createTavernStoryUIService(DefaultStoryRenderer);
+    const studio = createTavernStudioService();
+    const disposeRpCaps = registerBuiltInRpCapabilities(studio, i18nCtrl.service);
+    const liveSession = createTavernLiveSessionBridge();
+    const navStore = createShellNavigationStore({ initialPanel: 'canvas' });
+
+    const projId = parseLayerId('proj-dialogue-bridge');
+    const incompleteSidebarProject: PromptLayerDef = {
+      id: projId,
+      version: '1.0.0',
+      title: 'Neon Dispatch',
+      kind: 'vrecipe',
+      sandboxUi: {
+        mode: 'sidebar',
+        title: 'Dispatch Phone',
+        html: '<aside id="dispatch-phone">Phone Panel Only</aside>',
+      },
+    };
+    const backendLayers = new Map<string, PromptLayerDef>([
+      [incompleteSidebarProject.id, incompleteSidebarProject],
+    ]);
+
+    const storySessionId = SessionId('sess-live-sync-1');
+
+    const rpc = createTavernRpcClient({
+      async call(_channel, endpoint, payload) {
+        if (endpoint === 'layers/list') {
+          return { ok: true, value: { layers: [...backendLayers.values()] } };
+        }
+        if (endpoint === 'assets/list') {
+          return {
+            ok: true,
+            value: { packages: [], layers: [...backendLayers.values()], pendingCodeTrust: [] },
+          };
+        }
+        if (endpoint === 'assets/listMedia') {
+          return { ok: true, value: { media: [] } };
+        }
+        if (endpoint === 'sandbox/getPermissions') {
+          return { ok: true, value: { targetId: projId, granted: {} } };
+        }
+        if (endpoint === 'layers/previewStack') {
+          const layers = [...backendLayers.values()];
+          const folded = foldLayerStack(layers);
+          return {
+            ok: true,
+            value: {
+              linearizedLayers: layers,
+              folded,
+              compiledTier0: '',
+              estimatedPrefixTokens: 0,
+            },
+          };
+        }
+        if (endpoint === 'layers/saveBatch') {
+          const req = VIRTUALISM_RPC_SCHEMAS['layers/saveBatch'].request.parse(payload);
+          for (const layer of req.layers) {
+            backendLayers.set(layer.id, layer);
+          }
+          return { ok: true, value: { layers: req.layers } };
+        }
+        return { ok: false, error: { code: 'UNKNOWN', message: endpoint, details: {} } };
+      },
+    });
+
+    const remote = {
+      session: {
+        list: async () => ({
+          ok: true,
+          value: {
+            items: [
+              {
+                sessionId: storySessionId,
+                running: false,
+                updatedAt: 1000,
+                projections: { values: { title: 'Neon Dispatch Run' } },
+              } as unknown as SessionSummary,
+            ],
+            hasMore: false,
+          },
+        }),
+        follow: (_args: unknown, signal?: AbortSignal) => ({
+          async *[Symbol.asyncIterator]() {
+            yield {
+              type: 'snapshot',
+              records: [
+                {
+                  event: {
+                    type: PLUGIN_RECORD_TYPES.scenarioLock,
+                    data: {
+                      schemaVersion: 1,
+                      scenarioId: parseScenarioId('proj-dialogue-bridge'),
+                      layerOrder: [projId],
+                      compiledTier0: 'Dispatch system prompt.',
+                      characterSnapshots: {},
+                      initialWorldState: {},
+                      // Deliberately older frozen `hud` snapshot in scenarioLock to test live hot-sync!
+                      sandboxUiSnapshot: {
+                        mode: 'hud',
+                        title: 'Stale Frozen HUD',
+                        heightPx: 180,
+                        html: '<div>Stale HUD</div>',
+                      },
+                      mode: 'dm',
+                      tailPlacement: 'after-user',
+                    },
+                  },
+                },
+              ],
+            };
+            await new Promise<void>((resolve) => {
+              if (signal?.aborted) {
+                resolve();
+                return;
+              }
+              signal?.addEventListener('abort', () => resolve(), { once: true });
+            });
+          },
+        }),
+        prompt: async () => ({ ok: true, value: {} }),
+        cancel: async () => ({ ok: true, value: {} }),
+      },
+      models: {
+        catalog: async () => ({
+          ok: true,
+          value: {
+            default: { provider: 'mock', model: 'mock-1' },
+            routableProviders: ['mock'],
+            groups: [{ id: 'mock', name: 'Mock', models: [{ id: 'mock-1', name: 'Mock 1' }] }],
+            failures: [],
+          },
+        }),
+      },
+    } as unknown as TavernShellContextValue['remote'];
+
+    const makeShell = (activeSession?: SessionId): TavernShellContextValue => ({
+      theme: themeCtrl.service,
+      i18n: i18nCtrl.service,
+      a2ui,
+      storyUI,
+      tavernStudio: studio,
+      liveSession,
+      rpc,
+      remote,
+      activePanel: 'canvas',
+      previousWorkspacePanel: 'canvas',
+      activeSettingsSection: 'appearance',
+      setActivePanel: () => undefined,
+      openSettings: () => undefined,
+      setSettingsSection: () => undefined,
+      exitSettings: () => undefined,
+      activeSessionId: activeSession,
+      setActiveSessionId: () => undefined,
+      renderSlot: () => null,
+      SessionProvider: ({ children }) => <>{children}</>,
+    });
+
+    try {
+      // 1. Mount Studio (`CanvasPage`), switch to Project Root -> Tab 4 (`scripts`)
+      const canvasView = render(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <TavernShellProvider value={makeShell()}>
+            <CanvasPage />
+          </TavernShellProvider>
+        </LocalizationProvider>,
+      );
+
+      await waitFor(() => {
+        expect(canvasView.container.querySelector('[data-primitive-tab="scripts"]')).not.toBeNull();
+      });
+
+      const scriptsTab = canvasView.container.querySelector(
+        '[data-primitive-tab="scripts"]',
+      ) as HTMLElement;
+      fireEvent.mouseDown(scriptsTab);
+      fireEvent.click(scriptsTab);
+
+      // 2. Sidebar preview renders WYSIWYG simulated host main dialogue box & submits test actions
+      await waitFor(() => {
+        expect(
+          canvasView.container.querySelector('[data-sandbox-preview-sidebar-viewport="true"]'),
+        ).not.toBeNull();
+        expect(
+          canvasView.container.querySelector('[data-sandbox-preview-host-chat="true"]'),
+        ).not.toBeNull();
+      });
+
+      const hostChatInput = canvasView.container.querySelector(
+        '[data-sandbox-preview-host-chat-input="true"]',
+      ) as HTMLInputElement;
+      const hostChatSend = canvasView.container.querySelector(
+        '[data-sandbox-preview-host-chat-send="true"]',
+      ) as HTMLElement;
+      fireEvent.change(hostChatInput, { target: { value: 'Answer the dispatch radio' } });
+      fireEvent.click(hostChatSend);
+      await waitFor(() => {
+        expect(
+          canvasView.container.querySelector('[data-sandbox-preview-host-chat="true"]')
+            ?.textContent,
+        ).toContain('Answer the dispatch radio');
+      });
+
+      // 3. Switch mode to `hud`: still renders simulated host dialogue box below top strip
+      const hudModeBtn = canvasView.container.querySelector(
+        '[data-sandbox-ui-mode="hud"]',
+      ) as HTMLElement;
+      fireEvent.click(hudModeBtn);
+      await waitFor(() => {
+        expect(
+          canvasView.container.querySelector('[data-sandbox-preview-hud-viewport="true"]'),
+        ).not.toBeNull();
+        expect(
+          canvasView.container.querySelector('[data-sandbox-preview-host-chat="true"]'),
+        ).not.toBeNull();
+      });
+
+      // 4. Switch incomplete HTML to `stage`: shows missing-bridge warning AND keeps simulated host chat in preview!
+      const stageModeBtn = canvasView.container.querySelector(
+        '[data-sandbox-ui-mode="stage"]',
+      ) as HTMLElement;
+      fireEvent.click(stageModeBtn);
+      await waitFor(() => {
+        expect(
+          canvasView.container.querySelector('[data-stage-missing-bridge-warning="true"]'),
+        ).not.toBeNull();
+        expect(
+          canvasView.container.querySelector('[data-sandbox-preview-missing-bridge-notice="true"]'),
+        ).not.toBeNull();
+        expect(
+          canvasView.container.querySelector('[data-sandbox-preview-host-chat="true"]'),
+        ).not.toBeNull();
+      });
+
+      // 5. Clicking 1-click AI Full-Screen UI button opens Copilot & populates @project + @ui prompt draft
+      const aiFullStageBtn = canvasView.container.querySelector(
+        '[data-ai-design-full-stage="true"]',
+      ) as HTMLElement;
+      expect(aiFullStageBtn).not.toBeNull();
+      fireEvent.click(aiFullStageBtn);
+
+      await waitFor(() => {
+        const agentInput = canvasView.container.querySelector(
+          '[data-studio-agent-input="true"]',
+        ) as HTMLTextAreaElement | null;
+        expect(agentInput).not.toBeNull();
+        expect(agentInput?.value).toContain(`@project:${projId}`);
+        expect(agentInput?.value).toContain(`@ui:${projId}`);
+        expect(agentInput?.value).toContain('mode: "stage"');
+      });
+
+      // 6. Upgrade HTML to include `turns` + `sendPrompt` -> missing-bridge warning & simulated host chat disappear (100% full-bleed preview!)
+      const htmlTextarea = canvasView.container.querySelector(
+        '[data-sandbox-ui-html="true"]',
+      ) as HTMLTextAreaElement;
+      fireEvent.change(htmlTextarea, {
+        target: {
+          value:
+            '<main id="full-stage">Live Stage</main><script>window.Virtualism.onState(s => s.turns); window.Virtualism.sendPrompt("go");</script>',
+        },
+      });
+      await waitFor(() => {
+        expect(
+          canvasView.container.querySelector('[data-stage-missing-bridge-warning="true"]'),
+        ).toBeNull();
+        expect(
+          canvasView.container.querySelector('[data-sandbox-preview-host-chat="true"]'),
+        ).toBeNull();
+      });
+
+      canvasView.unmount();
+
+      // 7. Update backend layer to full-stage UI and mount ChatPage on existing session whose scenarioLock had stale `hud`:
+      // Verify live sandboxUi hot-sync upgrades it to `stage` AND auto-collapses left Sessions drawer!
+      backendLayers.set(projId, {
+        ...incompleteSidebarProject,
+        sandboxUi: {
+          mode: 'stage',
+          title: 'Live Hot-Synced Stage',
+          html: '<main>Hot Synced</main><script>window.Virtualism.onState(s => s.turns); window.Virtualism.sendPrompt("go");</script>',
+        },
+      });
+
+      const chatView = render(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <TavernShellProvider value={makeShell(storySessionId)}>
+            <ChatPage />
+          </TavernShellProvider>
+        </LocalizationProvider>,
+      );
+
+      await waitFor(() => {
+        expect(
+          chatView.container
+            .querySelector('[data-default-story-renderer="true"]')
+            ?.getAttribute('data-story-stage-mode'),
+        ).toBe('stage');
+        expect(chatView.container.querySelector('iframe')?.getAttribute('srcdoc')).toContain(
+          'Hot Synced',
+        );
+        // Left Sessions sidebar (`<aside>`) auto-collapsed on `stage` session
+        expect(chatView.container.querySelector('aside')).toBeNull();
+      });
+
+      // User can still manually re-open the Sessions drawer via PanelLeft toggle button
+      const toggleSessionsBtn = within(chatView.container).getByRole('button', {
+        name: 'Toggle story list sidebar',
+      });
+      fireEvent.click(toggleSessionsBtn);
+      await waitFor(() => {
+        expect(chatView.container.querySelector('aside')).not.toBeNull();
+      });
+
+      chatView.unmount();
+    } finally {
+      disposeRpCaps();
+      navStore.dispose();
+      disposeSlices();
+      i18nCtrl.dispose();
+      themeCtrl.dispose();
+      clearPersistedWorkspace();
+    }
+  });
 });

@@ -20,6 +20,11 @@ studio-agent-context-none = No active project
 studio-agent-empty-title = Studio AI Copilot
 studio-agent-empty-desc = Inspect and edit system prompts, triggered lore, world state schemas, sandbox rule scripts, and full-stage custom frontends directly. Type @ to browse and reference any editable workspace element or media asset by category.
 
+studio-agent-quick-full-stage-chip = Design a full-screen custom game UI taking over the stage
+studio-agent-quick-full-stage-prompt-upgrade = Based on the theme, world state, and mechanics of { $project }, upgrade { $ui } into a 100% full-viewport custom game interface (mode: "stage") integrating the story dialogue stream (snap.turns), main player composer (sendPrompt / cancelTurn / regenerateTurn), and custom interactive panels.
+studio-agent-quick-full-stage-prompt = Based on the theme, world state, and mechanics of { $target }, design a 100% full-viewport custom game interface (mode: "stage") taking over the entire screen, integrating the story dialogue stream (snap.turns), main player composer (sendPrompt / cancelTurn / regenerateTurn), and custom interactive panels.
+studio-agent-quick-full-stage-prompt-generic = Based on the active project's theme, world state, and mechanics, design a 100% full-viewport custom game interface (mode: "stage") taking over the entire screen, integrating the story dialogue stream (snap.turns), main player composer (sendPrompt / cancelTurn / regenerateTurn), and custom interactive panels.
+
 studio-agent-starter-stage-label = Design a full-stage custom frontend
 studio-agent-starter-stage-prompt = Design a responsive full-viewport custom game stage frontend (mode: "stage") for { $target }, wired to window.Virtualism state and actions.
 studio-agent-starter-stage-prompt-generic = Design a responsive full-viewport custom game stage frontend (mode: "stage") for the active project, wired to window.Virtualism state and actions.

@@ -20,6 +20,11 @@ studio-agent-context-none = 暂未选中项目
 studio-agent-empty-title = AI 创作工坊助手
 studio-agent-empty-desc = 可直接读写当前项目的提示词、触发词条、世界状态、沙箱规则脚本与全屏自定义前端界面。输入 @ 可按分类引用任意可编辑元素或媒体素材。
 
+studio-agent-quick-full-stage-chip = 设计接管整个界面的自定义游戏 UI
+studio-agent-quick-full-stage-prompt-upgrade = 请帮我基于 { $project } 的题材、世界状态与机制，将 { $ui } 升级为接管整个视口的全屏自定义游戏界面（mode: "stage"），完整整合剧情对话流（snap.turns）、玩家主输入框（sendPrompt / cancelTurn / regenerateTurn）与自定义交互面板。
+studio-agent-quick-full-stage-prompt = 请结合 { $target } 的题材、世界状态与机制，为我设计一套接管整个视口的全屏自定义游戏界面（mode: "stage"），完整整合剧情对话流（snap.turns）、玩家主输入框（sendPrompt / cancelTurn / regenerateTurn）与自定义交互面板。
+studio-agent-quick-full-stage-prompt-generic = 请结合当前项目的题材、世界状态与机制，为我设计一套接管整个视口的全屏自定义游戏界面（mode: "stage"），完整整合剧情对话流（snap.turns）、玩家主输入框（sendPrompt / cancelTurn / regenerateTurn）与自定义交互面板。
+
 studio-agent-starter-stage-label = 设计全屏自定义游戏界面
 studio-agent-starter-stage-prompt = 请结合 { $target } 的题材与世界状态，设计一套响应式的全屏游戏舞台自定义前端界面（mode: "stage"），并接入 window.Virtualism 状态与操作。
 studio-agent-starter-stage-prompt-generic = 请为当前项目设计一套响应式的全屏游戏舞台自定义前端界面（mode: "stage"），并接入 window.Virtualism 状态与操作。
