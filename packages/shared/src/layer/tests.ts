@@ -2,9 +2,11 @@ import { describe, expect, it } from 'vitest';
 import {
   BUILTIN_CAPABILITY_IDS,
   createIdentityLayer,
+  DEFAULT_LAYER_SECTION_SLOT,
   DomainError,
   foldedLayerCompositionSchema,
   foldLayerStack,
+  inferSectionSlotFromLegacyOrder,
   inspectLayerPrimitives,
   isPlayableLayer,
   isProjectLocalLayer,
@@ -13,6 +15,7 @@ import {
   linearizeLayerIncludes,
   normalizeFolderPath,
   normalizeLayerTags,
+  normalizeSectionAnchors,
   type PromptLayerDef,
   parseCasAssetUri,
   parseCasSha256,
@@ -21,6 +24,7 @@ import {
   parsePromptLayerDef,
   readCastCapability,
   readOpeningsCapability,
+  resolvedLayerSectionSchema,
   SessionId,
   VIRTUALISM_RPC_SCHEMAS,
 } from '../index.ts';
@@ -250,11 +254,19 @@ describe('Pure 4-Primitive PromptLayerDef Monoid & Universal RFC-7396 Capability
     });
 
     const folded = foldLayerStack([l1, l2, l3]);
-    expect(folded.sections.map((s) => ({ id: s.id, order: s.order, content: s.content }))).toEqual([
-      { id: 'protocol:expression', order: 100, content: 'Natural conversational Markdown' },
+    expect(
+      folded.sections.map((s) => ({ id: s.id, slot: s.slot, order: s.order, content: s.content })),
+    ).toEqual([
+      {
+        id: 'protocol:expression',
+        slot: 'preamble',
+        order: 0,
+        content: 'Natural conversational Markdown',
+      },
       {
         id: 'persona:hero',
-        order: 300,
+        slot: 'body',
+        order: 1,
         content: 'Brave detective.\nWalks with a slight limp.',
       },
     ]);
@@ -755,5 +767,261 @@ describe('Pure 4-Primitive PromptLayerDef Monoid & Universal RFC-7396 Capability
       layerId: projectAlphaId,
       deletedLocalLayerIds: [parseLayerId('alpha-world')],
     });
+  });
+});
+
+describe('3-Tier Zero-Magic-Number Prompt & Trigger Ordering Algebra', () => {
+  it('preserves natural bottom-to-top × card order and keeps in-place overrides in their original position', () => {
+    const base = parsePromptLayerDef({
+      id: 'base-cards',
+      version: '1.0.0',
+      title: 'Base Cards',
+      sections: {
+        'z-first': { content: 'Base Z' },
+        'm-middle': { content: 'Base M' },
+        'a-second': { content: 'Base A' },
+      },
+      triggers: {
+        'z-trig': { cue: 'z cue', content: 'Z trigger' },
+        'a-trig': { cue: 'a cue', content: 'A trigger' },
+      },
+    });
+    const overlay = parsePromptLayerDef({
+      id: 'overlay-cards',
+      version: '1.0.0',
+      title: 'Overlay Cards',
+      sections: {
+        'b-new': { content: 'Overlay B' },
+        'z-first': { mode: 'replace', content: 'Replaced Z' },
+        'm-middle': { mode: 'append', content: 'Appended M' },
+        'a-second': { mode: 'prepend', content: 'Prepended A' },
+      },
+      triggers: {
+        'b-trig': { cue: 'b cue', content: 'B trigger' },
+        'z-trig': { content: 'Patched Z trigger' },
+      },
+    });
+
+    const folded = foldLayerStack([base, overlay]);
+    expect(
+      folded.sections.map((s) => ({ id: s.id, slot: s.slot, order: s.order, content: s.content })),
+    ).toEqual([
+      { id: 'z-first', slot: 'body', order: 0, content: 'Replaced Z' },
+      { id: 'm-middle', slot: 'body', order: 1, content: 'Base M\nAppended M' },
+      { id: 'a-second', slot: 'body', order: 2, content: 'Prepended A\nBase A' },
+      { id: 'b-new', slot: 'body', order: 3, content: 'Overlay B' },
+    ]);
+
+    expect(folded.triggers.map((t) => ({ id: t.id, order: t.order, content: t.content }))).toEqual([
+      { id: 'z-trig', order: 0, content: 'Patched Z trigger' },
+      { id: 'a-trig', order: 1, content: 'A trigger' },
+      { id: 'b-trig', order: 2, content: 'B trigger' },
+    ]);
+  });
+
+  it('partitions sections across layers by coarse slot (preamble -> body -> postamble)', () => {
+    const base = parsePromptLayerDef({
+      id: 'base-slots',
+      version: '1.0.0',
+      title: 'Base Slots',
+      sections: {
+        'base-tail': { slot: 'postamble', content: 'Base postamble reminder' },
+        'base-body': { content: 'Base body lore' },
+      },
+    });
+    const top = parsePromptLayerDef({
+      id: 'top-slots',
+      version: '1.0.0',
+      title: 'Top Slots',
+      sections: {
+        'top-body': { content: 'Top body character' },
+        'top-frame': { slot: 'preamble', content: 'Top preamble contract' },
+      },
+    });
+
+    const folded = foldLayerStack([base, top]);
+    expect(folded.sections.map((s) => ({ id: s.id, slot: s.slot, order: s.order }))).toEqual([
+      { id: 'top-frame', slot: 'preamble', order: 0 },
+      { id: 'base-body', slot: 'body', order: 1 },
+      { id: 'top-body', slot: 'body', order: 2 },
+      { id: 'base-tail', slot: 'postamble', order: 3 },
+    ]);
+  });
+
+  it('resolves within-slot before/after topological anchors, null clearing, and deterministic cycle breaking', () => {
+    expect(normalizeSectionAnchors(['  a  ', '', 'a', 'self', 'b'], 'self')).toEqual(['a', 'b']);
+    expect(normalizeSectionAnchors(['self', '   '], 'self')).toBeUndefined();
+    expect(normalizeSectionAnchors(null, 'self')).toBeUndefined();
+
+    const base = parsePromptLayerDef({
+      id: 'topo-base',
+      version: '1.0.0',
+      title: 'Topo Base',
+      sections: {
+        'sec-c': { after: ['sec-b', 'missing-ghost', 'sec-c'], content: 'C' },
+        'sec-b': { before: ['sec-c'], content: 'B' },
+        'sec-a': { before: ['sec-b'], content: 'A' },
+      },
+    });
+    const foldedDag = foldLayerStack([base]);
+    expect(foldedDag.sections.map((s) => ({ id: s.id, order: s.order }))).toEqual([
+      { id: 'sec-a', order: 0 },
+      { id: 'sec-b', order: 1 },
+      { id: 'sec-c', order: 2 },
+    ]);
+    // Self-anchor dropped during normalization, dangling anchor preserved as normalized string
+    expect(foldedDag.sections[2]?.after).toEqual(['sec-b', 'missing-ghost']);
+    expect(foldedLayerCompositionSchema.parse(foldedDag)).toEqual(foldedDag);
+
+    // Clearing inherited anchors via `null` restores natural card order
+    const clearAnchors = parsePromptLayerDef({
+      id: 'topo-clear',
+      version: '1.0.0',
+      title: 'Clear Anchors',
+      sections: {
+        'sec-c': { after: null, content: 'C cleared' },
+        'sec-b': { before: null, content: 'B cleared' },
+        'sec-a': { before: null, content: 'A cleared' },
+      },
+    });
+    const foldedCleared = foldLayerStack([base, clearAnchors]);
+    expect(foldedCleared.sections.map((s) => s.id)).toEqual(['sec-c', 'sec-b', 'sec-a']);
+    expect(foldedCleared.sections[0]?.after).toBeUndefined();
+    expect(foldedCleared.sections[1]?.before).toBeUndefined();
+    expect(foldedCleared.sections[2]?.before).toBeUndefined();
+
+    // Author cycle (A after B, B after A) breaks deterministically by smallest naturalIndex
+    const cycleLayer = parsePromptLayerDef({
+      id: 'topo-cycle',
+      version: '1.0.0',
+      title: 'Topo Cycle',
+      sections: {
+        'cyc-a': { after: ['cyc-b'], content: 'A' },
+        'cyc-b': { after: ['cyc-a'], content: 'B' },
+        'cyc-c': { after: ['cyc-b'], content: 'C' },
+      },
+    });
+    const foldedCycle = foldLayerStack([cycleLayer]);
+    expect(foldedCycle.sections.map((s) => ({ id: s.id, order: s.order }))).toEqual([
+      { id: 'cyc-a', order: 0 },
+      { id: 'cyc-b', order: 1 },
+      { id: 'cyc-c', order: 2 },
+    ]);
+  });
+
+  it('supports Tier-3 project-level sectionOrder pinning, topological tail append, and null reset', () => {
+    const rules = parsePromptLayerDef({
+      id: 'pin-rules',
+      version: '1.0.0',
+      title: 'Rules',
+      sections: {
+        'rules:core': { slot: 'preamble', content: 'Core rules' },
+      },
+    });
+    const world = parsePromptLayerDef({
+      id: 'pin-world',
+      version: '1.0.0',
+      title: 'World',
+      sections: {
+        'world:z-end': { after: ['world:a-start'], content: 'World end' },
+        'world:a-start': { content: 'World start' },
+      },
+    });
+    const cast = parsePromptLayerDef({
+      id: 'pin-cast',
+      version: '1.0.0',
+      title: 'Cast',
+      sections: {
+        'persona:hero': { content: 'Hero' },
+        'tail:notes': { slot: 'postamble', content: 'Notes' },
+      },
+    });
+    const recipe = parsePromptLayerDef({
+      id: 'pin-recipe',
+      version: '1.0.0',
+      title: 'Pinned Recipe',
+      sectionOrder: ['  persona:hero  ', 'tail:notes', 'persona:hero', 'nonexistent-id'],
+    });
+    expect(recipe.sectionOrder).toEqual(['persona:hero', 'tail:notes', 'nonexistent-id']);
+
+    const foldedPinned = foldLayerStack([rules, world, cast, recipe]);
+    expect(foldedPinned.sectionOrder).toEqual(['persona:hero', 'tail:notes', 'nonexistent-id']);
+    expect(foldedPinned.sections.map((s) => ({ id: s.id, order: s.order }))).toEqual([
+      { id: 'persona:hero', order: 0 },
+      { id: 'tail:notes', order: 1 },
+      { id: 'rules:core', order: 2 },
+      { id: 'world:a-start', order: 3 },
+      { id: 'world:z-end', order: 4 },
+    ]);
+    expect(foldedLayerCompositionSchema.parse(foldedPinned)).toEqual(foldedPinned);
+
+    // `sectionOrder: null` clears inherited pinning and restores Tier-2 slot + topological order
+    const unpin = parsePromptLayerDef({
+      id: 'unpin-layer',
+      version: '1.0.0',
+      title: 'Unpin',
+      sectionOrder: null,
+    });
+    expect(unpin.sectionOrder).toBeNull();
+
+    const foldedUnpinned = foldLayerStack([rules, world, cast, recipe, unpin]);
+    expect('sectionOrder' in foldedUnpinned).toBe(false);
+    expect(foldedUnpinned.sections.map((s) => s.id)).toEqual([
+      'rules:core',
+      'world:a-start',
+      'world:z-end',
+      'persona:hero',
+      'tail:notes',
+    ]);
+
+    // Empty / whitespace-only sectionOrder array normalizes away on schema parse
+    const emptyPin = parsePromptLayerDef({
+      id: 'empty-pin',
+      version: '1.0.0',
+      title: 'Empty Pin',
+      sectionOrder: ['   '],
+    });
+    expect('sectionOrder' in emptyPin).toBe(false);
+  });
+
+  it('infers slots from legacy numeric order weights on fold and resolvedLayerSectionSchema parse', () => {
+    expect(DEFAULT_LAYER_SECTION_SLOT).toBe('body');
+    expect(inferSectionSlotFromLegacyOrder(undefined)).toBe('body');
+    expect(inferSectionSlotFromLegacyOrder(Number.NaN)).toBe('body');
+    expect(inferSectionSlotFromLegacyOrder(10)).toBe('preamble');
+    expect(inferSectionSlotFromLegacyOrder(250)).toBe('preamble');
+    expect(inferSectionSlotFromLegacyOrder(251)).toBe('body');
+    expect(inferSectionSlotFromLegacyOrder(500)).toBe('body');
+    expect(inferSectionSlotFromLegacyOrder(749)).toBe('body');
+    expect(inferSectionSlotFromLegacyOrder(750)).toBe('postamble');
+    expect(inferSectionSlotFromLegacyOrder(900)).toBe('postamble');
+
+    const legacyLayer = parsePromptLayerDef({
+      id: 'legacy-weights',
+      version: '1.0.0',
+      title: 'Legacy Weights',
+      sections: {
+        'sec-post': { order: 900, content: 'Postamble' },
+        'sec-body': { order: 500, content: 'Body' },
+        'sec-pre': { order: 10, content: 'Preamble' },
+      },
+    });
+    const folded = foldLayerStack([legacyLayer]);
+    expect(folded.sections.map((s) => ({ id: s.id, slot: s.slot, order: s.order }))).toEqual([
+      { id: 'sec-pre', slot: 'preamble', order: 0 },
+      { id: 'sec-body', slot: 'body', order: 1 },
+      { id: 'sec-post', slot: 'postamble', order: 2 },
+    ]);
+
+    // Legacy persisted ResolvedLayerSection without `slot` derives slot from legacy `order`
+    expect(
+      resolvedLayerSectionSchema.parse({ id: 'legacy-pre', order: 10, content: 'Pre' }).slot,
+    ).toBe('preamble');
+    expect(
+      resolvedLayerSectionSchema.parse({ id: 'legacy-body', order: 500, content: 'Body' }).slot,
+    ).toBe('body');
+    expect(
+      resolvedLayerSectionSchema.parse({ id: 'legacy-post', order: 900, content: 'Post' }).slot,
+    ).toBe('postamble');
   });
 });

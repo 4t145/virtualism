@@ -110,9 +110,13 @@ describe('tier0-compiler (compileLayerStackLock)', () => {
       version: '1.0.0',
       title: 'Clockwork City',
       sections: {
-        'z-physics': { order: 10, title: 'Brass Laws', content: 'Steam powers everything.' },
-        'a-geography': { order: 10, content: 'Built atop floating gears.' },
-        'prime-axiom': { order: 1, content: 'Never break the chronometer.' },
+        'z-physics': {
+          after: ['a-geography'],
+          title: 'Brass Laws',
+          content: 'Steam powers everything.',
+        },
+        'a-geography': { content: 'Built atop floating gears.' },
+        'prime-axiom': { slot: 'preamble', content: 'Never break the chronometer.' },
       },
       state: {
         fieldsPatch: {
@@ -138,8 +142,12 @@ describe('tier0-compiler (compileLayerStackLock)', () => {
       version: '1.0.0',
       title: 'Fog Case',
       sections: {
-        'overlay-axiom': { order: 5, content: 'Gears hum at dusk.' },
-        'persona:elena': { order: 300, actor: elenaId, content: 'Clockmaker detective.' },
+        'overlay-axiom': {
+          slot: 'preamble',
+          after: ['prime-axiom'],
+          content: 'Gears hum at dusk.',
+        },
+        'persona:elena': { actor: elenaId, content: 'Clockmaker detective.' },
       },
       capabilities: {
         [BUILTIN_CAPABILITY_IDS.dramaXml]: true,

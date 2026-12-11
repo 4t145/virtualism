@@ -186,7 +186,7 @@ export function buildDndRulesLayer(): PromptLayerDef {
     },
     sections: {
       'rules:dm-protocol': {
-        order: 50,
+        slot: 'preamble',
         title: 'D&D 5e 地下城主裁决协议',
         content: [
           '你是严谨且富有戏剧张力的 D&D 5e (SRD 5.1) 地下城主（DM），负责以身临其境的中文奇幻叙事主持本次跑团：',
@@ -204,7 +204,6 @@ export function buildDndRulesLayer(): PromptLayerDef {
     },
     triggers: {
       'rule:dnd-combat-loop': {
-        order: 10,
         channel: 'rule',
         guard: 'state.combat.active == true',
         anchors: ['攻击', '挥砍', '施法', '射箭', '闪避', 'attack', 'cast', 'smite'],
@@ -217,7 +216,6 @@ export function buildDndRulesLayer(): PromptLayerDef {
         ].join('\n'),
       },
       'rule:dnd-bloodied-warning': {
-        order: 20,
         channel: 'rule',
         guard: 'state.pc.hp <= 10 && state.pc.hp > 0',
         cue: '生命值危急重伤濒死喘息',
@@ -225,7 +223,6 @@ export function buildDndRulesLayer(): PromptLayerDef {
           '【重伤濒危警报】：玩家当前生命值危急（pc.hp <= 10）。请在叙事中渲染护甲裂痕、呼吸急促与视野晃动的紧张感，通过塞拉芬娜或战术行动卡提醒玩家可饮用治疗药水（pc.potions）、使用圣疗/护盾术或寻找掩体撤步。',
       },
       'rule:dnd-death-save': {
-        order: 30,
         channel: 'rule',
         guard: 'state.pc.hp <= 0',
         cue: '倒地昏迷死亡豁免检定',
@@ -233,7 +230,6 @@ export function buildDndRulesLayer(): PromptLayerDef {
           '【倒地与死亡豁免规则】：玩家 HP 已归零陷入昏迷倒地状态！请立即调用 resolve_mechanic(mechanicId: "dnd_ability_check", params: { ability: "con", skill: "死亡豁免检定 Death Save", dc: 10 })：掷出 Nat 20 立刻恢复 1 HP 清醒；>= 10 记一次成功；< 10 记一次失败（Nat 1 记两次失败）。同时安排塞拉芬娜在险境中掩护逼近并试图喂下急救药水稳定伤势。',
       },
       'rule:dnd-slots-depleted': {
-        order: 40,
         channel: 'rule',
         guard: 'state.pc.spellSlots1 <= 0',
         anchors: ['法术', '圣斩', '飞弹', '护盾术', '短休', '长休'],
@@ -293,7 +289,6 @@ export function buildDndPaladinLayer(): PromptLayerDef {
     },
     sections: {
       'pc:sheet': {
-        order: 150,
         title: '玩家角色卡 · 瓦伦（晨曦圣武士 Lv.3）',
         content: [
           '【冒险者档案】瓦伦（Valen），人类，晨曦之誓圣武士 Lv.3。',
@@ -359,7 +354,6 @@ export function buildDndWizardLayer(): PromptLayerDef {
     },
     sections: {
       'pc:sheet': {
-        order: 150,
         title: '玩家角色卡 · 莱拉（星象法师 Lv.3）',
         content: [
           '【冒险者档案】莱拉（Lyra），精灵，星象塑能/预言法师 Lv.3。',
@@ -409,7 +403,6 @@ export function buildDndSeraphinaLayer(): PromptLayerDef {
     },
     sections: {
       'companion:seraphina': {
-        order: 220,
         title: '同行伙伴 · 塞拉芬娜（银月游侠）',
         actor: DND5E_SERAPHINA_ID,
         content: [
@@ -422,7 +415,6 @@ export function buildDndSeraphinaLayer(): PromptLayerDef {
     },
     triggers: {
       'companion:elven-oath': {
-        order: 100,
         channel: 'lore',
         guard: 'state.quest.companionTrust >= 25',
         cue: '信任加深，提起银月林地与失踪兄长的往事',
@@ -450,7 +442,6 @@ export function buildDndWorldLayer(): PromptLayerDef {
     tags: ['D&D 5e', '地下城', '场景'],
     sections: {
       'world:citadel-overview': {
-        order: 100,
         title: '地下城总览 · 坠星圣坛',
         content: [
           '【坠星圣坛（The Sunken Star-Citadel）】是一座在百年前陨星坠落时沉入裂谷深处的古代星象神殿。如今裂隙中的幽蓝星辉再度躁动，周边商队失踪、死灵气息漫出地表。',
@@ -463,7 +454,6 @@ export function buildDndWorldLayer(): PromptLayerDef {
     },
     triggers: {
       'bestiary:goblin-ambushers': {
-        order: 10,
         channel: 'lore',
         anchors: ['哥布林', '伏击', '吊桥', '短弓', 'goblin'],
         cue: '断桥阴影里的绿皮斥候、冷箭偷袭与弯刀撕咬',
@@ -479,7 +469,6 @@ export function buildDndWorldLayer(): PromptLayerDef {
         ].join('\n'),
       },
       'bestiary:runic-gargoyle': {
-        order: 20,
         channel: 'lore',
         anchors: ['石像鬼', '雕像', '符文守卫', 'gargoyle'],
         cue: '回廊两侧双翼石雕苏醒扑击',
@@ -495,7 +484,6 @@ export function buildDndWorldLayer(): PromptLayerDef {
         ].join('\n'),
       },
       'bestiary:sir-vaelgor-boss': {
-        order: 30,
         channel: 'lore',
         anchors: ['沃尔加斯', '骸骨骑士', '圣坛首领', '黑焰巨剑', 'vaelgor'],
         cue: '幽影圣坛王座上的不死骸骨骑士苏醒，紫黑魂火与死灵威压',
@@ -511,7 +499,6 @@ export function buildDndWorldLayer(): PromptLayerDef {
         ].join('\n'),
       },
       'dungeon:star-rune-corridor': {
-        order: 40,
         channel: 'lore',
         anchors: ['符文', '石碑', '回廊', '铭文', '暗门', '密室', 'rune'],
         cue: '辨认古老星界铭文、解除走廊奥术陷阱或寻找隐藏密室',

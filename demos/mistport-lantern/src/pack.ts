@@ -47,7 +47,6 @@ function buildMistportWorldLayer(): PromptLayerDef {
     tags: ['雾港', '蒸汽朋克', '世界观'],
     sections: {
       'world:mistport-world-premise': {
-        order: 10,
         title: '世界观与舞台基调',
         content: [
           '舞台位于海雾弥漫的港口城市「雾港（Mistport）」下城区——潮汐街 17 号「灰烬酒馆（The Cinder Lantern）」。',
@@ -56,7 +55,7 @@ function buildMistportWorldLayer(): PromptLayerDef {
         ].join('\n'),
       },
       'world:mistport-narrative-protocol': {
-        order: 20,
+        slot: 'preamble',
         title: '叙事演出与规则检定约定',
         content: [
           '请以细腻、克制、富有画面感与感官细节（雨声、煤气灯暖光、黄铜齿轮与咸湿海风）的中文文学笔触推进剧情：',
@@ -69,7 +68,6 @@ function buildMistportWorldLayer(): PromptLayerDef {
     },
     triggers: {
       'lore:amber-shard': {
-        order: 10,
         channel: 'lore',
         anchors: ['琥珀', '残片', '发光', '晶体', 'amber', 'shard'],
         cue: '发光的潮汐琥珀残片、深海裂隙星尘与罗盘微颤',
@@ -82,7 +80,6 @@ function buildMistportWorldLayer(): PromptLayerDef {
           '【潮汐琥珀残片】：产自雾墙外深海裂隙的半透明金珀，内部封存着细微的银色星尘。靠近黄铜罗盘时会引起指针逆向微颤，长时间注视会听见似有若无的潮水低语（可能轻微损耗理智 sanity）。',
       },
       'lore:white-crow-ship': {
-        order: 20,
         channel: 'lore',
         anchors: ['白鸦号', '勘探船', '失踪', '钟楼', '领航员', 'ship', 'belltower'],
         cue: '失踪勘探船白鸦号、钟楼学会与副领航员往事',
@@ -94,7 +91,6 @@ function buildMistportWorldLayer(): PromptLayerDef {
           '【勘探船「白鸦号」】：三年前由雾港钟楼学会秘密资助的铁甲勘探船。艾琳娜曾是该船副领航员，因出发前夜负伤未能登船；船长临行前将一只防潮铁匣寄存在灰烬酒馆地窖。',
       },
       'lore:cellar-vault': {
-        order: 30,
         channel: 'lore',
         anchors: ['酒窖', '地窖', '暗门', '铁匣', '密码', 'cellar', 'vault'],
         cue: '灰烬酒馆地窖暗门与四位蒸汽刻度盘锁',
@@ -107,7 +103,6 @@ function buildMistportWorldLayer(): PromptLayerDef {
           '【灰烬酒馆地窖暗门】：位于酒馆吧台后方第三排陈年朗姆酒桶之后，设有四位蒸汽刻度盘锁。唯有艾琳娜知晓开启刻度（存储于受保护的秘密字段 secrets.cellarCode）。',
       },
       'rule:fog-whispers': {
-        order: 10,
         channel: 'rule',
         guard: 'state.stats.sanity <= 45',
         cue: '理智动摇、海雾幻听与潮水低语',
@@ -115,7 +110,6 @@ function buildMistportWorldLayer(): PromptLayerDef {
           '【理智动摇】：玩家当前理智较低（stats.sanity <= 45）。请在环境描写中悄然融入窗外海雾贴近玻璃的幻听与潮水低语，但保持角色对话逻辑清晰。',
       },
       'rule:harbor-patrol': {
-        order: 20,
         channel: 'rule',
         guard: 'state.clock.harborAlert >= 3',
         cue: '港口戒严升级、巡夜卫队铁靴声与汽笛哨响',
@@ -213,7 +207,6 @@ function buildElenaLayer(): PromptLayerDef {
     tags: ['雾港', '角色'],
     sections: {
       'persona:elena': {
-        order: 200,
         title: '角色设定 · 艾琳娜',
         actor: DEMO_ELENA_ID,
         content: [
@@ -227,7 +220,6 @@ function buildElenaLayer(): PromptLayerDef {
     },
     triggers: {
       'trait:elena-trusted-ally': {
-        order: 10,
         channel: 'rule',
         actor: DEMO_ELENA_ID,
         guard: 'state.trust.elena >= 35',
@@ -269,7 +261,6 @@ function buildKesterLayer(): PromptLayerDef {
     tags: ['雾港', '角色'],
     sections: {
       'persona:kester': {
-        order: 210,
         title: '角色设定 · 凯斯特',
         actor: DEMO_KESTER_ID,
         content: [
@@ -283,7 +274,6 @@ function buildKesterLayer(): PromptLayerDef {
     },
     triggers: {
       'trait:kester-high-trust': {
-        order: 10,
         channel: 'rule',
         actor: DEMO_KESTER_ID,
         guard: 'state.trust.kester >= 35',

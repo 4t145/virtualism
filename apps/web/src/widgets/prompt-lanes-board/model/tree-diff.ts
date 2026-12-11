@@ -2,13 +2,17 @@ import {
   type CapabilityConfigValue,
   canonicalJsonStringify,
   DEFAULT_LAYER_SECTION_ORDER,
+  DEFAULT_LAYER_SECTION_SLOT,
   DEFAULT_LAYER_TRIGGER_ORDER,
+  inferSectionSlotFromLegacyOrder,
   isPlainObject,
   type JsonObject,
   type JsonValue,
   type LayerId,
   type LayerProvenanceAction,
   type LayerSectionMode,
+  type LayerSectionSlot,
+  normalizeSectionAnchors,
   type PromptLayerDef,
   type ResolvedLayerSection,
   type ResolvedLayerTrigger,
@@ -1835,10 +1839,30 @@ export function computeSectionDiffs(
         }
       }
 
+      const nextSlot: LayerSectionSlot =
+        patch.slot ??
+        (patch.order !== undefined
+          ? inferSectionSlotFromLegacyOrder(patch.order)
+          : (existing?.slot ?? DEFAULT_LAYER_SECTION_SLOT));
+      const nextBefore =
+        patch.before === null
+          ? undefined
+          : patch.before !== undefined
+            ? normalizeSectionAnchors(patch.before, secId)
+            : existing?.before;
+      const nextAfter =
+        patch.after === null
+          ? undefined
+          : patch.after !== undefined
+            ? normalizeSectionAnchors(patch.after, secId)
+            : existing?.after;
       const nextTitle = patch.title ?? existing?.title;
       const nextActor = patch.actor ?? existing?.actor;
       const resolved: ResolvedLayerSection = {
         id: secId,
+        slot: nextSlot,
+        ...(nextBefore !== undefined ? { before: nextBefore } : {}),
+        ...(nextAfter !== undefined ? { after: nextAfter } : {}),
         order: patch.order ?? existing?.order ?? DEFAULT_LAYER_SECTION_ORDER,
         ...(nextTitle !== undefined ? { title: nextTitle } : {}),
         content: nextContent,

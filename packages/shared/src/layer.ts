@@ -20,12 +20,62 @@ import {
 } from './manifest.ts';
 import type { NarrativeSegment } from './narrative-xml.ts';
 
+/** @deprecated Transitional shim — section ordering now uses 3-tier slot & topological ranks. */
 export const DEFAULT_LAYER_SECTION_ORDER = 500;
+/** @deprecated Transitional shim — trigger ordering now follows natural stack × card order. */
 export const DEFAULT_LAYER_TRIGGER_ORDER = 500;
 export const DEFAULT_LAYER_OPENING_ORDER = 500;
 export const MAX_LAYER_FOLDER_PATH_LENGTH = 128;
 export const MAX_LAYER_TAGS_COUNT = 16;
 export const MAX_LAYER_TAG_LENGTH = 32;
+
+export type LayerSectionSlot = 'preamble' | 'body' | 'postamble';
+export const DEFAULT_LAYER_SECTION_SLOT: LayerSectionSlot = 'body';
+
+const LEGACY_PREAMBLE_ORDER_MAX = 250;
+const LEGACY_POSTAMBLE_ORDER_MIN = 750;
+const SECTION_SLOT_SEQUENCE: readonly LayerSectionSlot[] = ['preamble', 'body', 'postamble'];
+
+/**
+ * Infers a coarse `LayerSectionSlot` from a deprecated numeric `order` weight:
+ * `<= 250` -> `'preamble'`, `>= 750` -> `'postamble'`, otherwise `'body'`.
+ */
+export function inferSectionSlotFromLegacyOrder(order?: number): LayerSectionSlot {
+  if (order !== undefined && Number.isFinite(order)) {
+    if (order <= LEGACY_PREAMBLE_ORDER_MAX) {
+      return 'preamble';
+    }
+    if (order >= LEGACY_POSTAMBLE_ORDER_MIN) {
+      return 'postamble';
+    }
+  }
+  return DEFAULT_LAYER_SECTION_SLOT;
+}
+
+/**
+ * Normalizes section anchor or layout-pinning ID lists: trims whitespace, drops empties and
+ * optional `selfId`, deduplicates preserving insertion order, and returns `undefined` when empty
+ * or `null`/`undefined`.
+ */
+export function normalizeSectionAnchors(
+  raw?: readonly string[] | null,
+  selfId?: string,
+): readonly string[] | undefined {
+  if (raw === undefined || raw === null || raw.length === 0) {
+    return undefined;
+  }
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    const trimmed = item.trim();
+    if (trimmed.length === 0 || (selfId !== undefined && trimmed === selfId) || seen.has(trimmed)) {
+      continue;
+    }
+    seen.add(trimmed);
+    out.push(trimmed);
+  }
+  return out.length > 0 ? out : undefined;
+}
 
 function hasControlCharacter(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {
@@ -155,6 +205,12 @@ export function normalizeLayerTags(raw?: readonly string[]): readonly string[] |
 export type LayerSectionMode = 'replace' | 'append' | 'prepend';
 
 export interface LayerSectionPatch {
+  readonly slot?: LayerSectionSlot;
+  /** Place this section before the referenced section IDs within the same slot (`null` clears inherited `before`). */
+  readonly before?: readonly string[] | null;
+  /** Place this section after the referenced section IDs within the same slot (`null` clears inherited `after`). */
+  readonly after?: readonly string[] | null;
+  /** @deprecated Transitional legacy numeric weight (`<= 250` -> `'preamble'`, `>= 750` -> `'postamble'` when `slot` is omitted). */
   readonly order?: number;
   readonly title?: string;
   readonly mode?: LayerSectionMode;
@@ -175,6 +231,7 @@ export interface TriggerLifecycleDef {
 }
 
 export interface LayerTriggerPatch {
+  /** @deprecated Transitional legacy numeric weight — triggers now follow natural stack × card order. */
   readonly order?: number;
   readonly content?: string;
   /** Hard boolean state predicate. Vetoed before scoring when false; `null` clears inherited guard. */
@@ -194,6 +251,10 @@ export interface LayerTriggerPatch {
 
 export interface ResolvedLayerSection {
   readonly id: string;
+  readonly slot: LayerSectionSlot;
+  readonly before?: readonly string[];
+  readonly after?: readonly string[];
+  /** Deterministic 0-based compiled rank (`0, 1, 2, ...`) emitted by `foldLayerStack`. */
   readonly order: number;
   readonly title?: string;
   readonly content: string;
@@ -266,6 +327,8 @@ export interface PromptLayerDef {
   readonly playable?: boolean;
   readonly includes?: readonly LayerId[];
   readonly remoteInputs?: Readonly<Record<LayerId, RemoteLayerInputLock>>;
+  /** Optional Tier-3 project-level section layout pinning (`null` clears inherited `sectionOrder`). */
+  readonly sectionOrder?: readonly string[] | null;
   readonly sections?: Readonly<Record<string, LayerSectionPatch | null>>;
   readonly triggers?: Readonly<Record<string, LayerTriggerPatch | null>>;
   readonly state?: StateContractPatchDef;
@@ -310,6 +373,8 @@ export type VirtualismCoreToolName = 'commit_turn_effects' | 'render_a2ui' | 're
 
 export interface FoldedLayerComposition {
   readonly layerOrder: readonly LayerId[];
+  /** Active Tier-3 project-level section pinning order (omitted when unset or empty). */
+  readonly sectionOrder?: readonly string[];
   readonly sections: readonly ResolvedLayerSection[];
   readonly triggers: readonly ResolvedLayerTrigger[];
   /** Undefined when no layer contributes any active state fields or non-empty initial values. */
@@ -486,6 +551,178 @@ function normalizePermissionHost(raw: string): string | undefined {
   return normalized.length > 0 ? normalized : undefined;
 }
 
+interface AccumulatedSection {
+  readonly id: string;
+  readonly slot: LayerSectionSlot;
+  readonly before?: readonly string[];
+  readonly after?: readonly string[];
+  readonly title?: string;
+  readonly content: string;
+  readonly actor?: CharacterId;
+  readonly naturalIndex: number;
+}
+
+interface AccumulatedTrigger {
+  readonly id: string;
+  readonly content: string;
+  readonly guard?: string;
+  readonly anchors: readonly string[];
+  readonly secondaryAnchors?: SecondaryAnchorsDef;
+  readonly cue?: string;
+  readonly scanWindowTurns?: number;
+  readonly allowRecursion?: boolean;
+  readonly lifecycle?: TriggerLifecycleDef;
+  readonly channel: 'lore' | 'rule';
+  readonly actor?: CharacterId;
+  readonly naturalIndex: number;
+}
+
+/**
+ * Deterministic within-slot topological sort (Kahn's algorithm) ordered by `naturalIndex`
+ * among ready nodes, with total cycle breaking by smallest `naturalIndex`.
+ */
+function toposortSlotSections(
+  entries: readonly AccumulatedSection[],
+): readonly AccumulatedSection[] {
+  if (entries.length <= 1) {
+    return entries;
+  }
+
+  const byId = new Map<string, AccumulatedSection>();
+  const adj = new Map<string, Set<string>>();
+  const inDegree = new Map<string, number>();
+
+  for (const entry of entries) {
+    byId.set(entry.id, entry);
+    adj.set(entry.id, new Set());
+    inDegree.set(entry.id, 0);
+  }
+
+  const addEdge = (fromId: string, toId: string): void => {
+    if (fromId === toId || !byId.has(fromId) || !byId.has(toId)) {
+      return;
+    }
+    const neighbors = adj.get(fromId);
+    if (neighbors === undefined || neighbors.has(toId)) {
+      return;
+    }
+    neighbors.add(toId);
+    inDegree.set(toId, (inDegree.get(toId) ?? 0) + 1);
+  };
+
+  for (const section of entries) {
+    if (section.before !== undefined) {
+      for (const targetId of section.before) {
+        addEdge(section.id, targetId);
+      }
+    }
+    if (section.after !== undefined) {
+      for (const predecessorId of section.after) {
+        addEdge(predecessorId, section.id);
+      }
+    }
+  }
+
+  const remaining = new Set<string>(byId.keys());
+  const sorted: AccumulatedSection[] = [];
+
+  while (remaining.size > 0) {
+    let bestZero: AccumulatedSection | undefined;
+    let bestFallback: AccumulatedSection | undefined;
+
+    for (const id of remaining) {
+      const entry = byId.get(id);
+      if (entry === undefined) {
+        continue;
+      }
+      if (bestFallback === undefined || entry.naturalIndex < bestFallback.naturalIndex) {
+        bestFallback = entry;
+      }
+      if (
+        (inDegree.get(id) ?? 0) === 0 &&
+        (bestZero === undefined || entry.naturalIndex < bestZero.naturalIndex)
+      ) {
+        bestZero = entry;
+      }
+    }
+
+    const chosen = bestZero ?? bestFallback;
+    if (chosen === undefined) {
+      break;
+    }
+
+    sorted.push(chosen);
+    remaining.delete(chosen.id);
+
+    const neighbors = adj.get(chosen.id);
+    if (neighbors !== undefined) {
+      for (const neighborId of neighbors) {
+        if (remaining.has(neighborId)) {
+          inDegree.set(neighborId, Math.max(0, (inDegree.get(neighborId) ?? 0) - 1));
+        }
+      }
+    }
+  }
+
+  return sorted;
+}
+
+function compileOrderedSections(
+  sections: Iterable<AccumulatedSection>,
+  activeSectionOrder: readonly string[] | undefined,
+): readonly ResolvedLayerSection[] {
+  const buckets: Record<LayerSectionSlot, AccumulatedSection[]> = {
+    preamble: [],
+    body: [],
+    postamble: [],
+  };
+  for (const sec of sections) {
+    buckets[sec.slot].push(sec);
+  }
+
+  const tier2Ordered: AccumulatedSection[] = [];
+  for (const slot of SECTION_SLOT_SEQUENCE) {
+    const slotEntries = buckets[slot];
+    slotEntries.sort((a, b) => a.naturalIndex - b.naturalIndex);
+    tier2Ordered.push(...toposortSlotSections(slotEntries));
+  }
+
+  let finalOrdered: readonly AccumulatedSection[] = tier2Ordered;
+  if (activeSectionOrder !== undefined && activeSectionOrder.length > 0) {
+    const byId = new Map<string, AccumulatedSection>();
+    for (const sec of tier2Ordered) {
+      byId.set(sec.id, sec);
+    }
+    const emitted = new Set<string>();
+    const pinnedFirst: AccumulatedSection[] = [];
+
+    for (const pinnedId of activeSectionOrder) {
+      const sec = byId.get(pinnedId);
+      if (sec !== undefined && !emitted.has(pinnedId)) {
+        emitted.add(pinnedId);
+        pinnedFirst.push(sec);
+      }
+    }
+    for (const sec of tier2Ordered) {
+      if (!emitted.has(sec.id)) {
+        pinnedFirst.push(sec);
+      }
+    }
+    finalOrdered = pinnedFirst;
+  }
+
+  return finalOrdered.map((sec, index) => ({
+    id: sec.id,
+    slot: sec.slot,
+    ...(sec.before !== undefined ? { before: sec.before } : {}),
+    ...(sec.after !== undefined ? { after: sec.after } : {}),
+    order: index,
+    ...(sec.title !== undefined ? { title: sec.title } : {}),
+    content: sec.content,
+    ...(sec.actor !== undefined ? { actor: sec.actor } : {}),
+  }));
+}
+
 /**
  * Folds an ordered bottom-to-top stack `[L_1, ..., L_n]` under the Layer Monoid algebra
  * (`sections`, `triggers`, `state`, `capabilities`, plus Tier-1 sandbox primitives `tables`,
@@ -493,11 +730,15 @@ function normalizePermissionHost(raw: string): string | undefined {
  * emergent tool requirements.
  */
 export function foldLayerStack(orderedLayers: readonly PromptLayerDef[]): FoldedLayerComposition {
-  const sectionMap = new Map<string, ResolvedLayerSection>();
-  const triggerMap = new Map<string, ResolvedLayerTrigger>();
+  const sectionMap = new Map<string, AccumulatedSection>();
+  const triggerMap = new Map<string, AccumulatedTrigger>();
   const activeCaps: Record<string, true | JsonObject> = {};
   const activeTables: Record<string, JsonObject> = {};
   const activeScripts: Record<string, SandboxMechanicScriptDef> = {};
+
+  let nextSectionNaturalIndex = 0;
+  let nextTriggerNaturalIndex = 0;
+  let activeSectionOrder: readonly string[] | undefined;
 
   let stateAcc: StateContractDef | undefined;
   let activeSandboxUi: SandboxUiSurfaceDef | undefined;
@@ -513,7 +754,13 @@ export function foldLayerStack(orderedLayers: readonly PromptLayerDef[]): Folded
   const scriptProv: Record<string, LayerProvenanceEntry> = {};
 
   for (const layer of orderedLayers) {
-    // 1. Fold static prefix sections
+    // 0. Fold Tier-3 project-level section layout pinning (`null` clears inherited pinning)
+    if (layer.sectionOrder !== undefined) {
+      activeSectionOrder =
+        layer.sectionOrder === null ? undefined : normalizeSectionAnchors(layer.sectionOrder);
+    }
+
+    // 1. Fold static prefix sections (preserving naturalIndex on in-place overrides)
     if (layer.sections !== undefined) {
       for (const [secId, patch] of Object.entries(layer.sections)) {
         if (FORBIDDEN_KEYS.has(secId) || !Object.hasOwn(layer.sections, secId)) {
@@ -545,16 +792,40 @@ export function foldLayerStack(orderedLayers: readonly PromptLayerDef[]): Folded
           }
         }
 
-        const nextOrder = patch.order ?? existing?.order ?? DEFAULT_LAYER_SECTION_ORDER;
+        const naturalIndex =
+          existing !== undefined ? existing.naturalIndex : nextSectionNaturalIndex++;
+        const nextSlot: LayerSectionSlot =
+          patch.slot !== undefined
+            ? patch.slot
+            : patch.order !== undefined
+              ? inferSectionSlotFromLegacyOrder(patch.order)
+              : existing !== undefined
+                ? existing.slot
+                : DEFAULT_LAYER_SECTION_SLOT;
+        const nextBefore =
+          patch.before === null
+            ? undefined
+            : patch.before !== undefined
+              ? normalizeSectionAnchors(patch.before, secId)
+              : existing?.before;
+        const nextAfter =
+          patch.after === null
+            ? undefined
+            : patch.after !== undefined
+              ? normalizeSectionAnchors(patch.after, secId)
+              : existing?.after;
         const nextTitle = patch.title ?? existing?.title;
         const nextActor = patch.actor ?? existing?.actor;
 
         sectionMap.set(secId, {
           id: secId,
-          order: nextOrder,
+          slot: nextSlot,
+          ...(nextBefore !== undefined ? { before: nextBefore } : {}),
+          ...(nextAfter !== undefined ? { after: nextAfter } : {}),
           ...(nextTitle !== undefined ? { title: nextTitle } : {}),
           content: nextContent,
           ...(nextActor !== undefined ? { actor: nextActor } : {}),
+          naturalIndex,
         });
         recordProvenance(sectionProv, secId, layer.id, provAction, true);
       }
@@ -572,7 +843,8 @@ export function foldLayerStack(orderedLayers: readonly PromptLayerDef[]): Folded
           continue;
         }
         const existing = triggerMap.get(trigId);
-        const nextOrder = patch.order ?? existing?.order ?? DEFAULT_LAYER_TRIGGER_ORDER;
+        const naturalIndex =
+          existing !== undefined ? existing.naturalIndex : nextTriggerNaturalIndex++;
         const nextContent = patch.content ?? existing?.content ?? '';
         const nextGuard = patch.guard === null ? undefined : (patch.guard ?? existing?.guard);
         const nextAnchors = patch.anchors ?? existing?.anchors ?? [];
@@ -595,7 +867,6 @@ export function foldLayerStack(orderedLayers: readonly PromptLayerDef[]): Folded
 
         triggerMap.set(trigId, {
           id: trigId,
-          order: nextOrder,
           content: nextContent,
           ...(nextGuard !== undefined ? { guard: nextGuard } : {}),
           anchors: nextAnchors,
@@ -606,6 +877,7 @@ export function foldLayerStack(orderedLayers: readonly PromptLayerDef[]): Folded
           ...(nextLifecycle !== undefined ? { lifecycle: nextLifecycle } : {}),
           channel: inferredChannel,
           ...(nextActor !== undefined ? { actor: nextActor } : {}),
+          naturalIndex,
         });
         recordProvenance(
           triggerProv,
@@ -781,13 +1053,25 @@ export function foldLayerStack(orderedLayers: readonly PromptLayerDef[]): Folded
     }
   }
 
-  const sortedSections = [...sectionMap.values()].sort((a, b) =>
-    a.order !== b.order ? a.order - b.order : compareUtf16(a.id, b.id),
-  );
+  const sortedSections = compileOrderedSections(sectionMap.values(), activeSectionOrder);
 
-  const sortedTriggers = [...triggerMap.values()]
+  const sortedTriggers: readonly ResolvedLayerTrigger[] = [...triggerMap.values()]
     .filter((t) => t.content.length > 0)
-    .sort((a, b) => (a.order !== b.order ? a.order - b.order : compareUtf16(a.id, b.id)));
+    .sort((a, b) => a.naturalIndex - b.naturalIndex)
+    .map((t, index) => ({
+      id: t.id,
+      order: index,
+      content: t.content,
+      ...(t.guard !== undefined ? { guard: t.guard } : {}),
+      anchors: t.anchors,
+      ...(t.secondaryAnchors !== undefined ? { secondaryAnchors: t.secondaryAnchors } : {}),
+      ...(t.cue !== undefined ? { cue: t.cue } : {}),
+      ...(t.scanWindowTurns !== undefined ? { scanWindowTurns: t.scanWindowTurns } : {}),
+      ...(t.allowRecursion !== undefined ? { allowRecursion: t.allowRecursion } : {}),
+      ...(t.lifecycle !== undefined ? { lifecycle: t.lifecycle } : {}),
+      channel: t.channel,
+      ...(t.actor !== undefined ? { actor: t.actor } : {}),
+    }));
 
   const hasNonEmptyState =
     stateAcc !== undefined &&
@@ -825,6 +1109,7 @@ export function foldLayerStack(orderedLayers: readonly PromptLayerDef[]): Folded
 
   return {
     layerOrder: orderedLayers.map((l) => l.id),
+    ...(activeSectionOrder !== undefined ? { sectionOrder: activeSectionOrder } : {}),
     sections: sortedSections,
     triggers: sortedTriggers,
     ...(resolvedStateContract !== undefined ? { stateContract: resolvedStateContract } : {}),

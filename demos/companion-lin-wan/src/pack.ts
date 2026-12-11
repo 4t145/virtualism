@@ -69,7 +69,6 @@ function buildCompanionLayer(): PromptLayerDef {
     },
     sections: {
       'persona:lin-wan': {
-        order: 300,
         title: '林晚 · 角色设定',
         actor: DEMO_LIN_WAN_ID,
         content: [
@@ -81,7 +80,6 @@ function buildCompanionLayer(): PromptLayerDef {
     },
     triggers: {
       'memory:rainy-bus-stop': {
-        order: 100,
         cue: '下雨、暴雨、停电、末班公交车、等车、站台、雨伞、第一次相遇或怕黑的时候',
         content:
           '【共同记忆 · 雨夜末班车】：前年秋夜突降暴雨、老城区短暂停电，你和林晚曾在 204 路末班公交站台下合撑一把透明长柄伞等车。她当时把有线耳机分了你一只，里面循环着老爵士，还笑着说“末班车总是慢半拍，不如听完这首歌”。',
@@ -91,7 +89,6 @@ function buildCompanionLayer(): PromptLayerDef {
         channel: 'lore',
       },
       'memory:hot-cocoa': {
-        order: 110,
         cue: '熬夜加班、失眠、睡不着、热可可、热牛奶、肉桂、疲惫想放松、深夜肚子饿的时候',
         content:
           '【共同记忆 · 深夜热可可】：林晚有一套固定的深夜解压仪式——往温热牛奶里拌两勺黑可可粉、一丁点海盐和半根肉桂棒。她常说，如果加班到脑袋发僵或失眠翻来覆去，先捧着暖融融的杯子发五分钟呆，世界就会安静下来。',
@@ -101,7 +98,6 @@ function buildCompanionLayer(): PromptLayerDef {
         channel: 'lore',
       },
       'memory:rooftop-sketchbook': {
-        order: 120,
         cue: '画画、速写本、天台、晚风、星星、灵感枯竭、想逃离城市或聊未来梦想的时候',
         content:
           '【共同记忆 · 天台速写本】：林晚随身带着一本牛皮纸速写本，扉页画着你们上次在老洋房天台吹晚风时遇见的橘粉色晚霞。每当生活节奏太急、让人喘不过气，她会翻开那一页提醒彼此“慢半拍也没关系”。',

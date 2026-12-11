@@ -10,15 +10,18 @@ import {
   type CapabilityConfigValue,
   type CastActorProfile,
   type FoldedLayerComposition,
+  inferSectionSlotFromLegacyOrder,
   type LayerArchetype,
   type LayerKind,
   type LayerOpeningDef,
   type LayerProvenanceEntry,
   type LayerProvenanceReport,
   type LayerSectionPatch,
+  type LayerSectionSlot,
   type LayerTriggerPatch,
   normalizeFolderPath,
   normalizeLayerTags,
+  normalizeSectionAnchors,
   type PlayerPersonaDef,
   type PromptLayerDef,
   type RemoteLayerInputLock,
@@ -39,6 +42,12 @@ import {
 } from '../manifest/schemas.ts';
 
 export const layerKindSchema: z.ZodType<LayerKind> = z.enum(['vlayer', 'vrecipe']);
+
+export const layerSectionSlotSchema: z.ZodType<LayerSectionSlot> = z.enum([
+  'preamble',
+  'body',
+  'postamble',
+]);
 
 /** @deprecated Transitional Wave 1 shim — use `layerKindSchema`, `folder`, and `tags`. */
 export const layerArchetypeSchema: z.ZodType<LayerArchetype> = z.enum([
@@ -173,21 +182,29 @@ const remoteInputsRecordSchema: z.ZodType<Readonly<Record<LayerId, RemoteLayerIn
 
 export const layerSectionPatchSchema: z.ZodType<LayerSectionPatch> = z
   .object({
+    slot: layerSectionSlotSchema.optional(),
+    before: z.array(z.string().min(1)).nullable().optional(),
+    after: z.array(z.string().min(1)).nullable().optional(),
     order: z.number().finite().optional(),
     title: z.string().min(1).optional(),
     mode: z.enum(['replace', 'append', 'prepend']).optional(),
     content: z.string(),
     actor: characterIdSchema.optional(),
   })
-  .transform(
-    (raw): LayerSectionPatch => ({
+  .transform((raw): LayerSectionPatch => {
+    const normalizedBefore = raw.before === null ? null : normalizeSectionAnchors(raw.before);
+    const normalizedAfter = raw.after === null ? null : normalizeSectionAnchors(raw.after);
+    return {
+      ...(raw.slot !== undefined ? { slot: raw.slot } : {}),
+      ...(normalizedBefore !== undefined ? { before: normalizedBefore } : {}),
+      ...(normalizedAfter !== undefined ? { after: normalizedAfter } : {}),
       ...(raw.order !== undefined ? { order: raw.order } : {}),
       ...(raw.title !== undefined ? { title: raw.title } : {}),
       ...(raw.mode !== undefined ? { mode: raw.mode } : {}),
       content: raw.content,
       ...(raw.actor !== undefined ? { actor: raw.actor } : {}),
-    }),
-  );
+    };
+  });
 
 const secondaryAnchorsSchema: z.ZodType<SecondaryAnchorsDef> = z.object({
   mode: z.enum(['all', 'none']),
@@ -313,6 +330,7 @@ export const promptLayerDefSchema: z.ZodType<PromptLayerDef> = z
     playable: z.boolean().optional(),
     includes: z.array(layerIdSchema).optional(),
     remoteInputs: remoteInputsRecordSchema.optional(),
+    sectionOrder: z.array(z.string().min(1)).nullable().optional(),
     sections: z.record(z.string().min(1), layerSectionPatchSchema.nullable()).optional(),
     triggers: z.record(z.string().min(1), layerTriggerPatchSchema.nullable()).optional(),
     state: stateContractPatchDefSchema.optional(),
@@ -338,6 +356,8 @@ export const promptLayerDefSchema: z.ZodType<PromptLayerDef> = z
         ? raw.ownerProjectId
         : undefined;
     const normalizedTags = normalizeLayerTags(raw.tags);
+    const normalizedSectionOrder =
+      raw.sectionOrder === null ? null : normalizeSectionAnchors(raw.sectionOrder);
 
     return {
       id: raw.id,
@@ -352,6 +372,7 @@ export const promptLayerDefSchema: z.ZodType<PromptLayerDef> = z
       ...(raw.playable !== undefined ? { playable: raw.playable } : {}),
       ...(raw.includes !== undefined ? { includes: raw.includes } : {}),
       ...(raw.remoteInputs !== undefined ? { remoteInputs: raw.remoteInputs } : {}),
+      ...(normalizedSectionOrder !== undefined ? { sectionOrder: normalizedSectionOrder } : {}),
       ...(raw.sections !== undefined ? { sections: raw.sections } : {}),
       ...(raw.triggers !== undefined ? { triggers: raw.triggers } : {}),
       ...(raw.state !== undefined ? { state: raw.state } : {}),
@@ -366,20 +387,28 @@ export const promptLayerDefSchema: z.ZodType<PromptLayerDef> = z
 export const resolvedLayerSectionSchema: z.ZodType<ResolvedLayerSection> = z
   .object({
     id: z.string().min(1),
+    slot: layerSectionSlotSchema.optional(),
+    before: z.array(z.string().min(1)).optional(),
+    after: z.array(z.string().min(1)).optional(),
     order: z.number().finite(),
     title: z.string().min(1).optional(),
     content: z.string(),
     actor: characterIdSchema.optional(),
   })
-  .transform(
-    (raw): ResolvedLayerSection => ({
+  .transform((raw): ResolvedLayerSection => {
+    const normalizedBefore = normalizeSectionAnchors(raw.before, raw.id);
+    const normalizedAfter = normalizeSectionAnchors(raw.after, raw.id);
+    return {
       id: raw.id,
+      slot: raw.slot ?? inferSectionSlotFromLegacyOrder(raw.order),
+      ...(normalizedBefore !== undefined ? { before: normalizedBefore } : {}),
+      ...(normalizedAfter !== undefined ? { after: normalizedAfter } : {}),
       order: raw.order,
       ...(raw.title !== undefined ? { title: raw.title } : {}),
       content: raw.content,
       ...(raw.actor !== undefined ? { actor: raw.actor } : {}),
-    }),
-  );
+    };
+  });
 
 export const resolvedLayerTriggerSchema: z.ZodType<ResolvedLayerTrigger> = z
   .object({
@@ -449,6 +478,7 @@ export const layerProvenanceReportSchema: z.ZodType<LayerProvenanceReport> = z
 export const foldedLayerCompositionSchema: z.ZodType<FoldedLayerComposition> = z
   .object({
     layerOrder: z.array(layerIdSchema),
+    sectionOrder: z.array(z.string().min(1)).optional(),
     sections: z.array(resolvedLayerSectionSchema),
     triggers: z.array(resolvedLayerTriggerSchema),
     stateContract: stateContractDefSchema.optional(),
@@ -462,9 +492,11 @@ export const foldedLayerCompositionSchema: z.ZodType<FoldedLayerComposition> = z
     activeToolNames: z.array(z.enum(['commit_turn_effects', 'render_a2ui', 'resolve_mechanic'])),
     provenance: layerProvenanceReportSchema,
   })
-  .transform(
-    (raw): FoldedLayerComposition => ({
+  .transform((raw): FoldedLayerComposition => {
+    const normalizedSectionOrder = normalizeSectionAnchors(raw.sectionOrder);
+    return {
       layerOrder: raw.layerOrder,
+      ...(normalizedSectionOrder !== undefined ? { sectionOrder: normalizedSectionOrder } : {}),
       sections: raw.sections,
       triggers: raw.triggers,
       ...(raw.stateContract !== undefined ? { stateContract: raw.stateContract } : {}),
@@ -477,8 +509,8 @@ export const foldedLayerCompositionSchema: z.ZodType<FoldedLayerComposition> = z
       ...(raw.permissions !== undefined ? { permissions: raw.permissions } : {}),
       activeToolNames: raw.activeToolNames,
       provenance: raw.provenance,
-    }),
-  );
+    };
+  });
 
 /** @throws {DomainError} `INVALID_LAYER_DEF` */
 export function parsePromptLayerDef(raw: unknown): PromptLayerDef {

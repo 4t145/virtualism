@@ -247,7 +247,6 @@ export function buildSingleActorScenarioLock(
           ? {
               sections: {
                 [`persona:${character.id}`]: {
-                  order: 300,
                   actor: character.id,
                   content: character.persona.coreIdentity,
                 },
