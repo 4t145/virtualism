@@ -463,6 +463,22 @@ lanes-sandbox-ui-html-input =
     .aria-label = Sandbox HUD HTML source
 lanes-sandbox-ui-apply = Apply HUD
 lanes-sandbox-ui-clear = Clear HUD
+lanes-sandbox-ui-mode-label = Presentation Mode
+lanes-sandbox-ui-mode-hud-title = HUD Panel
+lanes-sandbox-ui-mode-hud-desc = Collapsible inline panel above the narrative stream with fixed pixel height
+lanes-sandbox-ui-mode-stage-title = Full-Viewport Stage
+lanes-sandbox-ui-mode-stage-desc = Takes over the full story viewport with turns, sendPrompt, and local state actions
+lanes-sandbox-ui-stage-height-hint = Stage mode fills viewport height automatically
+lanes-sandbox-ui-preview-heading = Live Frontend Preview
+lanes-sandbox-ui-preview-toggle-open = Show Live Preview
+lanes-sandbox-ui-preview-toggle-close = Hide Preview
+lanes-sandbox-ui-preview-reset-btn = Reset Preview State
+lanes-sandbox-ui-preview-echo-narration = (Preview simulation) Received prompt from custom frontend: { $prompt }
+lanes-sandbox-ui-preview-turns-badge =
+    { $count ->
+        [one] 1 preview turn
+       *[other] { $count } preview turns
+    }
 
 lanes-sandbox-perm-heading = External Permissions & User Grant (permissions)
 lanes-sandbox-perm-desc = Capabilities stay disabled unless both declared here and explicitly granted by the user.

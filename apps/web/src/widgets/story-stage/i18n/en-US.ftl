@@ -33,3 +33,6 @@ story-stage-pending-heading = Queued Story Actions
 story-stage-change-added = Added
 story-stage-change-removed = Removed
 story-stage-change-modified = Δ
+story-stage-switch-classic-btn = Switch to Classic View
+story-stage-return-stage-btn = Return to Custom Stage
+story-stage-classic-override-hint = Viewing in Classic Narrative mode. Return to the custom game stage anytime.

@@ -1,8 +1,16 @@
 import { useLocalization } from '@fluent/react';
 import type { CharacterDef, JsonObject, JsonValue, StateFieldSchema } from '@virtualism/shared';
-import { Activity, ChevronDown, ChevronUp, Layers, Sparkles } from 'lucide-react';
+import {
+  Activity,
+  BookOpen,
+  ChevronDown,
+  ChevronUp,
+  Layers,
+  Maximize2,
+  Sparkles,
+} from 'lucide-react';
 import { type CSSProperties, type ReactNode, useEffect, useMemo, useState } from 'react';
-import { SandboxUiFrame } from '../../../entities/sandbox-hud.ts';
+import { type SandboxNarrativeTurnView, SandboxUiFrame } from '../../../entities/sandbox-hud.ts';
 import { formatFluentAttribute, formatFluentMessage } from '../../../shared/i18n.ts';
 import { resolveCasAssetUrl } from '../../../shared/rpc-client.ts';
 import type { StateChangeEntry, StoryRendererProps } from '../../../shared/story-ui.ts';
@@ -458,9 +466,91 @@ export function DefaultStoryRenderer({ data, actions, parts }: StoryRendererProp
     [data.worldState.latestTurn, data.conversation.turns],
   );
 
+  const sandboxTurns = useMemo<readonly SandboxNarrativeTurnView[]>(
+    () =>
+      data.conversation.turns.map((item) => ({
+        turn: item.turn,
+        status: item.status,
+        ...(item.openingTitle !== undefined ? { openingTitle: item.openingTitle } : {}),
+        ...(item.userText !== undefined ? { userText: item.userText } : {}),
+        segments: item.segments,
+        ...(item.errorMessage !== undefined ? { errorMessage: item.errorMessage } : {}),
+      })),
+    [data.conversation.turns],
+  );
+
+  const sandboxUiMode = data.sandboxUi?.mode;
+  const [stageOverrideClassic, setStageOverrideClassic] = useState(false);
+
+  // Reset the temporary classic-view override whenever switching sessions or sandbox mode.
+  useEffect(() => {
+    setStageOverrideClassic(false);
+  }, [data.sessionId, sandboxUiMode]);
+
+  const isConfiguredStage = data.sandboxUi !== undefined && data.sandboxUi.mode === 'stage';
+
+  if (isConfiguredStage && !stageOverrideClassic) {
+    return (
+      <div
+        data-default-story-renderer="true"
+        data-story-stage-mode="stage"
+        className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-surface-canvas"
+      >
+        {data.conversation.streamError !== null && (
+          <div className="shrink-0 border-b border-border-subtle bg-surface-panel px-4 py-2">
+            <div className="mx-auto max-w-4xl">
+              <Badge variant="danger">
+                {formatFluentMessage(l10n, 'story-stage-stream-error', {
+                  message: data.conversation.streamError,
+                })}
+              </Badge>
+            </div>
+          </div>
+        )}
+
+        {/* Keep session-scoped Cordis extensions slot mounted while full-viewport stage is active */}
+        {parts.extensionsSlot !== undefined && (
+          <div className="hidden" aria-hidden="true">
+            {parts.extensionsSlot}
+          </div>
+        )}
+
+        <SandboxUiFrame
+          surface={data.sandboxUi}
+          layoutMode="stage"
+          publicWorldState={data.worldState.publicState}
+          turn={currentTurn}
+          actors={data.characters}
+          turns={sandboxTurns}
+          isStreaming={data.conversation.isStreaming}
+          {...(data.worldTitle !== undefined ? { worldTitle: data.worldTitle } : {})}
+          onLocalAction={actions.submitLocalAction}
+          onSendPrompt={(prompt) => {
+            void actions.sendTurn(prompt);
+          }}
+          headerActions={
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-6 px-2 text-[11px]"
+              data-toggle-stage-classic="true"
+              onClick={() => setStageOverrideClassic(true)}
+            >
+              <BookOpen className="h-3 w-3" aria-hidden="true" />
+              <span>{formatFluentMessage(l10n, 'story-stage-switch-classic-btn')}</span>
+            </Button>
+          }
+        />
+      </div>
+    );
+  }
+
   return (
     <div
       data-default-story-renderer="true"
+      data-story-stage-mode={
+        isConfiguredStage ? 'classic' : data.sandboxUi !== undefined ? 'hud' : 'classic'
+      }
       className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-surface-canvas"
     >
       {data.conversation.streamError !== null && (
@@ -471,6 +561,29 @@ export function DefaultStoryRenderer({ data, actions, parts }: StoryRendererProp
                 message: data.conversation.streamError,
               })}
             </Badge>
+          </div>
+        </div>
+      )}
+
+      {isConfiguredStage && stageOverrideClassic && (
+        <div
+          data-story-stage-return-bar="true"
+          className="shrink-0 border-b border-border-subtle bg-surface-elevated/70 px-4 py-1.5"
+        >
+          <div className="mx-auto flex w-full max-w-4xl flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="text-fg-secondary">
+              {formatFluentMessage(l10n, 'story-stage-classic-override-hint')}
+            </span>
+            <Button
+              variant="secondary"
+              size="sm"
+              className="h-7 px-2.5 text-xs"
+              data-return-custom-stage="true"
+              onClick={() => setStageOverrideClassic(false)}
+            >
+              <Maximize2 className="h-3 w-3" aria-hidden="true" />
+              <span>{formatFluentMessage(l10n, 'story-stage-return-stage-btn')}</span>
+            </Button>
           </div>
         </div>
       )}
@@ -691,8 +804,8 @@ export function DefaultStoryRenderer({ data, actions, parts }: StoryRendererProp
         </div>
       )}
 
-      {/* Tier-1 Cross-Origin-Isolated Story UI Sandbox (`sandboxUiSnapshot`) */}
-      {data.sandboxUi !== undefined && (
+      {/* Tier-1 Cross-Origin-Isolated Story UI Sandbox (`sandboxUiSnapshot`, HUD mode) */}
+      {data.sandboxUi !== undefined && !isConfiguredStage && (
         <div className="shrink-0 border-b border-border-subtle bg-surface-canvas px-4 py-2.5">
           <div className="mx-auto w-full max-w-4xl">
             <SandboxUiFrame
@@ -700,6 +813,9 @@ export function DefaultStoryRenderer({ data, actions, parts }: StoryRendererProp
               publicWorldState={data.worldState.publicState}
               turn={currentTurn}
               actors={data.characters}
+              turns={sandboxTurns}
+              isStreaming={data.conversation.isStreaming}
+              {...(data.worldTitle !== undefined ? { worldTitle: data.worldTitle } : {})}
               onLocalAction={actions.submitLocalAction}
               onSendPrompt={(prompt) => {
                 void actions.sendTurn(prompt);

@@ -3,26 +3,47 @@ import {
   assertNever,
   type CharacterDef,
   type JsonObject,
+  type SandboxUiLayoutMode,
   type SandboxUiSurfaceDef,
 } from '@virtualism/shared';
 import { ChevronDown, ChevronUp, Lock } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { formatFluentAttribute, formatFluentMessage } from '../../../shared/i18n.ts';
 import type { StoryLocalActionInput } from '../../../shared/story-ui.ts';
 import { Badge, Button, cn } from '../../../shared/ui.ts';
 import {
+  areSandboxThemeSnapshotsEqual,
   clampSandboxHeightPx,
   composeSandboxSrcDoc,
   parseSandboxInboundMessage,
+  readHostThemeSnapshot,
   SANDBOX_HUD_SURFACE_ID,
+  type SandboxNarrativeTurnView,
+  type SandboxResolvedCasHostMessage,
   type SandboxStateHostMessage,
+  type SandboxThemeSnapshot,
 } from '../model/bridge-protocol.ts';
+import {
+  extractCasSha256FromUri,
+  extractCasSha256SetFromSurface,
+  fetchCasAsDataUri,
+  readCachedCasDataUris,
+  substituteCasUrisInActors,
+  substituteCasUrisInHtml,
+} from '../model/cas-hydration.ts';
 
 export interface SandboxUiFrameProps {
   readonly surface: SandboxUiSurfaceDef;
   readonly publicWorldState: JsonObject;
   readonly turn: number;
   readonly actors: Readonly<Record<string, CharacterDef>>;
+  readonly turns?: readonly SandboxNarrativeTurnView[];
+  readonly isStreaming?: boolean;
+  readonly worldTitle?: string;
+  readonly theme?: SandboxThemeSnapshot;
+  readonly layoutMode?: SandboxUiLayoutMode;
+  readonly headerActions?: ReactNode;
+  readonly fetchImpl?: typeof fetch;
   readonly onLocalAction: (input: Readonly<StoryLocalActionInput>) => Promise<void> | void;
   readonly onSendPrompt: (prompt: string) => Promise<void> | void;
   readonly defaultOpen?: boolean;
@@ -33,12 +54,23 @@ export interface SandboxUiFrameProps {
  * Cross-origin-isolated Tier-1 Story UI sandbox (`<iframe sandbox="allow-scripts">`).
  * Strictly omits `allow-same-origin` so untrusted HTML/CSS/JS has an opaque `null` origin
  * and communicates exclusively through Zod-validated `postMessage` frames.
+ *
+ * Supports both collapsible inline `'hud'` panels and full-viewport `'stage'` custom frontends,
+ * parent-side authenticated CAS asset hydration (`cas://sha256/...` -> `data:` URIs), and
+ * live host `--vt-*` theme token syncing without reloading `srcDoc`.
  */
 export function SandboxUiFrame({
   surface,
   publicWorldState,
   turn,
   actors,
+  turns,
+  isStreaming,
+  worldTitle,
+  theme,
+  layoutMode,
+  headerActions,
+  fetchImpl,
   onLocalAction,
   onSendPrompt,
   defaultOpen = true,
@@ -48,25 +80,167 @@ export function SandboxUiFrame({
   const [expanded, setExpanded] = useState(defaultOpen);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
 
+  const effectiveMode: SandboxUiLayoutMode = layoutMode ?? surface.mode ?? 'hud';
+  const isStage = effectiveMode === 'stage';
+  const isFrameMounted = isStage || expanded;
+
+  // Observe host theme CSS tokens automatically when `theme` prop is not explicitly supplied.
+  const [hostTheme, setHostTheme] = useState<SandboxThemeSnapshot | undefined>(() =>
+    theme === undefined ? readHostThemeSnapshot() : undefined,
+  );
+
+  useEffect(() => {
+    if (theme !== undefined || typeof document === 'undefined') {
+      return undefined;
+    }
+    const syncHostTheme = (): void => {
+      const next = readHostThemeSnapshot(document);
+      setHostTheme((prev) => (areSandboxThemeSnapshotsEqual(prev, next) ? prev : next));
+    };
+    syncHostTheme();
+
+    const root = document.documentElement;
+    if (typeof MutationObserver === 'undefined' || root === null) {
+      return undefined;
+    }
+    const observer = new MutationObserver(syncHostTheme);
+    observer.observe(root, {
+      attributes: true,
+      attributeFilter: ['data-vt-theme', 'data-vt-scheme', 'style', 'class'],
+    });
+    return () => {
+      observer.disconnect();
+    };
+  }, [theme]);
+
+  const resolvedTheme = theme ?? hostTheme;
+
+  // Parent-frame authenticated CAS hydration for opaque-origin iframe content & actor portraits.
+  const referencedCasShas = useMemo(
+    () => extractCasSha256SetFromSurface(surface.html, actors),
+    [surface.html, actors],
+  );
+
+  const [resolvedCasBySha, setResolvedCasBySha] = useState<ReadonlyMap<string, string>>(() =>
+    readCachedCasDataUris(referencedCasShas, fetchImpl),
+  );
+
+  useEffect(() => {
+    if (referencedCasShas.size === 0) {
+      return undefined;
+    }
+
+    const cachedSnapshot = readCachedCasDataUris(referencedCasShas, fetchImpl);
+    const missingShas: string[] = [];
+    for (const sha of referencedCasShas) {
+      if (!cachedSnapshot.has(sha)) {
+        missingShas.push(sha);
+      }
+    }
+
+    if (cachedSnapshot.size > 0) {
+      setResolvedCasBySha((prev) => {
+        let changed = false;
+        const merged = new Map(prev);
+        for (const [sha, dataUri] of cachedSnapshot) {
+          if (merged.get(sha) !== dataUri) {
+            merged.set(sha, dataUri);
+            changed = true;
+          }
+        }
+        return changed ? merged : prev;
+      });
+    }
+
+    if (missingShas.length === 0) {
+      return undefined;
+    }
+
+    const controller = new AbortController();
+    void Promise.all(
+      missingShas.map(async (sha) => {
+        const dataUri = await fetchCasAsDataUri(sha, {
+          ...(fetchImpl !== undefined ? { fetchImpl } : {}),
+          signal: controller.signal,
+        });
+        return [sha, dataUri] as const;
+      }),
+    ).then((entries) => {
+      if (controller.signal.aborted) {
+        return;
+      }
+      setResolvedCasBySha((prev) => {
+        let changed = false;
+        const merged = new Map(prev);
+        for (const [sha, dataUri] of entries) {
+          if (dataUri !== null && merged.get(sha) !== dataUri) {
+            merged.set(sha, dataUri);
+            changed = true;
+          }
+        }
+        return changed ? merged : prev;
+      });
+    });
+
+    return () => {
+      controller.abort();
+    };
+  }, [referencedCasShas, fetchImpl]);
+
+  const hydratedHtml = useMemo(
+    () => substituteCasUrisInHtml(surface.html, resolvedCasBySha),
+    [surface.html, resolvedCasBySha],
+  );
+
+  const hydratedActors = useMemo(
+    () => substituteCasUrisInActors(actors, resolvedCasBySha),
+    [actors, resolvedCasBySha],
+  );
+
+  // Capture latest theme for initial srcDoc paint; theme switches update live via postMessage
+  // without regenerating srcDoc so interactive iframe state is never reset.
+  const latestThemeRef = useRef<SandboxThemeSnapshot | undefined>(resolvedTheme);
+  latestThemeRef.current = resolvedTheme;
+
+  const composedSrcDoc = useMemo(
+    () =>
+      composeSandboxSrcDoc(
+        hydratedHtml,
+        latestThemeRef.current !== undefined ? { theme: latestThemeRef.current } : undefined,
+      ),
+    [hydratedHtml],
+  );
+
   const onLocalActionRef = useRef(onLocalAction);
   onLocalActionRef.current = onLocalAction;
   const onSendPromptRef = useRef(onSendPrompt);
   onSendPromptRef.current = onSendPrompt;
+  const fetchImplRef = useRef(fetchImpl);
+  fetchImplRef.current = fetchImpl;
+  const resolvedCasByShaRef = useRef(resolvedCasBySha);
+  resolvedCasByShaRef.current = resolvedCasBySha;
 
   const statePayloadRef = useRef<SandboxStateHostMessage>({
     type: 'virtualism:state',
     publicWorldState,
     turn,
-    actors,
+    actors: hydratedActors,
+    ...(turns !== undefined ? { turns } : {}),
+    ...(isStreaming !== undefined ? { isStreaming } : {}),
+    ...(worldTitle !== undefined ? { worldTitle } : {}),
+    ...(resolvedTheme !== undefined ? { theme: resolvedTheme } : {}),
   });
   statePayloadRef.current = {
     type: 'virtualism:state',
     publicWorldState,
     turn,
-    actors,
+    actors: hydratedActors,
+    ...(turns !== undefined ? { turns } : {}),
+    ...(isStreaming !== undefined ? { isStreaming } : {}),
+    ...(worldTitle !== undefined ? { worldTitle } : {}),
+    ...(resolvedTheme !== undefined ? { theme: resolvedTheme } : {}),
   };
 
-  const composedSrcDoc = useMemo(() => composeSandboxSrcDoc(surface.html), [surface.html]);
   const heightPx = clampSandboxHeightPx(surface.heightPx);
   const resolvedTitle =
     surface.title !== undefined && surface.title.trim().length > 0
@@ -81,19 +255,31 @@ export function SandboxUiFrame({
     targetWindow.postMessage(statePayloadRef.current, '*');
   }, []);
 
-  // Sync updated host state into the sandbox whenever public state, turn, or actors change.
+  // Sync updated host state & theme into the sandbox whenever inputs change.
   useEffect(() => {
-    if (!expanded) {
+    if (!isFrameMounted) {
       return;
     }
     postCurrentState();
-  }, [expanded, publicWorldState, turn, actors, postCurrentState]);
+  }, [
+    isFrameMounted,
+    publicWorldState,
+    turn,
+    hydratedActors,
+    turns,
+    isStreaming,
+    worldTitle,
+    resolvedTheme,
+    postCurrentState,
+  ]);
 
   // Listen to inbound iframe bridge messages with strict source verification and Zod parsing.
   useEffect(() => {
     if (typeof window === 'undefined') {
       return undefined;
     }
+    const resolveController = new AbortController();
+
     const handleMessage = (event: MessageEvent): void => {
       const iframeWindow = iframeRef.current?.contentWindow;
       if (iframeWindow === null || iframeWindow === undefined || event.source !== iframeWindow) {
@@ -115,6 +301,54 @@ export function SandboxUiFrame({
         case 'virtualism:prompt':
           void onSendPromptRef.current(parsed.prompt);
           return;
+        case 'virtualism:resolve-cas': {
+          const sha256 = extractCasSha256FromUri(parsed.uri);
+          if (sha256 === undefined) {
+            const reply: SandboxResolvedCasHostMessage = {
+              type: 'virtualism:cas-resolved',
+              requestId: parsed.requestId,
+              uri: parsed.uri,
+              resolvedUrl: null,
+            };
+            iframeWindow.postMessage(reply, '*');
+            return;
+          }
+          const alreadyResolved = resolvedCasByShaRef.current.get(sha256);
+          if (alreadyResolved !== undefined) {
+            const reply: SandboxResolvedCasHostMessage = {
+              type: 'virtualism:cas-resolved',
+              requestId: parsed.requestId,
+              uri: parsed.uri,
+              resolvedUrl: alreadyResolved,
+            };
+            iframeWindow.postMessage(reply, '*');
+            return;
+          }
+          void fetchCasAsDataUri(sha256, {
+            ...(fetchImplRef.current !== undefined ? { fetchImpl: fetchImplRef.current } : {}),
+            signal: resolveController.signal,
+          }).then((resolvedUrl) => {
+            if (resolveController.signal.aborted) {
+              return;
+            }
+            const currentWindow = iframeRef.current?.contentWindow;
+            if (
+              currentWindow === null ||
+              currentWindow === undefined ||
+              currentWindow !== iframeWindow
+            ) {
+              return;
+            }
+            const reply: SandboxResolvedCasHostMessage = {
+              type: 'virtualism:cas-resolved',
+              requestId: parsed.requestId,
+              uri: parsed.uri,
+              resolvedUrl,
+            };
+            currentWindow.postMessage(reply, '*');
+          });
+          return;
+        }
         default:
           assertNever(parsed);
       }
@@ -122,6 +356,7 @@ export function SandboxUiFrame({
 
     window.addEventListener('message', handleMessage);
     return () => {
+      resolveController.abort();
       window.removeEventListener('message', handleMessage);
     };
   }, []);
@@ -129,47 +364,65 @@ export function SandboxUiFrame({
   return (
     <section
       data-sandbox-ui-frame="true"
+      data-sandbox-layout-mode={effectiveMode}
       className={cn(
-        'overflow-hidden rounded-xl border border-border-subtle bg-surface-panel shadow-xs',
+        isStage
+          ? 'flex min-h-0 flex-1 flex-col overflow-hidden bg-surface-canvas'
+          : 'overflow-hidden rounded-xl border border-border-subtle bg-surface-panel shadow-xs',
         className,
       )}
     >
-      <div className="flex items-center justify-between gap-2 border-b border-border-subtle bg-surface-elevated/60 px-3 py-1.5 text-xs">
+      <div
+        className={cn(
+          'flex shrink-0 items-center justify-between gap-2 border-b border-border-subtle px-3 py-1.5 text-xs',
+          isStage ? 'bg-surface-panel/90' : 'bg-surface-elevated/60',
+        )}
+      >
         <div className="flex min-w-0 items-center gap-2">
           <span className="truncate font-semibold text-fg-primary">{resolvedTitle}</span>
           <Badge variant="muted" data-sandbox-isolated-badge="true" className="gap-1 text-[10px]">
             <Lock className="h-2.5 w-2.5 text-accent-primary" aria-hidden="true" />
             <span>{formatFluentMessage(l10n, 'sandbox-hud-isolated-badge')}</span>
           </Badge>
+          {isStage && (
+            <Badge variant="accent" data-sandbox-stage-badge="true" className="text-[10px]">
+              {formatFluentMessage(l10n, 'sandbox-hud-stage-badge')}
+            </Badge>
+          )}
         </div>
 
-        <Button
-          variant="ghost"
-          size="icon"
-          className="h-6 w-6 shrink-0"
-          data-sandbox-ui-toggle="true"
-          aria-expanded={expanded}
-          aria-label={formatFluentAttribute(
-            l10n,
-            expanded ? 'sandbox-hud-collapse' : 'sandbox-hud-expand',
-            'aria-label',
+        <div className="flex shrink-0 items-center gap-1.5">
+          {headerActions}
+          {!isStage && (
+            <Button
+              variant="ghost"
+              size="icon"
+              className="h-6 w-6 shrink-0"
+              data-sandbox-ui-toggle="true"
+              aria-expanded={expanded}
+              aria-label={formatFluentAttribute(
+                l10n,
+                expanded ? 'sandbox-hud-collapse' : 'sandbox-hud-expand',
+                'aria-label',
+              )}
+              title={formatFluentAttribute(
+                l10n,
+                expanded ? 'sandbox-hud-collapse' : 'sandbox-hud-expand',
+                'title',
+              )}
+              onClick={() => setExpanded((prev) => !prev)}
+            >
+              {expanded ? (
+                <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+              ) : (
+                <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+            </Button>
           )}
-          title={formatFluentAttribute(
-            l10n,
-            expanded ? 'sandbox-hud-collapse' : 'sandbox-hud-expand',
-            'title',
-          )}
-          onClick={() => setExpanded((prev) => !prev)}
-        >
-          {expanded ? (
-            <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
-          ) : (
-            <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-          )}
-        </Button>
+        </div>
       </div>
 
-      {expanded && (
+      {isFrameMounted && (
         <iframe
           ref={iframeRef}
           title={resolvedTitle}
@@ -177,8 +430,8 @@ export function SandboxUiFrame({
           referrerPolicy="no-referrer"
           srcDoc={composedSrcDoc}
           onLoad={postCurrentState}
-          style={{ height: `${heightPx}px` }}
-          className="block w-full border-0 bg-surface-canvas"
+          {...(!isStage ? { style: { height: `${heightPx}px` } } : {})}
+          className={cn('block w-full border-0 bg-surface-canvas', isStage && 'min-h-0 flex-1')}
         />
       )}
     </section>

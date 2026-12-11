@@ -14,7 +14,9 @@ import {
   SLUG_ID_PATTERN,
 } from '@virtualism/shared';
 import { createElement } from 'react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import sandboxHudEnUs from '../../entities/sandbox-hud/i18n/en-US.ftl';
+import sandboxHudZhCn from '../../entities/sandbox-hud/i18n/zh-CN.ftl';
 import bundleImportEnUs from '../../features/bundle-import/i18n/en-US.ftl';
 import bundleImportZhCn from '../../features/bundle-import/i18n/zh-CN.ftl';
 import {
@@ -73,6 +75,7 @@ import {
   readPersistedWorkspace,
   writePersistedWorkspace,
 } from './model/workspace-persistence.ts';
+import { AdvancedSandboxEditor } from './ui/editors/advanced-sandbox-editor.tsx';
 import { computeStackDropTargetIndex } from './ui/stack-workbench-pane.tsx';
 
 describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', () => {
@@ -1869,6 +1872,272 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
     } finally {
       disposeLanesI18n();
       disposeBundleI18n();
+      i18nCtrl.dispose();
+      themeCtrl.dispose();
+    }
+  });
+
+  it('saves mode:"stage" on sandboxUi and runs the interactive Live Frontend Preview in AdvancedSandboxEditor', async () => {
+    const i18nCtrl = createTavernI18nService({ initialLocale: 'zh-CN' });
+    const disposeLanesI18n = i18nCtrl.service.registerResources({
+      namespace: 'widgets.prompt-lanes-board',
+      resources: { 'en-US': promptLanesEnUs, 'zh-CN': promptLanesZhCn },
+    });
+    const disposeHudI18n = i18nCtrl.service.registerResources({
+      namespace: 'entities.sandbox-hud',
+      resources: { 'en-US': sandboxHudEnUs, 'zh-CN': sandboxHudZhCn },
+    });
+    const themeCtrl = createTavernThemeService({
+      initialPreference: 'dark',
+    });
+    const a2ui = {
+      getSnapshot: () => ({ revision: 0, surfaces: {} }),
+      subscribe: () => () => undefined,
+      registerComponent: () => () => undefined,
+      applyMessage: () => undefined,
+      clearSession: () => undefined,
+    } as unknown as TavernA2UIService;
+    const liveSession = createTavernLiveSessionBridge();
+    const rpc = createTavernRpcClient({
+      async call() {
+        return { ok: true, value: { targetId: 'stage-author-demo', granted: {} } };
+      },
+    });
+    const shellValue: TavernShellContextValue = {
+      theme: themeCtrl.service,
+      i18n: i18nCtrl.service,
+      a2ui,
+      liveSession,
+      rpc,
+      remote: {} as TavernShellContextValue['remote'],
+      activePanel: 'canvas',
+      previousWorkspacePanel: 'canvas',
+      activeSettingsSection: 'appearance',
+      setActivePanel: () => undefined,
+      openSettings: () => undefined,
+      setSettingsSection: () => undefined,
+      exitSettings: () => undefined,
+      activeSessionId: undefined,
+      setActiveSessionId: () => undefined,
+      renderSlot: () => null,
+      SessionProvider: ({ children }) => createElement('div', null, children),
+    };
+
+    const elenaId = parseCharacterId('elena');
+    const draftLayer: PromptLayerDef = {
+      id: parseLayerId('stage-author-demo'),
+      version: '1.0.0',
+      title: 'Starlight Stage',
+      kind: 'vrecipe',
+      state: {
+        fieldsPatch: {
+          hp: { kind: 'integer', min: 0, max: 100 },
+        },
+        initialStateMerge: { hp: 50 },
+      },
+      capabilities: {
+        [BUILTIN_CAPABILITY_IDS.cast]: {
+          actors: {
+            [elenaId]: {
+              id: elenaId,
+              name: 'Elena',
+              presentation: { accentHue: 210 },
+            },
+          },
+        },
+        [BUILTIN_CAPABILITY_IDS.openings]: {
+          items: {
+            'open-1': {
+              id: 'open-1',
+              order: 1,
+              title: 'Dawn on Deck',
+              segments: [
+                {
+                  kind: 'narration',
+                  id: 's-1',
+                  markdown: 'Morning mist curls across the brass railing.',
+                  closed: true,
+                },
+              ],
+            },
+          },
+        },
+      },
+    };
+    const folded = foldLayerStack([draftLayer]);
+    const onSetSandboxUi = vi.fn();
+
+    try {
+      const view = render(
+        createElement(LocalizationProvider, {
+          l10n: i18nCtrl.service.getSnapshot().l10n,
+          children: createElement(TavernShellProvider, {
+            value: shellValue,
+            children: createElement(AdvancedSandboxEditor, {
+              draft: draftLayer,
+              effectiveFolded: folded,
+              onUpsertScript: () => undefined,
+              onMaskScript: () => undefined,
+              onRemoveScriptKey: () => undefined,
+              onSetSandboxUi,
+              onSetPermissions: () => undefined,
+              onSetRemoteInput: () => undefined,
+            }),
+          }),
+        }),
+      );
+
+      // Open Custom UI configuration panel
+      const configureBtn = view.container.querySelector('[data-configure-sandbox-ui="true"]');
+      expect(configureBtn).not.toBeNull();
+      if (configureBtn instanceof HTMLElement) {
+        fireEvent.click(configureBtn);
+      }
+
+      // Switch presentation mode from 'hud' to 'stage'
+      const hudRadio = view.container.querySelector('[data-sandbox-ui-mode="hud"]');
+      const stageRadio = view.container.querySelector('[data-sandbox-ui-mode="stage"]');
+      expect(hudRadio?.getAttribute('aria-pressed')).toBe('true');
+      expect(stageRadio?.getAttribute('aria-pressed')).toBe('false');
+      if (stageRadio instanceof HTMLElement) {
+        fireEvent.click(stageRadio);
+      }
+      expect(stageRadio?.getAttribute('aria-pressed')).toBe('true');
+      expect(
+        view.container.querySelector('[data-sandbox-ui-stage-height-hint="true"]'),
+      ).not.toBeNull();
+
+      const heightInput = view.container.querySelector('[data-sandbox-ui-height="true"]');
+      expect((heightInput as HTMLInputElement | null)?.disabled).toBe(true);
+
+      const titleInput = view.container.querySelector('[data-sandbox-ui-title="true"]');
+      const htmlInput = view.container.querySelector('[data-sandbox-ui-html="true"]');
+      if (titleInput instanceof HTMLInputElement && htmlInput instanceof HTMLTextAreaElement) {
+        fireEvent.change(titleInput, { target: { value: 'Starlight VN Stage' } });
+        fireEvent.change(htmlInput, { target: { value: '<main id="stage-ui">Deck</main>' } });
+      }
+
+      // Applying emits `mode: 'stage'` on SandboxUiSurfaceDef
+      const applyBtn = view.container.querySelector('[data-apply-sandbox-ui="true"]');
+      expect(applyBtn).not.toBeNull();
+      if (applyBtn instanceof HTMLElement) {
+        fireEvent.click(applyBtn);
+      }
+      expect(onSetSandboxUi).toHaveBeenCalledWith({
+        title: 'Starlight VN Stage',
+        html: '<main id="stage-ui">Deck</main>',
+        mode: 'stage',
+        heightPx: 280,
+      });
+
+      // Toggle Live Frontend Preview open and verify interactive state merge + prompt turn echo + reset
+      const previewToggleBtn = view.container.querySelector('[data-toggle-sandbox-preview="true"]');
+      expect(previewToggleBtn).not.toBeNull();
+      if (previewToggleBtn instanceof HTMLElement) {
+        fireEvent.click(previewToggleBtn);
+      }
+
+      const previewRoot = await waitFor(() => {
+        const el = view.container.querySelector('[data-sandbox-ui-live-preview="true"]');
+        expect(el).not.toBeNull();
+        return el as HTMLElement;
+      });
+      expect(
+        previewRoot.querySelector('[data-sandbox-preview-stage-viewport="true"]'),
+      ).not.toBeNull();
+
+      const iframe = previewRoot.querySelector('iframe');
+      expect(iframe).not.toBeNull();
+      expect(iframe?.getAttribute('sandbox')).toBe('allow-scripts');
+
+      const fakeIframeWindow = { postMessage: vi.fn() } as unknown as Window;
+      if (iframe !== null) {
+        Object.defineProperty(iframe, 'contentWindow', {
+          configurable: true,
+          value: fakeIframeWindow,
+        });
+        fireEvent.load(iframe);
+      }
+
+      // Initial preview state includes folded initialWorldState, cast actors, and opening turn
+      expect(fakeIframeWindow.postMessage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'virtualism:state',
+          publicWorldState: { hp: 50 },
+          worldTitle: 'Starlight Stage',
+          actors: expect.objectContaining({
+            [elenaId]: expect.objectContaining({ name: 'Elena' }),
+          }),
+          turns: [expect.objectContaining({ turn: 0, openingTitle: 'Dawn on Deck' })],
+        }),
+        '*',
+      );
+
+      // Local action with $delta updates previewWorldState live via mergeWorldState
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          source: fakeIframeWindow,
+          data: {
+            type: 'virtualism:local-action',
+            actionId: 'heal',
+            stateMerge: { hp: { $delta: 15 } },
+            summaryForNextTurn: 'Restored 15 HP',
+          },
+        }),
+      );
+      await waitFor(() => {
+        expect(fakeIframeWindow.postMessage).toHaveBeenCalledWith(
+          expect.objectContaining({
+            type: 'virtualism:state',
+            publicWorldState: { hp: 65 },
+          }),
+          '*',
+        );
+      });
+
+      // sendPrompt appends an interactive preview turn
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          source: fakeIframeWindow,
+          data: {
+            type: 'virtualism:prompt',
+            prompt: 'Inspect the compass rose.',
+          },
+        }),
+      );
+      await waitFor(() => {
+        expect(fakeIframeWindow.postMessage).toHaveBeenCalledWith(
+          expect.objectContaining({
+            type: 'virtualism:state',
+            turn: 1,
+            turns: expect.arrayContaining([
+              expect.objectContaining({ turn: 1, userText: 'Inspect the compass rose.' }),
+            ]),
+          }),
+          '*',
+        );
+      });
+
+      // Reset Preview State restores initialWorldState and initial opening turns
+      const resetBtn = previewRoot.querySelector('[data-reset-sandbox-preview="true"]');
+      expect(resetBtn).not.toBeNull();
+      if (resetBtn instanceof HTMLElement) {
+        fireEvent.click(resetBtn);
+      }
+      await waitFor(() => {
+        const calls = (fakeIframeWindow.postMessage as ReturnType<typeof vi.fn>).mock.calls;
+        const lastPayload = calls[calls.length - 1]?.[0] as {
+          publicWorldState?: Record<string, unknown>;
+          turns?: readonly unknown[];
+        };
+        expect(lastPayload.publicWorldState).toEqual({ hp: 50 });
+        expect(lastPayload.turns).toHaveLength(1);
+      });
+
+      view.unmount();
+    } finally {
+      disposeHudI18n();
+      disposeLanesI18n();
       i18nCtrl.dispose();
       themeCtrl.dispose();
     }

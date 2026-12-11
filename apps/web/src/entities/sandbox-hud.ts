@@ -1,13 +1,33 @@
 export {
+  areSandboxThemeSnapshotsEqual,
+  type ComposeSandboxSrcDocOptions,
   clampSandboxHeightPx,
   composeSandboxSrcDoc,
   DEFAULT_SANDBOX_UI_HEIGHT_PX,
   MAX_SANDBOX_UI_HEIGHT_PX,
   MIN_SANDBOX_UI_HEIGHT_PX,
   parseSandboxInboundMessage,
+  readHostThemeSnapshot,
   SANDBOX_HUD_SURFACE_ID,
+  type SandboxHostMessage,
   type SandboxInboundMessage,
+  type SandboxNarrativeTurnView,
+  type SandboxResolvedCasHostMessage,
   type SandboxStateHostMessage,
+  type SandboxThemeSnapshot,
   sandboxInboundMessageSchema,
 } from './sandbox-hud/model/bridge-protocol.ts';
+export {
+  CAS_DATA_URI_CACHE_MAX_ENTRIES,
+  clearCasDataUriCache,
+  extractCasSha256FromUri,
+  extractCasSha256SetFromSurface,
+  type FetchCasAsDataUriOptions,
+  fetchCasAsDataUri,
+  readCachedCasDataUris,
+  type SandboxActorPresentation,
+  type SandboxActorView,
+  substituteCasUrisInActors,
+  substituteCasUrisInHtml,
+} from './sandbox-hud/model/cas-hydration.ts';
 export { SandboxUiFrame, type SandboxUiFrameProps } from './sandbox-hud/ui/sandbox-ui-frame.tsx';

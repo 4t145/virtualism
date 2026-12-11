@@ -25,3 +25,6 @@ story-stage-pending-heading = 待织入下轮的行动
 story-stage-change-added = 新增
 story-stage-change-removed = 移除
 story-stage-change-modified = 变更
+story-stage-switch-classic-btn = 切换经典叙事视图
+story-stage-return-stage-btn = 返回自定义游戏舞台
+story-stage-classic-override-hint = 当前已切换至经典叙事视图，可随时返回自定义游戏舞台。

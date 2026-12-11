@@ -1,35 +1,50 @@
 import { useLocalization } from '@fluent/react';
 import {
+  BUILTIN_CAPABILITY_IDS,
+  type CharacterDef,
   casSha256Schema,
+  characterDefSchema,
   type FoldedLayerComposition,
   type JsonObject,
   jsonObjectSchema,
   type LayerId,
+  mergeWorldState,
   type PromptLayerDef,
   parseLayerId,
   type RemoteLayerInputLock,
+  readCastCapability,
+  readOpeningsCapability,
   type SandboxMechanicScriptDef,
   type SandboxPermissionsDef,
+  type SandboxUiLayoutMode,
   type SandboxUiSurfaceDef,
 } from '@virtualism/shared';
 import {
   Code2,
+  Eye,
+  EyeOff,
   Globe,
   LayoutPanelTop,
   Link2,
   Loader2,
+  Maximize2,
+  PanelTop,
   Pencil,
   Play,
   Plus,
+  RotateCcw,
   Trash2,
   X,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { type SandboxNarrativeTurnView, SandboxUiFrame } from '../../../../entities/sandbox-hud.ts';
 import { formatFluentAttribute, formatFluentMessage } from '../../../../shared/i18n.ts';
+import type { StoryLocalActionInput } from '../../../../shared/story-ui.ts';
 import {
   Badge,
   Button,
   CollapsiblePanel,
+  cn,
   Input,
   Switch,
   TavernJsonTree,
@@ -64,6 +79,69 @@ type ScriptTestRunState =
       readonly durationMs?: number;
     };
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function extractPreviewActors(
+  capabilities: FoldedLayerComposition['capabilities'],
+): Readonly<Record<string, CharacterDef>> {
+  const result: Record<string, CharacterDef> = {};
+
+  // First honor any full CharacterDef entries stored directly inside capabilities['cast'].actors.
+  const rawCast = capabilities[BUILTIN_CAPABILITY_IDS.cast];
+  if (isPlainRecord(rawCast) && isPlainRecord(rawCast['actors'])) {
+    for (const rawActor of Object.values(rawCast['actors'])) {
+      const parsed = characterDefSchema.safeParse(rawActor);
+      if (parsed.success) {
+        result[parsed.data.id] = parsed.data;
+      }
+    }
+  }
+
+  // Fill in standard Studio CastActorProfile entries (which omit version/persona) via characterDefSchema.
+  const cast = readCastCapability(capabilities);
+  for (const actor of Object.values(cast.actors)) {
+    if (Object.hasOwn(result, actor.id)) {
+      continue;
+    }
+    const candidate = {
+      id: actor.id,
+      version: '1.0.0',
+      name: actor.name,
+      ...(actor.aliases !== undefined && actor.aliases.length > 0
+        ? { aliases: actor.aliases }
+        : {}),
+      persona: { coreIdentity: actor.name },
+      presentation: actor.presentation,
+    };
+    const parsed = characterDefSchema.safeParse(candidate);
+    if (parsed.success) {
+      result[parsed.data.id] = parsed.data;
+    }
+  }
+
+  return result;
+}
+
+function buildInitialPreviewTurns(
+  capabilities: FoldedLayerComposition['capabilities'],
+): readonly SandboxNarrativeTurnView[] {
+  const openings = readOpeningsCapability(capabilities);
+  const firstOpening = openings[0];
+  if (firstOpening === undefined) {
+    return [];
+  }
+  return [
+    {
+      turn: 0,
+      status: 'completed',
+      openingTitle: firstOpening.title,
+      segments: firstOpening.segments,
+    },
+  ];
+}
+
 /**
  * Tab 4 (`脚本与界面`): Domain-agnostic authoring for Tier-1 Sandbox Rule Scripts (+ live tester),
  * Custom HTML HUD (`sandboxUi`), External Permissions (`permissions`), and Remote Dependency Locks (`remoteInputs`).
@@ -91,11 +169,14 @@ export function AdvancedSandboxEditor({
   const [scriptFormError, setScriptFormError] = useState<string | null>(null);
   const [testRunState, setTestRunState] = useState<ScriptTestRunState>({ kind: 'idle' });
 
-  // --- Section B: Custom HTML HUD (`sandboxUi`) ---
+  // --- Section B: Custom HTML HUD / Stage (`sandboxUi`) & Live Preview ---
   const hasSandboxUi = draft.sandboxUi !== undefined && draft.sandboxUi !== null;
   const [configuringSandboxUi, setConfiguringSandboxUi] = useState(false);
   const [uiTitleInput, setUiTitleInput] = useState(
     hasSandboxUi ? (draft.sandboxUi.title ?? '') : '',
+  );
+  const [uiModeInput, setUiModeInput] = useState<SandboxUiLayoutMode>(
+    hasSandboxUi && draft.sandboxUi.mode !== undefined ? draft.sandboxUi.mode : 'hud',
   );
   const [uiHeightInput, setUiHeightInput] = useState(
     hasSandboxUi && draft.sandboxUi.heightPx !== undefined
@@ -108,15 +189,51 @@ export function AdvancedSandboxEditor({
     const surface = draft.sandboxUi;
     if (surface !== undefined && surface !== null) {
       setUiTitleInput(surface.title ?? '');
+      setUiModeInput(surface.mode ?? 'hud');
       setUiHeightInput(surface.heightPx !== undefined ? String(surface.heightPx) : '280');
       setUiHtmlInput(surface.html);
     } else {
       setUiTitleInput('');
+      setUiModeInput('hud');
       setUiHeightInput('280');
       setUiHtmlInput('');
       setConfiguringSandboxUi(false);
     }
   }, [draft.id, draft.sandboxUi]);
+
+  const initialPreviewTurns = useMemo(
+    () => buildInitialPreviewTurns(effectiveFolded.capabilities),
+    [effectiveFolded.capabilities],
+  );
+  const previewActors = useMemo(
+    () => extractPreviewActors(effectiveFolded.capabilities),
+    [effectiveFolded.capabilities],
+  );
+  const [previewWorldState, setPreviewWorldState] = useState<JsonObject>(
+    effectiveFolded.initialWorldState,
+  );
+  const [previewTurns, setPreviewTurns] =
+    useState<readonly SandboxNarrativeTurnView[]>(initialPreviewTurns);
+  const [previewOpen, setPreviewOpen] = useState<boolean>(effectiveFolded.sandboxUi !== undefined);
+  const hadFoldedSandboxUiRef = useRef<boolean>(effectiveFolded.sandboxUi !== undefined);
+
+  useEffect(() => {
+    setPreviewWorldState(effectiveFolded.initialWorldState);
+  }, [draft.id, effectiveFolded.initialWorldState]);
+
+  useEffect(() => {
+    setPreviewTurns(initialPreviewTurns);
+  }, [draft.id, initialPreviewTurns]);
+
+  useEffect(() => {
+    const hasFoldedSurface = effectiveFolded.sandboxUi !== undefined;
+    if (hasFoldedSurface && !hadFoldedSandboxUiRef.current) {
+      setPreviewOpen(true);
+    } else if (!hasFoldedSurface && uiHtmlInput.trim().length === 0) {
+      setPreviewOpen(false);
+    }
+    hadFoldedSandboxUiRef.current = hasFoldedSurface;
+  }, [effectiveFolded.sandboxUi, uiHtmlInput]);
 
   // --- Section C: External Permissions (`permissions`) & Host Grant ---
   const [netDomainInput, setNetDomainInput] = useState('');
@@ -256,9 +373,59 @@ export function AdvancedSandboxEditor({
     onSetSandboxUi({
       ...(trimmedTitle.length > 0 ? { title: trimmedTitle } : {}),
       html: uiHtmlInput,
+      mode: uiModeInput,
       ...(validHeight !== undefined ? { heightPx: validHeight } : {}),
     });
   };
+
+  const handleResetPreviewState = useCallback((): void => {
+    setPreviewWorldState(effectiveFolded.initialWorldState);
+    setPreviewTurns(initialPreviewTurns);
+  }, [effectiveFolded.initialWorldState, initialPreviewTurns]);
+
+  const handlePreviewLocalAction = useCallback(
+    (input: Readonly<StoryLocalActionInput>): void => {
+      if (input.stateMerge === undefined) {
+        return;
+      }
+      const patch = input.stateMerge;
+      setPreviewWorldState(
+        (prev) => mergeWorldState(prev, patch, effectiveFolded.stateContract).nextState,
+      );
+    },
+    [effectiveFolded.stateContract],
+  );
+
+  const handlePreviewSendPrompt = useCallback(
+    (promptText: string): void => {
+      const trimmedPrompt = promptText.trim();
+      if (trimmedPrompt.length === 0) {
+        return;
+      }
+      setPreviewTurns((prev) => {
+        const nextTurn = prev.reduce((max, item) => Math.max(max, item.turn), 0) + 1;
+        return [
+          ...prev,
+          {
+            turn: nextTurn,
+            status: 'completed',
+            userText: trimmedPrompt,
+            segments: [
+              {
+                kind: 'narration',
+                id: `preview-turn-${nextTurn}`,
+                markdown: formatFluentMessage(l10n, 'lanes-sandbox-ui-preview-echo-narration', {
+                  prompt: trimmedPrompt,
+                }),
+                closed: true,
+              },
+            ],
+          },
+        ];
+      });
+    },
+    [l10n],
+  );
 
   const updatePermissions = (next: SandboxPermissionsDef): void => {
     const cleanNet = (next.net ?? [])
@@ -362,6 +529,39 @@ export function AdvancedSandboxEditor({
     (script) => draft.scripts === undefined || !Object.hasOwn(draft.scripts, script.id),
   );
   const showSandboxUiEditor = hasSandboxUi || configuringSandboxUi;
+
+  const previewSurface = useMemo<SandboxUiSurfaceDef | undefined>(() => {
+    if (showSandboxUiEditor && uiHtmlInput.trim().length > 0) {
+      const trimmedTitle = uiTitleInput.trim();
+      const parsedHeight = Number(uiHeightInput.trim());
+      const validHeight =
+        uiHeightInput.trim().length > 0 && Number.isInteger(parsedHeight) && parsedHeight > 0
+          ? parsedHeight
+          : undefined;
+      return {
+        ...(trimmedTitle.length > 0 ? { title: trimmedTitle } : {}),
+        html: uiHtmlInput,
+        mode: uiModeInput,
+        ...(validHeight !== undefined ? { heightPx: validHeight } : {}),
+      };
+    }
+    return effectiveFolded.sandboxUi;
+  }, [
+    showSandboxUiEditor,
+    uiHtmlInput,
+    uiTitleInput,
+    uiHeightInput,
+    uiModeInput,
+    effectiveFolded.sandboxUi,
+  ]);
+
+  const canPreviewSandboxUi = previewSurface !== undefined;
+  const previewMode: SandboxUiLayoutMode = previewSurface?.mode ?? 'hud';
+  const previewCurrentTurn = useMemo(
+    () => previewTurns.reduce((max, item) => Math.max(max, item.turn), 0),
+    [previewTurns],
+  );
+  const previewWorldTitle = draft.title.trim().length > 0 ? draft.title.trim() : undefined;
 
   return (
     <div data-editor-panel="scripts" className="space-y-4 text-xs">
@@ -652,7 +852,7 @@ export function AdvancedSandboxEditor({
         )}
       </section>
 
-      {/* Section B: Custom HTML HUD (`sandboxUi`) — compact bar when unset */}
+      {/* Section B: Custom HTML HUD / Full-Viewport Stage (`sandboxUi`) + Live Preview */}
       <section
         data-sandbox-ui-section="true"
         className="space-y-2.5 rounded-lg border border-border-subtle bg-surface-canvas p-3"
@@ -664,20 +864,57 @@ export function AdvancedSandboxEditor({
               aria-hidden="true"
             />
             <span>{formatFluentMessage(l10n, 'lanes-sandbox-ui-heading')}</span>
+            {effectiveFolded.sandboxUi !== undefined && (
+              <Badge variant="muted" className="text-[10px]">
+                {formatFluentMessage(
+                  l10n,
+                  effectiveFolded.sandboxUi.mode === 'stage'
+                    ? 'lanes-sandbox-ui-mode-stage-title'
+                    : 'lanes-sandbox-ui-mode-hud-title',
+                )}
+              </Badge>
+            )}
           </div>
 
-          {!showSandboxUiEditor && (
-            <Button
-              variant="outline"
-              size="sm"
-              className="h-7 px-2 text-xs"
-              data-configure-sandbox-ui="true"
-              onClick={() => setConfiguringSandboxUi(true)}
-            >
-              <Plus className="h-3 w-3" aria-hidden="true" />
-              <span>{formatFluentMessage(l10n, 'lanes-sandbox-ui-configure-btn')}</span>
-            </Button>
-          )}
+          <div className="flex flex-wrap items-center gap-1.5">
+            {canPreviewSandboxUi && (
+              <Button
+                variant={previewOpen ? 'secondary' : 'outline'}
+                size="sm"
+                className="h-7 px-2 text-xs"
+                data-toggle-sandbox-preview="true"
+                aria-expanded={previewOpen}
+                onClick={() => setPreviewOpen((prev) => !prev)}
+              >
+                {previewOpen ? (
+                  <EyeOff className="h-3 w-3" aria-hidden="true" />
+                ) : (
+                  <Eye className="h-3 w-3" aria-hidden="true" />
+                )}
+                <span>
+                  {formatFluentMessage(
+                    l10n,
+                    previewOpen
+                      ? 'lanes-sandbox-ui-preview-toggle-close'
+                      : 'lanes-sandbox-ui-preview-toggle-open',
+                  )}
+                </span>
+              </Button>
+            )}
+
+            {!showSandboxUiEditor && (
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-7 px-2 text-xs"
+                data-configure-sandbox-ui="true"
+                onClick={() => setConfiguringSandboxUi(true)}
+              >
+                <Plus className="h-3 w-3" aria-hidden="true" />
+                <span>{formatFluentMessage(l10n, 'lanes-sandbox-ui-configure-btn')}</span>
+              </Button>
+            )}
+          </div>
         </div>
 
         {showSandboxUiEditor && (
@@ -685,6 +922,73 @@ export function AdvancedSandboxEditor({
             <p className="text-[11px] text-fg-muted">
               {formatFluentMessage(l10n, 'lanes-sandbox-ui-desc')}
             </p>
+
+            {/* 2-option Layout Mode Selector (`hud` vs `stage`) */}
+            <fieldset className="space-y-1.5">
+              <legend className="text-[11px] font-medium text-fg-secondary">
+                {formatFluentMessage(l10n, 'lanes-sandbox-ui-mode-label')}
+              </legend>
+              <div className="grid gap-2 sm:grid-cols-2">
+                <button
+                  type="button"
+                  aria-pressed={uiModeInput === 'hud'}
+                  data-sandbox-ui-mode="hud"
+                  onClick={() => setUiModeInput('hud')}
+                  className={cn(
+                    'flex cursor-pointer items-start gap-2 rounded-md border p-2.5 text-left transition-colors',
+                    uiModeInput === 'hud'
+                      ? 'border-accent-primary bg-accent-primary/10 text-fg-primary'
+                      : 'border-border-subtle bg-surface-panel text-fg-secondary hover:border-border-strong',
+                  )}
+                >
+                  <PanelTop
+                    className={cn(
+                      'mt-0.5 h-3.5 w-3.5 shrink-0',
+                      uiModeInput === 'hud' ? 'text-accent-primary' : 'text-fg-muted',
+                    )}
+                    aria-hidden="true"
+                  />
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="font-semibold text-fg-primary">
+                      {formatFluentMessage(l10n, 'lanes-sandbox-ui-mode-hud-title')}
+                    </div>
+                    <p className="text-[11px] text-fg-muted">
+                      {formatFluentMessage(l10n, 'lanes-sandbox-ui-mode-hud-desc')}
+                    </p>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  aria-pressed={uiModeInput === 'stage'}
+                  data-sandbox-ui-mode="stage"
+                  onClick={() => setUiModeInput('stage')}
+                  className={cn(
+                    'flex cursor-pointer items-start gap-2 rounded-md border p-2.5 text-left transition-colors',
+                    uiModeInput === 'stage'
+                      ? 'border-accent-primary bg-accent-primary/10 text-fg-primary'
+                      : 'border-border-subtle bg-surface-panel text-fg-secondary hover:border-border-strong',
+                  )}
+                >
+                  <Maximize2
+                    className={cn(
+                      'mt-0.5 h-3.5 w-3.5 shrink-0',
+                      uiModeInput === 'stage' ? 'text-accent-primary' : 'text-fg-muted',
+                    )}
+                    aria-hidden="true"
+                  />
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="font-semibold text-fg-primary">
+                      {formatFluentMessage(l10n, 'lanes-sandbox-ui-mode-stage-title')}
+                    </div>
+                    <p className="text-[11px] text-fg-muted">
+                      {formatFluentMessage(l10n, 'lanes-sandbox-ui-mode-stage-desc')}
+                    </p>
+                  </div>
+                </button>
+              </div>
+            </fieldset>
+
             <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_140px]">
               <Input
                 value={uiTitleInput}
@@ -706,6 +1010,7 @@ export function AdvancedSandboxEditor({
                 type="number"
                 min={120}
                 max={720}
+                disabled={uiModeInput === 'stage'}
                 value={uiHeightInput}
                 data-sandbox-ui-height="true"
                 onChange={(event) => setUiHeightInput(event.target.value)}
@@ -719,9 +1024,17 @@ export function AdvancedSandboxEditor({
                   'lanes-sandbox-ui-height-input',
                   'aria-label',
                 )}
-                className="h-8 font-mono text-xs"
+                className={cn('h-8 font-mono text-xs', uiModeInput === 'stage' && 'opacity-50')}
               />
             </div>
+
+            {uiModeInput === 'stage' && (
+              <div data-sandbox-ui-stage-height-hint="true">
+                <Badge variant="muted" className="text-[10px]">
+                  {formatFluentMessage(l10n, 'lanes-sandbox-ui-stage-height-hint')}
+                </Badge>
+              </div>
+            )}
 
             <Textarea
               value={uiHtmlInput}
@@ -757,6 +1070,71 @@ export function AdvancedSandboxEditor({
                 {formatFluentMessage(l10n, 'lanes-sandbox-ui-apply')}
               </Button>
             </div>
+          </div>
+        )}
+
+        {previewOpen && previewSurface !== undefined && (
+          <div
+            data-sandbox-ui-live-preview="true"
+            className="space-y-2 rounded-md border border-border-subtle bg-surface-panel p-2.5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 font-medium text-fg-primary">
+                <Eye className="h-3.5 w-3.5 text-accent-primary" aria-hidden="true" />
+                <span>{formatFluentMessage(l10n, 'lanes-sandbox-ui-preview-heading')}</span>
+                {previewTurns.length > 0 && (
+                  <Badge variant="muted" className="font-mono text-[10px]">
+                    {formatFluentMessage(l10n, 'lanes-sandbox-ui-preview-turns-badge', {
+                      count: previewTurns.length,
+                    })}
+                  </Badge>
+                )}
+              </div>
+
+              <Button
+                variant="ghost"
+                size="sm"
+                className="h-6 px-2 text-[11px]"
+                data-reset-sandbox-preview="true"
+                onClick={handleResetPreviewState}
+              >
+                <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                <span>{formatFluentMessage(l10n, 'lanes-sandbox-ui-preview-reset-btn')}</span>
+              </Button>
+            </div>
+
+            {previewMode === 'stage' ? (
+              <div
+                data-sandbox-preview-stage-viewport="true"
+                className="flex h-[460px] flex-col overflow-hidden rounded-lg border border-border-subtle"
+              >
+                <SandboxUiFrame
+                  surface={previewSurface}
+                  layoutMode="stage"
+                  publicWorldState={previewWorldState}
+                  turn={previewCurrentTurn}
+                  actors={previewActors}
+                  turns={previewTurns}
+                  isStreaming={false}
+                  {...(previewWorldTitle !== undefined ? { worldTitle: previewWorldTitle } : {})}
+                  onLocalAction={handlePreviewLocalAction}
+                  onSendPrompt={handlePreviewSendPrompt}
+                />
+              </div>
+            ) : (
+              <SandboxUiFrame
+                surface={previewSurface}
+                layoutMode="hud"
+                publicWorldState={previewWorldState}
+                turn={previewCurrentTurn}
+                actors={previewActors}
+                turns={previewTurns}
+                isStreaming={false}
+                {...(previewWorldTitle !== undefined ? { worldTitle: previewWorldTitle } : {})}
+                onLocalAction={handlePreviewLocalAction}
+                onSendPrompt={handlePreviewSendPrompt}
+              />
+            )}
           </div>
         )}
       </section>
