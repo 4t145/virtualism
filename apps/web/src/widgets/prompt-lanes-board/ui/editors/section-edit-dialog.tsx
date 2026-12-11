@@ -31,6 +31,7 @@ import {
   Textarea,
 } from '../../../../shared/ui.ts';
 import { validateTier0Eligibility } from '../../model/layer-algebra-store.ts';
+import { OrderPresetChips } from './order-preset-chips.tsx';
 
 export type SectionEditScope = 'layer' | 'stack-override';
 
@@ -270,25 +271,37 @@ export function SectionEditDialog({
 
           <div
             className={
-              showActorField ? 'grid gap-2.5 sm:grid-cols-3' : 'grid gap-2.5 sm:grid-cols-2'
+              showActorField
+                ? 'grid gap-2.5 sm:grid-cols-2'
+                : 'grid gap-2.5 sm:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)]'
             }
           >
-            <div className="space-y-1">
+            <div className={showActorField ? 'space-y-1 sm:col-span-2' : 'space-y-1'}>
               <label
                 htmlFor="vt-section-dialog-order"
                 className="block text-[11px] font-medium text-fg-secondary"
               >
-                {formatFluentMessage(l10n, 'lanes-edit-dialog-field-order')}
+                {formatFluentMessage(l10n, 'lanes-edit-dialog-field-section-order')}
               </label>
-              <Input
-                id="vt-section-dialog-order"
-                type="number"
-                value={form.order}
-                onChange={(event) => setForm((prev) => ({ ...prev, order: event.target.value }))}
-                placeholder={formatFluentAttribute(l10n, 'lanes-editor-order-input', 'placeholder')}
-                aria-label={formatFluentAttribute(l10n, 'lanes-editor-order-input', 'aria-label')}
-                className="h-8 font-mono text-xs"
-              />
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Input
+                  id="vt-section-dialog-order"
+                  type="number"
+                  value={form.order}
+                  onChange={(event) => setForm((prev) => ({ ...prev, order: event.target.value }))}
+                  placeholder={formatFluentAttribute(
+                    l10n,
+                    'lanes-editor-order-input',
+                    'placeholder',
+                  )}
+                  aria-label={formatFluentAttribute(l10n, 'lanes-editor-order-input', 'aria-label')}
+                  className="h-8 w-24 shrink-0 font-mono text-xs"
+                />
+                <OrderPresetChips
+                  value={form.order}
+                  onSelect={(nextOrder) => setForm((prev) => ({ ...prev, order: nextOrder }))}
+                />
+              </div>
             </div>
 
             <div className="space-y-1">

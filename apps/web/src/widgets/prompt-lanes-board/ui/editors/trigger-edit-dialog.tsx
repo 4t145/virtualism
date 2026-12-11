@@ -30,6 +30,7 @@ import {
   TavernDiffBlock,
   Textarea,
 } from '../../../../shared/ui.ts';
+import { OrderPresetChips } from './order-preset-chips.tsx';
 
 export type TriggerEditScope = 'layer' | 'stack-override';
 
@@ -242,8 +243,8 @@ export function TriggerEditDialog({
         </DialogHeader>
 
         <div className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-1 text-xs">
-          {/* Row 1: ID, Channel, Order */}
-          <div className="grid gap-2.5 sm:grid-cols-3">
+          {/* Row 1: ID, Channel */}
+          <div className="grid gap-2.5 sm:grid-cols-2">
             <div className="space-y-1">
               <label
                 htmlFor="vt-trigger-dialog-id"
@@ -290,22 +291,37 @@ export function TriggerEditDialog({
                 </SelectContent>
               </Select>
             </div>
+          </div>
 
-            <div className="space-y-1">
-              <label
-                htmlFor="vt-trigger-dialog-order"
-                className="block text-[11px] font-medium text-fg-secondary"
-              >
-                {formatFluentMessage(l10n, 'lanes-edit-dialog-field-order')}
-              </label>
+          {/* Injection Order + Quick Position Presets */}
+          <div className="space-y-1">
+            <label
+              htmlFor="vt-trigger-dialog-order"
+              className="block text-[11px] font-medium text-fg-secondary"
+            >
+              {formatFluentMessage(l10n, 'lanes-edit-dialog-field-trigger-order')}
+            </label>
+            <div className="flex flex-wrap items-center gap-1.5">
               <Input
                 id="vt-trigger-dialog-order"
                 type="number"
                 value={form.order}
                 onChange={(event) => setForm((prev) => ({ ...prev, order: event.target.value }))}
-                placeholder={formatFluentAttribute(l10n, 'lanes-editor-order-input', 'placeholder')}
-                aria-label={formatFluentAttribute(l10n, 'lanes-editor-order-input', 'aria-label')}
-                className="h-8 font-mono text-xs"
+                placeholder={formatFluentAttribute(
+                  l10n,
+                  'lanes-editor-trigger-order-input',
+                  'placeholder',
+                )}
+                aria-label={formatFluentAttribute(
+                  l10n,
+                  'lanes-editor-trigger-order-input',
+                  'aria-label',
+                )}
+                className="h-8 w-28 shrink-0 font-mono text-xs"
+              />
+              <OrderPresetChips
+                value={form.order}
+                onSelect={(nextOrder) => setForm((prev) => ({ ...prev, order: nextOrder }))}
               />
             </div>
           </div>

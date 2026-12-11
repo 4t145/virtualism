@@ -1265,21 +1265,22 @@ export function PromptLanesBoardWidget({
             </Badge>
           )}
 
-          {docPropsOpen && state.focus.kind !== 'base' && (
-            <DocPropertiesDrawer
-              layer={focusedEditableLayer}
-              isNew={!editingLocalLayer && state.activeWork.isNew}
-              isProjectLocal={editingLocalLayer}
-              existingFolders={existingFolders}
-              saving={savingWork}
-              onUpdateMeta={(patch) => store.updateDraftMeta(patch)}
-              {...(!editingLocalLayer ? { onSaveWorkAsCopy: handleSaveWorkAsCopy } : {})}
-            />
-          )}
-
           {renderRightDetailPane()}
         </section>
       </div>
+
+      {/* Document / Layer Properties Modal Dialog */}
+      <DocPropertiesDrawer
+        open={docPropsOpen}
+        onOpenChange={setDocPropsOpen}
+        layer={focusedEditableLayer}
+        isNew={!editingLocalLayer && state.activeWork.isNew}
+        isProjectLocal={editingLocalLayer}
+        existingFolders={existingFolders}
+        saving={savingWork}
+        onUpdateMeta={(patch) => store.updateDraftMeta(patch)}
+        {...(!editingLocalLayer ? { onSaveWorkAsCopy: handleSaveWorkAsCopy } : {})}
+      />
 
       {/* Single-Purpose External Module Picker Dialog */}
       <LayerPickerDialog

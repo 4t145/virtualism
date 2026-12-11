@@ -2472,7 +2472,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         expect(container.querySelector('[data-studio-explorer="true"]')).not.toBeNull();
       }
 
-      // Clicking a folder selects it, and clicking `+ New` pre-fills that folder inside the collapsible DocPropertiesDrawer
+      // Clicking a folder selects it, and clicking `+ New` pre-fills that folder inside the DocPropertiesDrawer modal
       const mistportCharsFolder = container.querySelector(
         '[data-explorer-folder="mistport/characters"]',
       );
@@ -2483,20 +2483,26 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       if (explorerNewBtn instanceof HTMLElement) {
         fireEvent.click(explorerNewBtn);
       }
-      expect(container.querySelector('[data-doc-properties-drawer="true"]')).toBeNull();
+      expect(document.querySelector('[data-doc-properties-drawer="true"]')).toBeNull();
       const docPropsToggle = container.querySelector('[data-toggle-doc-properties="true"]');
       if (docPropsToggle instanceof HTMLElement) {
         fireEvent.click(docPropsToggle);
       }
       await waitFor(() => {
-        const folderField = container.querySelector('[data-layer-folder-input="true"]');
+        expect(document.querySelector('[data-doc-properties-drawer="true"]')).not.toBeNull();
+        const folderField = document.querySelector('[data-layer-folder-input="true"]');
         expect(folderField instanceof HTMLInputElement ? folderField.value : '').toBe(
           'mistport/characters',
         );
       });
-      if (docPropsToggle instanceof HTMLElement) {
-        fireEvent.click(docPropsToggle);
+      const closeDocPropsBtn = document.querySelector('[data-doc-properties-close="true"]');
+      expect(closeDocPropsBtn).not.toBeNull();
+      if (closeDocPropsBtn instanceof HTMLElement) {
+        fireEvent.click(closeDocPropsBtn);
       }
+      await waitFor(() => {
+        expect(document.querySelector('[data-doc-properties-drawer="true"]')).toBeNull();
+      });
 
       // Per-file `⋯` menu: Add to Base Stack, Export .vrecipe / .vlayer, Move to Folder…, and Delete
       const elenaMenuBtn = container.querySelector('[data-explorer-file-menu="elena"]');
@@ -2859,10 +2865,16 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         const titleEl = view.container.querySelector('[data-studio-inline-title="true"]');
         expect(titleEl instanceof HTMLInputElement ? titleEl.value : '').toBe('Lin Wan');
       });
-      expect(view.container.querySelector('[data-doc-properties-drawer="true"]')).toBeNull();
+      expect(document.querySelector('[data-doc-properties-drawer="true"]')).toBeNull();
       expect(view.container.querySelector('[data-studio-telemetry="true"]')).toBeNull();
       expect(view.container.querySelector('[data-runtime-projection-pane="true"]')).toBeNull();
-      expect(view.container.querySelector('[data-base-stack-empty="true"]')).not.toBeNull();
+      const stackTopActions = view.container.querySelector('[data-stack-top-actions="true"]');
+      const baseStackEmpty = view.container.querySelector('[data-base-stack-empty="true"]');
+      expect(stackTopActions).not.toBeNull();
+      expect(baseStackEmpty).not.toBeNull();
+      if (stackTopActions !== null && baseStackEmpty !== null) {
+        expect(Boolean(stackTopActions.compareDocumentPosition(baseStackEmpty) & 4)).toBe(true);
+      }
 
       // Verify strictly 5 domain-agnostic tabs exist (zero hardcoded `cast` tab, zero duplicate `includes` editor)
       expect(view.container.querySelector('[data-primitive-tab="sections"]')).not.toBeNull();
@@ -3017,6 +3029,29 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       });
       if (readonlyView instanceof HTMLElement) {
         expect(within(readonlyView).queryByRole('button', { name: 'Edit' })).toBeNull();
+
+        // Clicking Properties while an external base layer is focused (`focus.kind === 'base'`)
+        // still opens the Project Properties modal cleanly for the active root project.
+        const docPropsWhileBase = view.container.querySelector(
+          '[data-toggle-doc-properties="true"]',
+        );
+        expect(docPropsWhileBase).not.toBeNull();
+        expect(docPropsWhileBase?.querySelectorAll('svg')).toHaveLength(1);
+        if (docPropsWhileBase instanceof HTMLElement) {
+          fireEvent.click(docPropsWhileBase);
+        }
+        await waitFor(() => {
+          expect(document.querySelector('[data-doc-properties-drawer="true"]')).not.toBeNull();
+          expect(screen.getByText('Project Properties')).toBeTruthy();
+        });
+        const closePropsWhileBase = document.querySelector('[data-doc-properties-close="true"]');
+        if (closePropsWhileBase instanceof HTMLElement) {
+          fireEvent.click(closePropsWhileBase);
+        }
+        await waitFor(() => {
+          expect(document.querySelector('[data-doc-properties-drawer="true"]')).toBeNull();
+        });
+
         const openStandaloneBtn = readonlyView.querySelector(
           '[data-open-base-standalone="cozy-rain"]',
         );
@@ -3065,29 +3100,36 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         fireEvent.change(inlineTitleInput, { target: { value: 'Moonlit Teahouse' } });
       }
 
-      // Open collapsible Document Properties drawer (`Properties ▾`) to edit folder & `#tags`
+      // Open Document Properties modal (`Properties`) to edit folder & `#tags`
       const toggleDocPropsBtn = view.container.querySelector('[data-toggle-doc-properties="true"]');
       expect(toggleDocPropsBtn).not.toBeNull();
       if (toggleDocPropsBtn instanceof HTMLElement) {
         fireEvent.click(toggleDocPropsBtn);
       }
       const folderInput = await waitFor(() => {
-        const el = view.container.querySelector('[data-layer-folder-input="true"]');
+        const el = document.querySelector('[data-layer-folder-input="true"]');
         expect(el).not.toBeNull();
         return el;
       });
       if (folderInput instanceof HTMLInputElement) {
         fireEvent.change(folderInput, { target: { value: 'scifi/teahouse' } });
       }
-      const tagDraftInput = view.container.querySelector('[data-tag-draft-input="true"]');
+      const tagDraftInput = document.querySelector('[data-tag-draft-input="true"]');
       expect(tagDraftInput).not.toBeNull();
       if (tagDraftInput instanceof HTMLInputElement) {
         fireEvent.change(tagDraftInput, { target: { value: 'cozy, orbital' } });
         fireEvent.keyDown(tagDraftInput, { key: 'Enter' });
       }
       await waitFor(() => {
-        expect(view.container.querySelector('[data-draft-tag-chip="cozy"]')).not.toBeNull();
-        expect(view.container.querySelector('[data-draft-tag-chip="orbital"]')).not.toBeNull();
+        expect(document.querySelector('[data-draft-tag-chip="cozy"]')).not.toBeNull();
+        expect(document.querySelector('[data-draft-tag-chip="orbital"]')).not.toBeNull();
+      });
+      const closeDocPropsAfterMeta = document.querySelector('[data-doc-properties-close="true"]');
+      if (closeDocPropsAfterMeta instanceof HTMLElement) {
+        fireEvent.click(closeDocPropsAfterMeta);
+      }
+      await waitFor(() => {
+        expect(document.querySelector('[data-doc-properties-drawer="true"]')).toBeNull();
       });
 
       // Tab 1: System Prompts
@@ -3098,6 +3140,14 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         return el;
       });
       if (secDialog instanceof HTMLElement) {
+        expect(within(secDialog).getByText('Prompt position (smaller = earlier)')).toBeTruthy();
+        const topPresetBtn = secDialog.querySelector('[data-order-preset="100"]');
+        expect(topPresetBtn).not.toBeNull();
+        if (topPresetBtn instanceof HTMLElement) {
+          fireEvent.click(topPresetBtn);
+        }
+        const orderInput = secDialog.querySelector('#vt-section-dialog-order');
+        expect(orderInput instanceof HTMLInputElement ? orderInput.value : '').toBe('100');
         fireEvent.change(within(secDialog).getByRole('textbox', { name: 'System prompt ID' }), {
           target: { value: 'teahouse:premise' },
         });
@@ -3128,6 +3178,16 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         return el;
       });
       if (trigDialog instanceof HTMLElement) {
+        expect(within(trigDialog).getByText('Injection order (smaller = earlier)')).toBeTruthy();
+        const latePresetBtn = trigDialog.querySelector('[data-order-preset="800"]');
+        expect(latePresetBtn).not.toBeNull();
+        if (latePresetBtn instanceof HTMLElement) {
+          fireEvent.click(latePresetBtn);
+        }
+        const triggerOrderInput = trigDialog.querySelector('#vt-trigger-dialog-order');
+        expect(triggerOrderInput instanceof HTMLInputElement ? triggerOrderInput.value : '').toBe(
+          '800',
+        );
         fireEvent.change(within(trigDialog).getByRole('textbox', { name: 'Trigger ID' }), {
           target: { value: 'mem-oolong' },
         });
@@ -3320,7 +3380,9 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         expect(teahouse?.tables?.['tea_menu']).toEqual({ oolong: 5 });
         expect(teahouse?.scripts?.['brew_tea']?.id).toBe('brew_tea');
         expect(teahouse?.sections?.['teahouse:premise']?.content).toContain('orbital teahouse');
+        expect(teahouse?.sections?.['teahouse:premise']?.order).toBe(100);
         expect(teahouse?.triggers?.['mem-oolong']?.anchors).toEqual(['oolong', 'kettle']);
+        expect(teahouse?.triggers?.['mem-oolong']?.order).toBe(800);
         expect(teahouse?.state?.initialStateMerge).toEqual({ warmth: 80 });
         expect(teahouse?.capabilities?.[BUILTIN_CAPABILITY_IDS.multiActor]).toEqual({
           maxActorsPerTurn: 3,
@@ -3329,9 +3391,14 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         expect(teahouse?.capabilities?.[BUILTIN_CAPABILITY_IDS.openings]).toBeDefined();
       });
 
-      // Save As Copy… button lives inside the DocPropertiesDrawer and forks under a fresh ID
+      // Save As Copy… button lives inside the DocPropertiesDrawer modal and forks under a fresh ID
+      const reopenDocPropsBtn = view.container.querySelector('[data-toggle-doc-properties="true"]');
+      expect(reopenDocPropsBtn).not.toBeNull();
+      if (reopenDocPropsBtn instanceof HTMLElement) {
+        fireEvent.click(reopenDocPropsBtn);
+      }
       const saveCopyBtn = await waitFor(() => {
-        const el = view.container.querySelector('[data-studio-save-copy-btn="true"]');
+        const el = document.querySelector('[data-studio-save-copy-btn="true"]');
         expect(el).not.toBeNull();
         return el;
       });
@@ -4708,10 +4775,26 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         return id as string;
       });
 
-      // Edit the local layer's title via header breadcrumb inline input & add a prompt section
+      // Edit the local layer's title via header breadcrumb inline input & verify Local Layer Properties modal
       expect(
         view1.container.querySelector('[data-studio-breadcrumb-project="true"]'),
       ).not.toBeNull();
+      const localPropsBtn = view1.container.querySelector('[data-toggle-doc-properties="true"]');
+      expect(localPropsBtn).not.toBeNull();
+      if (localPropsBtn instanceof HTMLElement) {
+        fireEvent.click(localPropsBtn);
+      }
+      await waitFor(() => {
+        expect(document.querySelector('[data-doc-properties-drawer="true"]')).not.toBeNull();
+        expect(screen.getByText('Local Layer Properties')).toBeTruthy();
+      });
+      const closeLocalPropsBtn = document.querySelector('[data-doc-properties-close="true"]');
+      if (closeLocalPropsBtn instanceof HTMLElement) {
+        fireEvent.click(closeLocalPropsBtn);
+      }
+      await waitFor(() => {
+        expect(document.querySelector('[data-doc-properties-drawer="true"]')).toBeNull();
+      });
       const titleInput = view1.container.querySelector('[data-studio-inline-title="true"]');
       if (titleInput instanceof HTMLInputElement) {
         fireEvent.change(titleInput, { target: { value: 'Harbor Weather Local' } });

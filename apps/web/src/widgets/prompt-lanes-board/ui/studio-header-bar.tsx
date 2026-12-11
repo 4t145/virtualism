@@ -3,7 +3,6 @@ import type { LayerKind, LayerOpeningDef, PromptLayerDef } from '@virtualism/sha
 import {
   AlertCircle,
   Check,
-  ChevronDown,
   ChevronRight,
   FileCode2,
   Loader2,
@@ -57,7 +56,7 @@ export interface StudioHeaderBarProps {
 /**
  * Single sleek 48px IDE top bar: Explorer toggle, inline breadcrumb & title editor
  * (targeting the active Project root or focused Project-Local Layer), live real-time
- * auto-save indicator, collapsible Document Properties toggle, Compile Preview, and Test Play.
+ * auto-save indicator, Document Properties modal trigger, Compile Preview, and Test Play.
  */
 export function StudioHeaderBar({
   activeWork,
@@ -198,17 +197,14 @@ export function StudioHeaderBar({
         <Button
           variant={docPropsOpen ? 'secondary' : 'ghost'}
           size="sm"
-          className="h-7 shrink-0 gap-1 px-2 text-xs text-fg-secondary hover:text-fg-primary"
+          className="h-7 shrink-0 gap-1.5 px-2 text-xs text-fg-secondary hover:text-fg-primary"
           data-toggle-doc-properties="true"
+          aria-haspopup="dialog"
           aria-expanded={docPropsOpen}
           onClick={onToggleDocProps}
         >
-          <SlidersHorizontal className="h-3 w-3" aria-hidden="true" />
+          <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
           <span>{formatFluentMessage(l10n, 'lanes-studio-doc-props-btn')}</span>
-          <ChevronDown
-            className={cn('h-3 w-3 transition-transform', docPropsOpen && 'rotate-180')}
-            aria-hidden="true"
-          />
         </Button>
       </div>
 

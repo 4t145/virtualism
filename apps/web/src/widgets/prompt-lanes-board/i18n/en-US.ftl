@@ -17,6 +17,11 @@ lanes-studio-toggle-explorer =
 lanes-studio-kind-short-vlayer = Module
 lanes-studio-kind-short-vrecipe = Recipe
 lanes-studio-doc-props-btn = Properties
+lanes-doc-props-title-project = Project Properties
+lanes-doc-props-title-module = Module Properties
+lanes-doc-props-title-local = Local Layer Properties
+lanes-doc-props-desc-root = Configure identifier, version, folder path, #tags, and summary for "{ $title }".
+lanes-doc-props-desc-local = Configure version, #tags, and summary for project-local layer "{ $title }".
 lanes-studio-new-doc-btn = New Blank
 lanes-studio-open-doc-btn = Open Layer…
 lanes-studio-identity-title = Pure Native Chat
@@ -81,9 +86,11 @@ lanes-stack-self-badge = Self
 lanes-stack-self-subtitle-with-base = Additions & overrides atop base layers
 lanes-stack-self-subtitle-standalone = The standalone layer you are editing
 lanes-stack-base-heading = ↓ Base Layers
-lanes-stack-clear-base-btn = Clear Bases
-lanes-stack-base-empty-hint = No base layers (standalone). Click below to stack reusable bricks underneath.
-lanes-stack-add-base-btn = Import External Module
+lanes-stack-clear-base-btn = Clear
+lanes-stack-base-empty-hint = No base layers yet. Use the buttons above to create a local layer or import a shared module.
+lanes-stack-add-base-btn = Import Module
+    .aria-label = Import External Module
+    .title = Stack an external shared module underneath
 lanes-stack-move-higher =
     .aria-label = Raise stack precedence (move higher)
     .title = Move higher (overrides lower layers)
@@ -235,8 +242,11 @@ lanes-editor-summary-input =
 lanes-editor-invalid-layer-id = Layer ID must be 1–64 lowercase ASCII characters starting with a letter or digit (a-z, 0-9, ., _, -).
 lanes-editor-invalid-actor-id = Character ID must be a lowercase slug (e.g. elena).
 lanes-editor-order-input =
-    .placeholder = Order (default 500)
-    .aria-label = Sort order
+    .placeholder = Default 500
+    .aria-label = Prompt position (smaller = earlier)
+lanes-editor-trigger-order-input =
+    .placeholder = Default 500
+    .aria-label = Injection order (smaller = earlier)
 lanes-editor-actor-input =
     .placeholder = Optional actor scope ID
     .aria-label = Actor scope ID
@@ -720,7 +730,13 @@ lanes-edit-dialog-diff-base-label = Lower Layer
 lanes-edit-dialog-diff-draft-label = Current Draft
 lanes-edit-dialog-field-id = Section ID
 lanes-edit-dialog-field-title = Title
-lanes-edit-dialog-field-order = Order
+lanes-edit-dialog-field-order = Prompt position (smaller = earlier)
+lanes-edit-dialog-field-section-order = Prompt position (smaller = earlier)
+lanes-edit-dialog-field-trigger-order = Injection order (smaller = earlier)
+lanes-edit-dialog-order-presets-aria = Quick position presets
+lanes-edit-dialog-order-preset-top = Top 100
+lanes-edit-dialog-order-preset-normal = Normal 500
+lanes-edit-dialog-order-preset-late = Late 800
 lanes-edit-dialog-field-mode = Layer Mode
 lanes-edit-dialog-field-actor = Actor Scope
 lanes-edit-dialog-field-trigger-id = Trigger ID
@@ -813,7 +829,9 @@ lanes-stack-project-root-title = ★ Project Entry: { $title }
 lanes-stack-project-entry-badge = Project Entry
 lanes-stack-local-badge = Local
 lanes-stack-external-badge = Shared
-lanes-stack-create-local-btn = New Project Layer
+lanes-stack-create-local-btn = New Layer
+    .aria-label = New Project Layer
+    .title = Create a local layer owned by this project
 
 lanes-local-layer-banner-title = Project-Local Layer: { $title }
 lanes-local-layer-banner-desc = Owned by this project and editable in-place with real-time auto-save.

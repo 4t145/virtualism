@@ -645,7 +645,7 @@ export function StackWorkbenchPane({
           </button>
         </div>
 
-        {/* Underneath Layer Stack (`includes`, scrollable middle region) */}
+        {/* Underneath Layer Stack (`includes`, scrollable region with top action bar) */}
         <div className="flex min-h-0 flex-1 flex-col gap-2 border-t border-border-subtle pt-2">
           <div className="flex shrink-0 items-center justify-between gap-2 text-[11px]">
             <span className="font-medium text-fg-secondary">
@@ -655,7 +655,7 @@ export function StackWorkbenchPane({
               <Button
                 variant="ghost"
                 size="sm"
-                className="h-5 shrink-0 px-1.5 text-[10px]"
+                className="h-5 shrink-0 px-1.5 text-[10px] text-fg-muted hover:text-fg-primary"
                 data-clear-base-layers="true"
                 onClick={onClearBaseLayers}
               >
@@ -663,6 +663,54 @@ export function StackWorkbenchPane({
                 <span>{formatFluentMessage(l10n, 'lanes-stack-clear-base-btn')}</span>
               </Button>
             )}
+          </div>
+
+          <div
+            data-stack-top-actions="true"
+            className={cn(
+              'shrink-0',
+              isProjectRoot && onCreateProjectLocalLayer !== undefined
+                ? 'grid grid-cols-2 gap-1.5'
+                : 'flex flex-col',
+            )}
+          >
+            {isProjectRoot && onCreateProjectLocalLayer !== undefined && (
+              <Button
+                variant="secondary"
+                size="sm"
+                className="h-7 w-full justify-center gap-1 px-2 text-[11px]"
+                data-create-project-layer="true"
+                disabled={creatingLocalLayer}
+                aria-label={formatFluentAttribute(
+                  l10n,
+                  'lanes-stack-create-local-btn',
+                  'aria-label',
+                )}
+                title={formatFluentAttribute(l10n, 'lanes-stack-create-local-btn', 'title')}
+                onClick={() => {
+                  void onCreateProjectLocalLayer();
+                }}
+              >
+                <FilePlus2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span className="truncate">
+                  {formatFluentMessage(l10n, 'lanes-stack-create-local-btn')}
+                </span>
+              </Button>
+            )}
+            <Button
+              variant={isProjectRoot ? 'outline' : 'secondary'}
+              size="sm"
+              className="h-7 w-full justify-center gap-1 px-2 text-[11px]"
+              data-open-base-picker="true"
+              aria-label={formatFluentAttribute(l10n, 'lanes-stack-add-base-btn', 'aria-label')}
+              title={formatFluentAttribute(l10n, 'lanes-stack-add-base-btn', 'title')}
+              onClick={onOpenBasePicker}
+            >
+              <Plus className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span className="truncate">
+                {formatFluentMessage(l10n, 'lanes-stack-add-base-btn')}
+              </span>
+            </Button>
           </div>
 
           <div className="min-h-0 flex-1 overflow-y-auto pr-0.5">
@@ -694,35 +742,6 @@ export function StackWorkbenchPane({
               </ul>
             )}
           </div>
-        </div>
-
-        {/* Bottom Actions: + Create Project-Local Layer & + Import External Module */}
-        <div className="flex shrink-0 flex-col gap-1.5 border-t border-border-subtle pt-2">
-          {isProjectRoot && onCreateProjectLocalLayer !== undefined && (
-            <Button
-              variant="secondary"
-              size="sm"
-              className="h-8 w-full justify-center text-xs"
-              data-create-project-layer="true"
-              disabled={creatingLocalLayer}
-              onClick={() => {
-                void onCreateProjectLocalLayer();
-              }}
-            >
-              <FilePlus2 className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{formatFluentMessage(l10n, 'lanes-stack-create-local-btn')}</span>
-            </Button>
-          )}
-          <Button
-            variant={isProjectRoot ? 'outline' : 'secondary'}
-            size="sm"
-            className="h-8 w-full justify-center text-xs"
-            data-open-base-picker="true"
-            onClick={onOpenBasePicker}
-          >
-            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>{formatFluentMessage(l10n, 'lanes-stack-add-base-btn')}</span>
-          </Button>
         </div>
       </section>
     </aside>
