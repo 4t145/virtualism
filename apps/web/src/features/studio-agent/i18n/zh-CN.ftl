@@ -91,6 +91,7 @@ studio-agent-mention-kind-table = 数据表
 studio-agent-mention-table-entries = { $count } 项
 studio-agent-mention-kind-script = 脚本
 studio-agent-mention-ui-stage = 全屏舞台
+studio-agent-mention-ui-sidebar = 侧栏分屏
 studio-agent-mention-ui-hud = HUD 面板
 studio-agent-mention-kind-actor = 角色
 studio-agent-mention-kind-opening = 开场

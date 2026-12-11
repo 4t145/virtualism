@@ -99,6 +99,7 @@ studio-agent-mention-table-entries =
     }
 studio-agent-mention-kind-script = Script
 studio-agent-mention-ui-stage = Full Stage
+studio-agent-mention-ui-sidebar = Sidebar Split
 studio-agent-mention-ui-hud = HUD Panel
 studio-agent-mention-kind-actor = Actor
 studio-agent-mention-kind-opening = Opening

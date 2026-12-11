@@ -308,14 +308,18 @@ export function AssetMentionPopover({
               <div className="flex items-center gap-1.5">
                 <span className="truncate font-medium text-fg-primary">{primaryTitle}</span>
                 <Badge
-                  variant={item.mode === 'stage' ? 'accent' : 'muted'}
+                  variant={
+                    item.mode === 'stage' ? 'accent' : item.mode === 'sidebar' ? 'default' : 'muted'
+                  }
                   className="shrink-0 px-1.5 py-0.5 text-[10px] leading-none"
                 >
                   {formatFluentMessage(
                     l10n,
                     item.mode === 'stage'
                       ? 'studio-agent-mention-ui-stage'
-                      : 'studio-agent-mention-ui-hud',
+                      : item.mode === 'sidebar'
+                        ? 'studio-agent-mention-ui-sidebar'
+                        : 'studio-agent-mention-ui-hud',
                   )}
                 </Badge>
               </div>
