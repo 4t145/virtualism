@@ -187,7 +187,7 @@ interface MutableTurnState {
   errorMessage?: string;
 }
 
-const EMPTY_MENTIONS: StudioAssetMentions = { layerIds: [], casSha256s: [] };
+const EMPTY_MENTIONS: StudioAssetMentions = { layerIds: [], casSha256s: [], elements: [] };
 
 function mintRequestId(): SessionRequestId {
   const raw =

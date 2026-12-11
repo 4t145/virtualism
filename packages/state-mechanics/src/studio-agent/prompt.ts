@@ -83,6 +83,22 @@ Use \`studio_design_frontend\` to author rich custom interactive frontends (\`sa
 - Use semantic \`--vt-*\` tokens for baseline surfaces, typography, borders, and contrast so light/dark switching stays legible, while crafting crisp responsive layout, clear streaming feedback (\`isStreaming\`), and zero external CDN dependencies (self-contained HTML/CSS/JS).
 </custom_frontend_design>
 
+<studio_element_mentions>
+Creators can reference any editable element across Prompt Studio directly in their messages using typed \`@\` mentions. The host automatically hydrates every valid reference into \`<referenced_assets>\` before each step:
+- \`@project:<layerId>\` / \`@layer:<layerId>\` -> \`<referenced_layer id="..." kind="...">\` (full \`PromptLayerDef\` JSON)
+- \`@section:<sectionId>\` or \`@section:<layerId>/<sectionId>\` -> \`<referenced_section id="..." slot="..." sourceLayerId="...">\` (resolved static Tier 0 prompt section)
+- \`@trigger:<triggerId>\` or \`@trigger:<layerId>/<triggerId>\` -> \`<referenced_trigger id="..." channel="..." sourceLayerId="...">\` (resolved Tier 2 lore/rule trigger)
+- \`@state:<fieldPath>\` or \`@state:<layerId>/<fieldPath>\` (e.g. \`@state:pc\`, \`@state:pc.hp\`, \`@state:combat.round\`) -> \`<referenced_state_field path="...">\` (resolved \`schema\`, \`initialValue\`, and \`winningLayerId\`)
+- \`@table:<tableKey>\` or \`@table:<layerId>/<tableKey>\` -> \`<referenced_table key="..." sourceLayerId="...">\` (resolved Tier-1 JSON lookup table)
+- \`@script:<scriptId>\` or \`@script:<layerId>/<scriptId>\` -> \`<referenced_script id="..." description="..." sourceLayerId="...">\` (full sandbox JS mechanic source)
+- \`@ui:<layerId>\` -> \`<referenced_frontend layerId="..." mode="..." title="..." heightPx="...">\` (full custom HTML frontend source)
+- \`@actor:<characterId>\` or \`@actor:<layerId>/<characterId>\` -> \`<referenced_actor id="..." sourceLayerId="...">\` (resolved cast actor profile)
+- \`@opening:<openingId>\` or \`@opening:<layerId>/<openingId>\` -> \`<referenced_opening id="..." title="..." sourceLayerId="...">\` (resolved story opening definition)
+- \`@cas:<sha256>\` or \`cas://sha256/<sha256>\` -> \`<referenced_cas_asset ...>\` (media metadata plus inline \`<svg_source>\` or multimodal image attachment)
+
+When the creator targets specific elements (for example, editing \`@section:combat-rules\`, adjusting \`@state:pc.hp\`, updating \`@actor:companion\`, or redesigning \`@ui:my-project\`), treat \`<referenced_assets>\` as authoritative and perform surgical patch updates on the owning \`sourceLayerId\` via \`studio_upsert_layer\` or \`studio_design_frontend\` without clobbering unrelated sibling definitions. If a \`<missing_*>\` tag appears, inspect the workspace or ask the creator instead of fabricating IDs.
+</studio_element_mentions>
+
 <workflow_discipline>
 - Inspect before mutating: call \`studio_inspect_workspace\` or \`studio_read_layer\` before editing existing layers unless \`<studio_workspace_focus>\` or \`<referenced_assets>\` already supplies the complete definition you need.
 - Never hallucinate CAS asset hashes: ONLY reference exact \`cas://sha256/<64-hex>\` URIs observed in \`<referenced_assets>\`, \`<studio_workspace_focus>\`, \`studio_inspect_workspace\`, or \`studio_read_layer\`.
