@@ -26,6 +26,7 @@ import {
   readOpeningsCapability,
   resolvedLayerSectionSchema,
   SessionId,
+  sandboxUiLayoutModeSchema,
   VIRTUALISM_RPC_SCHEMAS,
 } from '../index.ts';
 
@@ -1023,5 +1024,60 @@ describe('3-Tier Zero-Magic-Number Prompt & Trigger Ordering Algebra', () => {
     expect(
       resolvedLayerSectionSchema.parse({ id: 'legacy-post', order: 900, content: 'Post' }).slot,
     ).toBe('postamble');
+  });
+
+  it('validates and folds all 3 SandboxUiLayoutMode topologies (hud, sidebar, stage) cleanly', () => {
+    expect(sandboxUiLayoutModeSchema.parse('hud')).toBe('hud');
+    expect(sandboxUiLayoutModeSchema.parse('sidebar')).toBe('sidebar');
+    expect(sandboxUiLayoutModeSchema.parse('stage')).toBe('stage');
+    expect(() => sandboxUiLayoutModeSchema.parse('floating')).toThrow();
+
+    const baseHud = parsePromptLayerDef({
+      id: 'ui-base-hud',
+      version: '1.0.0',
+      title: 'Base HUD',
+      sandboxUi: {
+        title: 'Status Strip',
+        mode: 'hud',
+        heightPx: 200,
+        html: '<div>HUD</div>',
+      },
+    });
+    const sidebarOverride = parsePromptLayerDef({
+      id: 'ui-sidebar-override',
+      version: '1.0.0',
+      title: 'Sidebar Companion',
+      sandboxUi: {
+        title: 'Phone Companion',
+        mode: 'sidebar',
+        html: '<aside>Phone UI</aside>',
+      },
+    });
+    const stageOverride = parsePromptLayerDef({
+      id: 'ui-stage-override',
+      version: '1.0.0',
+      title: 'Full Custom Stage',
+      sandboxUi: {
+        title: 'Custom Stage',
+        mode: 'stage',
+        html: '<main>Stage UI</main>',
+      },
+    });
+
+    const foldedSidebar = foldLayerStack([baseHud, sidebarOverride]);
+    expect(foldedSidebar.sandboxUi).toEqual({
+      title: 'Phone Companion',
+      mode: 'sidebar',
+      html: '<aside>Phone UI</aside>',
+    });
+    expect(foldedLayerCompositionSchema.parse(foldedSidebar)).toEqual(foldedSidebar);
+
+    const foldedStage = foldLayerStack([baseHud, sidebarOverride, stageOverride]);
+    expect(foldedStage.sandboxUi).toEqual({
+      title: 'Custom Stage',
+      mode: 'stage',
+      html: '<main>Stage UI</main>',
+    });
+    expect(foldedLayerCompositionSchema.parse(foldedStage)).toEqual(foldedStage);
   });
 });

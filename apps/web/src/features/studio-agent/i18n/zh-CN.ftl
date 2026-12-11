@@ -39,6 +39,7 @@ studio-agent-tool-design-frontend = 设计自定义前端界面
 studio-agent-tool-test-mechanic = 沙箱测试规则脚本
 studio-agent-tool-delete-layer = 删除图层
 studio-agent-tool-mode-stage = 全屏舞台
+studio-agent-tool-mode-sidebar = 侧边分屏
 studio-agent-tool-mode-hud = HUD 面板
 studio-agent-tool-jump-layer = 查看图层
 studio-agent-tool-preview-frontend = 预览前端

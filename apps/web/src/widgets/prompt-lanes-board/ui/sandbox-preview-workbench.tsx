@@ -1,5 +1,6 @@
 import { useLocalization } from '@fluent/react';
 import {
+  assertNever,
   BUILTIN_CAPABILITY_IDS,
   type CharacterDef,
   characterDefSchema,
@@ -144,6 +145,21 @@ function resolveViewportWidthClass(preset: SandboxPreviewViewportPreset): string
       return 'mx-auto w-full max-w-[400px]';
     case 'fluid':
       return 'w-full';
+    default:
+      return assertNever(preset);
+  }
+}
+
+function resolvePreviewModeTitleKey(mode: SandboxUiLayoutMode): string {
+  switch (mode) {
+    case 'stage':
+      return 'lanes-sandbox-ui-mode-stage-title';
+    case 'sidebar':
+      return 'lanes-sandbox-ui-mode-sidebar-title';
+    case 'hud':
+      return 'lanes-sandbox-ui-mode-hud-title';
+    default:
+      return assertNever(mode);
   }
 }
 
@@ -381,12 +397,7 @@ export function SandboxPreviewWorkbench({
           <Eye className="h-3.5 w-3.5 shrink-0 text-accent-primary" aria-hidden="true" />
           <span>{formatFluentMessage(l10n, 'lanes-sandbox-ui-preview-heading')}</span>
           <Badge variant="muted" className="text-[10px]">
-            {formatFluentMessage(
-              l10n,
-              previewMode === 'stage'
-                ? 'lanes-sandbox-ui-mode-stage-title'
-                : 'lanes-sandbox-ui-mode-hud-title',
-            )}
+            {formatFluentMessage(l10n, resolvePreviewModeTitleKey(previewMode))}
           </Badge>
           {previewTurns.length > 0 && (
             <Badge variant="muted" className="font-mono text-[10px]">
@@ -506,9 +517,10 @@ export function SandboxPreviewWorkbench({
           fullModal && previewMode === 'hud' && 'overflow-y-auto',
         )}
       >
-        {previewMode === 'stage' ? (
+        {previewMode === 'stage' || previewMode === 'sidebar' ? (
           <div
-            data-sandbox-preview-stage-viewport="true"
+            data-sandbox-preview-stage-viewport={previewMode === 'stage' ? 'true' : undefined}
+            data-sandbox-preview-sidebar-viewport={previewMode === 'sidebar' ? 'true' : undefined}
             className={cn(
               'flex flex-col overflow-hidden rounded-lg border border-border-subtle',
               fullModal ? 'min-h-[420px] flex-1' : 'h-[500px]',
@@ -517,7 +529,7 @@ export function SandboxPreviewWorkbench({
             <SandboxUiFrame
               key={reloadNonce}
               surface={surface}
-              layoutMode="stage"
+              layoutMode={previewMode}
               publicWorldState={previewWorldState}
               turn={previewCurrentTurn}
               actors={previewActors}

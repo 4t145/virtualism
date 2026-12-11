@@ -117,13 +117,18 @@ export interface SandboxMechanicScriptDef {
   readonly code: string;
 }
 
-export type SandboxUiLayoutMode = 'hud' | 'stage';
+export type SandboxUiLayoutMode = 'hud' | 'sidebar' | 'stage';
 
 export interface SandboxUiSurfaceDef {
   readonly title?: string;
   readonly html: string;
   readonly heightPx?: number;
-  /** Presentation mode: `'hud'` (collapsible side/inline HUD card, default) or `'stage'` (full-viewport custom game/story frontend). */
+  /**
+   * Presentation mode:
+   * - `'stage'`: full-viewport custom interface replacing Virtualism's built-in chat stream & composer
+   * - `'sidebar'`: full-height side-docked split panel alongside Virtualism's native chat stream
+   * - `'hud'`: compact collapsible top strip pinned above the narrative stream (legacy default when omitted)
+   */
   readonly mode?: SandboxUiLayoutMode;
 }
 

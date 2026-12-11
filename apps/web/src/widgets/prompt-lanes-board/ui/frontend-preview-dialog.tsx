@@ -1,5 +1,10 @@
 import { useLocalization } from '@fluent/react';
-import type { FoldedLayerComposition, SandboxUiSurfaceDef } from '@virtualism/shared';
+import {
+  assertNever,
+  type FoldedLayerComposition,
+  type SandboxUiLayoutMode,
+  type SandboxUiSurfaceDef,
+} from '@virtualism/shared';
 import { LayoutPanelTop, Pencil } from 'lucide-react';
 import { formatFluentMessage } from '../../../shared/i18n.ts';
 import {
@@ -23,10 +28,23 @@ export interface FrontendPreviewDialogProps {
   readonly onJumpToEditor?: () => void;
 }
 
+function resolveDialogModeTitleKey(mode: SandboxUiLayoutMode): string {
+  switch (mode) {
+    case 'stage':
+      return 'lanes-sandbox-ui-mode-stage-title';
+    case 'sidebar':
+      return 'lanes-sandbox-ui-mode-sidebar-title';
+    case 'hud':
+      return 'lanes-sandbox-ui-mode-hud-title';
+    default:
+      return assertNever(mode);
+  }
+}
+
 /**
  * Spacious full-window modal hosting `<SandboxPreviewWorkbench fullModal={true} />`
- * so authors can interact with custom HUD or Full-Viewport Stage HTML surfaces from
- * anywhere in the Studio IDE.
+ * so authors can interact with Full-Screen Stage, Side-by-Side Split, or Top HUD
+ * HTML surfaces from anywhere in the Studio IDE.
  */
 export function FrontendPreviewDialog({
   open,
@@ -37,7 +55,6 @@ export function FrontendPreviewDialog({
   onJumpToEditor,
 }: FrontendPreviewDialogProps) {
   const { l10n } = useLocalization();
-  const isStage = surface?.mode === 'stage';
 
   return (
     <Dialog open={open && surface !== undefined} onOpenChange={onOpenChange}>
@@ -57,12 +74,7 @@ export function FrontendPreviewDialog({
               </Badge>
               {surface !== undefined && (
                 <Badge variant="accent" className="text-[10px]">
-                  {formatFluentMessage(
-                    l10n,
-                    isStage
-                      ? 'lanes-sandbox-ui-mode-stage-title'
-                      : 'lanes-sandbox-ui-mode-hud-title',
-                  )}
+                  {formatFluentMessage(l10n, resolveDialogModeTitleKey(surface.mode ?? 'hud'))}
                 </Badge>
               )}
             </div>

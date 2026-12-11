@@ -1,5 +1,11 @@
 import { useLocalization } from '@fluent/react';
-import type { CharacterDef, JsonObject, JsonValue, StateFieldSchema } from '@virtualism/shared';
+import type {
+  CharacterDef,
+  JsonObject,
+  JsonValue,
+  SandboxUiLayoutMode,
+  StateFieldSchema,
+} from '@virtualism/shared';
 import {
   Activity,
   BookOpen,
@@ -401,16 +407,33 @@ function renderStateEntries(
   );
 }
 
+export interface DefaultStoryRendererProps extends StoryRendererProps {
+  /** Controlled override supplied by `StoryStageWidget` when switching `'stage'` to Classic View. */
+  readonly stageClassicOverride?: boolean;
+  /** Controlled toggle callback supplied by `StoryStageWidget` (renders switcher in top 48px header). */
+  readonly onToggleStageClassic?: () => void;
+  /** When true, mounts `'stage'` `<SandboxUiFrame>` 100% edge-to-edge without an inner title bar. */
+  readonly hideStageChrome?: boolean;
+}
+
 /**
  * Built-in default Unified Story Stage Renderer (`builtin:default`).
- * Renders World State, Cast, Story HUD Extensions, Narrative Conversation Stream,
- * and Player Turn Composer as ONE cohesive centered stage — with zero permanent
- * right-hand state sidebar.
+ * Supports all 3 `sandboxUi` layout topologies:
+ * - `'stage'`: 100% full-viewport custom frontend (hiding native stream & composer)
+ * - `'sidebar'`: left side-docked full-height split panel beside native conversation stream
+ * - `'hud'` / classic: collapsible inline top strip above the narrative stream
  *
  * Third-party `dsh.client` plugins can override this entire stage (e.g., to build a
  * Visual Novel / Galgame / CRPG Tabletop UI) via `ctx.tavernStoryUI.registerRenderer(...)`.
  */
-export function DefaultStoryRenderer({ data, actions, parts }: StoryRendererProps) {
+export function DefaultStoryRenderer({
+  data,
+  actions,
+  parts,
+  stageClassicOverride,
+  onToggleStageClassic,
+  hideStageChrome = false,
+}: DefaultStoryRendererProps) {
   const { l10n } = useLocalization();
 
   const characterList = Object.values(data.characters);
@@ -479,34 +502,47 @@ export function DefaultStoryRenderer({ data, actions, parts }: StoryRendererProp
     [data.conversation.turns],
   );
 
-  const sandboxUiMode = data.sandboxUi?.mode;
-  const [stageOverrideClassic, setStageOverrideClassic] = useState(false);
+  const effectiveSandboxMode: SandboxUiLayoutMode | undefined =
+    data.sandboxUi !== undefined ? (data.sandboxUi.mode ?? 'hud') : undefined;
+  const [internalStageOverrideClassic, setInternalStageOverrideClassic] = useState(false);
 
   // Reset the temporary classic-view override whenever switching sessions or sandbox mode.
   useEffect(() => {
-    setStageOverrideClassic(false);
-  }, [data.sessionId, sandboxUiMode]);
+    setInternalStageOverrideClassic(false);
+  }, [data.sessionId, effectiveSandboxMode]);
 
-  const isConfiguredStage = data.sandboxUi !== undefined && data.sandboxUi.mode === 'stage';
+  const isControlledStageOverride = stageClassicOverride !== undefined;
+  const effectiveStageOverrideClassic = isControlledStageOverride
+    ? stageClassicOverride
+    : internalStageOverrideClassic;
+  const handleToggleStageClassic =
+    onToggleStageClassic ?? (() => setInternalStageOverrideClassic((prev) => !prev));
 
-  if (isConfiguredStage && !stageOverrideClassic) {
+  const isConfiguredStage = effectiveSandboxMode === 'stage';
+  const isConfiguredSidebar = effectiveSandboxMode === 'sidebar';
+  const isConfiguredHud = effectiveSandboxMode === 'hud';
+
+  const streamErrorBanner =
+    data.conversation.streamError !== null ? (
+      <div className="shrink-0 border-b border-border-subtle bg-surface-panel px-4 py-2">
+        <div className="mx-auto max-w-4xl">
+          <Badge variant="danger">
+            {formatFluentMessage(l10n, 'story-stage-stream-error', {
+              message: data.conversation.streamError,
+            })}
+          </Badge>
+        </div>
+      </div>
+    ) : null;
+
+  if (isConfiguredStage && !effectiveStageOverrideClassic && data.sandboxUi !== undefined) {
     return (
       <div
         data-default-story-renderer="true"
         data-story-stage-mode="stage"
         className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-surface-canvas"
       >
-        {data.conversation.streamError !== null && (
-          <div className="shrink-0 border-b border-border-subtle bg-surface-panel px-4 py-2">
-            <div className="mx-auto max-w-4xl">
-              <Badge variant="danger">
-                {formatFluentMessage(l10n, 'story-stage-stream-error', {
-                  message: data.conversation.streamError,
-                })}
-              </Badge>
-            </div>
-          </div>
-        )}
+        {streamErrorBanner}
 
         {/* Keep session-scoped Cordis extensions slot mounted while full-viewport stage is active */}
         {parts.extensionsSlot !== undefined && (
@@ -518,6 +554,7 @@ export function DefaultStoryRenderer({ data, actions, parts }: StoryRendererProp
         <SandboxUiFrame
           surface={data.sandboxUi}
           layoutMode="stage"
+          hideChrome={hideStageChrome}
           publicWorldState={data.worldState.publicState}
           turn={currentTurn}
           actors={data.characters}
@@ -528,19 +565,280 @@ export function DefaultStoryRenderer({ data, actions, parts }: StoryRendererProp
           onSendPrompt={(prompt) => {
             void actions.sendTurn(prompt);
           }}
-          headerActions={
-            <Button
-              variant="outline"
-              size="sm"
-              className="h-6 px-2 text-[11px]"
-              data-toggle-stage-classic="true"
-              onClick={() => setStageOverrideClassic(true)}
-            >
-              <BookOpen className="h-3 w-3" aria-hidden="true" />
-              <span>{formatFluentMessage(l10n, 'story-stage-switch-classic-btn')}</span>
-            </Button>
-          }
+          {...(!hideStageChrome
+            ? {
+                headerActions: (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="h-6 px-2 text-[11px]"
+                    data-toggle-stage-classic="true"
+                    onClick={handleToggleStageClassic}
+                  >
+                    <BookOpen className="h-3 w-3" aria-hidden="true" />
+                    <span>{formatFluentMessage(l10n, 'story-stage-switch-classic-btn')}</span>
+                  </Button>
+                ),
+              }
+            : {})}
         />
+      </div>
+    );
+  }
+
+  const inStageHudDeck = showInStageHudDeck ? (
+    <div
+      data-story-hud-deck="true"
+      className="shrink-0 border-b border-border-subtle bg-surface-panel/80 px-4 py-2 backdrop-blur-xs"
+    >
+      <div className="mx-auto flex w-full max-w-4xl flex-col gap-2.5">
+        {/* Compact In-Stage HUD Strip: Cast + Headline Vital Gauges + Expand World Sheet */}
+        <div
+          data-story-hud-bar="true"
+          className="flex flex-wrap items-center justify-between gap-2"
+        >
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+            {characterList.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5" data-story-cast="true">
+                {characterList.map((character) => {
+                  const avatarUrl = resolveCharacterAvatar(character);
+                  const hueStyle: ActorHueStyle | undefined =
+                    character.presentation.accentHue !== undefined
+                      ? { '--vt-actor-hue': String(character.presentation.accentHue) }
+                      : undefined;
+                  const initial = character.name.trim().slice(0, 1).toUpperCase() || '?';
+
+                  return (
+                    <div
+                      key={character.id}
+                      style={hueStyle}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-border-subtle bg-surface-canvas py-0.5 pr-2.5 pl-1 text-xs"
+                    >
+                      <div className="flex h-5 w-5 shrink-0 items-center justify-center overflow-hidden rounded-full border border-actor-accent bg-surface-elevated text-[10px] font-semibold text-fg-primary">
+                        {avatarUrl !== undefined ? (
+                          <img
+                            src={avatarUrl}
+                            alt={formatFluentMessage(l10n, 'story-stage-avatar-alt', {
+                              name: character.name,
+                            })}
+                            className="h-full w-full object-cover"
+                            loading="lazy"
+                          />
+                        ) : (
+                          <span>{initial}</span>
+                        )}
+                      </div>
+                      <span className="font-medium text-fg-primary">{character.name}</span>
+                      {characterList.length === 1 &&
+                        !hasExpandableSheet &&
+                        character.persona.speechStyle !== undefined &&
+                        character.persona.speechStyle.trim().length > 0 && (
+                          <span className="hidden max-w-56 truncate text-[11px] text-fg-muted sm:inline">
+                            {character.persona.speechStyle}
+                          </span>
+                        )}
+                    </div>
+                  );
+                })}
+                {data.mode === 'multi-agent' && (
+                  <Badge variant="muted">
+                    {formatFluentMessage(l10n, 'story-stage-multi-actor-chip')}
+                  </Badge>
+                )}
+                {!hasExpandableSheet && (
+                  <Badge variant="muted">
+                    <Sparkles className="mr-1 h-3 w-3 text-accent-primary" aria-hidden="true" />
+                    <span>{formatFluentMessage(l10n, 'story-stage-freeform-chip')}</span>
+                  </Badge>
+                )}
+              </div>
+            )}
+
+            {headlinePills.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5" data-story-vital-pills="true">
+                {headlinePills.map((pill) => (
+                  <div
+                    key={pill.path}
+                    className={cn(
+                      'inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs transition-colors',
+                      pill.change !== undefined
+                        ? 'border-accent-primary bg-accent-primary/15'
+                        : 'border-border-subtle bg-surface-canvas',
+                    )}
+                  >
+                    <span className="font-mono text-[11px] text-fg-muted">{pill.label}</span>
+                    <span className="font-mono font-semibold text-fg-primary">
+                      {pill.displayValue}
+                    </span>
+                    {pill.numericValue !== undefined && pill.numericMax !== undefined && (
+                      <div className="w-12">
+                        <Progress value={pill.numericValue} max={pill.numericMax} />
+                      </div>
+                    )}
+                    {renderDeltaBadge(pill.change, nodeContext)}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {hasExpandableSheet && (
+            <div className="flex shrink-0 items-center gap-1.5">
+              {changeCount > 0 && (
+                <Badge variant="accent">
+                  {formatFluentMessage(l10n, 'story-stage-changes-badge', {
+                    count: changeCount,
+                  })}
+                </Badge>
+              )}
+              <Button
+                variant={sheetOpen ? 'secondary' : 'outline'}
+                size="sm"
+                data-toggle-world-sheet="true"
+                aria-expanded={sheetOpen}
+                aria-label={formatFluentAttribute(
+                  l10n,
+                  sheetOpen ? 'story-stage-world-sheet-close' : 'story-stage-world-sheet-open',
+                  'aria-label',
+                )}
+                title={formatFluentAttribute(
+                  l10n,
+                  sheetOpen ? 'story-stage-world-sheet-close' : 'story-stage-world-sheet-open',
+                  'title',
+                )}
+                onClick={() => setSheetOpen((prev) => !prev)}
+              >
+                <Activity className="h-3.5 w-3.5 text-accent-primary" aria-hidden="true" />
+                <span>{formatFluentMessage(l10n, 'story-stage-world-sheet-toggle')}</span>
+                {sheetOpen ? (
+                  <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+                ) : (
+                  <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+              </Button>
+            </div>
+          )}
+        </div>
+
+        {/* Keep session-scoped extensionsSlot mounted inside the stage; reveal full World Sheet when expanded */}
+        <div
+          data-story-world-sheet="true"
+          className={cn(
+            'max-h-[42vh] space-y-3 overflow-y-auto rounded-xl border border-border-subtle bg-surface-panel p-3',
+            !sheetOpen && 'hidden',
+          )}
+        >
+          {parts.extensionsSlot !== undefined && (
+            <section
+              data-story-extensions="true"
+              className={cn('space-y-2', !hasHudSurfaces && 'empty:hidden')}
+            >
+              {hasHudSurfaces && (
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-fg-secondary">
+                  <Layers className="h-3.5 w-3.5 text-accent-primary" aria-hidden="true" />
+                  <span>{formatFluentMessage(l10n, 'story-stage-hud-heading')}</span>
+                </div>
+              )}
+              {parts.extensionsSlot}
+            </section>
+          )}
+
+          {(hasState || data.hasStateTracking) && (
+            <section className="space-y-2" data-story-world-state="true">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-fg-secondary">
+                  <Activity className="h-3.5 w-3.5 text-accent-primary" aria-hidden="true" />
+                  <span>{formatFluentMessage(l10n, 'story-stage-state-heading')}</span>
+                </div>
+                {changeCount > 0 && (
+                  <Button variant="ghost" size="sm" onClick={actions.clearHighlights}>
+                    {formatFluentMessage(l10n, 'story-stage-clear-highlights')}
+                  </Button>
+                )}
+              </div>
+
+              {hasState ? (
+                renderStateEntries(
+                  data.worldState.publicState,
+                  data.worldState.contract?.fields,
+                  '',
+                  nodeContext,
+                  true,
+                )
+              ) : (
+                <p className="rounded-lg border border-border-subtle bg-surface-canvas p-3 text-xs text-fg-muted">
+                  {formatFluentMessage(l10n, 'story-stage-state-awaiting')}
+                </p>
+              )}
+            </section>
+          )}
+
+          {hasPendingActions && (
+            <Card
+              data-story-pending-actions="true"
+              className="border-border-subtle bg-surface-canvas"
+            >
+              <CardHeader className="p-2.5 pb-1">
+                <CardTitle className="text-xs">
+                  {formatFluentMessage(l10n, 'story-stage-pending-heading')}
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="px-2.5 pb-2.5">
+                <ul className="space-y-1 text-xs text-fg-secondary">
+                  {data.worldState.pendingSummaries.map((summary, idx) => (
+                    <li key={`pending-${idx}`} className="rounded bg-surface-panel px-2 py-1">
+                      {summary}
+                    </li>
+                  ))}
+                </ul>
+              </CardContent>
+            </Card>
+          )}
+        </div>
+      </div>
+    </div>
+  ) : null;
+
+  if (isConfiguredSidebar && data.sandboxUi !== undefined) {
+    return (
+      <div
+        data-default-story-renderer="true"
+        data-story-stage-mode="sidebar"
+        className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-surface-canvas lg:flex-row"
+      >
+        {/* Left Side-Docked Full-Height Custom Companion Panel */}
+        <div
+          data-story-sidebar-pane="true"
+          className="flex h-[320px] w-full shrink-0 flex-col border-b border-border-subtle lg:h-full lg:w-[420px] lg:border-r lg:border-b-0 xl:w-[480px]"
+        >
+          <SandboxUiFrame
+            surface={data.sandboxUi}
+            layoutMode="sidebar"
+            publicWorldState={data.worldState.publicState}
+            turn={currentTurn}
+            actors={data.characters}
+            turns={sandboxTurns}
+            isStreaming={data.conversation.isStreaming}
+            {...(data.worldTitle !== undefined ? { worldTitle: data.worldTitle } : {})}
+            onLocalAction={actions.submitLocalAction}
+            onSendPrompt={(prompt) => {
+              void actions.sendTurn(prompt);
+            }}
+          />
+        </div>
+
+        {/* Right Native Narrative Stream & Composer Column */}
+        <div
+          data-story-narrative-pane="true"
+          className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+        >
+          {streamErrorBanner}
+          {inStageHudDeck}
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+            {parts.conversationStream}
+          </div>
+          {parts.composer}
+        </div>
       </div>
     );
   }
@@ -548,24 +846,12 @@ export function DefaultStoryRenderer({ data, actions, parts }: StoryRendererProp
   return (
     <div
       data-default-story-renderer="true"
-      data-story-stage-mode={
-        isConfiguredStage ? 'classic' : data.sandboxUi !== undefined ? 'hud' : 'classic'
-      }
+      data-story-stage-mode={isConfiguredStage ? 'classic' : isConfiguredHud ? 'hud' : 'classic'}
       className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-surface-canvas"
     >
-      {data.conversation.streamError !== null && (
-        <div className="shrink-0 border-b border-border-subtle bg-surface-panel px-4 py-2">
-          <div className="mx-auto max-w-4xl">
-            <Badge variant="danger">
-              {formatFluentMessage(l10n, 'story-stage-stream-error', {
-                message: data.conversation.streamError,
-              })}
-            </Badge>
-          </div>
-        </div>
-      )}
+      {streamErrorBanner}
 
-      {isConfiguredStage && stageOverrideClassic && (
+      {isConfiguredStage && effectiveStageOverrideClassic && !isControlledStageOverride && (
         <div
           data-story-stage-return-bar="true"
           className="shrink-0 border-b border-border-subtle bg-surface-elevated/70 px-4 py-1.5"
@@ -579,7 +865,7 @@ export function DefaultStoryRenderer({ data, actions, parts }: StoryRendererProp
               size="sm"
               className="h-7 px-2.5 text-xs"
               data-return-custom-stage="true"
-              onClick={() => setStageOverrideClassic(false)}
+              onClick={handleToggleStageClassic}
             >
               <Maximize2 className="h-3 w-3" aria-hidden="true" />
               <span>{formatFluentMessage(l10n, 'story-stage-return-stage-btn')}</span>
@@ -588,228 +874,15 @@ export function DefaultStoryRenderer({ data, actions, parts }: StoryRendererProp
         </div>
       )}
 
-      {showInStageHudDeck && (
-        <div
-          data-story-hud-deck="true"
-          className="shrink-0 border-b border-border-subtle bg-surface-panel/80 px-4 py-2 backdrop-blur-xs"
-        >
-          <div className="mx-auto flex w-full max-w-4xl flex-col gap-2.5">
-            {/* Compact In-Stage HUD Strip: Cast + Headline Vital Gauges + Expand World Sheet */}
-            <div
-              data-story-hud-bar="true"
-              className="flex flex-wrap items-center justify-between gap-2"
-            >
-              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-                {characterList.length > 0 && (
-                  <div className="flex flex-wrap items-center gap-1.5" data-story-cast="true">
-                    {characterList.map((character) => {
-                      const avatarUrl = resolveCharacterAvatar(character);
-                      const hueStyle: ActorHueStyle | undefined =
-                        character.presentation.accentHue !== undefined
-                          ? { '--vt-actor-hue': String(character.presentation.accentHue) }
-                          : undefined;
-                      const initial = character.name.trim().slice(0, 1).toUpperCase() || '?';
+      {inStageHudDeck}
 
-                      return (
-                        <div
-                          key={character.id}
-                          style={hueStyle}
-                          className="inline-flex items-center gap-1.5 rounded-full border border-border-subtle bg-surface-canvas py-0.5 pr-2.5 pl-1 text-xs"
-                        >
-                          <div className="flex h-5 w-5 shrink-0 items-center justify-center overflow-hidden rounded-full border border-actor-accent bg-surface-elevated text-[10px] font-semibold text-fg-primary">
-                            {avatarUrl !== undefined ? (
-                              <img
-                                src={avatarUrl}
-                                alt={formatFluentMessage(l10n, 'story-stage-avatar-alt', {
-                                  name: character.name,
-                                })}
-                                className="h-full w-full object-cover"
-                                loading="lazy"
-                              />
-                            ) : (
-                              <span>{initial}</span>
-                            )}
-                          </div>
-                          <span className="font-medium text-fg-primary">{character.name}</span>
-                          {characterList.length === 1 &&
-                            !hasExpandableSheet &&
-                            character.persona.speechStyle !== undefined &&
-                            character.persona.speechStyle.trim().length > 0 && (
-                              <span className="hidden max-w-56 truncate text-[11px] text-fg-muted sm:inline">
-                                {character.persona.speechStyle}
-                              </span>
-                            )}
-                        </div>
-                      );
-                    })}
-                    {data.mode === 'multi-agent' && (
-                      <Badge variant="muted">
-                        {formatFluentMessage(l10n, 'story-stage-multi-actor-chip')}
-                      </Badge>
-                    )}
-                    {!hasExpandableSheet && (
-                      <Badge variant="muted">
-                        <Sparkles className="mr-1 h-3 w-3 text-accent-primary" aria-hidden="true" />
-                        <span>{formatFluentMessage(l10n, 'story-stage-freeform-chip')}</span>
-                      </Badge>
-                    )}
-                  </div>
-                )}
-
-                {headlinePills.length > 0 && (
-                  <div
-                    className="flex flex-wrap items-center gap-1.5"
-                    data-story-vital-pills="true"
-                  >
-                    {headlinePills.map((pill) => (
-                      <div
-                        key={pill.path}
-                        className={cn(
-                          'inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs transition-colors',
-                          pill.change !== undefined
-                            ? 'border-accent-primary bg-accent-primary/15'
-                            : 'border-border-subtle bg-surface-canvas',
-                        )}
-                      >
-                        <span className="font-mono text-[11px] text-fg-muted">{pill.label}</span>
-                        <span className="font-mono font-semibold text-fg-primary">
-                          {pill.displayValue}
-                        </span>
-                        {pill.numericValue !== undefined && pill.numericMax !== undefined && (
-                          <div className="w-12">
-                            <Progress value={pill.numericValue} max={pill.numericMax} />
-                          </div>
-                        )}
-                        {renderDeltaBadge(pill.change, nodeContext)}
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {hasExpandableSheet && (
-                <div className="flex shrink-0 items-center gap-1.5">
-                  {changeCount > 0 && (
-                    <Badge variant="accent">
-                      {formatFluentMessage(l10n, 'story-stage-changes-badge', {
-                        count: changeCount,
-                      })}
-                    </Badge>
-                  )}
-                  <Button
-                    variant={sheetOpen ? 'secondary' : 'outline'}
-                    size="sm"
-                    data-toggle-world-sheet="true"
-                    aria-expanded={sheetOpen}
-                    aria-label={formatFluentAttribute(
-                      l10n,
-                      sheetOpen ? 'story-stage-world-sheet-close' : 'story-stage-world-sheet-open',
-                      'aria-label',
-                    )}
-                    title={formatFluentAttribute(
-                      l10n,
-                      sheetOpen ? 'story-stage-world-sheet-close' : 'story-stage-world-sheet-open',
-                      'title',
-                    )}
-                    onClick={() => setSheetOpen((prev) => !prev)}
-                  >
-                    <Activity className="h-3.5 w-3.5 text-accent-primary" aria-hidden="true" />
-                    <span>{formatFluentMessage(l10n, 'story-stage-world-sheet-toggle')}</span>
-                    {sheetOpen ? (
-                      <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
-                    ) : (
-                      <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-                    )}
-                  </Button>
-                </div>
-              )}
-            </div>
-
-            {/* Keep session-scoped extensionsSlot mounted inside the stage; reveal full World Sheet when expanded */}
-            <div
-              data-story-world-sheet="true"
-              className={cn(
-                'max-h-[42vh] space-y-3 overflow-y-auto rounded-xl border border-border-subtle bg-surface-panel p-3',
-                !sheetOpen && 'hidden',
-              )}
-            >
-              {parts.extensionsSlot !== undefined && (
-                <section
-                  data-story-extensions="true"
-                  className={cn('space-y-2', !hasHudSurfaces && 'empty:hidden')}
-                >
-                  {hasHudSurfaces && (
-                    <div className="flex items-center gap-1.5 text-xs font-semibold text-fg-secondary">
-                      <Layers className="h-3.5 w-3.5 text-accent-primary" aria-hidden="true" />
-                      <span>{formatFluentMessage(l10n, 'story-stage-hud-heading')}</span>
-                    </div>
-                  )}
-                  {parts.extensionsSlot}
-                </section>
-              )}
-
-              {(hasState || data.hasStateTracking) && (
-                <section className="space-y-2" data-story-world-state="true">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 text-xs font-semibold text-fg-secondary">
-                      <Activity className="h-3.5 w-3.5 text-accent-primary" aria-hidden="true" />
-                      <span>{formatFluentMessage(l10n, 'story-stage-state-heading')}</span>
-                    </div>
-                    {changeCount > 0 && (
-                      <Button variant="ghost" size="sm" onClick={actions.clearHighlights}>
-                        {formatFluentMessage(l10n, 'story-stage-clear-highlights')}
-                      </Button>
-                    )}
-                  </div>
-
-                  {hasState ? (
-                    renderStateEntries(
-                      data.worldState.publicState,
-                      data.worldState.contract?.fields,
-                      '',
-                      nodeContext,
-                      true,
-                    )
-                  ) : (
-                    <p className="rounded-lg border border-border-subtle bg-surface-canvas p-3 text-xs text-fg-muted">
-                      {formatFluentMessage(l10n, 'story-stage-state-awaiting')}
-                    </p>
-                  )}
-                </section>
-              )}
-
-              {hasPendingActions && (
-                <Card
-                  data-story-pending-actions="true"
-                  className="border-border-subtle bg-surface-canvas"
-                >
-                  <CardHeader className="p-2.5 pb-1">
-                    <CardTitle className="text-xs">
-                      {formatFluentMessage(l10n, 'story-stage-pending-heading')}
-                    </CardTitle>
-                  </CardHeader>
-                  <CardContent className="px-2.5 pb-2.5">
-                    <ul className="space-y-1 text-xs text-fg-secondary">
-                      {data.worldState.pendingSummaries.map((summary, idx) => (
-                        <li key={`pending-${idx}`} className="rounded bg-surface-panel px-2 py-1">
-                          {summary}
-                        </li>
-                      ))}
-                    </ul>
-                  </CardContent>
-                </Card>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Tier-1 Cross-Origin-Isolated Story UI Sandbox (`sandboxUiSnapshot`, HUD mode) */}
-      {data.sandboxUi !== undefined && !isConfiguredStage && (
+      {/* Tier-1 Cross-Origin-Isolated Story UI Sandbox (`sandboxUiSnapshot`, compact top HUD mode) */}
+      {isConfiguredHud && data.sandboxUi !== undefined && (
         <div className="shrink-0 border-b border-border-subtle bg-surface-canvas px-4 py-2.5">
           <div className="mx-auto w-full max-w-4xl">
             <SandboxUiFrame
               surface={data.sandboxUi}
+              layoutMode="hud"
               publicWorldState={data.worldState.publicState}
               turn={currentTurn}
               actors={data.characters}

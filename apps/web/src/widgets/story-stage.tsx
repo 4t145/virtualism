@@ -1,11 +1,20 @@
 import { useLocalization } from '@fluent/react';
-import type { ReactNode } from 'react';
+import { BookOpen, LayoutTemplate, Maximize2 } from 'lucide-react';
+import { type ReactNode, useEffect, useState } from 'react';
 import { formatFluentMessage } from '../shared/i18n.ts';
-import type { StoryRenderActions, StoryRenderData, StoryStageParts } from '../shared/story-ui.ts';
-import { Badge, cn, useTavernShell, useTavernStoryUIState } from '../shared/ui.ts';
+import {
+  DEFAULT_STORY_RENDERER_ID,
+  type StoryRenderActions,
+  type StoryRenderData,
+  type StoryStageParts,
+} from '../shared/story-ui.ts';
+import { Badge, Button, cn, useTavernShell, useTavernStoryUIState } from '../shared/ui.ts';
 import { DefaultStoryRenderer } from './story-stage/ui/default-story-renderer.tsx';
 
-export { DefaultStoryRenderer } from './story-stage/ui/default-story-renderer.tsx';
+export {
+  DefaultStoryRenderer,
+  type DefaultStoryRendererProps,
+} from './story-stage/ui/default-story-renderer.tsx';
 
 export interface StoryStageWidgetProps {
   readonly data: Readonly<StoryRenderData>;
@@ -17,13 +26,14 @@ export interface StoryStageWidgetProps {
   readonly className?: string;
 }
 
+type StageViewModeOverride = 'auto' | 'plugin' | 'classic';
+
 /**
  * Unified Diegetic Story Stage Host (`<section data-story-stage="true">`).
- * Owns the thin 48px workspace header (so session navigation and the independent Debug
- * Observability toggle remain reachable regardless of which Story Renderer is mounted)
- * and delegates the ENTIRE in-story stage canvas — combining World State, Cast, HUD
- * Extensions, Conversation Turn Stream, and Player Turn Composer — as ONE cohesive whole
- * to `ctx.tavernStoryUI.resolveRenderer(data)`.
+ * Owns the thin 48px workspace header (so session navigation, custom-stage view switching,
+ * and the independent Debug Observability toggle remain reachable regardless of which
+ * Story Renderer is mounted) and prioritizes project-authored `data.sandboxUi` surfaces
+ * over plugin renderers while keeping 1-click view switching in the header.
  */
 export function StoryStageWidget({
   data,
@@ -37,8 +47,25 @@ export function StoryStageWidget({
   const { renderSlot } = useTavernShell();
   const { service: storyUI } = useTavernStoryUIState(DefaultStoryRenderer);
 
-  const resolved = storyUI.resolveRenderer(data);
-  const ActiveRenderer = resolved.component;
+  const pluginResolved = storyUI.resolveRenderer(data);
+  const hasProjectSandboxUi = data.sandboxUi !== undefined;
+  const sandboxUiMode = data.sandboxUi?.mode;
+  const isStageSandboxUi = hasProjectSandboxUi && sandboxUiMode === 'stage';
+  const isSidebarSandboxUi = hasProjectSandboxUi && sandboxUiMode === 'sidebar';
+
+  const [viewModeOverride, setViewModeOverride] = useState<StageViewModeOverride>('auto');
+
+  useEffect(() => {
+    setViewModeOverride('auto');
+  }, [data.sessionId, sandboxUiMode]);
+
+  // Project-authored `sandboxUi` always takes priority in `'auto'` mode so plugin renderers
+  // cannot silently shadow an Agent- or user-authored custom interface.
+  const usePluginRenderer =
+    pluginResolved.isCustomOverride && (!hasProjectSandboxUi || viewModeOverride === 'plugin');
+  const activeRendererId = usePluginRenderer ? pluginResolved.id : DEFAULT_STORY_RENDERER_ID;
+  const PluginRenderer = pluginResolved.component;
+  const pluginLabel = pluginResolved.label ?? pluginResolved.id;
 
   const gameplayTurns = data.conversation.turns.filter((turn) => turn.turn > 0).length;
   const stageTitle =
@@ -58,7 +85,7 @@ export function StoryStageWidget({
   return (
     <section
       data-story-stage="true"
-      data-story-renderer-id={resolved.id}
+      data-story-renderer-id={activeRendererId}
       className={cn(
         'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-surface-canvas',
         className,
@@ -85,21 +112,98 @@ export function StoryStageWidget({
               {formatFluentMessage(l10n, 'story-stage-turn-count', { count: gameplayTurns })}
             </Badge>
           )}
-          {resolved.isCustomOverride && (
+          {usePluginRenderer && (
             <Badge variant="accent" data-story-custom-renderer-badge="true">
-              {resolved.label ?? resolved.id}
+              {pluginLabel}
             </Badge>
           )}
+          {!usePluginRenderer &&
+            hasProjectSandboxUi &&
+            viewModeOverride === 'auto' &&
+            (isStageSandboxUi || isSidebarSandboxUi) && (
+              <Badge variant="accent" data-story-custom-ui-badge="true">
+                {data.sandboxUi?.title !== undefined && data.sandboxUi.title.trim().length > 0
+                  ? data.sandboxUi.title.trim()
+                  : formatFluentMessage(
+                      l10n,
+                      isStageSandboxUi
+                        ? 'story-stage-custom-stage-badge'
+                        : 'story-stage-custom-sidebar-badge',
+                    )}
+              </Badge>
+            )}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {hasProjectSandboxUi && viewModeOverride !== 'auto' && (
+            <Button
+              variant="secondary"
+              size="sm"
+              className="h-7 px-2 text-xs"
+              data-return-custom-stage="true"
+              onClick={() => setViewModeOverride('auto')}
+            >
+              <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>
+                {formatFluentMessage(
+                  l10n,
+                  isStageSandboxUi
+                    ? 'story-stage-return-stage-btn'
+                    : 'story-stage-return-custom-ui-btn',
+                )}
+              </span>
+            </Button>
+          )}
+          {isStageSandboxUi && viewModeOverride !== 'classic' && (
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-7 px-2 text-xs"
+              data-toggle-stage-classic="true"
+              onClick={() => setViewModeOverride('classic')}
+            >
+              <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{formatFluentMessage(l10n, 'story-stage-switch-classic-btn')}</span>
+            </Button>
+          )}
+          {hasProjectSandboxUi &&
+            pluginResolved.isCustomOverride &&
+            viewModeOverride !== 'plugin' && (
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-7 px-2 text-xs"
+                data-toggle-plugin-renderer="true"
+                onClick={() => setViewModeOverride('plugin')}
+              >
+                <LayoutTemplate className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>
+                  {formatFluentMessage(l10n, 'story-stage-switch-plugin-btn', {
+                    label: pluginLabel,
+                  })}
+                </span>
+              </Button>
+            )}
           {data.sessionId !== undefined && renderSlot('tavern.chat.header', {})}
           {shellControls}
         </div>
       </header>
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-        <ActiveRenderer data={data} actions={actions} parts={fullParts} />
+        {usePluginRenderer ? (
+          <PluginRenderer data={data} actions={actions} parts={fullParts} />
+        ) : (
+          <DefaultStoryRenderer
+            data={data}
+            actions={actions}
+            parts={fullParts}
+            stageClassicOverride={viewModeOverride === 'classic'}
+            hideStageChrome={true}
+            onToggleStageClassic={() => {
+              setViewModeOverride((prev) => (prev === 'classic' ? 'auto' : 'classic'));
+            }}
+          />
+        )}
       </div>
     </section>
   );

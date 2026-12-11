@@ -779,4 +779,75 @@ describe('entities/sandbox-hud', () => {
       i18nCtrl.dispose();
     }
   });
+
+  it('supports full-height sidebar layout mode and hideChrome edge-to-edge full-bleed mounting', () => {
+    const i18nCtrl = createTavernI18nService({ initialLocale: 'en-US' });
+    const disposeSlices = i18nCtrl.service.registerResources({
+      namespace: 'entities.sandbox-hud',
+      resources: { 'en-US': sandboxHudEnUs, 'zh-CN': sandboxHudZhCn },
+    });
+
+    try {
+      const sidebarView = render(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <SandboxUiFrame
+            surface={{
+              title: 'Companion Phone',
+              mode: 'sidebar',
+              heightPx: 220,
+              html: '<aside>Phone</aside>',
+            }}
+            publicWorldState={{ battery: 95 }}
+            turn={1}
+            actors={{}}
+            onLocalAction={vi.fn()}
+            onSendPrompt={vi.fn()}
+          />
+        </LocalizationProvider>,
+      );
+
+      const sidebarFrame = sidebarView.container.querySelector('[data-sandbox-ui-frame="true"]');
+      expect(sidebarFrame?.getAttribute('data-sandbox-layout-mode')).toBe('sidebar');
+      expect(sidebarFrame?.getAttribute('data-sandbox-chrome-hidden')).toBe('false');
+      expect(
+        sidebarView.container.querySelector('[data-sandbox-sidebar-badge="true"]')?.textContent,
+      ).toContain('Sidebar Split');
+      expect(sidebarView.container.querySelector('[data-sandbox-ui-toggle="true"]')).toBeNull();
+      const sidebarIframe = sidebarView.container.querySelector('iframe');
+      expect(sidebarIframe).not.toBeNull();
+      expect(sidebarIframe?.style.height).toBe('');
+      sidebarView.unmount();
+
+      const fullBleedView = render(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <SandboxUiFrame
+            surface={{
+              title: 'Full Bleed Stage',
+              mode: 'stage',
+              html: '<main>Edge-to-Edge</main>',
+            }}
+            layoutMode="stage"
+            hideChrome={true}
+            publicWorldState={{}}
+            turn={2}
+            actors={{}}
+            onLocalAction={vi.fn()}
+            onSendPrompt={vi.fn()}
+          />
+        </LocalizationProvider>,
+      );
+
+      const stageFrame = fullBleedView.container.querySelector('[data-sandbox-ui-frame="true"]');
+      expect(stageFrame?.getAttribute('data-sandbox-layout-mode')).toBe('stage');
+      expect(stageFrame?.getAttribute('data-sandbox-chrome-hidden')).toBe('true');
+      expect(fullBleedView.container.querySelector('[data-sandbox-ui-header="true"]')).toBeNull();
+      const stageIframe = fullBleedView.container.querySelector('iframe');
+      expect(stageIframe).not.toBeNull();
+      expect(stageIframe?.getAttribute('sandbox')).toBe('allow-scripts');
+      expect(stageIframe?.style.height).toBe('');
+    } finally {
+      disposeSlices();
+      i18nCtrl.dispose();
+    }
+  });
 });

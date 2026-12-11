@@ -1939,4 +1939,163 @@ describe('features/studio-agent', () => {
       i18nCtrl.dispose();
     }
   });
+
+  it('tracks sidebar mode from studio_design_frontend tool results and @sidebar mention filtering', async () => {
+    const i18nCtrl = createTavernI18nService({ initialLocale: 'en-US' });
+    const disposeI18n = i18nCtrl.service.registerResources({
+      namespace: 'features.studio-agent',
+      resources: { 'zh-CN': studioAgentZhCn, 'en-US': studioAgentEnUs },
+    });
+
+    const projId = parseLayerId('proj-phone-split');
+    const studioSessionId = SessionId('vt-studio-sidebar-mode');
+    const sidebarLayer = makeLayer('proj-phone-split', 'Phone Companion World', {
+      kind: 'vrecipe',
+      sandboxUi: {
+        title: 'Phone Sidebar',
+        mode: 'sidebar',
+        html: '<aside>Phone UI</aside>',
+      },
+    });
+
+    const mentionMatches = buildAssetMentionCandidates(
+      { catalog: [sidebarLayer], mediaAssets: [], activeRootDraft: sidebarLayer },
+      'sidebar:phone',
+    );
+    expect(mentionMatches).toHaveLength(1);
+    expect(mentionMatches[0]?.kind).toBe('ui');
+    if (mentionMatches[0]?.kind === 'ui') {
+      expect(mentionMatches[0].mode).toBe('sidebar');
+    }
+
+    const queue = createManualAsyncQueue<FollowFrame>();
+    const rpc = createTavernRpcClient({
+      call: async () => ({
+        ok: false,
+        error: { code: 'UNUSED', message: 'unused', details: {} },
+      }),
+    });
+    const remote: StudioAgentRemoteFace = {
+      session: {
+        list: async () => ({
+          ok: true,
+          value: {
+            items: [
+              makeMockSummary(studioSessionId, {
+                title: 'Sidebar Design Run',
+                virtualismStudioSession: {
+                  schemaVersion: 1,
+                  activeProjectId: projId,
+                  createdAtMs: 1000,
+                },
+              }),
+            ],
+            hasMore: false,
+          },
+        }),
+        follow: () => queue.iterable as FollowStream,
+        prompt: async () => ({ ok: true, value: { accepted: true } }),
+        cancel: async () => ({ ok: true, value: { accepted: true } }),
+      },
+      models: {
+        catalog: async () => ({
+          ok: true,
+          value: {
+            default: { provider: 'deepseek', model: 'deepseek-chat' },
+            routableProviders: ['deepseek'],
+            groups: [],
+            failures: [],
+          },
+        }),
+      },
+    };
+
+    const controller = createStudioAgentStore({
+      rpc,
+      remote,
+      initialSessionId: studioSessionId,
+      initialWorkspaceFocus: { activeProjectId: projId, focusedLayerId: projId },
+    });
+
+    try {
+      queue.push({
+        type: 'snapshot',
+        records: [
+          { event: { type: 'turn/start', data: { turn: 1 } } },
+          {
+            event: {
+              type: 'tool/call',
+              data: {
+                turn: 1,
+                step: 1,
+                callId: 'ui-sidebar-1',
+                name: 'studio_design_frontend',
+                arguments: JSON.stringify({ layerId: projId, mode: 'sidebar' }),
+              },
+            },
+          },
+          {
+            event: {
+              type: 'tool/result',
+              data: {
+                turn: 1,
+                step: 1,
+                message: {
+                  source: { callId: 'ui-sidebar-1' },
+                  content: [
+                    {
+                      type: 'text',
+                      text: JSON.stringify({
+                        ok: true,
+                        layerId: projId,
+                        mode: 'sidebar',
+                        mutatedLayers: [sidebarLayer],
+                      }),
+                    },
+                  ],
+                },
+              },
+            },
+          },
+          { event: { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } } },
+        ],
+      } as unknown as FollowFrame);
+
+      await controller.bootstrap();
+
+      await waitFor(() => {
+        const snap = controller.getSnapshot();
+        expect(
+          snap.turns[0]?.toolCalls.find((c) => c.callId === 'ui-sidebar-1')?.designedFrontendMode,
+        ).toBe('sidebar');
+      });
+
+      const view = render(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <StudioAgentPane
+            controller={controller}
+            catalog={[sidebarLayer]}
+            activeRootDraft={sidebarLayer}
+            onFocusLayer={() => undefined}
+            onPreviewFrontend={() => undefined}
+            onClose={() => undefined}
+          />
+        </LocalizationProvider>,
+      );
+
+      await waitFor(() => {
+        const card = view.container.querySelector(
+          '[data-studio-tool-card="studio_design_frontend"]',
+        );
+        expect(card?.textContent).toContain('Sidebar Split');
+      });
+
+      view.unmount();
+    } finally {
+      queue.close();
+      controller.dispose();
+      disposeI18n();
+      i18nCtrl.dispose();
+    }
+  });
 });

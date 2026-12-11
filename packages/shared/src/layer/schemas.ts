@@ -116,7 +116,11 @@ export const sandboxMechanicScriptDefSchema: z.ZodType<SandboxMechanicScriptDef>
     }),
   );
 
-export const sandboxUiLayoutModeSchema: z.ZodType<SandboxUiLayoutMode> = z.enum(['hud', 'stage']);
+export const sandboxUiLayoutModeSchema: z.ZodType<SandboxUiLayoutMode> = z.enum([
+  'hud',
+  'sidebar',
+  'stage',
+]);
 
 export const sandboxUiSurfaceDefSchema: z.ZodType<SandboxUiSurfaceDef> = z
   .object({

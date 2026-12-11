@@ -9,6 +9,7 @@ import {
   type LayerId,
   type ParsedStudioElementMention,
   type PromptLayerDef,
+  type SandboxUiLayoutMode,
   type SessionId,
   tokenizeStudioMentions,
 } from '@virtualism/shared';
@@ -128,6 +129,19 @@ function tryResolveSafeCasUrl(uri: string | undefined): string | undefined {
     return resolveCasAssetUrl(uri);
   } catch {
     return undefined;
+  }
+}
+
+function resolveDesignedFrontendModeMessageId(mode: SandboxUiLayoutMode): string {
+  switch (mode) {
+    case 'stage':
+      return 'studio-agent-tool-mode-stage';
+    case 'sidebar':
+      return 'studio-agent-tool-mode-sidebar';
+    case 'hud':
+      return 'studio-agent-tool-mode-hud';
+    default:
+      return assertNever(mode);
   }
 }
 
@@ -841,16 +855,15 @@ export function StudioAgentPane({
                 {resolvedLayer?.title ?? primaryLayerId}
               </Badge>
               {call.name === 'studio_design_frontend' &&
-                (call.designedFrontendMode === 'stage' || call.designedFrontendMode === 'hud') && (
+                call.designedFrontendMode !== undefined &&
+                call.designedFrontendMode !== null && (
                   <Badge
                     variant="accent"
                     className="shrink-0 px-1.5 py-0.5 text-[10px] leading-none"
                   >
                     {formatFluentMessage(
                       l10n,
-                      call.designedFrontendMode === 'stage'
-                        ? 'studio-agent-tool-mode-stage'
-                        : 'studio-agent-tool-mode-hud',
+                      resolveDesignedFrontendModeMessageId(call.designedFrontendMode),
                     )}
                   </Badge>
                 )}

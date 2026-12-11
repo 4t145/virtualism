@@ -2010,21 +2010,41 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
         fireEvent.click(configureBtn);
       }
 
-      // Switch presentation mode from 'hud' to 'stage'
-      const hudRadio = view.container.querySelector('[data-sandbox-ui-mode="hud"]');
+      // New custom UI defaults to `'stage'` with 3 layout mode options (`stage`, `sidebar`, `hud`)
       const stageRadio = view.container.querySelector('[data-sandbox-ui-mode="stage"]');
-      expect(hudRadio?.getAttribute('aria-pressed')).toBe('true');
-      expect(stageRadio?.getAttribute('aria-pressed')).toBe('false');
-      if (stageRadio instanceof HTMLElement) {
-        fireEvent.click(stageRadio);
-      }
+      const sidebarRadio = view.container.querySelector('[data-sandbox-ui-mode="sidebar"]');
+      const hudRadio = view.container.querySelector('[data-sandbox-ui-mode="hud"]');
       expect(stageRadio?.getAttribute('aria-pressed')).toBe('true');
+      expect(sidebarRadio?.getAttribute('aria-pressed')).toBe('false');
+      expect(hudRadio?.getAttribute('aria-pressed')).toBe('false');
       expect(
         view.container.querySelector('[data-sandbox-ui-stage-height-hint="true"]'),
       ).not.toBeNull();
 
       const heightInput = view.container.querySelector('[data-sandbox-ui-height="true"]');
       expect((heightInput as HTMLInputElement | null)?.disabled).toBe(true);
+
+      // Switching to `'sidebar'` keeps heightPx disabled; switching to `'hud'` re-enables heightPx
+      if (sidebarRadio instanceof HTMLElement) {
+        fireEvent.click(sidebarRadio);
+      }
+      expect(sidebarRadio?.getAttribute('aria-pressed')).toBe('true');
+      expect((heightInput as HTMLInputElement | null)?.disabled).toBe(true);
+
+      if (hudRadio instanceof HTMLElement) {
+        fireEvent.click(hudRadio);
+      }
+      expect(hudRadio?.getAttribute('aria-pressed')).toBe('true');
+      expect((heightInput as HTMLInputElement | null)?.disabled).toBe(false);
+
+      // Switch back to `'stage'` before entering HTML
+      if (stageRadio instanceof HTMLElement) {
+        fireEvent.click(stageRadio);
+      }
+      expect(stageRadio?.getAttribute('aria-pressed')).toBe('true');
+      expect((heightInput as HTMLInputElement | null)?.disabled).toBe(true);
+      // Brand-new unconfigured layer does NOT prematurely auto-save before Apply
+      expect(onSetSandboxUi).not.toHaveBeenCalled();
 
       // Brand-new layer has no preview until HTML is entered
       expect(view.container.querySelector('[data-sandbox-ui-live-preview="true"]')).toBeNull();
@@ -2241,6 +2261,132 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
         };
         expect(lastPayload.publicWorldState).toEqual({ hp: 50 });
         expect(lastPayload.turns).toHaveLength(1);
+      });
+
+      view.unmount();
+    } finally {
+      disposeHudI18n();
+      disposeLanesI18n();
+      i18nCtrl.dispose();
+      themeCtrl.dispose();
+    }
+  });
+
+  it('immediately applies 1-click layout mode switches (hud -> sidebar -> stage) on an existing configured sandboxUi layer', async () => {
+    const i18nCtrl = createTavernI18nService({ initialLocale: 'en-US' });
+    const disposeLanesI18n = i18nCtrl.service.registerResources({
+      namespace: 'widgets.prompt-lanes-board',
+      resources: { 'en-US': promptLanesEnUs, 'zh-CN': promptLanesZhCn },
+    });
+    const disposeHudI18n = i18nCtrl.service.registerResources({
+      namespace: 'entities.sandbox-hud',
+      resources: { 'en-US': sandboxHudEnUs, 'zh-CN': sandboxHudZhCn },
+    });
+    const themeCtrl = createTavernThemeService({ initialPreference: 'dark' });
+    const rpc = createTavernRpcClient({
+      async call(_channel, endpoint) {
+        if (endpoint === 'sandbox/getPermissions') {
+          return { ok: true, value: { targetId: 'existing-hud', granted: {} } };
+        }
+        return { ok: false, error: { code: 'UNUSED', message: 'unused', details: {} } };
+      },
+    });
+    const shellValue: TavernShellContextValue = {
+      theme: themeCtrl.service,
+      i18n: i18nCtrl.service,
+      a2ui: {
+        getSnapshot: () => ({ revision: 0, surfaces: {} }),
+        subscribe: () => () => undefined,
+        registerComponent: () => () => undefined,
+        applyMessage: () => undefined,
+        clearSession: () => undefined,
+      } as unknown as TavernA2UIService,
+      liveSession: createTavernLiveSessionBridge(),
+      rpc,
+      remote: {} as TavernShellContextValue['remote'],
+      activePanel: 'canvas',
+      previousWorkspacePanel: 'canvas',
+      activeSettingsSection: 'appearance',
+      setActivePanel: () => undefined,
+      openSettings: () => undefined,
+      setSettingsSection: () => undefined,
+      exitSettings: () => undefined,
+      activeSessionId: undefined,
+      setActiveSessionId: () => undefined,
+      renderSlot: () => null,
+      SessionProvider: ({ children }) => createElement('div', null, children),
+    };
+
+    const existingLayer: PromptLayerDef = {
+      id: parseLayerId('existing-hud'),
+      version: '1.0.0',
+      title: 'Existing HUD World',
+      kind: 'vrecipe',
+      sandboxUi: {
+        title: 'Phone Status',
+        mode: 'hud',
+        heightPx: 300,
+        html: '<aside id="phone">Phone</aside>',
+      },
+    };
+    const folded = foldLayerStack([existingLayer]);
+    const onSetSandboxUi = vi.fn();
+
+    try {
+      const view = render(
+        createElement(LocalizationProvider, {
+          l10n: i18nCtrl.service.getSnapshot().l10n,
+          children: createElement(TavernShellProvider, {
+            value: shellValue,
+            children: createElement(AdvancedSandboxEditor, {
+              draft: existingLayer,
+              effectiveFolded: folded,
+              onUpsertScript: () => undefined,
+              onMaskScript: () => undefined,
+              onRemoveScriptKey: () => undefined,
+              onSetSandboxUi,
+              onSetPermissions: () => undefined,
+              onSetRemoteInput: () => undefined,
+            }),
+          }),
+        }),
+      );
+
+      const stageBtn = view.container.querySelector('[data-sandbox-ui-mode="stage"]');
+      const sidebarBtn = view.container.querySelector('[data-sandbox-ui-mode="sidebar"]');
+      const hudBtn = view.container.querySelector('[data-sandbox-ui-mode="hud"]');
+      expect(hudBtn?.getAttribute('aria-pressed')).toBe('true');
+
+      // 1-click switch to `'sidebar'` immediately fires onSetSandboxUi and updates live preview viewport
+      if (sidebarBtn instanceof HTMLElement) {
+        fireEvent.click(sidebarBtn);
+      }
+      expect(onSetSandboxUi).toHaveBeenLastCalledWith({
+        title: 'Phone Status',
+        html: '<aside id="phone">Phone</aside>',
+        mode: 'sidebar',
+        heightPx: 300,
+      });
+      await waitFor(() => {
+        expect(
+          view.container.querySelector('[data-sandbox-preview-sidebar-viewport="true"]'),
+        ).not.toBeNull();
+      });
+
+      // 1-click switch to `'stage'` immediately fires onSetSandboxUi
+      if (stageBtn instanceof HTMLElement) {
+        fireEvent.click(stageBtn);
+      }
+      expect(onSetSandboxUi).toHaveBeenLastCalledWith({
+        title: 'Phone Status',
+        html: '<aside id="phone">Phone</aside>',
+        mode: 'stage',
+        heightPx: 300,
+      });
+      await waitFor(() => {
+        expect(
+          view.container.querySelector('[data-sandbox-preview-stage-viewport="true"]'),
+        ).not.toBeNull();
       });
 
       view.unmount();

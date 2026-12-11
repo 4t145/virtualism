@@ -1,5 +1,6 @@
 import { useLocalization } from '@fluent/react';
 import {
+  assertNever,
   casSha256Schema,
   type FoldedLayerComposition,
   type JsonObject,
@@ -22,6 +23,7 @@ import {
   Link2,
   Loader2,
   Maximize2,
+  PanelLeft,
   PanelTop,
   Pencil,
   Play,
@@ -72,6 +74,19 @@ type ScriptTestRunState =
       readonly durationMs?: number;
     };
 
+function resolveSandboxUiModeTitleKey(mode: SandboxUiLayoutMode): string {
+  switch (mode) {
+    case 'stage':
+      return 'lanes-sandbox-ui-mode-stage-title';
+    case 'sidebar':
+      return 'lanes-sandbox-ui-mode-sidebar-title';
+    case 'hud':
+      return 'lanes-sandbox-ui-mode-hud-title';
+    default:
+      return assertNever(mode);
+  }
+}
+
 /**
  * Tab 4 (`脚本与界面`): Domain-agnostic authoring for Tier-1 Sandbox Rule Scripts (+ live tester),
  * Custom HTML HUD (`sandboxUi`), External Permissions (`permissions`), and Remote Dependency Locks (`remoteInputs`).
@@ -100,14 +115,14 @@ export function AdvancedSandboxEditor({
   const [scriptFormError, setScriptFormError] = useState<string | null>(null);
   const [testRunState, setTestRunState] = useState<ScriptTestRunState>({ kind: 'idle' });
 
-  // --- Section B: Custom HTML HUD / Stage (`sandboxUi`) & Live Preview ---
+  // --- Section B: Custom HTML Stage / Sidebar / HUD (`sandboxUi`) & Live Preview ---
   const hasSandboxUi = draft.sandboxUi !== undefined && draft.sandboxUi !== null;
   const [configuringSandboxUi, setConfiguringSandboxUi] = useState(false);
   const [uiTitleInput, setUiTitleInput] = useState(
     hasSandboxUi ? (draft.sandboxUi.title ?? '') : '',
   );
   const [uiModeInput, setUiModeInput] = useState<SandboxUiLayoutMode>(
-    hasSandboxUi && draft.sandboxUi.mode !== undefined ? draft.sandboxUi.mode : 'hud',
+    hasSandboxUi ? (draft.sandboxUi.mode ?? 'hud') : 'stage',
   );
   const [uiHeightInput, setUiHeightInput] = useState(
     hasSandboxUi && draft.sandboxUi.heightPx !== undefined
@@ -125,7 +140,7 @@ export function AdvancedSandboxEditor({
       setUiHtmlInput(surface.html);
     } else {
       setUiTitleInput('');
-      setUiModeInput('hud');
+      setUiModeInput('stage');
       setUiHeightInput('280');
       setUiHtmlInput('');
       setConfiguringSandboxUi(false);
@@ -260,12 +275,12 @@ export function AdvancedSandboxEditor({
     }
   };
 
-  const handleApplySandboxUi = (): void => {
+  const buildConfiguredSurface = (
+    modeOverride?: SandboxUiLayoutMode,
+  ): SandboxUiSurfaceDef | undefined => {
     const trimmedHtml = uiHtmlInput.trim();
     if (trimmedHtml.length === 0) {
-      onSetSandboxUi(undefined);
-      setConfiguringSandboxUi(false);
-      return;
+      return undefined;
     }
     const trimmedTitle = uiTitleInput.trim();
     const parsedHeight = Number(uiHeightInput.trim());
@@ -273,12 +288,33 @@ export function AdvancedSandboxEditor({
       uiHeightInput.trim().length > 0 && Number.isInteger(parsedHeight) && parsedHeight > 0
         ? parsedHeight
         : undefined;
-    onSetSandboxUi({
+    return {
       ...(trimmedTitle.length > 0 ? { title: trimmedTitle } : {}),
       html: uiHtmlInput,
-      mode: uiModeInput,
+      mode: modeOverride ?? uiModeInput,
       ...(validHeight !== undefined ? { heightPx: validHeight } : {}),
-    });
+    };
+  };
+
+  const handleApplySandboxUi = (): void => {
+    const nextSurface = buildConfiguredSurface();
+    if (nextSurface === undefined) {
+      onSetSandboxUi(undefined);
+      setConfiguringSandboxUi(false);
+      return;
+    }
+    onSetSandboxUi(nextSurface);
+  };
+
+  const handleSelectUiMode = (nextMode: SandboxUiLayoutMode): void => {
+    setUiModeInput(nextMode);
+    if (!hasSandboxUi) {
+      return;
+    }
+    const nextSurface = buildConfiguredSurface(nextMode);
+    if (nextSurface !== undefined) {
+      onSetSandboxUi(nextSurface);
+    }
   };
 
   const handleOverrideInheritedSandboxUi = (): void => {
@@ -737,9 +773,7 @@ export function AdvancedSandboxEditor({
               <Badge variant="muted" className="text-[10px]">
                 {formatFluentMessage(
                   l10n,
-                  previewSurface.mode === 'stage'
-                    ? 'lanes-sandbox-ui-mode-stage-title'
-                    : 'lanes-sandbox-ui-mode-hud-title',
+                  resolveSandboxUiModeTitleKey(previewSurface.mode ?? 'hud'),
                 )}
               </Badge>
             )}
@@ -824,46 +858,17 @@ export function AdvancedSandboxEditor({
               {formatFluentMessage(l10n, 'lanes-sandbox-ui-desc')}
             </p>
 
-            {/* 2-option Layout Mode Selector (`hud` vs `stage`) */}
+            {/* 3-option Layout Mode Selector (`stage` vs `sidebar` vs `hud`) */}
             <fieldset className="space-y-1.5">
               <legend className="text-[11px] font-medium text-fg-secondary">
                 {formatFluentMessage(l10n, 'lanes-sandbox-ui-mode-label')}
               </legend>
-              <div className="grid gap-2 sm:grid-cols-2">
-                <button
-                  type="button"
-                  aria-pressed={uiModeInput === 'hud'}
-                  data-sandbox-ui-mode="hud"
-                  onClick={() => setUiModeInput('hud')}
-                  className={cn(
-                    'flex cursor-pointer items-start gap-2 rounded-md border p-2.5 text-left transition-colors',
-                    uiModeInput === 'hud'
-                      ? 'border-accent-primary bg-accent-primary/10 text-fg-primary'
-                      : 'border-border-subtle bg-surface-panel text-fg-secondary hover:border-border-strong',
-                  )}
-                >
-                  <PanelTop
-                    className={cn(
-                      'mt-0.5 h-3.5 w-3.5 shrink-0',
-                      uiModeInput === 'hud' ? 'text-accent-primary' : 'text-fg-muted',
-                    )}
-                    aria-hidden="true"
-                  />
-                  <div className="min-w-0 space-y-0.5">
-                    <div className="font-semibold text-fg-primary">
-                      {formatFluentMessage(l10n, 'lanes-sandbox-ui-mode-hud-title')}
-                    </div>
-                    <p className="text-[11px] text-fg-muted">
-                      {formatFluentMessage(l10n, 'lanes-sandbox-ui-mode-hud-desc')}
-                    </p>
-                  </div>
-                </button>
-
+              <div className="grid gap-2 sm:grid-cols-3">
                 <button
                   type="button"
                   aria-pressed={uiModeInput === 'stage'}
                   data-sandbox-ui-mode="stage"
-                  onClick={() => setUiModeInput('stage')}
+                  onClick={() => handleSelectUiMode('stage')}
                   className={cn(
                     'flex cursor-pointer items-start gap-2 rounded-md border p-2.5 text-left transition-colors',
                     uiModeInput === 'stage'
@@ -884,6 +889,64 @@ export function AdvancedSandboxEditor({
                     </div>
                     <p className="text-[11px] text-fg-muted">
                       {formatFluentMessage(l10n, 'lanes-sandbox-ui-mode-stage-desc')}
+                    </p>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  aria-pressed={uiModeInput === 'sidebar'}
+                  data-sandbox-ui-mode="sidebar"
+                  onClick={() => handleSelectUiMode('sidebar')}
+                  className={cn(
+                    'flex cursor-pointer items-start gap-2 rounded-md border p-2.5 text-left transition-colors',
+                    uiModeInput === 'sidebar'
+                      ? 'border-accent-primary bg-accent-primary/10 text-fg-primary'
+                      : 'border-border-subtle bg-surface-panel text-fg-secondary hover:border-border-strong',
+                  )}
+                >
+                  <PanelLeft
+                    className={cn(
+                      'mt-0.5 h-3.5 w-3.5 shrink-0',
+                      uiModeInput === 'sidebar' ? 'text-accent-primary' : 'text-fg-muted',
+                    )}
+                    aria-hidden="true"
+                  />
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="font-semibold text-fg-primary">
+                      {formatFluentMessage(l10n, 'lanes-sandbox-ui-mode-sidebar-title')}
+                    </div>
+                    <p className="text-[11px] text-fg-muted">
+                      {formatFluentMessage(l10n, 'lanes-sandbox-ui-mode-sidebar-desc')}
+                    </p>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  aria-pressed={uiModeInput === 'hud'}
+                  data-sandbox-ui-mode="hud"
+                  onClick={() => handleSelectUiMode('hud')}
+                  className={cn(
+                    'flex cursor-pointer items-start gap-2 rounded-md border p-2.5 text-left transition-colors',
+                    uiModeInput === 'hud'
+                      ? 'border-accent-primary bg-accent-primary/10 text-fg-primary'
+                      : 'border-border-subtle bg-surface-panel text-fg-secondary hover:border-border-strong',
+                  )}
+                >
+                  <PanelTop
+                    className={cn(
+                      'mt-0.5 h-3.5 w-3.5 shrink-0',
+                      uiModeInput === 'hud' ? 'text-accent-primary' : 'text-fg-muted',
+                    )}
+                    aria-hidden="true"
+                  />
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="font-semibold text-fg-primary">
+                      {formatFluentMessage(l10n, 'lanes-sandbox-ui-mode-hud-title')}
+                    </div>
+                    <p className="text-[11px] text-fg-muted">
+                      {formatFluentMessage(l10n, 'lanes-sandbox-ui-mode-hud-desc')}
                     </p>
                   </div>
                 </button>
@@ -911,7 +974,7 @@ export function AdvancedSandboxEditor({
                 type="number"
                 min={120}
                 max={720}
-                disabled={uiModeInput === 'stage'}
+                disabled={uiModeInput !== 'hud'}
                 value={uiHeightInput}
                 data-sandbox-ui-height="true"
                 onChange={(event) => setUiHeightInput(event.target.value)}
@@ -925,14 +988,19 @@ export function AdvancedSandboxEditor({
                   'lanes-sandbox-ui-height-input',
                   'aria-label',
                 )}
-                className={cn('h-8 font-mono text-xs', uiModeInput === 'stage' && 'opacity-50')}
+                className={cn('h-8 font-mono text-xs', uiModeInput !== 'hud' && 'opacity-50')}
               />
             </div>
 
-            {uiModeInput === 'stage' && (
+            {uiModeInput !== 'hud' && (
               <div data-sandbox-ui-stage-height-hint="true">
                 <Badge variant="muted" className="text-[10px]">
-                  {formatFluentMessage(l10n, 'lanes-sandbox-ui-stage-height-hint')}
+                  {formatFluentMessage(
+                    l10n,
+                    uiModeInput === 'sidebar'
+                      ? 'lanes-sandbox-ui-sidebar-height-hint'
+                      : 'lanes-sandbox-ui-stage-height-hint',
+                  )}
                 </Badge>
               </div>
             )}

@@ -1324,7 +1324,7 @@ export function createStudioTools(deps: Readonly<StudioToolsDeps>): StudioToolsB
   const designFrontendTool = defineTool({
     name: STUDIO_DESIGN_FRONTEND_TOOL_NAME,
     description:
-      'Author, update, or clear a custom sandbox HTML/CSS/JS frontend (sandboxUi) in "hud" (inline panel) or "stage" (full-viewport game/story frontend) mode, validating all referenced cas://sha256/<64-hex> media URIs against the local CAS store.',
+      'Author, update, or clear a custom sandbox HTML/CSS/JS frontend (sandboxUi) in "stage" (DEFAULT — 100% full-viewport custom interface replacing built-in chat & composer), "sidebar" (left side-docked split panel beside native chat), or "hud" (compact top strip pinned above chat ONLY), validating all referenced cas://sha256/<64-hex> media URIs against the local CAS store.',
     parameters: {
       layerId: {
         type: 'string',
@@ -1333,9 +1333,9 @@ export function createStudioTools(deps: Readonly<StudioToolsDeps>): StudioToolsB
       },
       mode: {
         type: 'string',
-        enum: ['hud', 'stage'],
+        enum: ['stage', 'sidebar', 'hud'],
         description:
-          'Layout mode: "stage" for a full-viewport custom game/story UI (default when creating) or "hud" for an inline panel above the narrative stream.',
+          'Layout mode: "stage" (DEFAULT — 100% full-viewport custom interface; HTML MUST render snap.turns and provide player input calling window.Virtualism.sendPrompt), "sidebar" (full-height left companion panel beside native chat column), or "hud" (compact top strip pinned above chat ONLY; 120..260px heightPx).',
       },
       title: {
         type: 'string',
@@ -1343,7 +1343,8 @@ export function createStudioTools(deps: Readonly<StudioToolsDeps>): StudioToolsB
       },
       heightPx: {
         type: 'integer',
-        description: 'Fixed panel height in pixels (120..720); used in "hud" mode.',
+        description:
+          'Fixed panel height in pixels (120..720); used ONLY in "hud" mode (prefer 120..260 for compact top strips). Ignored in "stage" and "sidebar" modes.',
       },
       html: {
         type: 'string',
@@ -1383,6 +1384,7 @@ export function createStudioTools(deps: Readonly<StudioToolsDeps>): StudioToolsB
 
         const referencedCasUris: string[] = [];
         let nextSandboxUi: SandboxUiSurfaceDef | null | undefined;
+        let stagePlayabilityWarning: string | undefined;
 
         if (args.clear === true) {
           nextSandboxUi = hasInheritedSandboxUi(existing, deps.assets) ? null : undefined;
@@ -1455,12 +1457,31 @@ export function createStudioTools(deps: Readonly<StudioToolsDeps>): StudioToolsB
             );
           }
 
-          const nextMode: SandboxUiLayoutMode = args.mode ?? existingUi?.mode ?? 'stage';
+          const nextMode: SandboxUiLayoutMode =
+            args.mode ?? (args.html !== undefined ? 'stage' : (existingUi?.mode ?? 'stage'));
           const nextTitle =
             args.title !== undefined && args.title.trim().length > 0
               ? args.title.trim()
               : existingUi?.title;
           const nextHeightPx = args.heightPx ?? existingUi?.heightPx;
+
+          if (nextMode === 'stage') {
+            const missing: string[] = [];
+            if (!/\bturns\b/.test(nextHtml)) {
+              missing.push('snap.turns rendering');
+            }
+            if (!/\bsendPrompt\b/.test(nextHtml)) {
+              missing.push('window.Virtualism.sendPrompt(...)');
+            }
+            if (missing.length > 0) {
+              stagePlayabilityWarning =
+                `WARNING: mode='stage' hides Virtualism's built-in chat stream and bottom input box. ` +
+                `Your HTML is missing ${missing.join(' and ')}. ` +
+                `Unless intentional, update the HTML to render snap.turns from window.Virtualism.onState(...) ` +
+                `and provide a player input calling window.Virtualism.sendPrompt(...), ` +
+                `OR use mode='sidebar' to dock your panel beside Virtualism's native chat column.`;
+            }
+          }
 
           nextSandboxUi = {
             ...(nextTitle !== undefined ? { title: nextTitle } : {}),
@@ -1513,6 +1534,7 @@ export function createStudioTools(deps: Readonly<StudioToolsDeps>): StudioToolsB
           mode: savedMode,
           mutatedLayers: toMutableJsonValue([saved]),
           referencedCasUris,
+          ...(stagePlayabilityWarning !== undefined ? { stagePlayabilityWarning } : {}),
         };
       } catch (err: unknown) {
         return handleCaughtError(err, 'DESIGN_FRONTEND_FAILED');

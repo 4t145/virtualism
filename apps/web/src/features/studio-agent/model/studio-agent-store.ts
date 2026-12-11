@@ -410,7 +410,7 @@ function parseToolResultMutations(resultJson: unknown): {
 
   let designedFrontendMode: SandboxUiLayoutMode | null | undefined;
   const rawMode = resultJson['mode'];
-  if (rawMode === 'hud' || rawMode === 'stage' || rawMode === null) {
+  if (rawMode === 'hud' || rawMode === 'sidebar' || rawMode === 'stage' || rawMode === null) {
     designedFrontendMode = rawMode;
   }
 

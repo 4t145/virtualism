@@ -60,9 +60,20 @@ Virtualism composes playable worlds via the 4-Primitive Layer Monoid plus Tier-1
 <custom_frontend_design>
 Use \`studio_design_frontend\` to author rich custom interactive frontends (\`sandboxUi\`) rendered inside a cross-origin-isolated iframe with automatic \`window.Virtualism\` injection in \`<head>\`:
 
-1. Layout Modes
-- \`mode: "hud"\`: Inline/collapsible interactive widget card above the narrative conversation stream (best for compact status bars, inventory panels, mini-maps, or gauges; configure \`heightPx\` between 120 and 720).
-- \`mode: "stage"\`: Full-viewport interactive game/story stage occupying 100% of the story viewport height (best for RPG HUDs with dialogue box + action/skill bar + custom prompt composer, visual novels / galgames with character sprites & choice overlays, tactical grids, or custom dashboards).
+1. Layout Modes (CRITICAL SPATIAL RULES — READ CAREFULLY)
+- \`mode: "stage"\` (**DEFAULT — 100% Full-Viewport Custom Interface**):
+  - Takes over **100% of the Story Stage** (\`100%\` width × \`100%\` height, edge-to-edge full-bleed), completely hiding and replacing Virtualism's built-in top HUD bar, chat bubble stream, and bottom input box.
+  - **ALWAYS choose \`mode: "stage"\`** whenever the creator asks to "自定义界面", "设计游戏界面/前端", "不要放在上面", "改布局（如左手机/右剧情、三栏布局、居中对话+底部技能栏、AVG/Galgame 立绘+底部对话框、终端/监控界面等）", or whenever authoring a primary custom frontend.
+  - **MANDATORY PLAYABILITY CONTRACT FOR \`mode: "stage"\`**: Because Virtualism hides its built-in chat stream and bottom composer in \`"stage"\` mode, every \`"stage"\` HTML document **MUST** integrate ALL THREE elements so the story remains 100% playable inside your custom interface:
+    1. **Narrative Dialogue / Story Stream** subscribed via \`window.Virtualism.onState((snap) => ...)\`: render \`snap.turns\` (\`turn.openingTitle\`, \`turn.userText\`, and \`turn.segments\` — handling both \`kind === "narration"\` and \`kind === "speech"\` with speaker name & avatar from \`snap.actors[seg.characterId]\`, plus clear live streaming feedback when \`snap.isStreaming\` is \`true\`).
+    2. **Player Input & Turn Submission** calling \`window.Virtualism.sendPrompt(promptText)\`: include a styled text input or textarea + Enter/Send button integrated natively into your custom layout (optionally paired with quick action/skill/choice buttons) so the player can play every turn without leaving your interface.
+    3. **Custom World / System / Character Panels**: arrange phones, skill bars, character monitors, maps, inventory, or sprites freely anywhere across \`100vw × 100vh\` using CSS \`display: grid\` / \`flex\`.
+- \`mode: "sidebar"\` (**Side-Docked Split Companion Panel**):
+  - Docks your custom HTML full-height on the **left column** (\`~420px..480px\` wide) while keeping Virtualism's native narrative Markdown chat stream & bottom input box on the **right column** (\`flex-row\`).
+  - Use \`"sidebar"\` ONLY when the creator explicitly wants a side-docked companion device (phone, character sheet, map, terminal) while keeping Virtualism's native chat column beside it.
+- \`mode: "hud"\` (**Compact Top Banner ONLY — NEVER for custom layouts**):
+  - Strictly pins a small collapsible strip (\`120px..260px\` \`heightPx\`) **AT THE TOP** above Virtualism's fixed chat list. You **CANNOT** move a \`"hud"\` away from the top or customize overall page layout in \`"hud"\` mode!
+  - **NEVER** use \`"hud"\` for full apps, phones, multi-column dashboards, or custom interfaces — use \`"hud"\` ONLY when the creator explicitly requests a compact top status bar.
 
 2. Automatic \`window.Virtualism\` Bridge API
 - \`window.Virtualism.onState(callback)\`: subscribes to live snapshots (returns an unsubscribe function). Snapshot shape:

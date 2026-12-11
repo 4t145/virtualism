@@ -39,6 +39,7 @@ studio-agent-tool-design-frontend = Design Custom Frontend
 studio-agent-tool-test-mechanic = Test Sandbox Mechanic
 studio-agent-tool-delete-layer = Delete Layer
 studio-agent-tool-mode-stage = Full Stage
+studio-agent-tool-mode-sidebar = Sidebar Split
 studio-agent-tool-mode-hud = HUD Panel
 studio-agent-tool-jump-layer = View Layer
 studio-agent-tool-preview-frontend = Preview UI

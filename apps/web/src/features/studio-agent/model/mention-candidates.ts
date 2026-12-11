@@ -253,6 +253,7 @@ const EXPLICIT_PREFIX_ROUTES: Readonly<Record<string, PrefixRoute>> = {
   ui: { kinds: new Set(['ui']), category: 'scripts' },
   html: { kinds: new Set(['ui']), category: 'scripts' },
   stage: { kinds: new Set(['ui']), category: 'scripts' },
+  sidebar: { kinds: new Set(['ui']), category: 'scripts' },
   actor: { kinds: new Set(['actor']), category: 'capabilities' },
   char: { kinds: new Set(['actor']), category: 'capabilities' },
   npc: { kinds: new Set(['actor']), category: 'capabilities' },

@@ -42,6 +42,8 @@ export interface SandboxUiFrameProps {
   readonly worldTitle?: string;
   readonly theme?: SandboxThemeSnapshot;
   readonly layoutMode?: SandboxUiLayoutMode;
+  /** When true, omits the inner title/badge header bar so the iframe renders edge-to-edge full-bleed. */
+  readonly hideChrome?: boolean;
   readonly headerActions?: ReactNode;
   readonly fetchImpl?: typeof fetch;
   readonly onLocalAction: (input: Readonly<StoryLocalActionInput>) => Promise<void> | void;
@@ -55,9 +57,10 @@ export interface SandboxUiFrameProps {
  * Strictly omits `allow-same-origin` so untrusted HTML/CSS/JS has an opaque `null` origin
  * and communicates exclusively through Zod-validated `postMessage` frames.
  *
- * Supports both collapsible inline `'hud'` panels and full-viewport `'stage'` custom frontends,
- * parent-side authenticated CAS asset hydration (`cas://sha256/...` -> `data:` URIs), and
- * live host `--vt-*` theme token syncing without reloading `srcDoc`.
+ * Supports collapsible top `'hud'` strips, full-height `'sidebar'` split panels, and
+ * full-viewport `'stage'` custom frontends, parent-side authenticated CAS asset hydration
+ * (`cas://sha256/...` -> `data:` URIs), and live host `--vt-*` theme token syncing without
+ * reloading `srcDoc`.
  */
 export function SandboxUiFrame({
   surface,
@@ -69,6 +72,7 @@ export function SandboxUiFrame({
   worldTitle,
   theme,
   layoutMode,
+  hideChrome = false,
   headerActions,
   fetchImpl,
   onLocalAction,
@@ -81,8 +85,8 @@ export function SandboxUiFrame({
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
 
   const effectiveMode: SandboxUiLayoutMode = layoutMode ?? surface.mode ?? 'hud';
-  const isStage = effectiveMode === 'stage';
-  const isFrameMounted = isStage || expanded;
+  const isFullHeight = effectiveMode === 'stage' || effectiveMode === 'sidebar';
+  const isFrameMounted = isFullHeight || expanded;
 
   // Observe host theme CSS tokens automatically when `theme` prop is not explicitly supplied.
   const [hostTheme, setHostTheme] = useState<SandboxThemeSnapshot | undefined>(() =>
@@ -365,62 +369,71 @@ export function SandboxUiFrame({
     <section
       data-sandbox-ui-frame="true"
       data-sandbox-layout-mode={effectiveMode}
+      data-sandbox-chrome-hidden={hideChrome ? 'true' : 'false'}
       className={cn(
-        isStage
+        isFullHeight
           ? 'flex min-h-0 flex-1 flex-col overflow-hidden bg-surface-canvas'
           : 'overflow-hidden rounded-xl border border-border-subtle bg-surface-panel shadow-xs',
         className,
       )}
     >
-      <div
-        className={cn(
-          'flex shrink-0 items-center justify-between gap-2 border-b border-border-subtle px-3 py-1.5 text-xs',
-          isStage ? 'bg-surface-panel/90' : 'bg-surface-elevated/60',
-        )}
-      >
-        <div className="flex min-w-0 items-center gap-2">
-          <span className="truncate font-semibold text-fg-primary">{resolvedTitle}</span>
-          <Badge variant="muted" data-sandbox-isolated-badge="true" className="gap-1 text-[10px]">
-            <Lock className="h-2.5 w-2.5 text-accent-primary" aria-hidden="true" />
-            <span>{formatFluentMessage(l10n, 'sandbox-hud-isolated-badge')}</span>
-          </Badge>
-          {isStage && (
-            <Badge variant="accent" data-sandbox-stage-badge="true" className="text-[10px]">
-              {formatFluentMessage(l10n, 'sandbox-hud-stage-badge')}
+      {!hideChrome && (
+        <div
+          data-sandbox-ui-header="true"
+          className={cn(
+            'flex shrink-0 items-center justify-between gap-2 border-b border-border-subtle px-3 py-1.5 text-xs',
+            isFullHeight ? 'bg-surface-panel/90' : 'bg-surface-elevated/60',
+          )}
+        >
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="truncate font-semibold text-fg-primary">{resolvedTitle}</span>
+            <Badge variant="muted" data-sandbox-isolated-badge="true" className="gap-1 text-[10px]">
+              <Lock className="h-2.5 w-2.5 text-accent-primary" aria-hidden="true" />
+              <span>{formatFluentMessage(l10n, 'sandbox-hud-isolated-badge')}</span>
             </Badge>
-          )}
-        </div>
+            {effectiveMode === 'stage' && (
+              <Badge variant="accent" data-sandbox-stage-badge="true" className="text-[10px]">
+                {formatFluentMessage(l10n, 'sandbox-hud-stage-badge')}
+              </Badge>
+            )}
+            {effectiveMode === 'sidebar' && (
+              <Badge variant="accent" data-sandbox-sidebar-badge="true" className="text-[10px]">
+                {formatFluentMessage(l10n, 'sandbox-hud-sidebar-badge')}
+              </Badge>
+            )}
+          </div>
 
-        <div className="flex shrink-0 items-center gap-1.5">
-          {headerActions}
-          {!isStage && (
-            <Button
-              variant="ghost"
-              size="icon"
-              className="h-6 w-6 shrink-0"
-              data-sandbox-ui-toggle="true"
-              aria-expanded={expanded}
-              aria-label={formatFluentAttribute(
-                l10n,
-                expanded ? 'sandbox-hud-collapse' : 'sandbox-hud-expand',
-                'aria-label',
-              )}
-              title={formatFluentAttribute(
-                l10n,
-                expanded ? 'sandbox-hud-collapse' : 'sandbox-hud-expand',
-                'title',
-              )}
-              onClick={() => setExpanded((prev) => !prev)}
-            >
-              {expanded ? (
-                <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
-              ) : (
-                <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-              )}
-            </Button>
-          )}
+          <div className="flex shrink-0 items-center gap-1.5">
+            {headerActions}
+            {!isFullHeight && (
+              <Button
+                variant="ghost"
+                size="icon"
+                className="h-6 w-6 shrink-0"
+                data-sandbox-ui-toggle="true"
+                aria-expanded={expanded}
+                aria-label={formatFluentAttribute(
+                  l10n,
+                  expanded ? 'sandbox-hud-collapse' : 'sandbox-hud-expand',
+                  'aria-label',
+                )}
+                title={formatFluentAttribute(
+                  l10n,
+                  expanded ? 'sandbox-hud-collapse' : 'sandbox-hud-expand',
+                  'title',
+                )}
+                onClick={() => setExpanded((prev) => !prev)}
+              >
+                {expanded ? (
+                  <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+                ) : (
+                  <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+              </Button>
+            )}
+          </div>
         </div>
-      </div>
+      )}
 
       {isFrameMounted && (
         <iframe
@@ -430,8 +443,11 @@ export function SandboxUiFrame({
           referrerPolicy="no-referrer"
           srcDoc={composedSrcDoc}
           onLoad={postCurrentState}
-          {...(!isStage ? { style: { height: `${heightPx}px` } } : {})}
-          className={cn('block w-full border-0 bg-surface-canvas', isStage && 'min-h-0 flex-1')}
+          {...(!isFullHeight ? { style: { height: `${heightPx}px` } } : {})}
+          className={cn(
+            'block w-full border-0 bg-surface-canvas',
+            isFullHeight && 'min-h-0 flex-1',
+          )}
         />
       )}
     </section>

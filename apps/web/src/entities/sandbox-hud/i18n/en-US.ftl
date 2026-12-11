@@ -2,6 +2,7 @@
 sandbox-hud-default-title = Story Custom HUD
 sandbox-hud-isolated-badge = Sandboxed UI
 sandbox-hud-stage-badge = Full Stage
+sandbox-hud-sidebar-badge = Sidebar Split
 sandbox-hud-collapse =
     .aria-label = Collapse sandboxed story UI
     .title = Collapse

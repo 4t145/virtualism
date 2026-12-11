@@ -644,6 +644,11 @@ describe('VirtualismStudioAgent, scoped Studio tools, and multimodal hydration',
       expect(assembledStudioPrompt).toContain('@section:<sectionId>');
       expect(assembledStudioPrompt).toContain('@state:<fieldPath>');
       expect(assembledStudioPrompt).toContain('@ui:<layerId>');
+      expect(assembledStudioPrompt).toContain('mode: "stage"');
+      expect(assembledStudioPrompt).toContain('mode: "sidebar"');
+      expect(assembledStudioPrompt).toContain('mode: "hud"');
+      expect(assembledStudioPrompt).toContain('snap.turns');
+      expect(assembledStudioPrompt).toContain('window.Virtualism.sendPrompt');
       expect(assembledStudioPrompt).toContain('window.Virtualism.onState');
       expect(assembledStudioPrompt).toContain('var(--vt-surface-canvas)');
       expect(assembledStudioPrompt).not.toContain('STORY_PREFIX');
@@ -893,7 +898,7 @@ describe('VirtualismStudioAgent, scoped Studio tools, and multimodal hydration',
       expect(malformedFrontendRes['ok']).toBe(false);
       expect(malformedFrontendRes['errorCode']).toBe('MISSING_CAS_ASSET');
 
-      // Accept valid existing CAS asset URI in stage mode and enable A2UI
+      // Accept valid existing CAS asset URI in stage mode and enable A2UI (emits non-blocking stagePlayabilityWarning when turns/sendPrompt are omitted)
       const goodFrontendRes = await callTool(STUDIO_DESIGN_FRONTEND_TOOL_NAME, {
         mode: 'stage',
         title: 'Airship Bridge',
@@ -903,9 +908,63 @@ describe('VirtualismStudioAgent, scoped Studio tools, and multimodal hydration',
       expect(goodFrontendRes['ok']).toBe(true);
       expect(goodFrontendRes['mode']).toBe('stage');
       expect(goodFrontendRes['referencedCasUris']).toEqual([portraitAsset.uri]);
+      expect(String(goodFrontendRes['stagePlayabilityWarning'] ?? '')).toContain('snap.turns');
+      expect(String(goodFrontendRes['stagePlayabilityWarning'] ?? '')).toContain('sendPrompt');
       const updatedProj = assets.service.getLayer(parseLayerId('skyship-odyssey'));
       expect(updatedProj?.sandboxUi?.mode).toBe('stage');
       expect(updatedProj?.capabilities?.['a2ui']).toBe(true);
+
+      // Playable stage HTML with both `turns` and `sendPrompt` returns zero warning
+      const playableStageRes = await callTool(STUDIO_DESIGN_FRONTEND_TOOL_NAME, {
+        mode: 'stage',
+        title: 'Playable Bridge Stage',
+        html: `<main><div id="log"></div><input id="in" /><script>window.Virtualism.onState((snap) => { log.textContent = String(snap.turns.length); }); window.Virtualism.sendPrompt('Launch');</script></main>`,
+      });
+      expect(playableStageRes['ok']).toBe(true);
+      expect(playableStageRes['mode']).toBe('stage');
+      expect(playableStageRes['stagePlayabilityWarning']).toBeUndefined();
+
+      // Supports `mode: 'sidebar'` cleanly with zero stage playability warning
+      const sidebarRes = await callTool(STUDIO_DESIGN_FRONTEND_TOOL_NAME, {
+        mode: 'sidebar',
+        title: 'Bridge Phone Sidebar',
+        html: '<aside id="phone">Status Sidebar</aside>',
+      });
+      expect(sidebarRes['ok']).toBe(true);
+      expect(sidebarRes['mode']).toBe('sidebar');
+      expect(sidebarRes['stagePlayabilityWarning']).toBeUndefined();
+      expect(assets.service.getLayer(parseLayerId('skyship-odyssey'))?.sandboxUi?.mode).toBe(
+        'sidebar',
+      );
+
+      // Existing `hud` layer upgraded to `stage` by default when new `html` is supplied without explicit `mode`
+      const hudRes = await callTool(STUDIO_DESIGN_FRONTEND_TOOL_NAME, {
+        mode: 'hud',
+        title: 'Legacy Top Strip',
+        heightPx: 200,
+        html: '<div id="strip">Top HUD</div>',
+      });
+      expect(hudRes['ok']).toBe(true);
+      expect(hudRes['mode']).toBe('hud');
+
+      // Metadata-only update without `html` preserves existing `hud` mode
+      const hudRenameRes = await callTool(STUDIO_DESIGN_FRONTEND_TOOL_NAME, {
+        title: 'Renamed Top Strip',
+      });
+      expect(hudRenameRes['ok']).toBe(true);
+      expect(hudRenameRes['mode']).toBe('hud');
+
+      // Redesigning HTML without explicit `mode` breaks out of sticky `hud` and defaults to `stage`
+      const redesignUpgradeRes = await callTool(STUDIO_DESIGN_FRONTEND_TOOL_NAME, {
+        title: 'Full Custom Interface',
+        html: `<section><div id="turns"></div><script>window.Virtualism.onState((s) => { turns.textContent = s.turns.length; }); const send = (t) => window.Virtualism.sendPrompt(t);</script></section>`,
+      });
+      expect(redesignUpgradeRes['ok']).toBe(true);
+      expect(redesignUpgradeRes['mode']).toBe('stage');
+      expect(redesignUpgradeRes['stagePlayabilityWarning']).toBeUndefined();
+      expect(assets.service.getLayer(parseLayerId('skyship-odyssey'))?.sandboxUi?.mode).toBe(
+        'stage',
+      );
 
       // 7. studio_test_mechanic: run script with ctx.dice.roll and verify merged nextWorldState
       const testMechRes = await callTool(STUDIO_TEST_MECHANIC_TOOL_NAME, {
