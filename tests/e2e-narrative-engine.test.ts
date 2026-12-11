@@ -1332,15 +1332,39 @@ describe('Virtualism full-stack Cordis + SQLite E2E narrative engine', () => {
           JSON.stringify(req3Step1.messages),
         );
         expect(countOccurrences(JSON.stringify(req3Step2.messages), '<ephemeral_context')).toBe(1);
-        // Both mechanic tool results arrived in Step 2 (including unlocked secret!)
+        // Both mechanic tool results arrived in Step 2 as clean XML (including unlocked secret!)
         const req3ToolTexts = req3Step2.messages
           .filter((m) => m.role === 'tool')
           .slice(-2)
           .map((m) => extractMessageText(host1.mods, m));
         const combinedToolText = req3ToolTexts.join('\n');
-        expect(combinedToolText).toContain('"unlocked":true');
+        expect(combinedToolText).toContain('<mechanic_result id="reveal_secret" status="ok"');
+        expect(combinedToolText).toContain('unlocked="true"');
         expect(combinedToolText).toContain('VAULT-OMEGA-9');
-        expect(combinedToolText).toContain('"statBonus":4');
+        expect(combinedToolText).toContain('<mechanic_result id="dice_check" status="ok"');
+        expect(combinedToolText).toContain('stat_path="actors.elena.perception"');
+        expect(combinedToolText).toContain('stat_value="4"');
+
+        // Session tool/result events also carry 100% lossless structured meta for UI cards!
+        const turn3Events = await agent.session.readEvents();
+        const turn3ToolResultMetas = turn3Events
+          .filter((evt) => evt.type === 'tool/result' && evt.data.turn === 3 && evt.data.step === 1)
+          .map((evt) => evt.data.meta);
+        expect(turn3ToolResultMetas).toContainEqual(
+          expect.objectContaining({
+            mechanicId: DICE_CHECK_MECHANIC_ID,
+            ok: true,
+            statBonus: 4,
+          }),
+        );
+        expect(turn3ToolResultMetas).toContainEqual(
+          expect.objectContaining({
+            mechanicId: REVEAL_SECRET_MECHANIC_ID,
+            ok: true,
+            unlocked: true,
+            value: 'VAULT-OMEGA-9',
+          }),
+        );
 
         // Turn 3 Step 2 yielded with Guard 1 immediate elision!
         expect(host1.ctx.virtualismPrompts.tailTrackerStateOf(agent.session).activeTails).toEqual(
@@ -1362,7 +1386,7 @@ describe('Virtualism full-stack Cordis + SQLite E2E narrative engine', () => {
         expect(JSON.stringify(req4Step1.messages.slice(0, sealedAfterTurn3.length))).toBe(
           JSON.stringify(sealedAfterTurn3),
         );
-        // Step 2 received { awaitingNarrative: true } and reused Step 1's single ephemeral tail!
+        // Step 2 received <state_synced ... awaiting_narrative="true"> XML and reused Step 1's single ephemeral tail!
         expect(JSON.stringify(req4Step2.messages.slice(0, req4Step1.messages.length))).toBe(
           JSON.stringify(req4Step1.messages),
         );
@@ -1370,7 +1394,24 @@ describe('Virtualism full-stack Cordis + SQLite E2E narrative engine', () => {
           host1.mods,
           req4Step2.messages[req4Step2.messages.length - 1],
         );
-        expect(req4LastToolText).toContain('"awaitingNarrative":true');
+        expect(req4LastToolText).toContain(
+          '<state_synced status="ok" updated="coins" awaiting_narrative="true">',
+        );
+        expect(req4LastToolText).toContain(
+          'Live UI &amp; public world state updated synchronously.',
+        );
+        const turn4Events = await agent.session.readEvents();
+        const turn4Step1CommitResult = turn4Events.find(
+          (evt) => evt.type === 'tool/result' && evt.data.turn === 4 && evt.data.step === 1,
+        );
+        expect(turn4Step1CommitResult?.type).toBe('tool/result');
+        if (turn4Step1CommitResult?.type === 'tool/result') {
+          expect(turn4Step1CommitResult.data.meta).toMatchObject({
+            ok: true,
+            updatedKeys: ['coins'],
+            awaitingNarrative: true,
+          });
+        }
         expect(countOccurrences(JSON.stringify(req4Step2.messages), '<ephemeral_context')).toBe(1);
         expect(host1.ctx.virtualismState.worldStateOf(agent.session).worldState['coins']).toBe(17);
 
@@ -1541,12 +1582,18 @@ describe('Virtualism full-stack Cordis + SQLite E2E narrative engine', () => {
             };
           }
 
-          // Turn 3 Step 2: parse returned dice rolls from tool result and commit branch-specific state!
+          // Turn 3 Step 2: parse returned dice rolls from XML tool result and commit branch-specific state!
           const toolResultMsg = options.messages[options.messages.length - 1];
           const toolResultText = extractMessageText(host.mods, toolResultMsg);
-          const parsedResult = JSON.parse(toolResultText) as { readonly rolls?: readonly number[] };
-          if (parsedResult.rolls !== undefined) {
-            rollsBySession.set(sid, parsedResult.rolls);
+          const rollsMatch = /rolls="([^"]+)"/.exec(toolResultText);
+          if (rollsMatch?.[1] !== undefined) {
+            const parsedRolls = rollsMatch[1]
+              .split(',')
+              .map((part) => Number.parseInt(part.trim(), 10))
+              .filter((n) => Number.isFinite(n));
+            if (parsedRolls.length > 0) {
+              rollsBySession.set(sid, parsedRolls);
+            }
           }
 
           if (fullText.includes('Inspect the cellar instead.')) {
@@ -1955,7 +2002,7 @@ describe('Virtualism full-stack Cordis + SQLite E2E narrative engine', () => {
       const elenaId = parseCharacterId('elena');
       const scenarioLayerId = parseLayerId('bronze-pendulum');
 
-      const recallToolResultsOnRight: Array<Readonly<JsonObject>> = [];
+      const recallToolXmlOnRight: string[] = [];
 
       const host = await bootFullStackHost({
         rootTempDir: tempDir,
@@ -2068,12 +2115,11 @@ describe('Virtualism full-stack Cordis + SQLite E2E narrative engine', () => {
             };
           }
 
-          // Turn 6 Step 2 on Right: capture the 3 tool results returned by recall_memory!
+          // Turn 6 Step 2 on Right: capture the 3 XML tool results returned by recall_memory!
           const trailingToolResults = options.messages.slice(-3);
           for (const msg of trailingToolResults) {
             if (msg.role === 'tool') {
-              const parsed = JSON.parse(extractMessageText(host.mods, msg)) as JsonObject;
-              recallToolResultsOnRight.push(parsed);
+              recallToolXmlOnRight.push(extractMessageText(host.mods, msg));
             }
           }
           return {
@@ -2165,17 +2211,43 @@ describe('Virtualism full-stack Cordis + SQLite E2E narrative engine', () => {
         // Run Turn 6 on Right invoking resolve_mechanic({ mechanicId: 'recall_memory' }) for all 3 queries!
         await host.sendUserTurn(rightAgent, 'Recall everything we discovered across the archive.');
 
-        expect(recallToolResultsOnRight).toHaveLength(3);
+        expect(recallToolXmlOnRight).toHaveLength(3);
 
-        const sharedRes = recallToolResultsOnRight.find(
-          (r) => r['query'] === 'COBALT_PENDULUM_INSCRIPTION',
+        // Verify model-facing XML tool results carry clean <mechanic_result id="recall_memory" ...> blocks
+        const sharedXml = recallToolXmlOnRight.find((xml) =>
+          xml.includes('query="COBALT_PENDULUM_INSCRIPTION"'),
         );
-        const rightRes = recallToolResultsOnRight.find(
-          (r) => r['query'] === 'RIGHT_BRANCH_AMBER_SEAL',
+        const rightXml = recallToolXmlOnRight.find((xml) =>
+          xml.includes('query="RIGHT_BRANCH_AMBER_SEAL"'),
         );
-        const leftRes = recallToolResultsOnRight.find(
-          (r) => r['query'] === 'LEFT_BRANCH_SAPPHIRE_KEY',
+        const leftXml = recallToolXmlOnRight.find((xml) =>
+          xml.includes('query="LEFT_BRANCH_SAPPHIRE_KEY"'),
         );
+        expect(sharedXml).toContain('<mechanic_result id="recall_memory" status="ok" count="1"');
+        expect(sharedXml).toContain('COBALT_PENDULUM_INSCRIPTION');
+        expect(rightXml).toContain('<mechanic_result id="recall_memory" status="ok" count="1"');
+        expect(rightXml).toContain('RIGHT_BRANCH_AMBER_SEAL');
+        expect(leftXml).toBe(
+          '<mechanic_result id="recall_memory" status="ok" count="0" query="LEFT_BRANCH_SAPPHIRE_KEY" />',
+        );
+
+        // Verify durable session tool/result events also carry lossless structured meta!
+        const rightEvents = await rightAgent.session.readEvents();
+        const recallMetas = rightEvents
+          .filter((evt) => evt.type === 'tool/result')
+          .map((evt) => evt.data.meta)
+          .filter(
+            (meta): meta is JsonObject =>
+              typeof meta === 'object' &&
+              meta !== null &&
+              !Array.isArray(meta) &&
+              meta['mechanicId'] === RECALL_MEMORY_MECHANIC_ID,
+          );
+        expect(recallMetas).toHaveLength(3);
+
+        const sharedRes = recallMetas.find((r) => r['query'] === 'COBALT_PENDULUM_INSCRIPTION');
+        const rightRes = recallMetas.find((r) => r['query'] === 'RIGHT_BRANCH_AMBER_SEAL');
+        const leftRes = recallMetas.find((r) => r['query'] === 'LEFT_BRANCH_SAPPHIRE_KEY');
 
         // Shared pre-fork memory recalled on Right!
         expect(sharedRes?.['ok']).toBe(true);
@@ -2846,7 +2918,7 @@ describe('Virtualism full-stack Cordis + SQLite E2E narrative engine', () => {
         );
         expect(tail1Text).toContain('<state_sync_directive>');
 
-        // 4. Turn 1 Step 2 reuses Step 1's prefix + receives { ok: true, updatedKeys, awaitingNarrative: true, instruction }
+        // 4. Turn 1 Step 2 reuses Step 1's prefix + receives clean <state_synced ...> XML while session event carries lossless structured meta!
         expect(JSON.stringify(req1Step2.messages.slice(0, req1Step1.messages.length))).toBe(
           JSON.stringify(req1Step1.messages),
         );
@@ -2854,10 +2926,30 @@ describe('Virtualism full-stack Cordis + SQLite E2E narrative engine', () => {
           host.mods,
           req1Step2.messages[req1Step2.messages.length - 1],
         );
-        expect(toolResultText).toContain('"ok":true');
-        expect(toolResultText).toContain('"awaitingNarrative":true');
-        expect(toolResultText).toContain('"updatedKeys":["phase","dossiers"]');
-        expect(toolResultText).toContain('Live UI & public world state updated synchronously.');
+        expect(toolResultText).toContain(
+          '<state_synced status="ok" updated="phase, dossiers" awaiting_narrative="true">',
+        );
+        expect(toolResultText).toContain(
+          '<reconciled_notes>secret_field_protected:dossiers.alice.secretNote</reconciled_notes>',
+        );
+        expect(toolResultText).toContain('Live UI &amp; public world state updated synchronously.');
+        expect(toolResultText).toContain('</state_synced>');
+
+        const turn1Events = await agent.session.readEvents();
+        const turn1CommitEvent = turn1Events.find(
+          (evt) => evt.type === 'tool/result' && evt.data.turn === 1 && evt.data.step === 1,
+        );
+        expect(turn1CommitEvent?.type).toBe('tool/result');
+        if (turn1CommitEvent?.type === 'tool/result') {
+          expect(turn1CommitEvent.data.meta).toEqual({
+            ok: true,
+            updatedKeys: ['phase', 'dossiers'],
+            notes: ['secret_field_protected:dossiers.alice.secretNote'],
+            awaitingNarrative: true,
+            instruction:
+              'Live UI & public world state updated synchronously. Now write your narrative reply for this turn (do NOT call commit_turn_effects again unless another state change occurs).',
+          });
+        }
 
         // 5. Authoritative live UI state updated synchronously with Alice while blocking secretNote!
         const liveWorldState = host.ctx.virtualismState.worldStateOf(agent.session).worldState;

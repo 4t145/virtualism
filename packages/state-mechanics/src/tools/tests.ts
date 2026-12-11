@@ -23,6 +23,11 @@ import {
   RENDER_A2UI_TOOL_NAME,
   RESOLVE_MECHANIC_TOOL_NAME,
 } from '../tools.ts';
+import {
+  renderA2UIToolXml,
+  renderCommitTurnEffectsXml,
+  renderResolveMechanicXml,
+} from './xml-output.ts';
 
 function makeInMemorySession(id: SessionId): Session {
   const header: SessionHeader = Object.freeze({
@@ -1007,8 +1012,360 @@ describe('commit_turn_effects and resolve_mechanic tools', () => {
       expect(stateMergeDesc).not.toContain('HIDDEN_MOTIVE');
       expect(stateMergeDesc).not.toContain('secretPlot');
       expect(stateMergeDesc).not.toContain('HIDDEN_PLOT');
+
+      // Scoped commit_turn_effects copy preserves orthogonal XML render + lossless presentationMeta
+      const step1Payload = {
+        ok: true,
+        updatedKeys: ['phase', 'dossiers'],
+        awaitingNarrative: true,
+        instruction:
+          'Live UI & public world state updated synchronously. Now write your narrative reply for this turn.',
+      };
+      const scopedRendered = resolved1?.output.render({ stateMerge: {} }, step1Payload);
+      expect(scopedRendered).toEqual([
+        {
+          type: 'text',
+          text: [
+            '<state_synced status="ok" updated="phase, dossiers" awaiting_narrative="true">',
+            'Live UI &amp; public world state updated synchronously. Now write your narrative reply for this turn.',
+            '</state_synced>',
+          ].join('\n'),
+        },
+      ]);
+      expect(resolved1?.output.presentationMeta?.({ stateMerge: {} }, step1Payload)).toEqual(
+        step1Payload,
+      );
     } finally {
       detach();
+      await ctx.fiber.dispose();
+    }
+  });
+
+  it('projects clean zero-JSON-escaping XML via output.render and lossless structured JSON via output.presentationMeta across all 3 in-story tools', async () => {
+    const ctx = new Context();
+    await ctx.plugin(SessionStore).await();
+    await ctx.plugin(SessionProjectionRegistry).await();
+    await ctx.plugin(VirtualismPromptsService).await();
+    await ctx.plugin(VirtualismMechanicsRegistry).await();
+
+    const worldStateHandle = await ctx.sessionProjections.register(
+      createVirtualismWorldStateProjection(),
+    );
+    const tools = createVirtualismTools({
+      sessions: ctx.sessions,
+      prompts: ctx.virtualismPrompts,
+      mechanics: ctx.virtualismMechanics,
+      worldStateHandle,
+    });
+
+    try {
+      // 1. commit_turn_effects: single-step self-closing, reconciled_notes, and Step-1 awaiting_narrative
+      const singleStepCommit = { ok: true };
+      expect(tools.commitTurnEffectsTool.output.render({}, singleStepCommit)).toEqual([
+        { type: 'text', text: '<state_synced status="ok" />' },
+      ]);
+      expect(tools.commitTurnEffectsTool.output.presentationMeta?.({}, singleStepCommit)).toEqual(
+        singleStepCommit,
+      );
+
+      const notesCommit = {
+        ok: true,
+        notes: ['clamped:hp<20', 'ignored_secret:vault&key'],
+      };
+      expect(tools.commitTurnEffectsTool.output.render({}, notesCommit)).toEqual([
+        {
+          type: 'text',
+          text: [
+            '<state_synced status="ok">',
+            '<reconciled_notes>clamped:hp&lt;20; ignored_secret:vault&amp;key</reconciled_notes>',
+            '</state_synced>',
+          ].join('\n'),
+        },
+      ]);
+      expect(tools.commitTurnEffectsTool.output.presentationMeta?.({}, notesCommit)).toEqual(
+        notesCommit,
+      );
+
+      const step1Commit = {
+        ok: true,
+        updatedKeys: ['phase', 'dossiers'],
+        notes: ['clamped:depth'],
+        awaitingNarrative: true,
+        instruction: 'Live UI & state synced. Now write narrative prose.',
+      };
+      expect(tools.commitTurnEffectsTool.output.render({}, step1Commit)).toEqual([
+        {
+          type: 'text',
+          text: [
+            '<state_synced status="ok" updated="phase, dossiers" awaiting_narrative="true">',
+            '<reconciled_notes>clamped:depth</reconciled_notes>',
+            'Live UI &amp; state synced. Now write narrative prose.',
+            '</state_synced>',
+          ].join('\n'),
+        },
+      ]);
+      expect(tools.commitTurnEffectsTool.output.presentationMeta?.({}, step1Commit)).toEqual(
+        step1Commit,
+      );
+      expect(renderCommitTurnEffectsXml({ ok: false })).toBe('<state_synced status="error" />');
+
+      // 2. render_a2ui: distinct surfaces attribute, self-closing, notes, and awaitingNarrative
+      const a2uiArgs = {
+        a2ui: [
+          { type: 'createSurface', surfaceId: 'door-choice', slot: 'inline' },
+          { type: 'updateComponents', surfaceId: 'door-choice', rootId: 'root', components: [] },
+          { type: 'createSurface', surfaceId: 'status-hud', slot: 'hud' },
+        ],
+      };
+      expect(tools.renderA2UITool.output.render(a2uiArgs, { ok: true })).toEqual([
+        { type: 'text', text: '<a2ui_rendered status="ok" surfaces="door-choice, status-hud" />' },
+      ]);
+      expect(tools.renderA2UITool.output.presentationMeta?.(a2uiArgs, { ok: true })).toEqual({
+        ok: true,
+      });
+
+      const a2uiWithNotesAndWait = {
+        ok: true,
+        notes: ['a2ui_invalid_message:2'],
+        awaitingNarrative: true,
+        instruction: 'Now continue the scene.',
+      };
+      expect(tools.renderA2UITool.output.render(a2uiArgs, a2uiWithNotesAndWait)).toEqual([
+        {
+          type: 'text',
+          text: [
+            '<a2ui_rendered status="ok" surfaces="door-choice, status-hud" awaiting_narrative="true">',
+            '<reconciled_notes>a2ui_invalid_message:2</reconciled_notes>',
+            'Now continue the scene.',
+            '</a2ui_rendered>',
+          ].join('\n'),
+        },
+      ]);
+      expect(
+        tools.renderA2UITool.output.presentationMeta?.(a2uiArgs, a2uiWithNotesAndWait),
+      ).toEqual(a2uiWithNotesAndWait);
+      expect(renderA2UIToolXml({ a2ui: [] }, { ok: true })).toBe('<a2ui_rendered status="ok" />');
+
+      // 3. resolve_mechanic: dice_check (scalar attributes + advantage kept_rolls + custom fields)
+      const diceArgs = {
+        mechanicId: 'dice_check',
+        params: { sides: 20, count: 1, statPath: 'actors.elena.perception', dc: 14 },
+      };
+      const diceValue = {
+        mechanicId: 'dice_check',
+        ok: true,
+        sides: 20,
+        count: 1,
+        mode: 'advantage',
+        rolls: [17, 8],
+        keptRolls: [17],
+        statBonus: 4,
+        modifier: 2,
+        total: 23,
+        dc: 14,
+        outcome: 'success',
+      };
+      expect(tools.resolveMechanicTool.output.render(diceArgs, diceValue)).toEqual([
+        {
+          type: 'text',
+          text: '<mechanic_result id="dice_check" status="ok" total="23" rolls="17, 8" modifier="2" dc="14" outcome="success" mode="advantage" stat_path="actors.elena.perception" stat_value="4" kept_rolls="17" sides="20" count="1" />',
+        },
+      ]);
+      expect(tools.resolveMechanicTool.output.presentationMeta?.(diceArgs, diceValue)).toEqual(
+        diceValue,
+      );
+
+      // Synthetic dice_check with explicit statPath/statValue and custom extra field
+      expect(
+        renderResolveMechanicXml(
+          { mechanicId: 'dice_check', params: {} },
+          {
+            mechanicId: 'dice_check',
+            ok: true,
+            total: 18,
+            rolls: [14],
+            modifier: 4,
+            dc: null,
+            outcome: 'success',
+            mode: 'normal',
+            statPath: 'stats.luck',
+            statValue: 3,
+            customNote: 'Lantern "blessing"',
+          },
+        ),
+      ).toBe(
+        [
+          '<mechanic_result id="dice_check" status="ok" total="18" rolls="14" modifier="4" outcome="success" mode="normal" stat_path="stats.luck" stat_value="3">',
+          '  <field name="customNote">Lantern "blessing"</field>',
+          '</mechanic_result>',
+        ].join('\n'),
+      );
+
+      // 4. resolve_mechanic: reveal_secret (unlocked multi-line text, locked self-closing)
+      const secretUnlocked = {
+        mechanicId: 'reveal_secret',
+        ok: true,
+        secretPath: 'secrets.cipherNote',
+        unlocked: true,
+        value: 'Line 1: "Open the brass lock"\nLine 2: Turn left & wait <3s>.',
+      };
+      expect(
+        tools.resolveMechanicTool.output.render(
+          { mechanicId: 'reveal_secret', params: { secretPath: 'secrets.cipherNote' } },
+          secretUnlocked,
+        ),
+      ).toEqual([
+        {
+          type: 'text',
+          text: [
+            '<mechanic_result id="reveal_secret" status="ok" path="secrets.cipherNote" unlocked="true">',
+            'Line 1: "Open the brass lock"',
+            'Line 2: Turn left &amp; wait &lt;3s&gt;.',
+            '</mechanic_result>',
+          ].join('\n'),
+        },
+      ]);
+      expect(tools.resolveMechanicTool.output.presentationMeta?.({}, secretUnlocked)).toEqual(
+        secretUnlocked,
+      );
+
+      const secretLocked = {
+        mechanicId: 'reveal_secret',
+        ok: true,
+        secretPath: 'secrets.cipherNote',
+        unlocked: false,
+      };
+      expect(tools.resolveMechanicTool.output.render({}, secretLocked)).toEqual([
+        {
+          type: 'text',
+          text: '<mechanic_result id="reveal_secret" status="ok" path="secrets.cipherNote" unlocked="false" />',
+        },
+      ]);
+
+      // 5. resolve_mechanic: recall_memory (matches with turn/speaker/score & zero-match self-closing)
+      const recallWithHits = {
+        mechanicId: 'recall_memory',
+        ok: true,
+        query: 'brass compass',
+        totalMatches: 2,
+        matches: [
+          {
+            turn: 1,
+            speaker: 'elena',
+            score: 0.95,
+            content: 'She whispered, "Guard the brass compass."',
+          },
+          {
+            turn: 3,
+            speaker: 'narrator',
+            content: 'First line\nSecond line with <angle> & ampersand',
+          },
+        ],
+      };
+      expect(tools.resolveMechanicTool.output.render({}, recallWithHits)).toEqual([
+        {
+          type: 'text',
+          text: [
+            '<mechanic_result id="recall_memory" status="ok" count="2" query="brass compass">',
+            '  <memory turn="1" speaker="elena" score="0.95">She whispered, "Guard the brass compass."</memory>',
+            '  <memory turn="3" speaker="narrator">',
+            'First line',
+            'Second line with &lt;angle&gt; &amp; ampersand',
+            '  </memory>',
+            '</mechanic_result>',
+          ].join('\n'),
+        },
+      ]);
+      expect(tools.resolveMechanicTool.output.presentationMeta?.({}, recallWithHits)).toEqual(
+        recallWithHits,
+      );
+
+      const recallEmpty = {
+        mechanicId: 'recall_memory',
+        ok: true,
+        matches: [],
+      };
+      expect(tools.resolveMechanicTool.output.render({}, recallEmpty)).toEqual([
+        { type: 'text', text: '<mechanic_result id="recall_memory" status="ok" count="0" />' },
+      ]);
+
+      // 6. resolve_mechanic: error results (both errorCode/error and code/message)
+      const errResult = {
+        mechanicId: 'unknown_rule',
+        ok: false,
+        errorCode: 'UNKNOWN_MECHANIC',
+        error: 'Mechanic "unknown_rule" is not registered & cannot run',
+      };
+      expect(tools.resolveMechanicTool.output.render({}, errResult)).toEqual([
+        {
+          type: 'text',
+          text: [
+            '<mechanic_result id="unknown_rule" status="error" code="UNKNOWN_MECHANIC">',
+            'Mechanic "unknown_rule" is not registered &amp; cannot run',
+            '</mechanic_result>',
+          ].join('\n'),
+        },
+      ]);
+      expect(tools.resolveMechanicTool.output.presentationMeta?.({}, errResult)).toEqual(errResult);
+
+      expect(
+        renderResolveMechanicXml(
+          { mechanicId: 'script_timeout', params: {} },
+          { ok: false, code: 'TIMEOUT', message: 'Script exceeded 100ms' },
+        ),
+      ).toBe(
+        [
+          '<mechanic_result id="script_timeout" status="error" code="TIMEOUT">',
+          'Script exceeded 100ms',
+          '</mechanic_result>',
+        ].join('\n'),
+      );
+
+      // 7. resolve_mechanic: Tier-1 sandbox script multi-line output (real newlines/quotes, sorted UTF-16 keys)
+      const sandboxResult = {
+        ok: true,
+        mechanicId: 'oracle_reading',
+        data: {
+          zeta: null,
+          prophecy: 'Verse 1: "Count three chimes."\nVerse 2: Fear <rust> & tide.',
+          items: ['brass key', { label: 'seal', charges: 2 }],
+          alpha: 42,
+        },
+      };
+      const renderedSandbox = tools.resolveMechanicTool.output.render(
+        { mechanicId: 'oracle_reading', params: {} },
+        sandboxResult,
+      );
+      expect(renderedSandbox).toEqual([
+        {
+          type: 'text',
+          text: [
+            '<mechanic_result id="oracle_reading" status="ok">',
+            '  <field name="alpha">42</field>',
+            '  <field name="items">',
+            '    <item>brass key</item>',
+            '    <item>',
+            '      <field name="charges">2</field>',
+            '      <field name="label">seal</field>',
+            '    </item>',
+            '  </field>',
+            '  <field name="prophecy">',
+            'Verse 1: "Count three chimes."',
+            'Verse 2: Fear &lt;rust&gt; &amp; tide.',
+            '  </field>',
+            '  <field name="zeta">null</field>',
+            '</mechanic_result>',
+          ].join('\n'),
+        },
+      ]);
+      // Verify zero JSON escaping noise in rendered XML while presentationMeta preserves exact lossless JSON
+      const xmlText = renderedSandbox[0]?.type === 'text' ? renderedSandbox[0].text : '';
+      expect(xmlText).not.toContain('\\"');
+      expect(xmlText).not.toContain('\\n');
+      expect(tools.resolveMechanicTool.output.presentationMeta?.({}, sandboxResult)).toEqual(
+        sandboxResult,
+      );
+    } finally {
       await ctx.fiber.dispose();
     }
   });

@@ -262,4 +262,137 @@ describe('entities/narrative-turn turn-stream-store', () => {
     expect(snap.activeToolNames).toEqual([]);
     expect(snap.worldTitle).toBe('Lin Wan');
   });
+
+  it('folds XML tool/result content with lossless structured data.meta while preserving message.meta and legacy JSON fallbacks', () => {
+    const store = createTurnStreamStore();
+
+    const diceMeta = {
+      mechanicId: 'dice_check',
+      ok: true,
+      rolls: [17, 8],
+      keptRolls: [17],
+      total: 21,
+      dc: 14,
+      modifier: 4,
+      outcome: 'success',
+      mode: 'advantage',
+    };
+    const commitMeta = {
+      ok: true,
+      updatedKeys: ['phase', 'dossiers'],
+      notes: ['clamped:depth'],
+      awaitingNarrative: true,
+      instruction: 'Live UI & public world state updated synchronously.',
+    };
+    const legacyMeta = {
+      mechanicId: 'reveal_secret',
+      ok: true,
+      secretPath: 'secrets.vaultCode',
+      unlocked: true,
+      value: 'VAULT-9',
+    };
+
+    store.applyEvents([
+      { type: 'turn/start', seq: 1, data: { turn: 1 } },
+      {
+        type: 'tool/call',
+        seq: 2,
+        data: {
+          turn: 1,
+          step: 1,
+          callId: 'call-xml-dice',
+          name: 'resolve_mechanic',
+          arguments: '{"mechanicId":"dice_check","params":{"dc":14,"mode":"advantage"}}',
+        },
+      },
+      {
+        type: 'tool/result',
+        seq: 3,
+        data: {
+          turn: 1,
+          step: 1,
+          message: {
+            role: 'tool',
+            source: { kind: 'tool', callId: 'call-xml-dice' },
+            content: [
+              {
+                type: 'text',
+                text: '<mechanic_result id="dice_check" status="ok" total="21" rolls="17, 8" modifier="4" dc="14" outcome="success" mode="advantage" />',
+              },
+            ],
+          },
+          meta: diceMeta,
+        },
+      },
+      {
+        type: 'tool/call',
+        seq: 4,
+        data: {
+          turn: 1,
+          step: 1,
+          callId: 'call-xml-commit',
+          name: 'commit_turn_effects',
+          arguments: '{"stateMerge":{"phase":"active"}}',
+        },
+      },
+      {
+        type: 'tool/result',
+        seq: 5,
+        data: {
+          turn: 1,
+          step: 1,
+          message: {
+            role: 'tool',
+            source: { kind: 'tool', callId: 'call-xml-commit' },
+            content: [
+              {
+                type: 'text',
+                text: '<state_synced status="ok" updated="phase, dossiers" awaiting_narrative="true">\n<reconciled_notes>clamped:depth</reconciled_notes>\nLive UI &amp; public world state updated synchronously.\n</state_synced>',
+              },
+            ],
+            meta: commitMeta,
+          },
+        },
+      },
+      {
+        type: 'tool/call',
+        seq: 6,
+        data: {
+          turn: 1,
+          step: 2,
+          callId: 'call-legacy-json',
+          name: 'resolve_mechanic',
+          arguments: '{"mechanicId":"reveal_secret","params":{"secretPath":"secrets.vaultCode"}}',
+        },
+      },
+      {
+        type: 'tool/result',
+        seq: 7,
+        data: {
+          turn: 1,
+          step: 2,
+          message: {
+            role: 'tool',
+            source: { kind: 'tool', callId: 'call-legacy-json' },
+            content: [{ type: 'text', text: JSON.stringify(legacyMeta) }],
+          },
+        },
+      },
+      { type: 'turn/end', seq: 8, data: { turn: 1, reason: { kind: 'completed' } } },
+    ]);
+
+    const turn = store.getSnapshot().turns[0];
+    expect(turn?.toolCalls).toHaveLength(3);
+
+    const diceCall = turn?.toolCalls[0];
+    expect(diceCall?.resultText).toContain('<mechanic_result id="dice_check" status="ok"');
+    expect(diceCall?.resultJson).toEqual(diceMeta);
+
+    const commitCall = turn?.toolCalls[1];
+    expect(commitCall?.resultText).toContain('<state_synced status="ok"');
+    expect(commitCall?.resultJson).toEqual(commitMeta);
+
+    const legacyCall = turn?.toolCalls[2];
+    expect(legacyCall?.resultJson).toEqual(legacyMeta);
+  });
 });

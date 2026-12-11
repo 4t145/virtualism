@@ -194,7 +194,7 @@ function renderWorldStateContractBlock(
     '',
     'Mandatory Synchronized Commit Protocol (commit_turn_effects):',
     '1. Step 1 (Sync UI State First): Whenever the current turn introduces a new tracked character/item/entry into a collection, locks in player onboarding/choices, or modifies any tracked stat, gauge, resource, relationship, attire, status, or flag, call commit_turn_effects({ stateMerge: { ... } }) FIRST (before writing narrative prose).',
-    '2. Step 2 (Write Narrative Prose): Immediately after commit_turn_effects returns {"ok":true,"awaitingNarrative":true}, write the full immersive response for this turn (do NOT call commit_turn_effects a second time unless another distinct state mutation occurs).',
+    '2. Step 2 (Write Narrative Prose): Immediately after commit_turn_effects returns &lt;state_synced status="ok" ... awaiting_narrative="true"&gt;, write the full immersive response for this turn (do NOT call commit_turn_effects a second time unless another distinct state mutation occurs).',
     '3. Patch Semantics: Objects and collection maps merge recursively ({"&lt;collectionKey&gt;":{"&lt;entryId&gt;":{...completeItemFieldsOnCreateOrPartialOnUpdate}}}), null deletes a key/collection entry, and {"$delta":N} adds/subtracts numbers with automatic clamping.',
     '4. Omit commit_turn_effects ONLY on pure dialogue/narrative turns where zero tracked public state fields changed.',
     '</world_state_contract>',

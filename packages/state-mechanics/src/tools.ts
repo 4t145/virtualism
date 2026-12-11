@@ -36,6 +36,12 @@ import {
   type SandboxPermissionsReader,
   SandboxScriptRunner,
 } from './sandbox.ts';
+import {
+  type CommitToolOutputValue,
+  renderA2UIToolXml,
+  renderCommitTurnEffectsXml,
+  renderResolveMechanicXml,
+} from './tools/xml-output.ts';
 
 export const MAX_EMPTY_PROSE_CONTINUATIONS = 1;
 
@@ -332,20 +338,47 @@ const A2UI_MESSAGE_ITEM_SPEC = {
   },
 } as const;
 
-const COMMIT_OUTPUT_SPEC = {
-  schema: {
-    type: 'object',
-    additionalProperties: false,
-    properties: {
-      ok: { type: 'boolean', required: true },
-      updatedKeys: { type: 'array', items: { type: 'string' } },
-      notes: { type: 'array', items: { type: 'string' } },
-      awaitingNarrative: { type: 'boolean' },
-      instruction: { type: 'string' },
-    },
+const COMMIT_OUTPUT_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    ok: { type: 'boolean', required: true },
+    updatedKeys: { type: 'array', items: { type: 'string' } },
+    notes: { type: 'array', items: { type: 'string' } },
+    awaitingNarrative: { type: 'boolean' },
+    instruction: { type: 'string' },
   },
-  render: (_args: unknown, value: unknown) => [
-    { type: 'text' as const, text: JSON.stringify(value) },
+} as const;
+
+function toCommitPresentationMeta(
+  value: Readonly<CommitToolOutputValue>,
+): Record<string, MutableJsonValue> {
+  return {
+    ok: value.ok,
+    ...(value.updatedKeys !== undefined ? { updatedKeys: [...value.updatedKeys] } : {}),
+    ...(value.notes !== undefined ? { notes: [...value.notes] } : {}),
+    ...(value.awaitingNarrative !== undefined
+      ? { awaitingNarrative: value.awaitingNarrative }
+      : {}),
+    ...(value.instruction !== undefined ? { instruction: value.instruction } : {}),
+  };
+}
+
+const COMMIT_STATE_OUTPUT_SPEC = {
+  schema: COMMIT_OUTPUT_SCHEMA,
+  presentationMeta: (_args: unknown, value: Readonly<CommitToolOutputValue>) =>
+    toCommitPresentationMeta(value),
+  render: (_args: unknown, value: Readonly<CommitToolOutputValue>) => [
+    { type: 'text' as const, text: renderCommitTurnEffectsXml(value) },
+  ],
+} as const;
+
+const RENDER_A2UI_OUTPUT_SPEC = {
+  schema: COMMIT_OUTPUT_SCHEMA,
+  presentationMeta: (_args: unknown, value: Readonly<CommitToolOutputValue>) =>
+    toCommitPresentationMeta(value),
+  render: (args: unknown, value: Readonly<CommitToolOutputValue>) => [
+    { type: 'text' as const, text: renderA2UIToolXml(args, value) },
   ],
 } as const;
 
@@ -506,7 +539,7 @@ export function createVirtualismTools(deps: Readonly<VirtualismToolsDeps>): Virt
           required: true,
         },
       },
-      output: COMMIT_OUTPUT_SPEC,
+      output: COMMIT_STATE_OUTPUT_SPEC,
       execute(args, exec) {
         return executeCommitTurnEffects({ stateMerge: args.stateMerge }, exec, {
           allowA2UI: false,
@@ -557,7 +590,7 @@ export function createVirtualismTools(deps: Readonly<VirtualismToolsDeps>): Virt
         items: A2UI_MESSAGE_ITEM_SPEC,
       },
     },
-    output: COMMIT_OUTPUT_SPEC,
+    output: RENDER_A2UI_OUTPUT_SPEC,
     execute(args, exec) {
       return executeCommitTurnEffects({ a2ui: args.a2ui }, exec, { allowA2UI: true });
     },
@@ -591,7 +624,8 @@ export function createVirtualismTools(deps: Readonly<VirtualismToolsDeps>): Virt
           ok: { type: 'boolean', required: true },
         },
       },
-      render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
+      presentationMeta: (_args, value) => value,
+      render: (args, value) => [{ type: 'text', text: renderResolveMechanicXml(args, value) }],
     },
     async execute(args, exec) {
       exec.signal.throwIfAborted();

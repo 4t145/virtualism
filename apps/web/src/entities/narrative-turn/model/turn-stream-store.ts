@@ -609,6 +609,8 @@ export function createTurnStreamStore(): TurnStreamStore {
           turnState.toolCallOrder.push(callId);
         }
         const resultText = extractTextFromContentBlocks(message['content']);
+        const metaValue = data['meta'] !== undefined ? data['meta'] : message['meta'];
+        const resultJson = metaValue !== undefined ? metaValue : tryParseJson(resultText);
         const isError = message['isError'] === true || isPlainObject(data['error']);
         const errObj = isPlainObject(data['error']) ? data['error'] : undefined;
         const errorReason =
@@ -625,7 +627,7 @@ export function createTurnStreamStore(): TurnStreamStore {
           argumentsRaw: prev?.argumentsRaw ?? '',
           status: isError ? 'error' : 'success',
           resultText,
-          resultJson: tryParseJson(resultText),
+          ...(resultJson !== undefined ? { resultJson } : {}),
           ...(errorReason !== undefined ? { errorReason } : {}),
         });
         return true;

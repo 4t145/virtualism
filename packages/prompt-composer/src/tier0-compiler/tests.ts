@@ -590,6 +590,10 @@ describe('tier0-compiler (compileLayerStackLock)', () => {
     expect(xml).toContain('&lt;entryId&gt;.depth: integer [0..100] — Sync level');
     expect(xml).toContain('Phase (&lt; 2 stages &amp; deterministic)');
     expect(xml).toContain('Step 1 (Sync UI State First)');
+    expect(xml).toContain(
+      'Immediately after commit_turn_effects returns &lt;state_synced status="ok" ... awaiting_narrative="true"&gt;',
+    );
+    expect(xml).not.toContain('{"ok":true,"awaitingNarrative":true}');
     expect(xml).not.toContain('secretGoal');
     expect(xml).not.toContain('HIDDEN_SECRET');
 

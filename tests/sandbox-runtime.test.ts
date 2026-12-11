@@ -337,10 +337,10 @@ async function bootSandboxHost(options: {
   };
 }
 
-function extractToolResultsFromMessages(
+function extractToolResultTextsFromMessages(
   messages: readonly RequestMessage[],
-): ReadonlyMap<string, JsonObject> {
-  const results = new Map<string, JsonObject>();
+): ReadonlyMap<string, string> {
+  const results = new Map<string, string>();
   for (const msg of messages) {
     if (msg.role !== 'tool') {
       continue;
@@ -351,16 +351,27 @@ function extractToolResultsFromMessages(
         textParts.push(block.text);
       }
     }
-    try {
-      const parsed: unknown = JSON.parse(textParts.join(''));
-      if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
-        results.set(String(msg.toolCallId), parsed as JsonObject);
-      }
-    } catch {
-      // ignore non-JSON tool results
-    }
+    results.set(String(msg.toolCallId), textParts.join(''));
   }
   return results;
+}
+
+async function readSessionToolResultMetaByCallId(
+  session: Agent['session'],
+): Promise<ReadonlyMap<string, JsonObject>> {
+  const out = new Map<string, JsonObject>();
+  const events = await session.readEvents();
+  for (const evt of events) {
+    if (evt.type !== 'tool/result') {
+      continue;
+    }
+    const callId = evt.data.message.source.callId;
+    const meta = evt.data.meta;
+    if (typeof meta === 'object' && meta !== null && !Array.isArray(meta)) {
+      out.set(String(callId), meta as JsonObject);
+    }
+  }
+  return out;
 }
 
 describe('Tier-1 Sandbox Runtime E2E (Worker OCap, Permissions RPC, resolve_mechanic, Branch Replay)', () => {
@@ -515,15 +526,15 @@ describe('Tier-1 Sandbox Runtime E2E (Worker OCap, Permissions RPC, resolve_mech
   it('executes layer scripts via resolve_mechanic, applies statePatch (including secrets), respects OCap storage grant, falls back to built-in dice_check, and survives branch fork/replay', async () => {
     await withTempWorkspace('vt-sandbox-e2e-', async (tempDir) => {
       let stepCounter = 0;
-      let capturedTurn1Result: JsonObject | undefined;
-      let capturedTurn2Result: JsonObject | undefined;
-      let capturedBuiltinResult: JsonObject | undefined;
+      let capturedTurn1Xml: string | undefined;
+      let capturedTurn2Xml: string | undefined;
+      let capturedBuiltinXml: string | undefined;
 
       const host = await bootSandboxHost({
         rootTempDir: tempDir,
         responder: (genOpts) => {
           stepCounter += 1;
-          const toolResults = extractToolResultsFromMessages(genOpts.messages);
+          const toolResults = extractToolResultTextsFromMessages(genOpts.messages);
 
           // Turn 1 Step 1: call custom sandbox script `disarm_vault`
           if (stepCounter === 1) {
@@ -542,7 +553,7 @@ describe('Tier-1 Sandbox Runtime E2E (Worker OCap, Permissions RPC, resolve_mech
           }
           // Turn 1 Step 2: read tool result and emit final prose
           if (stepCounter === 2) {
-            capturedTurn1Result = toolResults.get('tc-disarm-1');
+            capturedTurn1Xml = toolResults.get('tc-disarm-1');
             return {
               text: '<narration>The hidden needle trap clicks harmlessly as the vault opens.</narration>',
             };
@@ -572,8 +583,8 @@ describe('Tier-1 Sandbox Runtime E2E (Worker OCap, Permissions RPC, resolve_mech
           }
           // Turn 2 Step 2: capture both tool results and conclude
           if (stepCounter === 4) {
-            capturedTurn2Result = toolResults.get('tc-disarm-2');
-            capturedBuiltinResult = toolResults.get('tc-builtin-dice');
+            capturedTurn2Xml = toolResults.get('tc-disarm-2');
+            capturedBuiltinXml = toolResults.get('tc-builtin-dice');
             return {
               text: '<narration>You catalog the recovered ledger inside the chamber.</narration>',
             };
@@ -690,7 +701,19 @@ describe('Tier-1 Sandbox Runtime E2E (Worker OCap, Permissions RPC, resolve_mech
           'I hold up my brass lantern and carefully disarm the clockwork vault.',
         );
 
-        const turn1Payload = requireDefined(capturedTurn1Result, 'turn 1 sandbox tool result');
+        // Verify model-facing XML tool result for sandbox script
+        const turn1Xml = requireDefined(capturedTurn1Xml, 'turn 1 sandbox tool XML');
+        expect(turn1Xml).toContain('<mechanic_result id="disarm_vault" status="ok">');
+        expect(turn1Xml).toContain('<field name="toolUsed">brass-pick</field>');
+        expect(turn1Xml).toContain('<field name="sawTrap">true</field>');
+        expect(turn1Xml).toContain('<field name="storageVisits">null</field>');
+
+        // Verify durable session tool/result meta preserves exact lossless JSON
+        const turn1Metas = await readSessionToolResultMetaByCallId(rootAgent.session);
+        const turn1Payload = requireDefined(
+          turn1Metas.get('tc-disarm-1'),
+          'turn 1 sandbox tool result meta',
+        );
         expect(turn1Payload['ok']).toBe(true);
         expect(turn1Payload['mechanicId']).toBe('disarm_vault');
         const turn1Data = turn1Payload['data'] as JsonObject;
@@ -720,14 +743,29 @@ describe('Tier-1 Sandbox Runtime E2E (Worker OCap, Permissions RPC, resolve_mech
         });
         await host.sendUserTurn(rootAgent, 'Search the inner compartment with the lantern.');
 
-        const turn2Payload = requireDefined(capturedTurn2Result, 'turn 2 sandbox tool result');
+        const turn2Xml = requireDefined(capturedTurn2Xml, 'turn 2 sandbox tool XML');
+        expect(turn2Xml).toContain('<mechanic_result id="disarm_vault" status="ok">');
+        expect(turn2Xml).toContain('<field name="sawTrap">false</field>');
+        expect(turn2Xml).toContain('<field name="storageVisits">1</field>');
+
+        const builtinXml = requireDefined(capturedBuiltinXml, 'builtin dice_check XML');
+        expect(builtinXml).toContain('<mechanic_result id="dice_check" status="ok"');
+
+        const turn2Metas = await readSessionToolResultMetaByCallId(rootAgent.session);
+        const turn2Payload = requireDefined(
+          turn2Metas.get('tc-disarm-2'),
+          'turn 2 sandbox tool result meta',
+        );
         expect(turn2Payload['ok']).toBe(true);
         const turn2Data = turn2Payload['data'] as JsonObject;
         expect(turn2Data['sawTrap']).toBe(false);
         expect(turn2Data['storageVisits']).toBe(1);
 
         // Built-in dice_check mechanic fallthrough worked alongside sandbox script!
-        const builtinPayload = requireDefined(capturedBuiltinResult, 'builtin dice_check result');
+        const builtinPayload = requireDefined(
+          turn2Metas.get('tc-builtin-dice'),
+          'builtin dice_check result meta',
+        );
         expect(builtinPayload['ok']).toBe(true);
         expect(builtinPayload['mechanicId']).toBe(DICE_CHECK_MECHANIC_ID);
 
