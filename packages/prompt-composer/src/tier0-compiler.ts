@@ -2,8 +2,10 @@ import {
   BUILTIN_CAPABILITY_IDS,
   type CharacterDef,
   type CharacterId,
+  collectPublicStateContractTexts,
   compareUtf16,
   type FoldedLayerComposition,
+  formatPublicStateContractLines,
   type JsonObject,
   type LayerOpeningDef,
   mergeWorldState,
@@ -13,9 +15,11 @@ import {
   readCastCapability,
   readOpeningsCapability,
   type SandboxMechanicScriptDef,
+  type SandboxUiSurfaceDef,
   type ScenarioId,
   type ScenarioLockPayload,
   type SessionId,
+  type StateContractDef,
 } from '@virtualism/shared';
 
 /**
@@ -78,10 +82,7 @@ function renderNarrativeProtocolBlock(
     }
     if (hasCommitTool) {
       lines.push(
-        '- Always write your narrative <narration>/<speech> content FIRST before calling commit_turn_effects in the same response.',
-      );
-      lines.push(
-        '- Call commit_turn_effects at the end of your response ONLY when public world state changed; omit it on pure narrative turns.',
+        '- Whenever public world/UI state changes or a new tracked entity debuts on this turn, call commit_turn_effects FIRST (before writing <narration>/<speech> prose) so the live UI updates synchronously, then write your narrative segments in the next step; omit commit_turn_effects only when zero public state fields changed.',
       );
     }
     if (hasRenderA2UITool) {
@@ -160,6 +161,46 @@ function escapeXmlAttr(value: string): string {
 
 function escapeXmlText(value: string): string {
   return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+}
+
+function renderWorldStateContractBlock(
+  input: Readonly<{
+    readonly stateContract?: Readonly<StateContractDef>;
+    readonly initialWorldState: Readonly<JsonObject>;
+    readonly sandboxUi?: Readonly<SandboxUiSurfaceDef>;
+  }>,
+): string {
+  const trimmedTitle = input.sandboxUi?.title?.trim();
+  const uiBindingTarget =
+    input.sandboxUi !== undefined
+      ? `active custom UI "${escapeXmlText(trimmedTitle !== undefined && trimmedTitle.length > 0 ? trimmedTitle : 'Custom UI')}"`
+      : 'live stage state UI';
+
+  const lines: string[] = [
+    '<world_state_contract>',
+    `Live UI Binding: The player's ${uiBindingTarget} reads &lt;current_state&gt; directly in real time. Describing state, stat, inventory, or profile changes in narrative prose alone NEVER updates the UI.`,
+  ];
+
+  const schemaLines = formatPublicStateContractLines(input.stateContract, input.initialWorldState);
+  if (schemaLines.length > 0) {
+    lines.push('');
+    lines.push('Public World State Schema:');
+    for (const schemaLine of schemaLines) {
+      lines.push(`  ${escapeXmlText(schemaLine)}`);
+    }
+  }
+
+  lines.push(
+    '',
+    'Mandatory Synchronized Commit Protocol (commit_turn_effects):',
+    '1. Step 1 (Sync UI State First): Whenever the current turn introduces a new tracked character/item/entry into a collection, locks in player onboarding/choices, or modifies any tracked stat, gauge, resource, relationship, attire, status, or flag, call commit_turn_effects({ stateMerge: { ... } }) FIRST (before writing narrative prose).',
+    '2. Step 2 (Write Narrative Prose): Immediately after commit_turn_effects returns {"ok":true,"awaitingNarrative":true}, write the full immersive response for this turn (do NOT call commit_turn_effects a second time unless another distinct state mutation occurs).',
+    '3. Patch Semantics: Objects and collection maps merge recursively ({"&lt;collectionKey&gt;":{"&lt;entryId&gt;":{...completeItemFieldsOnCreateOrPartialOnUpdate}}}), null deletes a key/collection entry, and {"$delta":N} adds/subtracts numbers with automatic clamping.',
+    '4. Omit commit_turn_effects ONLY on pure dialogue/narrative turns where zero tracked public state fields changed.',
+    '</world_state_contract>',
+  );
+
+  return lines.join('\n');
 }
 
 function renderSandboxMechanicsBlock(scripts: readonly SandboxMechanicScriptDef[]): string {
@@ -362,6 +403,32 @@ export function compileLayerStackLock(
   const hasExplicitProtocolSection = filteredSections.some(
     (section) => section.id === 'protocol:expression',
   );
+  const hasExplicitStateSyncSection = filteredSections.some(
+    (section) => section.id === 'protocol:state-sync',
+  );
+
+  const initialWorldState: JsonObject =
+    selectedOpening?.stateOverrides !== undefined
+      ? mergeWorldState(
+          folded.initialWorldState,
+          selectedOpening.stateOverrides,
+          folded.stateContract,
+          { allowSecretWrites: true },
+        ).nextState
+      : folded.initialWorldState;
+
+  if (hasCommitTool && !hasExplicitStateSyncSection) {
+    const uiTitleErr = scanText('sandbox_ui:title', folded.sandboxUi?.title);
+    if (uiTitleErr !== undefined) {
+      return { ok: false, error: uiTitleErr };
+    }
+    for (const entry of collectPublicStateContractTexts(folded.stateContract)) {
+      const fieldErr = scanText(`state_contract:${entry.path}`, entry.text);
+      if (fieldErr !== undefined) {
+        return { ok: false, error: fieldErr };
+      }
+    }
+  }
 
   const tier0Parts: string[] = [];
   if (hasDramaXml && !hasExplicitProtocolSection) {
@@ -376,6 +443,16 @@ export function compileLayerStackLock(
 
   for (const section of filteredSections) {
     tier0Parts.push(renderLayerSection(section));
+  }
+
+  if (hasCommitTool && !hasExplicitStateSyncSection) {
+    tier0Parts.push(
+      renderWorldStateContractBlock({
+        ...(folded.stateContract !== undefined ? { stateContract: folded.stateContract } : {}),
+        initialWorldState,
+        ...(folded.sandboxUi !== undefined ? { sandboxUi: folded.sandboxUi } : {}),
+      }),
+    );
   }
 
   if (hasA2UI) {
@@ -421,16 +498,6 @@ export function compileLayerStackLock(
       presentation: actorProfile.presentation,
     };
   }
-
-  const initialWorldState: JsonObject =
-    selectedOpening?.stateOverrides !== undefined
-      ? mergeWorldState(
-          folded.initialWorldState,
-          selectedOpening.stateOverrides,
-          folded.stateContract,
-          { allowSecretWrites: true },
-        ).nextState
-      : folded.initialWorldState;
 
   const hasTables = Object.keys(folded.tables).length > 0;
 

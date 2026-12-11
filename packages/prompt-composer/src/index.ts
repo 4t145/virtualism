@@ -365,6 +365,11 @@ export class VirtualismPromptsService extends Service {
           return downstream;
         }
 
+        const includeStateSyncDirective =
+          includeCurrentState &&
+          (lock.activeToolNames === undefined ||
+            lock.activeToolNames.includes('commit_turn_effects'));
+
         const xml = buildEphemeralContextXml({
           turn,
           activeLoreEntries: triggerOutcome.activeLoreTriggers,
@@ -372,6 +377,7 @@ export class VirtualismPromptsService extends Service {
           pendingSummaries: authoritative.pendingSummaries,
           fullWorldState: authoritative.worldState,
           includeCurrentState,
+          includeStateSyncDirective,
           ...(lock.mergedStateContract !== undefined
             ? { stateContract: lock.mergedStateContract }
             : {}),

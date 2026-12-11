@@ -7,5 +7,6 @@ export * from './manifest.ts';
 export * from './narrative-xml.ts';
 export * from './predicate.ts';
 export * from './rpc.ts';
+export * from './state.ts';
 export * from './state-merge.ts';
 export * from './studio-mentions.ts';

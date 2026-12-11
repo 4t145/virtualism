@@ -283,7 +283,7 @@ lanes-state-fields-count =
 lanes-state-zero-badge = Stateless · 0 State Tools
 lanes-state-zero-desc = No state fields or initial values declared — runs as pure chat without <current_state> or commit_turn_effects.
 lanes-state-emergent-active-badge = World State Active · Auto-Mounts commit_turn_effects
-lanes-state-emergent-active-desc = World state fields or initial values detected — runtime automatically injects public <current_state> and auto-mounts commit_turn_effects.
+lanes-state-emergent-active-desc = World state fields or initial values detected — runtime automatically compiles public state schemas (including collection itemFields and descriptions) into <world_state_contract> and commit_turn_effects so the conversation agent updates the live UI before writing narrative prose.
 lanes-state-visibility-public = Public
 lanes-state-visibility-secret = Secret
 lanes-state-kind-integer = Integer (integer)
@@ -453,7 +453,7 @@ lanes-sandbox-inherited-tables-label = Inherited tables:
 lanes-sandbox-ui-heading = Custom HTML HUD
 lanes-sandbox-ui-configure-btn = Configure Custom HUD
 lanes-sandbox-ui-configured = Configured
-lanes-sandbox-ui-desc = Renders inside a cross-origin-isolated iframe (sandbox="allow-scripts" only) communicating via window.Virtualism.
+lanes-sandbox-ui-desc = Renders inside a cross-origin-isolated iframe (sandbox="allow-scripts" only) communicating via window.Virtualism. Declare matching public fields under State & Data so the conversation agent automatically syncs UI updates via commit_turn_effects.
 lanes-sandbox-ui-title-input =
     .placeholder = HUD Title (optional)
     .aria-label = Sandbox HUD title

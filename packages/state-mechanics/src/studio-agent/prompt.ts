@@ -37,9 +37,9 @@ Virtualism composes playable worlds via the 4-Primitive Layer Monoid plus Tier-1
 - Supported field schemas (\`visibility?: "public" | "secret"\`):
   - \`{ kind: "number" | "integer", min?, max?, maxRef?, visibility?, description? }\`
   - \`{ kind: "string" | "boolean", enumValues?, visibility?, description? }\`
-  - \`{ kind: "object", properties: Record<string, StateFieldSchema>, visibility? }\`
+  - \`{ kind: "object", properties: Record<string, StateFieldSchema>, visibility?, description? }\`
   - \`{ kind: "collection", itemFields: Record<string, StateFieldSchema>, visibility?, description? }\` (keyed map \`Record<ItemId, JsonObject>\` supporting homomorphic recursive merge and \`{"$delta": N}\`)
-- Non-empty \`state\` automatically enables the in-story \`commit_turn_effects\` tool.
+- Non-empty \`state\` automatically enables the in-story \`commit_turn_effects\` tool, compiles public fields into Tier 0 \`<world_state_contract>\`, and injects the active public schema into \`commit_turn_effects\` so the conversation agent updates live UI state FIRST (before writing narrative prose).
 
 5. Capabilities (\`capabilities\`)
 - Map of \`capabilityId -> true | false | JsonObject | null\` (\`false\` / \`null\` disables an inherited capability).
@@ -94,6 +94,12 @@ Use \`studio_design_frontend\` to author rich custom interactive frontends (\`sa
 - Inherited host CSS custom properties are synced live for both Light and Dark schemes:
   \`var(--vt-surface-canvas)\`, \`var(--vt-surface-panel)\`, \`var(--vt-surface-elevated)\`, \`var(--vt-fg-primary)\`, \`var(--vt-fg-secondary)\`, \`var(--vt-fg-muted)\`, \`var(--vt-accent-primary)\`, \`var(--vt-border-subtle)\`, \`var(--vt-status-success)\`, \`var(--vt-status-warning)\`, \`var(--vt-status-danger)\`.
 - Use semantic \`--vt-*\` tokens for baseline surfaces, typography, borders, and contrast so light/dark switching stays legible, while crafting crisp responsive layout, clear streaming feedback (\`isStreaming\`), and zero external CDN dependencies (self-contained HTML/CSS/JS).
+
+4. Two-Way UI <-> Conversation Agent State Synchronization
+- Virtualism automatically compiles \`state\` (\`fieldsPatch\` + \`initialStateMerge\`, including \`collection\` \`itemFields\` and field \`description\`s) into Tier 0 \`<world_state_contract>\` and dynamically injects the public schema into \`commit_turn_effects\`, instructing the in-story conversation agent to call \`commit_turn_effects\` **FIRST (in Step 1, before writing narrative prose)** whenever state changes.
+- Therefore:
+  1. Every dynamic field, gauge, status, or collection item rendered by \`sandboxUi\` from \`snap.publicWorldState\` **MUST** be declared with complete \`fieldsPatch\` (\`object\` \`properties\` / \`collection\` \`itemFields\` + concise \`description\`s) in \`state\` via \`studio_upsert_layer\` so the conversation agent knows its exact shape even when a collection starts empty \`{}\`.
+  2. When authoring custom prompt \`sections\` or \`triggers\` about state updates, instruct the conversation agent to **call \`commit_turn_effects\` FIRST before writing narrative prose** — NEVER tell it to "write prose first and call \`commit_turn_effects\` at the end".
 </custom_frontend_design>
 
 <studio_element_mentions>

@@ -457,7 +457,7 @@ describe('commit_turn_effects and resolve_mechanic tools', () => {
         { surfaceOp: 'append' },
       );
 
-      // Step 1: first empty-prose commit -> awaitingNarrative: true, NOT concluded, state preserved
+      // Step 1: first empty-prose commit -> awaitingNarrative: true + updatedKeys + instruction, NOT concluded, state preserved
       const run1 = makeFakeToolRunContext(ctx, session, 'tc-1', COMMIT_TURN_EFFECTS_TOOL_NAME, {
         stateMerge: { gold: 10 },
       });
@@ -466,7 +466,13 @@ describe('commit_turn_effects and resolve_mechanic tools', () => {
         run1.exec,
       );
       expect(run1.wasConcluded()).toBe(false);
-      expect(res1).toEqual({ ok: true, awaitingNarrative: true });
+      expect(res1).toEqual({
+        ok: true,
+        updatedKeys: ['gold'],
+        awaitingNarrative: true,
+        instruction:
+          'Live UI & public world state updated synchronously. Now write your narrative reply for this turn (do NOT call commit_turn_effects again unless another state change occurs).',
+      });
       expect(worldStateHandle.stateOf(session).worldState).toEqual({ gold: 10 });
 
       // Step 2: model STILL omits visible text and calls commit_turn_effects again -> cap reached -> concludeTurn + Guard 1!
@@ -892,6 +898,117 @@ describe('commit_turn_effects and resolve_mechanic tools', () => {
     } finally {
       detachStateOnly();
       detachCompanion();
+      await ctx.fiber.dispose();
+    }
+  });
+
+  it('caches per-session schema-enriched commit_turn_effects ToolDefinition with collection itemFields while hiding secret fields', async () => {
+    const ctx = new Context();
+    await ctx.plugin(SessionStore).await();
+    await ctx.plugin(SessionProjectionRegistry).await();
+    await ctx.plugin(VirtualismPromptsService).await();
+    await ctx.plugin(VirtualismMechanicsRegistry).await();
+
+    const worldStateHandle = await ctx.sessionProjections.register(
+      createVirtualismWorldStateProjection(),
+    );
+    const tools = createVirtualismTools({
+      sessions: ctx.sessions,
+      prompts: ctx.virtualismPrompts,
+      mechanics: ctx.virtualismMechanics,
+      worldStateHandle,
+    });
+
+    const contractSession = makeInMemorySession(SessionId('sess-contract-enriched'));
+    const detach = ctx.sessions.enter(contractSession);
+    ctx.sessions.announce(contractSession);
+
+    try {
+      const contract: StateContractDef = {
+        fields: {
+          phase: {
+            kind: 'string',
+            enumValues: ['intro', 'active'],
+            description: 'Current UI view phase',
+          },
+          dossiers: {
+            kind: 'collection',
+            description: 'Live UI character cards',
+            itemFields: {
+              name: { kind: 'string', description: 'Character display name' },
+              depth: { kind: 'integer', min: 0, max: 100, description: 'Bond depth' },
+              secretMotive: { kind: 'string', visibility: 'secret', description: 'HIDDEN_MOTIVE' },
+            },
+          },
+          secretPlot: { kind: 'string', visibility: 'secret', description: 'HIDDEN_PLOT' },
+        },
+        initialState: {
+          phase: 'intro',
+          dossiers: {},
+          secretPlot: 'vault-key',
+        },
+      };
+
+      appendPluginRecord(contractSession, PLUGIN_RECORD_TYPES.scenarioLock, {
+        schemaVersion: 1,
+        scenarioId: parseScenarioId('live-ui-contract'),
+        compiledTier0: 'Tier 0',
+        characterSnapshots: {},
+        mergedStateContract: contract,
+        initialWorldState: contract.initialState,
+        hasStateTracking: true,
+        activeToolNames: [COMMIT_TURN_EFFECTS_TOOL_NAME],
+        mode: 'dm',
+        tailPlacement: 'after-user',
+      });
+
+      const run = makeFakeToolRunContext(
+        ctx,
+        contractSession,
+        'tc-schema',
+        COMMIT_TURN_EFFECTS_TOOL_NAME,
+        {},
+      );
+
+      const resolved1 = tools.toolRegistry.get(COMMIT_TURN_EFFECTS_TOOL_NAME, run.exec.agent);
+      const resolved2 = tools.toolRegistry.get(COMMIT_TURN_EFFECTS_TOOL_NAME, run.exec.agent);
+      const fromGetAll = tools.toolRegistry.getAll(run.exec.agent);
+
+      // Strict ToolDefinition object identity must remain stable across repeated lookups
+      expect(resolved1).toBeDefined();
+      expect(resolved1).not.toBe(tools.commitTurnEffectsTool);
+      expect(resolved2).toBe(resolved1);
+      expect(fromGetAll).toHaveLength(1);
+      expect(fromGetAll[0]).toBe(resolved1);
+
+      // Base tool description uses Tool-First live UI synchronization wording
+      expect(resolved1?.description).toContain('call this tool FIRST');
+
+      // stateMerge.description dynamically exposes empty collection itemFields & strips secrets
+      const paramsObj = resolved1?.parameters['properties'];
+      const stateMergeProp: unknown =
+        typeof paramsObj === 'object' && paramsObj !== null
+          ? Reflect.get(paramsObj, 'stateMerge')
+          : undefined;
+      const rawStateMergeDesc: unknown =
+        typeof stateMergeProp === 'object' && stateMergeProp !== null
+          ? Reflect.get(stateMergeProp, 'description')
+          : undefined;
+      const stateMergeDesc = typeof rawStateMergeDesc === 'string' ? rawStateMergeDesc : '';
+
+      expect(stateMergeDesc).toContain('Active public state schema for this session:');
+      expect(stateMergeDesc).toContain(
+        'dossiers: collection<entryId, { depth: integer [0..100] (Bond depth), name: string (Character display name) }> (Live UI character cards)',
+      );
+      expect(stateMergeDesc).toContain(
+        'phase: string ("intro" | "active") (Current UI view phase)',
+      );
+      expect(stateMergeDesc).not.toContain('secretMotive');
+      expect(stateMergeDesc).not.toContain('HIDDEN_MOTIVE');
+      expect(stateMergeDesc).not.toContain('secretPlot');
+      expect(stateMergeDesc).not.toContain('HIDDEN_PLOT');
+    } finally {
+      detach();
       await ctx.fiber.dispose();
     }
   });

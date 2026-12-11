@@ -264,6 +264,7 @@ interface RecordedLlmCall {
   readonly sessionId?: SessionId;
   readonly messages: readonly RequestMessage[];
   readonly toolNames: readonly string[];
+  readonly tools: NonNullable<GenerateOptions['tools']>;
 }
 
 type ScriptedResponder = (
@@ -306,6 +307,7 @@ function createScriptedAdapter(
         ...(options.sessionId !== undefined ? { sessionId: options.sessionId } : {}),
         messages: structuredClone(options.messages),
         toolNames: (options.tools ?? []).map((t) => t.name),
+        tools: structuredClone(options.tools ?? []),
       });
 
       const reply = await responder(options, callIndex);
@@ -2700,6 +2702,198 @@ describe('Virtualism full-stack Cordis + SQLite E2E narrative engine', () => {
           expect(fireBolt.data['attackBonus']).toBe(5);
           expect(fireBolt.data['valid']).toBe(true);
         }
+      } finally {
+        await host.dispose();
+      }
+    });
+  });
+
+  it('Live UI State Sync E2E: compiles <world_state_contract>, enriches commit_turn_effects with empty collection itemFields, emits <state_sync_directive>, and executes 2-step Tool-First sync with 100% Prefix KV Cache invariance', async () => {
+    await withTempWorkspace('vt-e2e-live-ui-sync-', async (tempDir) => {
+      const host = await bootFullStackHost({
+        rootTempDir: tempDir,
+        responder: (_options, callIndex) => {
+          // Turn 1 Step 1: Tool-First commit_turn_effects (zero visible prose) debuts a collection item & updates phase
+          if (callIndex === 0) {
+            return {
+              toolCalls: [
+                {
+                  id: 'tc-live-ui-t1-s1',
+                  name: COMMIT_TURN_EFFECTS_TOOL_NAME,
+                  arguments: {
+                    stateMerge: {
+                      phase: 'active',
+                      dossiers: {
+                        alice: {
+                          name: 'Alice',
+                          depth: 45,
+                          secretNote: 'MUST_BE_BLOCKED',
+                        },
+                      },
+                    },
+                  },
+                },
+              ],
+            };
+          }
+          // Turn 1 Step 2: Narrative reply streamed after { ok: true, awaitingNarrative: true, instruction }
+          if (callIndex === 1) {
+            return {
+              text: 'Alice steps out of the rain and slides her badge across the counter.',
+            };
+          }
+          // Turn 2: Pure dialogue turn with no state changes
+          return {
+            text: 'She nods silently, waiting for your next question.',
+          };
+        },
+      });
+
+      try {
+        const signal = new AbortController().signal;
+        const layerId = parseLayerId('live-ui-deck');
+        const liveUiLayer: PromptLayerDef = {
+          id: layerId,
+          version: '1.0.0',
+          title: 'Live UI Deck',
+          kind: 'vrecipe',
+          sections: {
+            'premise:main': {
+              content: 'Natural Markdown detective simulation paired with a live monitor UI.',
+            },
+          },
+          state: {
+            fieldsPatch: {
+              phase: {
+                kind: 'string',
+                enumValues: ['onboarding', 'active'],
+                description: 'Current monitor mode',
+              },
+              dossiers: {
+                kind: 'collection',
+                description: 'Discovered NPC dossiers displayed in live UI',
+                itemFields: {
+                  name: { kind: 'string', description: 'Display name' },
+                  depth: { kind: 'integer', min: 0, max: 100, description: 'Trust depth' },
+                  secretNote: {
+                    kind: 'string',
+                    visibility: 'secret',
+                    description: 'TOP_SECRET_NOTE',
+                  },
+                },
+              },
+            },
+            initialStateMerge: {
+              phase: 'onboarding',
+              dossiers: {},
+            },
+          },
+          sandboxUi: {
+            title: 'Character Monitor',
+            mode: 'stage',
+            html: '<div id="monitor">RAW_UI_HTML_SENTINEL</div>',
+          },
+        };
+
+        await host.rpc('layers/save', { layer: liveUiLayer }, signal);
+        const created = await host.rpc(
+          'sessions/createFromLayers',
+          { entryLayerIds: [layerId] },
+          signal,
+        );
+        expect(created.activeToolNames).toEqual([COMMIT_TURN_EFFECTS_TOOL_NAME]);
+
+        const agent = requireDefined(host.ctx.agents.get(created.sessionId), 'live-ui agent');
+
+        // Turn 1: 2-step Tool-First live UI state sync -> prose
+        await host.sendUserTurn(agent, 'Begin the briefing and introduce Alice.');
+        expect(host.calls).toHaveLength(2);
+
+        const req1Step1 = requireDefined(host.calls[0], 'turn 1 step 1');
+        const req1Step2 = requireDefined(host.calls[1], 'turn 1 step 2');
+
+        // 1. Tier 0 system prompt (non-drama-xml): NO <narrative_protocol>, HAS <world_state_contract> with empty collection schema + UI binding
+        const systemPrompt1 = extractMessageText(host.mods, req1Step1.messages[0]);
+        expect(systemPrompt1).not.toContain('<narrative_protocol>');
+        expect(systemPrompt1).toContain('<world_state_contract>');
+        expect(systemPrompt1).toContain('active custom UI "Character Monitor"');
+        expect(systemPrompt1).not.toContain('RAW_UI_HTML_SENTINEL');
+        expect(systemPrompt1).toContain(
+          'dossiers: collection&lt;entryId, { depth: integer [0..100], name: string }&gt;',
+        );
+        expect(systemPrompt1).not.toContain('secretNote');
+        expect(systemPrompt1).not.toContain('TOP_SECRET_NOTE');
+
+        // 2. Dynamic commit_turn_effects tool schema injected onto wire exposes collection itemFields & hides secrets
+        const commitToolWire1 = req1Step1.tools.find(
+          (tool) => tool.name === COMMIT_TURN_EFFECTS_TOOL_NAME,
+        );
+        expect(commitToolWire1).toBeDefined();
+        expect(commitToolWire1?.description).toContain('call this tool FIRST');
+        const commitToolWireJson = JSON.stringify(commitToolWire1?.parameters ?? {});
+        expect(commitToolWireJson).toContain('Active public state schema for this session:');
+        expect(commitToolWireJson).toContain('dossiers: collection<entryId,');
+        expect(commitToolWireJson).not.toContain('secretNote');
+        expect(commitToolWireJson).not.toContain('TOP_SECRET_NOTE');
+
+        // 3. Turn 1 Step 1 ephemeral tail ends with <current_state> AND <state_sync_directive>
+        const tail1Text = extractMessageText(
+          host.mods,
+          req1Step1.messages[req1Step1.messages.length - 1],
+        );
+        expect(tail1Text).toContain(
+          '<current_state>{"dossiers":{},"phase":"onboarding"}</current_state>',
+        );
+        expect(tail1Text).toContain('<state_sync_directive>');
+
+        // 4. Turn 1 Step 2 reuses Step 1's prefix + receives { ok: true, updatedKeys, awaitingNarrative: true, instruction }
+        expect(JSON.stringify(req1Step2.messages.slice(0, req1Step1.messages.length))).toBe(
+          JSON.stringify(req1Step1.messages),
+        );
+        const toolResultText = extractMessageText(
+          host.mods,
+          req1Step2.messages[req1Step2.messages.length - 1],
+        );
+        expect(toolResultText).toContain('"ok":true');
+        expect(toolResultText).toContain('"awaitingNarrative":true');
+        expect(toolResultText).toContain('"updatedKeys":["phase","dossiers"]');
+        expect(toolResultText).toContain('Live UI & public world state updated synchronously.');
+
+        // 5. Authoritative live UI state updated synchronously with Alice while blocking secretNote!
+        const liveWorldState = host.ctx.virtualismState.worldStateOf(agent.session).worldState;
+        expect(liveWorldState).toEqual({
+          phase: 'active',
+          dossiers: {
+            alice: {
+              name: 'Alice',
+              depth: 45,
+            },
+          },
+        });
+
+        const sealedAfterTurn1 = agent.session
+          .deriveMessages()
+          .filter((m) => !extractMessageText(host.mods, m).includes('<ephemeral_context'));
+
+        // Turn 2: Guard 2 elides Turn 1's ephemeral tail (including <state_sync_directive>), preserving 100% Prefix KV Cache!
+        await host.sendUserTurn(agent, 'Ask Alice about the harbor.');
+        expect(host.calls).toHaveLength(3);
+        const req2 = requireDefined(host.calls[2], 'turn 2');
+
+        expect(JSON.stringify(req2.messages.slice(0, sealedAfterTurn1.length))).toBe(
+          JSON.stringify(sealedAfterTurn1),
+        );
+        expect(JSON.stringify(req2.tools)).toBe(JSON.stringify(req1Step1.tools));
+        for (let i = 0; i < req2.messages.length - 1; i += 1) {
+          expect(extractMessageText(host.mods, req2.messages[i])).not.toContain(
+            '<ephemeral_context',
+          );
+        }
+        const tail2Text = extractMessageText(host.mods, req2.messages[req2.messages.length - 1]);
+        expect(tail2Text).toContain(
+          '<current_state>{"dossiers":{"alice":{"depth":45,"name":"Alice"}},"phase":"active"}</current_state>',
+        );
+        expect(tail2Text).toContain('<state_sync_directive>');
       } finally {
         await host.dispose();
       }

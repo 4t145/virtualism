@@ -72,12 +72,14 @@ export const stateFieldSchema: z.ZodType<StateFieldSchema> = z.lazy(() =>
         kind: z.literal('object'),
         visibility: visibilitySchema.optional(),
         properties: z.record(z.string(), stateFieldSchema),
+        description: z.string().optional(),
       })
       .transform(
         (raw): StateFieldSchema => ({
           kind: 'object',
           ...(raw.visibility !== undefined ? { visibility: raw.visibility } : {}),
           properties: raw.properties,
+          ...(raw.description !== undefined ? { description: raw.description } : {}),
         }),
       ),
   ]),

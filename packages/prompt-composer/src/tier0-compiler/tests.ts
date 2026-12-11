@@ -219,6 +219,7 @@ describe('tier0-compiler (compileLayerStackLock)', () => {
     const overlayIdx = xml.indexOf('id="overlay-axiom"');
     const geoIdx = xml.indexOf('id="a-geography"');
     const physIdx = xml.indexOf('id="z-physics"');
+    const contractIdx = xml.indexOf('<world_state_contract>');
     const a2uiIdx = xml.indexOf('<a2ui_catalog>');
     const playerIdx = xml.indexOf('<player_persona');
     const openingIdx = xml.indexOf('<opening_scene');
@@ -228,9 +229,20 @@ describe('tier0-compiler (compileLayerStackLock)', () => {
     expect(overlayIdx).toBeGreaterThan(primeIdx);
     expect(geoIdx).toBeGreaterThan(overlayIdx);
     expect(physIdx).toBeGreaterThan(geoIdx);
-    expect(a2uiIdx).toBeGreaterThan(physIdx);
+    expect(contractIdx).toBeGreaterThan(physIdx);
+    expect(a2uiIdx).toBeGreaterThan(contractIdx);
     expect(playerIdx).toBeGreaterThan(a2uiIdx);
     expect(openingIdx).toBeGreaterThan(playerIdx);
+
+    // Narrative protocol uses Tool-First commit_turn_effects ordering
+    expect(xml).toContain(
+      'call commit_turn_effects FIRST (before writing <narration>/<speech> prose)',
+    );
+    // <world_state_contract> exposes public fields while hiding secretPlot
+    expect(xml).toContain(
+      'actors: collection&lt;entryId, { hp: integer [0..maxRef:maxHp], maxHp: integer [min:1] }&gt;',
+    );
+    expect(xml).not.toContain('secretPlot');
 
     // Speech attributes sorted deterministically (emotion before tone)
     expect(xml).toContain(
@@ -325,6 +337,7 @@ describe('tier0-compiler (compileLayerStackLock)', () => {
 
     const lock = compiled.payload;
     expect(lock.compiledTier0).not.toContain('<narrative_protocol>');
+    expect(lock.compiledTier0).not.toContain('<world_state_contract>');
     expect(lock.compiledTier0).not.toContain('<speech ');
     expect(lock.compiledTier0).not.toContain('<a2ui_catalog>');
     expect(lock.compiledTier0).toContain('Warm late-night companion.');
@@ -517,6 +530,110 @@ describe('tier0-compiler (compileLayerStackLock)', () => {
     expect(macroRes.ok).toBe(false);
     if (!macroRes.ok) {
       expect(macroRes.error.code).toBe('DYNAMIC_MACRO_IN_TIER0');
+    }
+  });
+
+  it('emits <world_state_contract> for non-drama-xml stateful stacks with empty collection schemas, active sandboxUi binding, XML escaping, and protocol:state-sync override', () => {
+    const statefulMarkdownLayer: PromptLayerDef = {
+      id: parseLayerId('live-ui-sim'),
+      version: '1.0.0',
+      title: 'Live UI Sim',
+      kind: 'vrecipe',
+      sections: {
+        'core:premise': { content: 'Interactive simulation with a live custom UI.' },
+      },
+      state: {
+        fieldsPatch: {
+          phase: {
+            kind: 'string',
+            enumValues: ['onboarding', 'playing'],
+            description: 'Phase (< 2 stages & deterministic)',
+          },
+          dossiers: {
+            kind: 'collection',
+            description: 'Active character profiles rendered in sidebar',
+            itemFields: {
+              name: { kind: 'string', description: 'Display name' },
+              depth: { kind: 'integer', min: 0, max: 100, description: 'Sync level' },
+              secretGoal: { kind: 'string', visibility: 'secret', description: 'HIDDEN_SECRET' },
+            },
+          },
+        },
+        initialStateMerge: {
+          phase: 'onboarding',
+          dossiers: {},
+        },
+      },
+      sandboxUi: {
+        title: 'Monitor <HUD> & Deck',
+        mode: 'stage',
+        html: '<div id="raw-html-must-not-leak">RAW_HTML_SENTINEL</div>',
+      },
+    };
+
+    const compiled = compileLayerStackLock({
+      folded: foldLayerStack([statefulMarkdownLayer]),
+      primaryScenarioId: parseScenarioId('live-ui-sim'),
+    });
+    expect(compiled.ok).toBe(true);
+    if (!compiled.ok) return;
+
+    const xml = compiled.payload.compiledTier0;
+    // Natural Markdown stack omits <narrative_protocol> while still emitting <world_state_contract>
+    expect(xml).not.toContain('<narrative_protocol>');
+    expect(xml).toContain('<world_state_contract>');
+    expect(xml).toContain('active custom UI "Monitor &lt;HUD&gt; &amp; Deck"');
+    expect(xml).not.toContain('RAW_HTML_SENTINEL');
+    expect(xml).toContain(
+      'dossiers: collection&lt;entryId, { depth: integer [0..100], name: string }&gt; — Active character profiles rendered in sidebar',
+    );
+    expect(xml).toContain('&lt;entryId&gt;.depth: integer [0..100] — Sync level');
+    expect(xml).toContain('Phase (&lt; 2 stages &amp; deterministic)');
+    expect(xml).toContain('Step 1 (Sync UI State First)');
+    expect(xml).not.toContain('secretGoal');
+    expect(xml).not.toContain('HIDDEN_SECRET');
+
+    // Creator section `protocol:state-sync` overrides auto-generated <world_state_contract>
+    const overrideLayer: PromptLayerDef = {
+      ...statefulMarkdownLayer,
+      id: parseLayerId('live-ui-override'),
+      sections: {
+        ...statefulMarkdownLayer.sections,
+        'protocol:state-sync': { content: 'Custom creator state sync rules.' },
+      },
+    };
+    const overridden = compileLayerStackLock({
+      folded: foldLayerStack([overrideLayer]),
+      primaryScenarioId: parseScenarioId('live-ui-override'),
+    });
+    expect(overridden.ok).toBe(true);
+    if (overridden.ok) {
+      expect(overridden.payload.compiledTier0).not.toContain('<world_state_contract>');
+      expect(overridden.payload.compiledTier0).toContain('Custom creator state sync rules.');
+    }
+
+    // Dynamic macro inside public state field description is rejected by Tier 0 macro gate
+    const badStateMacroLayer: PromptLayerDef = {
+      id: parseLayerId('bad-state-macro'),
+      version: '1.0.0',
+      title: 'Bad State Macro',
+      state: {
+        fieldsPatch: {
+          clock: { kind: 'string', description: 'Synced to {{ time }}' },
+        },
+        initialStateMerge: { clock: 'noon' },
+      },
+    };
+    const badMacroRes = compileLayerStackLock({
+      folded: foldLayerStack([badStateMacroLayer]),
+      primaryScenarioId: parseScenarioId('bad-state-macro'),
+    });
+    expect(badMacroRes.ok).toBe(false);
+    if (!badMacroRes.ok) {
+      expect(badMacroRes.error.code).toBe('DYNAMIC_MACRO_IN_TIER0');
+      if (badMacroRes.error.code === 'DYNAMIC_MACRO_IN_TIER0') {
+        expect(badMacroRes.error.blockId).toBe('state_contract:clock:description');
+      }
     }
   });
 });

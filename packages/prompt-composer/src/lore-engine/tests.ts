@@ -48,8 +48,41 @@ describe('ephemeral-context XML builder', () => {
     expect(xml).toContain('<rule id="low-hp">Elena limps.</rule>');
     expect(xml).toContain('<action index="0">Player equipped Brass Lantern.</action>');
     expect(xml).toContain('<current_state>{"actors":{"elena":{"hp":5}}}</current_state>');
+    expect(xml).not.toContain('<state_sync_directive>');
     expect(xml).not.toContain('betrayal');
     expect(xml).not.toContain('secretGoal');
+  });
+
+  it('appends <state_sync_directive> immediately after <current_state> only when includeStateSyncDirective is true', () => {
+    const withDirective = buildEphemeralContextXml({
+      turn: 2,
+      activeLoreEntries: [],
+      activeRules: [],
+      pendingSummaries: [],
+      fullWorldState: { dossiers: {}, phase: 'onboarding' },
+      includeCurrentState: true,
+      includeStateSyncDirective: true,
+    });
+
+    const stateIdx = withDirective.indexOf(
+      '  <current_state>{"dossiers":{},"phase":"onboarding"}</current_state>',
+    );
+    const directiveIdx = withDirective.indexOf(
+      '  <state_sync_directive>Live UI reads &lt;current_state&gt; directly (prose alone never updates UI). If any public state field or collection entry debuts or changes this turn, call commit_turn_effects FIRST before writing narrative prose, then write your reply after the tool returns.</state_sync_directive>',
+    );
+    expect(stateIdx).toBeGreaterThan(0);
+    expect(directiveIdx).toBeGreaterThan(stateIdx);
+
+    const suppressedWhenStateless = buildEphemeralContextXml({
+      turn: 2,
+      activeLoreEntries: [],
+      activeRules: [],
+      pendingSummaries: [],
+      fullWorldState: {},
+      includeCurrentState: false,
+      includeStateSyncDirective: true,
+    });
+    expect(suppressedWhenStateless).toBe('');
   });
 
   it('omits <current_state> and returns empty string for zero-state turns with no active triggers', () => {

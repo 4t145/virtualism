@@ -49,6 +49,7 @@ import { createVirtualismWorldStateProjection } from '../projection.ts';
 import { registerStudioRpcHandlers } from '../rpc-handlers.ts';
 import { SandboxScriptRunner } from '../sandbox.ts';
 import {
+  buildStudioArchitectSystemPrompt,
   STUDIO_DELETE_LAYER_TOOL_NAME,
   STUDIO_DESIGN_FRONTEND_TOOL_NAME,
   STUDIO_INSPECT_WORKSPACE_TOOL_NAME,
@@ -1517,5 +1518,13 @@ describe('VirtualismStudioAgent, scoped Studio tools, and multimodal hydration',
       await ctx.fiber.dispose();
       rmSync(tempDir, { recursive: true, force: true });
     }
+  });
+
+  it('documents two-way live UI <-> conversation agent state synchronization with Tool-First commit_turn_effects in Studio Architect prompt', () => {
+    const prompt = buildStudioArchitectSystemPrompt();
+    expect(prompt).toContain('4. Two-Way UI <-> Conversation Agent State Synchronization');
+    expect(prompt).toContain('<world_state_contract>');
+    expect(prompt).toContain('call `commit_turn_effects` FIRST before writing narrative prose');
+    expect(prompt).toContain('`collection` `itemFields`');
   });
 });

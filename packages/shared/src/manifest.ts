@@ -46,6 +46,7 @@ export type StateFieldSchema =
       readonly kind: 'object';
       readonly visibility?: 'public' | 'secret';
       readonly properties: Readonly<Record<string, StateFieldSchema>>;
+      readonly description?: string;
     };
 
 export interface StateContractPatchDef {

@@ -17,6 +17,7 @@ import {
   a2uiProtocolMessageSchema,
   applyA2UIMessages,
   BUILTIN_CAPABILITY_IDS,
+  formatCompactPublicStateSchemaSummary,
   type JsonObject,
   type JsonValue,
   jsonObjectSchema,
@@ -245,6 +246,12 @@ function resolveActiveToolSetForScope(
   };
 }
 
+const COMMIT_TURN_EFFECTS_DESCRIPTION =
+  'Synchronously update live UI & public world state by merging partial state changes into <current_state>. Whenever any public state field or collection entry debuts or changes on this turn, call this tool FIRST (before writing your narrative reply) so the player UI refreshes immediately, then write your narrative prose after the tool returns. Omit this tool ONLY if no public state changed.';
+
+const AWAITING_NARRATIVE_INSTRUCTION =
+  'Live UI & public world state updated synchronously. Now write your narrative reply for this turn (do NOT call commit_turn_effects again unless another state change occurs).';
+
 const STATE_MERGE_PARAMETER_SPEC = {
   type: 'object',
   additionalProperties: true,
@@ -331,8 +338,10 @@ const COMMIT_OUTPUT_SPEC = {
     additionalProperties: false,
     properties: {
       ok: { type: 'boolean', required: true },
+      updatedKeys: { type: 'array', items: { type: 'string' } },
       notes: { type: 'array', items: { type: 'string' } },
       awaitingNarrative: { type: 'boolean' },
+      instruction: { type: 'string' },
     },
   },
   render: (_args: unknown, value: unknown) => [
@@ -350,6 +359,7 @@ const COMMIT_OUTPUT_SPEC = {
  */
 export function createVirtualismTools(deps: Readonly<VirtualismToolsDeps>): VirtualismToolsBundle {
   const emptyProseContinuations = new WeakMap<Session, { turn: number; count: number }>();
+  const scopedCommitToolCache = new WeakMap<object, ToolDefinition>();
   const sandboxRunner = deps.sandboxRunner ?? new SandboxScriptRunner();
 
   async function executeCommitTurnEffects(
@@ -361,8 +371,10 @@ export function createVirtualismTools(deps: Readonly<VirtualismToolsDeps>): Virt
     options: { readonly allowA2UI: boolean },
   ): Promise<{
     ok: boolean;
+    updatedKeys?: string[];
     notes?: string[];
     awaitingNarrative?: boolean;
+    instruction?: string;
   }> {
     exec.signal.throwIfAborted();
     if (exec.agent === undefined) {
@@ -476,26 +488,61 @@ export function createVirtualismTools(deps: Readonly<VirtualismToolsDeps>): Virt
     });
     return {
       ok: true,
+      ...(deltaApplied !== undefined ? { updatedKeys: Object.keys(deltaApplied) } : {}),
       ...(notes.length > 0 ? { notes } : {}),
       awaitingNarrative: true,
+      instruction: AWAITING_NARRATIVE_INSTRUCTION,
     };
   }
 
-  const commitTurnEffectsTool = defineTool({
-    name: COMMIT_TURN_EFFECTS_TOOL_NAME,
-    description:
-      'Merge partial public world state updates at the END of your response. Always write your narrative reply text first before calling this tool in the same response. Omit this tool if no public state changed.',
-    parameters: {
-      stateMerge: {
-        ...STATE_MERGE_PARAMETER_SPEC,
-        required: true,
+  function buildCommitTurnEffectsTool(stateMergeDescription: string): ToolDefinition {
+    return defineTool({
+      name: COMMIT_TURN_EFFECTS_TOOL_NAME,
+      description: COMMIT_TURN_EFFECTS_DESCRIPTION,
+      parameters: {
+        stateMerge: {
+          ...STATE_MERGE_PARAMETER_SPEC,
+          description: stateMergeDescription,
+          required: true,
+        },
       },
-    },
-    output: COMMIT_OUTPUT_SPEC,
-    execute(args, exec) {
-      return executeCommitTurnEffects({ stateMerge: args.stateMerge }, exec, { allowA2UI: false });
-    },
-  });
+      output: COMMIT_OUTPUT_SPEC,
+      execute(args, exec) {
+        return executeCommitTurnEffects({ stateMerge: args.stateMerge }, exec, {
+          allowA2UI: false,
+        });
+      },
+    });
+  }
+
+  const commitTurnEffectsTool = buildCommitTurnEffectsTool(STATE_MERGE_PARAMETER_SPEC.description);
+
+  function resolveCommitToolForScope(scope: ToolViewerScope): ToolDefinition {
+    if (!isAgentScope(scope)) {
+      return commitTurnEffectsTool;
+    }
+    const stateSession = resolveAuthoritativeStateSession(deps, scope.session);
+    const lock = deps.prompts.scenarioStateOf(stateSession);
+    if (lock === null) {
+      return commitTurnEffectsTool;
+    }
+    const cached = scopedCommitToolCache.get(lock);
+    if (cached !== undefined) {
+      return cached;
+    }
+    const schemaSummary = formatCompactPublicStateSchemaSummary(
+      lock.mergedStateContract,
+      lock.initialWorldState,
+    );
+    const scopedTool =
+      schemaSummary.length === 0
+        ? commitTurnEffectsTool
+        : buildCommitTurnEffectsTool(
+            `${STATE_MERGE_PARAMETER_SPEC.description}\nActive public state schema for this session: ${schemaSummary}`,
+          );
+    scopedCommitToolCache.set(lock, scopedTool);
+    return scopedTool;
+  }
 
   const renderA2UITool = defineTool({
     name: RENDER_A2UI_TOOL_NAME,
@@ -702,7 +749,7 @@ export function createVirtualismTools(deps: Readonly<VirtualismToolsDeps>): Virt
     get(name, scope) {
       const allowed = resolveActiveToolSetForScope(deps, scope);
       if (name === COMMIT_TURN_EFFECTS_TOOL_NAME) {
-        return allowed.allowCommit ? commitTurnEffectsTool : undefined;
+        return allowed.allowCommit ? resolveCommitToolForScope(scope) : undefined;
       }
       if (name === RENDER_A2UI_TOOL_NAME) {
         return allowed.allowRenderA2UI ? renderA2UITool : undefined;
@@ -716,7 +763,7 @@ export function createVirtualismTools(deps: Readonly<VirtualismToolsDeps>): Virt
       const allowed = resolveActiveToolSetForScope(deps, scope);
       const tools: ToolDefinition[] = [];
       if (allowed.allowCommit) {
-        tools.push(commitTurnEffectsTool);
+        tools.push(resolveCommitToolForScope(scope));
       }
       if (allowed.allowRenderA2UI) {
         tools.push(renderA2UITool);

@@ -26,7 +26,16 @@ export interface EphemeralContextInput {
   readonly stateContract?: Readonly<StateContractDef>;
   /** Set `false` for zero-state Companion sessions to omit `<current_state>`. Defaults to `true`. */
   readonly includeCurrentState?: boolean;
+  /**
+   * When `true` (and `includeCurrentState !== false`), appends a high-recency `<state_sync_directive>`
+   * after `<current_state>` reminding the model to call `commit_turn_effects` FIRST before prose.
+   * Defaults to `false`.
+   */
+  readonly includeStateSyncDirective?: boolean;
 }
+
+const STATE_SYNC_DIRECTIVE_LINE =
+  '  <state_sync_directive>Live UI reads &lt;current_state&gt; directly (prose alone never updates UI). If any public state field or collection entry debuts or changes this turn, call commit_turn_effects FIRST before writing narrative prose, then write your reply after the tool returns.</state_sync_directive>';
 
 function escapeXmlAttr(value: string): string {
   return value
@@ -70,6 +79,9 @@ export function buildEphemeralContextXml(input: Readonly<EphemeralContextInput>)
       input.stateContract,
     );
     sections.push(`  <current_state>${canonicalPublicState}</current_state>`);
+    if (input.includeStateSyncDirective === true) {
+      sections.push(STATE_SYNC_DIRECTIVE_LINE);
+    }
   }
 
   if (sections.length === 0) {
