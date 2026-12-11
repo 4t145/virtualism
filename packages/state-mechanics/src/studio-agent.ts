@@ -24,17 +24,33 @@ import type {
   VirtualismPromptsService,
 } from '@virtualism/prompt-composer';
 import {
+  assertNever,
+  type CapabilityConfigValue,
   type CasSha256,
+  type CastActorProfile,
   DomainError,
   extractStudioAssetMentions,
+  type FoldedLayerComposition,
   foldLayerStack,
   formatCasAssetUri,
+  inferSectionSlotFromLegacyOrder,
   inspectLayerPrimitives,
   isTopLevelProject,
+  type JsonObject,
+  type JsonValue,
+  type LayerId,
+  type LayerOpeningDef,
+  type LayerTriggerPatch,
   linearizeLayerIncludes,
   type MediaAssetSummary,
+  type ParsedStudioElementMention,
   PLUGIN_RECORD_TYPES,
   type PromptLayerDef,
+  type ResolvedLayerSection,
+  readCastCapability,
+  readOpeningsCapability,
+  type SandboxMechanicScriptDef,
+  type StateFieldSchema,
   type StudioSessionLockPayload,
   type VirtualismAssetsServiceFace,
   type VirtualismRpcRequest,
@@ -66,6 +82,7 @@ export {
 } from './studio-agent/tools.ts';
 
 export const MAX_HYDRATED_LAYERS_PER_TURN = 8;
+export const MAX_HYDRATED_ELEMENTS_PER_TURN = 16;
 export const MAX_HYDRATED_CAS_ASSETS_PER_TURN = 6;
 export const MAX_INLINE_SVG_BYTES = 8192;
 
@@ -205,6 +222,720 @@ function formatFocusedLayerSummaryXml(layer: Readonly<PromptLayerDef>): string {
   };
 
   return `  <focused_layer ${attrs.join(' ')}>${escapeXmlText(JSON.stringify(detailObj))}</focused_layer>`;
+}
+
+interface ElementHydrationScope {
+  readonly assets: VirtualismAssetsServiceFace;
+  readonly activeFolded?: FoldedLayerComposition;
+  readonly focusedLayer?: PromptLayerDef;
+  readonly focusedFolded?: FoldedLayerComposition;
+  readonly resolveFoldedForLayer: (layerId: LayerId) => FoldedLayerComposition | undefined;
+  readonly listAllLayers: () => readonly PromptLayerDef[];
+}
+
+function inferTriggerChannel(patch: Readonly<LayerTriggerPatch>): 'lore' | 'rule' {
+  return (
+    patch.channel ??
+    ((patch.anchors?.length ?? 0) === 0 && patch.cue === undefined && patch.guard !== undefined
+      ? 'rule'
+      : 'lore')
+  );
+}
+
+function resolveStateFieldSchemaAtPath(
+  fields: Readonly<Record<string, StateFieldSchema>> | undefined,
+  segments: readonly string[],
+): StateFieldSchema | undefined {
+  const first = segments[0];
+  if (fields === undefined || first === undefined || !Object.hasOwn(fields, first)) {
+    return undefined;
+  }
+  let current: StateFieldSchema | undefined = fields[first];
+  for (let i = 1; i < segments.length; i += 1) {
+    const seg = segments[i];
+    if (current === undefined || seg === undefined) {
+      return undefined;
+    }
+    if (current.kind === 'object') {
+      current = Object.hasOwn(current.properties, seg) ? current.properties[seg] : undefined;
+    } else if (current.kind === 'collection') {
+      if (Object.hasOwn(current.itemFields, seg)) {
+        current = current.itemFields[seg];
+      } else {
+        const nextSeg = segments[i + 1];
+        if (nextSeg !== undefined && Object.hasOwn(current.itemFields, nextSeg)) {
+          current = current.itemFields[nextSeg];
+          i += 1;
+        } else {
+          return undefined;
+        }
+      }
+    } else {
+      return undefined;
+    }
+  }
+  return current;
+}
+
+function isJsonObjectValue(value: JsonValue | undefined): value is Readonly<JsonObject> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function resolveInitialStateAtPath(
+  root: Readonly<JsonObject>,
+  segments: readonly string[],
+): JsonValue | undefined {
+  let current: JsonValue | undefined = root;
+  for (const seg of segments) {
+    if (!isJsonObjectValue(current) || !Object.hasOwn(current, seg)) {
+      return undefined;
+    }
+    current = current[seg];
+  }
+  return current;
+}
+
+function findSectionInFolded(
+  folded: Readonly<FoldedLayerComposition> | undefined,
+  targetId: string,
+): { readonly section: ResolvedLayerSection; readonly sourceLayerId?: LayerId } | undefined {
+  if (folded === undefined) {
+    return undefined;
+  }
+  const section = folded.sections.find((s) => s.id === targetId);
+  if (section === undefined) {
+    return undefined;
+  }
+  const sourceLayerId =
+    folded.provenance.sections[section.id]?.winningLayerId ??
+    folded.layerOrder[folded.layerOrder.length - 1];
+  return {
+    section,
+    ...(sourceLayerId !== undefined ? { sourceLayerId } : {}),
+  };
+}
+
+function formatReferencedSectionXml(
+  section: Readonly<
+    Pick<ResolvedLayerSection, 'id' | 'slot' | 'title' | 'before' | 'after' | 'actor' | 'content'>
+  >,
+  sourceLayerId?: LayerId,
+): string {
+  const attrs = [
+    `id="${escapeXmlAttr(section.id)}"`,
+    `slot="${escapeXmlAttr(section.slot)}"`,
+    ...(sourceLayerId !== undefined ? [`sourceLayerId="${escapeXmlAttr(sourceLayerId)}"`] : []),
+    ...(section.title !== undefined ? [`title="${escapeXmlAttr(section.title)}"`] : []),
+  ];
+  const payload = {
+    slot: section.slot,
+    ...(section.before !== undefined ? { before: section.before } : {}),
+    ...(section.after !== undefined ? { after: section.after } : {}),
+    ...(section.actor !== undefined ? { actor: section.actor } : {}),
+    content: section.content,
+  };
+  return `  <referenced_section ${attrs.join(' ')}>${escapeXmlText(JSON.stringify(payload))}</referenced_section>`;
+}
+
+function hydrateSectionMention(
+  scope: Readonly<ElementHydrationScope>,
+  mention: Extract<ParsedStudioElementMention, { readonly kind: 'section' }>,
+): string {
+  if (mention.layerId !== undefined) {
+    const explicitLayer = scope.assets.getLayer(mention.layerId);
+    const hasOwnSection =
+      explicitLayer?.sections !== undefined &&
+      Object.hasOwn(explicitLayer.sections, mention.targetId);
+    const explicitPatch = hasOwnSection ? explicitLayer.sections?.[mention.targetId] : undefined;
+    if (explicitPatch === null) {
+      return `  <missing_section id="${escapeXmlAttr(mention.targetId)}" layerId="${escapeXmlAttr(mention.layerId)}" />`;
+    }
+    const foldedHit = findSectionInFolded(
+      scope.resolveFoldedForLayer(mention.layerId),
+      mention.targetId,
+    );
+    if (foldedHit !== undefined) {
+      return formatReferencedSectionXml(foldedHit.section, foldedHit.sourceLayerId);
+    }
+    if (explicitLayer !== undefined && explicitPatch !== undefined) {
+      const slot = explicitPatch.slot ?? inferSectionSlotFromLegacyOrder(explicitPatch.order);
+      return formatReferencedSectionXml(
+        {
+          id: mention.targetId,
+          slot,
+          ...(explicitPatch.title !== undefined ? { title: explicitPatch.title } : {}),
+          ...(explicitPatch.before !== undefined && explicitPatch.before !== null
+            ? { before: explicitPatch.before }
+            : {}),
+          ...(explicitPatch.after !== undefined && explicitPatch.after !== null
+            ? { after: explicitPatch.after }
+            : {}),
+          ...(explicitPatch.actor !== undefined ? { actor: explicitPatch.actor } : {}),
+          content: explicitPatch.content,
+        },
+        explicitLayer.id,
+      );
+    }
+    return `  <missing_section id="${escapeXmlAttr(mention.targetId)}" layerId="${escapeXmlAttr(mention.layerId)}" />`;
+  }
+
+  const activeHit = findSectionInFolded(scope.activeFolded, mention.targetId);
+  if (activeHit !== undefined) {
+    return formatReferencedSectionXml(activeHit.section, activeHit.sourceLayerId);
+  }
+  const focusedHit = findSectionInFolded(scope.focusedFolded, mention.targetId);
+  if (focusedHit !== undefined) {
+    return formatReferencedSectionXml(focusedHit.section, focusedHit.sourceLayerId);
+  }
+
+  for (const layer of scope.listAllLayers()) {
+    if (layer.sections === undefined || !Object.hasOwn(layer.sections, mention.targetId)) {
+      continue;
+    }
+    const patch = layer.sections[mention.targetId];
+    if (patch === undefined || patch === null) {
+      continue;
+    }
+    const foldedHit = findSectionInFolded(scope.resolveFoldedForLayer(layer.id), mention.targetId);
+    if (foldedHit !== undefined) {
+      return formatReferencedSectionXml(foldedHit.section, foldedHit.sourceLayerId);
+    }
+    const slot = patch.slot ?? inferSectionSlotFromLegacyOrder(patch.order);
+    return formatReferencedSectionXml(
+      {
+        id: mention.targetId,
+        slot,
+        ...(patch.title !== undefined ? { title: patch.title } : {}),
+        ...(patch.before !== undefined && patch.before !== null ? { before: patch.before } : {}),
+        ...(patch.after !== undefined && patch.after !== null ? { after: patch.after } : {}),
+        ...(patch.actor !== undefined ? { actor: patch.actor } : {}),
+        content: patch.content,
+      },
+      layer.id,
+    );
+  }
+
+  return `  <missing_section id="${escapeXmlAttr(mention.targetId)}" />`;
+}
+
+function formatReferencedTriggerXml(
+  id: string,
+  channel: 'lore' | 'rule',
+  payload: unknown,
+  sourceLayerId?: LayerId,
+): string {
+  const attrs = [
+    `id="${escapeXmlAttr(id)}"`,
+    `channel="${escapeXmlAttr(channel)}"`,
+    ...(sourceLayerId !== undefined ? [`sourceLayerId="${escapeXmlAttr(sourceLayerId)}"`] : []),
+  ];
+  return `  <referenced_trigger ${attrs.join(' ')}>${escapeXmlText(JSON.stringify(payload))}</referenced_trigger>`;
+}
+
+function hydrateTriggerMention(
+  scope: Readonly<ElementHydrationScope>,
+  mention: Extract<ParsedStudioElementMention, { readonly kind: 'trigger' }>,
+): string {
+  if (mention.layerId !== undefined) {
+    const explicitLayer = scope.assets.getLayer(mention.layerId);
+    const hasOwnTrigger =
+      explicitLayer?.triggers !== undefined &&
+      Object.hasOwn(explicitLayer.triggers, mention.targetId);
+    const explicitPatch = hasOwnTrigger ? explicitLayer.triggers?.[mention.targetId] : undefined;
+    if (explicitPatch === null) {
+      return `  <missing_trigger id="${escapeXmlAttr(mention.targetId)}" layerId="${escapeXmlAttr(mention.layerId)}" />`;
+    }
+    const folded = scope.resolveFoldedForLayer(mention.layerId);
+    const resolved = folded?.triggers.find((t) => t.id === mention.targetId);
+    if (resolved !== undefined) {
+      const sourceLayerId =
+        folded?.provenance.triggers[resolved.id]?.winningLayerId ?? mention.layerId;
+      return formatReferencedTriggerXml(resolved.id, resolved.channel, resolved, sourceLayerId);
+    }
+    if (explicitLayer !== undefined && explicitPatch !== undefined) {
+      return formatReferencedTriggerXml(
+        mention.targetId,
+        inferTriggerChannel(explicitPatch),
+        explicitPatch,
+        explicitLayer.id,
+      );
+    }
+    return `  <missing_trigger id="${escapeXmlAttr(mention.targetId)}" layerId="${escapeXmlAttr(mention.layerId)}" />`;
+  }
+
+  for (const folded of [scope.activeFolded, scope.focusedFolded]) {
+    if (folded === undefined) {
+      continue;
+    }
+    const resolved = folded.triggers.find((t) => t.id === mention.targetId);
+    if (resolved !== undefined) {
+      const sourceLayerId =
+        folded.provenance.triggers[resolved.id]?.winningLayerId ??
+        folded.layerOrder[folded.layerOrder.length - 1];
+      return formatReferencedTriggerXml(resolved.id, resolved.channel, resolved, sourceLayerId);
+    }
+  }
+
+  if (
+    scope.focusedLayer?.triggers !== undefined &&
+    Object.hasOwn(scope.focusedLayer.triggers, mention.targetId)
+  ) {
+    const patch = scope.focusedLayer.triggers[mention.targetId];
+    if (patch !== undefined && patch !== null) {
+      return formatReferencedTriggerXml(
+        mention.targetId,
+        inferTriggerChannel(patch),
+        patch,
+        scope.focusedLayer.id,
+      );
+    }
+  }
+
+  for (const layer of scope.listAllLayers()) {
+    if (layer.triggers === undefined || !Object.hasOwn(layer.triggers, mention.targetId)) {
+      continue;
+    }
+    const patch = layer.triggers[mention.targetId];
+    if (patch === undefined || patch === null) {
+      continue;
+    }
+    const folded = scope.resolveFoldedForLayer(layer.id);
+    const resolved = folded?.triggers.find((t) => t.id === mention.targetId);
+    if (resolved !== undefined) {
+      const sourceLayerId = folded?.provenance.triggers[resolved.id]?.winningLayerId ?? layer.id;
+      return formatReferencedTriggerXml(resolved.id, resolved.channel, resolved, sourceLayerId);
+    }
+    return formatReferencedTriggerXml(
+      mention.targetId,
+      inferTriggerChannel(patch),
+      patch,
+      layer.id,
+    );
+  }
+
+  return `  <missing_trigger id="${escapeXmlAttr(mention.targetId)}" />`;
+}
+
+function resolveStateFieldInFolded(
+  folded: Readonly<FoldedLayerComposition> | undefined,
+  segments: readonly string[],
+):
+  | {
+      readonly schema?: StateFieldSchema;
+      readonly initialValue?: JsonValue;
+      readonly winningLayerId?: LayerId;
+    }
+  | undefined {
+  if (folded === undefined) {
+    return undefined;
+  }
+  const schema = resolveStateFieldSchemaAtPath(folded.stateContract?.fields, segments);
+  const initialValue = resolveInitialStateAtPath(folded.initialWorldState, segments);
+  if (schema === undefined && initialValue === undefined) {
+    return undefined;
+  }
+  const topKey = segments[0];
+  const winningLayerId =
+    topKey !== undefined ? folded.provenance.stateFields[topKey]?.winningLayerId : undefined;
+  return {
+    ...(schema !== undefined ? { schema } : {}),
+    ...(initialValue !== undefined ? { initialValue } : {}),
+    ...(winningLayerId !== undefined ? { winningLayerId } : {}),
+  };
+}
+
+function hydrateStateFieldMention(
+  scope: Readonly<ElementHydrationScope>,
+  mention: Extract<ParsedStudioElementMention, { readonly kind: 'state' }>,
+): string {
+  const segments = mention.fieldPath.split('.');
+  const topKey = segments[0];
+
+  if (mention.layerId !== undefined) {
+    const hit = resolveStateFieldInFolded(scope.resolveFoldedForLayer(mention.layerId), segments);
+    if (hit === undefined) {
+      return `  <missing_state_field path="${escapeXmlAttr(mention.fieldPath)}" layerId="${escapeXmlAttr(mention.layerId)}" />`;
+    }
+    return `  <referenced_state_field path="${escapeXmlAttr(mention.fieldPath)}">${escapeXmlText(JSON.stringify(hit))}</referenced_state_field>`;
+  }
+
+  for (const folded of [scope.activeFolded, scope.focusedFolded]) {
+    const hit = resolveStateFieldInFolded(folded, segments);
+    if (hit !== undefined) {
+      return `  <referenced_state_field path="${escapeXmlAttr(mention.fieldPath)}">${escapeXmlText(JSON.stringify(hit))}</referenced_state_field>`;
+    }
+  }
+
+  if (topKey !== undefined) {
+    for (const layer of scope.listAllLayers()) {
+      const touchesField =
+        (layer.state?.fieldsPatch !== undefined &&
+          Object.hasOwn(layer.state.fieldsPatch, topKey) &&
+          layer.state.fieldsPatch[topKey] !== null) ||
+        (layer.state?.initialStateMerge !== undefined &&
+          Object.hasOwn(layer.state.initialStateMerge, topKey) &&
+          layer.state.initialStateMerge[topKey] !== null);
+      if (!touchesField) {
+        continue;
+      }
+      const hit = resolveStateFieldInFolded(scope.resolveFoldedForLayer(layer.id), segments);
+      if (hit !== undefined) {
+        return `  <referenced_state_field path="${escapeXmlAttr(mention.fieldPath)}">${escapeXmlText(JSON.stringify(hit))}</referenced_state_field>`;
+      }
+    }
+  }
+
+  return `  <missing_state_field path="${escapeXmlAttr(mention.fieldPath)}" />`;
+}
+
+function findTableInFolded(
+  folded: Readonly<FoldedLayerComposition> | undefined,
+  tableKey: string,
+): { readonly table: JsonObject; readonly sourceLayerId?: LayerId } | undefined {
+  if (folded === undefined || !Object.hasOwn(folded.tables, tableKey)) {
+    return undefined;
+  }
+  const table = folded.tables[tableKey];
+  if (table === undefined) {
+    return undefined;
+  }
+  const sourceLayerId =
+    folded.provenance.tables?.[tableKey]?.winningLayerId ??
+    folded.layerOrder[folded.layerOrder.length - 1];
+  return {
+    table,
+    ...(sourceLayerId !== undefined ? { sourceLayerId } : {}),
+  };
+}
+
+function formatReferencedTableXml(
+  tableKey: string,
+  table: Readonly<JsonObject>,
+  sourceLayerId?: LayerId,
+): string {
+  const attrs = [
+    `key="${escapeXmlAttr(tableKey)}"`,
+    ...(sourceLayerId !== undefined ? [`sourceLayerId="${escapeXmlAttr(sourceLayerId)}"`] : []),
+  ];
+  return `  <referenced_table ${attrs.join(' ')}>${escapeXmlText(JSON.stringify(table))}</referenced_table>`;
+}
+
+function hydrateTableMention(
+  scope: Readonly<ElementHydrationScope>,
+  mention: Extract<ParsedStudioElementMention, { readonly kind: 'table' }>,
+): string {
+  if (mention.layerId !== undefined) {
+    const hit = findTableInFolded(scope.resolveFoldedForLayer(mention.layerId), mention.tableKey);
+    if (hit === undefined) {
+      return `  <missing_table key="${escapeXmlAttr(mention.tableKey)}" layerId="${escapeXmlAttr(mention.layerId)}" />`;
+    }
+    return formatReferencedTableXml(mention.tableKey, hit.table, hit.sourceLayerId);
+  }
+
+  for (const folded of [scope.activeFolded, scope.focusedFolded]) {
+    const hit = findTableInFolded(folded, mention.tableKey);
+    if (hit !== undefined) {
+      return formatReferencedTableXml(mention.tableKey, hit.table, hit.sourceLayerId);
+    }
+  }
+
+  for (const layer of scope.listAllLayers()) {
+    if (
+      layer.tables === undefined ||
+      !Object.hasOwn(layer.tables, mention.tableKey) ||
+      layer.tables[mention.tableKey] === null
+    ) {
+      continue;
+    }
+    const hit = findTableInFolded(scope.resolveFoldedForLayer(layer.id), mention.tableKey);
+    if (hit !== undefined) {
+      return formatReferencedTableXml(mention.tableKey, hit.table, hit.sourceLayerId);
+    }
+  }
+
+  return `  <missing_table key="${escapeXmlAttr(mention.tableKey)}" />`;
+}
+
+function findScriptInFolded(
+  folded: Readonly<FoldedLayerComposition> | undefined,
+  scriptId: string,
+): { readonly script: SandboxMechanicScriptDef; readonly sourceLayerId?: LayerId } | undefined {
+  if (folded === undefined) {
+    return undefined;
+  }
+  if (Object.hasOwn(folded.scripts, scriptId)) {
+    const direct = folded.scripts[scriptId];
+    if (direct !== undefined) {
+      const sourceLayerId =
+        folded.provenance.scripts?.[scriptId]?.winningLayerId ??
+        folded.layerOrder[folded.layerOrder.length - 1];
+      return {
+        script: direct,
+        ...(sourceLayerId !== undefined ? { sourceLayerId } : {}),
+      };
+    }
+  }
+  for (const [key, script] of Object.entries(folded.scripts)) {
+    if (script.id === scriptId) {
+      const sourceLayerId =
+        folded.provenance.scripts?.[key]?.winningLayerId ??
+        folded.layerOrder[folded.layerOrder.length - 1];
+      return {
+        script,
+        ...(sourceLayerId !== undefined ? { sourceLayerId } : {}),
+      };
+    }
+  }
+  return undefined;
+}
+
+function formatReferencedScriptXml(
+  script: Readonly<SandboxMechanicScriptDef>,
+  sourceLayerId?: LayerId,
+): string {
+  const attrs = [
+    `id="${escapeXmlAttr(script.id)}"`,
+    ...(script.description !== undefined && script.description.length > 0
+      ? [`description="${escapeXmlAttr(script.description)}"`]
+      : []),
+    ...(sourceLayerId !== undefined ? [`sourceLayerId="${escapeXmlAttr(sourceLayerId)}"`] : []),
+  ];
+  return `  <referenced_script ${attrs.join(' ')}>${escapeXmlText(script.code)}</referenced_script>`;
+}
+
+function hydrateScriptMention(
+  scope: Readonly<ElementHydrationScope>,
+  mention: Extract<ParsedStudioElementMention, { readonly kind: 'script' }>,
+): string {
+  if (mention.layerId !== undefined) {
+    const hit = findScriptInFolded(scope.resolveFoldedForLayer(mention.layerId), mention.scriptId);
+    if (hit === undefined) {
+      return `  <missing_script id="${escapeXmlAttr(mention.scriptId)}" layerId="${escapeXmlAttr(mention.layerId)}" />`;
+    }
+    return formatReferencedScriptXml(hit.script, hit.sourceLayerId);
+  }
+
+  for (const folded of [scope.activeFolded, scope.focusedFolded]) {
+    const hit = findScriptInFolded(folded, mention.scriptId);
+    if (hit !== undefined) {
+      return formatReferencedScriptXml(hit.script, hit.sourceLayerId);
+    }
+  }
+
+  for (const layer of scope.listAllLayers()) {
+    if (layer.scripts === undefined) {
+      continue;
+    }
+    let hasCandidate = false;
+    for (const [key, def] of Object.entries(layer.scripts)) {
+      if (def !== null && (key === mention.scriptId || def.id === mention.scriptId)) {
+        hasCandidate = true;
+        break;
+      }
+    }
+    if (!hasCandidate) {
+      continue;
+    }
+    const hit = findScriptInFolded(scope.resolveFoldedForLayer(layer.id), mention.scriptId);
+    if (hit !== undefined) {
+      return formatReferencedScriptXml(hit.script, hit.sourceLayerId);
+    }
+  }
+
+  return `  <missing_script id="${escapeXmlAttr(mention.scriptId)}" />`;
+}
+
+function hydrateFrontendUiMention(
+  scope: Readonly<ElementHydrationScope>,
+  mention: Extract<ParsedStudioElementMention, { readonly kind: 'ui' }>,
+): string {
+  const layer = scope.assets.getLayer(mention.layerId);
+  const foldedForUi = scope.resolveFoldedForLayer(mention.layerId);
+  const surface =
+    layer?.sandboxUi !== undefined && layer.sandboxUi !== null
+      ? layer.sandboxUi
+      : foldedForUi?.sandboxUi;
+  if (surface === undefined) {
+    return `  <missing_frontend layerId="${escapeXmlAttr(mention.layerId)}" />`;
+  }
+  const attrs = [
+    `layerId="${escapeXmlAttr(mention.layerId)}"`,
+    `mode="${escapeXmlAttr(surface.mode ?? 'hud')}"`,
+    ...(surface.title !== undefined ? [`title="${escapeXmlAttr(surface.title)}"`] : []),
+    ...(surface.heightPx !== undefined ? [`heightPx="${surface.heightPx}"`] : []),
+  ];
+  return `  <referenced_frontend ${attrs.join(' ')}>${escapeXmlText(surface.html)}</referenced_frontend>`;
+}
+
+function findActorInCapabilities(
+  capabilities: Readonly<Record<string, CapabilityConfigValue | null>> | undefined,
+  characterId: string,
+): CastActorProfile | undefined {
+  const cast = readCastCapability(capabilities);
+  for (const [id, profile] of Object.entries(cast.actors)) {
+    if (id === characterId) {
+      return profile;
+    }
+  }
+  return undefined;
+}
+
+function findActorSourceLayer(
+  scope: Readonly<ElementHydrationScope>,
+  folded: Readonly<FoldedLayerComposition>,
+  characterId: string,
+): LayerId | undefined {
+  for (let i = folded.layerOrder.length - 1; i >= 0; i -= 1) {
+    const lid = folded.layerOrder[i];
+    if (lid === undefined) {
+      continue;
+    }
+    const layer = scope.assets.getLayer(lid);
+    if (findActorInCapabilities(layer?.capabilities, characterId) !== undefined) {
+      return lid;
+    }
+  }
+  return folded.provenance.capabilities['cast']?.winningLayerId;
+}
+
+function formatReferencedActorXml(
+  actor: Readonly<CastActorProfile>,
+  sourceLayerId?: LayerId,
+): string {
+  const attrs = [
+    `id="${escapeXmlAttr(actor.id)}"`,
+    ...(sourceLayerId !== undefined ? [`sourceLayerId="${escapeXmlAttr(sourceLayerId)}"`] : []),
+  ];
+  return `  <referenced_actor ${attrs.join(' ')}>${escapeXmlText(JSON.stringify(actor))}</referenced_actor>`;
+}
+
+function hydrateActorMention(
+  scope: Readonly<ElementHydrationScope>,
+  mention: Extract<ParsedStudioElementMention, { readonly kind: 'actor' }>,
+): string {
+  if (mention.layerId !== undefined) {
+    const folded = scope.resolveFoldedForLayer(mention.layerId);
+    const actor = findActorInCapabilities(folded?.capabilities, mention.characterId);
+    if (actor === undefined) {
+      return `  <missing_actor id="${escapeXmlAttr(mention.characterId)}" layerId="${escapeXmlAttr(mention.layerId)}" />`;
+    }
+    const sourceLayerId =
+      folded !== undefined
+        ? (findActorSourceLayer(scope, folded, mention.characterId) ?? mention.layerId)
+        : mention.layerId;
+    return formatReferencedActorXml(actor, sourceLayerId);
+  }
+
+  for (const folded of [scope.activeFolded, scope.focusedFolded]) {
+    if (folded === undefined) {
+      continue;
+    }
+    const actor = findActorInCapabilities(folded.capabilities, mention.characterId);
+    if (actor !== undefined) {
+      return formatReferencedActorXml(
+        actor,
+        findActorSourceLayer(scope, folded, mention.characterId),
+      );
+    }
+  }
+
+  for (const layer of scope.listAllLayers()) {
+    const actor = findActorInCapabilities(layer.capabilities, mention.characterId);
+    if (actor !== undefined) {
+      return formatReferencedActorXml(actor, layer.id);
+    }
+  }
+
+  return `  <missing_actor id="${escapeXmlAttr(mention.characterId)}" />`;
+}
+
+function findOpeningInCapabilities(
+  capabilities: Readonly<Record<string, CapabilityConfigValue | null>> | undefined,
+  openingId: string,
+): LayerOpeningDef | undefined {
+  return readOpeningsCapability(capabilities).find((item) => item.id === openingId);
+}
+
+function findOpeningSourceLayer(
+  scope: Readonly<ElementHydrationScope>,
+  folded: Readonly<FoldedLayerComposition>,
+  openingId: string,
+): LayerId | undefined {
+  for (let i = folded.layerOrder.length - 1; i >= 0; i -= 1) {
+    const lid = folded.layerOrder[i];
+    if (lid === undefined) {
+      continue;
+    }
+    const layer = scope.assets.getLayer(lid);
+    if (findOpeningInCapabilities(layer?.capabilities, openingId) !== undefined) {
+      return lid;
+    }
+  }
+  return folded.provenance.capabilities['openings']?.winningLayerId;
+}
+
+function formatReferencedOpeningXml(
+  opening: Readonly<LayerOpeningDef>,
+  sourceLayerId?: LayerId,
+): string {
+  const attrs = [
+    `id="${escapeXmlAttr(opening.id)}"`,
+    `title="${escapeXmlAttr(opening.title)}"`,
+    ...(sourceLayerId !== undefined ? [`sourceLayerId="${escapeXmlAttr(sourceLayerId)}"`] : []),
+  ];
+  return `  <referenced_opening ${attrs.join(' ')}>${escapeXmlText(JSON.stringify(opening))}</referenced_opening>`;
+}
+
+function hydrateOpeningMention(
+  scope: Readonly<ElementHydrationScope>,
+  mention: Extract<ParsedStudioElementMention, { readonly kind: 'opening' }>,
+): string {
+  if (mention.layerId !== undefined) {
+    const folded = scope.resolveFoldedForLayer(mention.layerId);
+    const opening = findOpeningInCapabilities(folded?.capabilities, mention.openingId);
+    if (opening === undefined) {
+      return `  <missing_opening id="${escapeXmlAttr(mention.openingId)}" layerId="${escapeXmlAttr(mention.layerId)}" />`;
+    }
+    const sourceLayerId =
+      folded !== undefined
+        ? (findOpeningSourceLayer(scope, folded, mention.openingId) ?? mention.layerId)
+        : mention.layerId;
+    return formatReferencedOpeningXml(opening, sourceLayerId);
+  }
+
+  for (const folded of [scope.activeFolded, scope.focusedFolded]) {
+    if (folded === undefined) {
+      continue;
+    }
+    const opening = findOpeningInCapabilities(folded.capabilities, mention.openingId);
+    if (opening !== undefined) {
+      return formatReferencedOpeningXml(
+        opening,
+        findOpeningSourceLayer(scope, folded, mention.openingId),
+      );
+    }
+  }
+
+  for (const layer of scope.listAllLayers()) {
+    const opening = findOpeningInCapabilities(layer.capabilities, mention.openingId);
+    if (opening !== undefined) {
+      return formatReferencedOpeningXml(opening, layer.id);
+    }
+  }
+
+  return `  <missing_opening id="${escapeXmlAttr(mention.openingId)}" />`;
+}
+
+function hydrateLayerOrProjectMention(
+  scope: Readonly<ElementHydrationScope>,
+  layerId: LayerId,
+): string {
+  const layer = scope.assets.getLayer(layerId);
+  if (layer === undefined) {
+    return `  <missing_layer id="${escapeXmlAttr(layerId)}" />`;
+  }
+  const kind = layer.kind ?? (isTopLevelProject(layer) ? 'vrecipe' : 'vlayer');
+  return `  <referenced_layer id="${escapeXmlAttr(layer.id)}" kind="${escapeXmlAttr(kind)}">${escapeXmlText(JSON.stringify(layer))}</referenced_layer>`;
 }
 
 /**
@@ -423,8 +1154,10 @@ export class VirtualismStudioAgent {
   }
 
   /**
-   * Pre-step hydration hook appending `<studio_workspace_focus>` plus hydrated `@layer:<id>`
-   * definitions and `@cas:<sha256>` / `cas://sha256/<sha256>` media metadata + raster `ImageBlock`s.
+   * Pre-step hydration hook appending `<studio_workspace_focus>` plus fine-grained hydrated
+   * editable-element references (`@project`, `@layer`, `@section`, `@trigger`, `@state`, `@table`,
+   * `@script`, `@ui`, `@actor`, `@opening`) and `@cas:<sha256>` / `cas://sha256/<sha256>` media
+   * metadata + raster `ImageBlock`s.
    */
   async augmentPreStepMessages(
     input: Readonly<StudioAgentPreStepInput>,
@@ -433,6 +1166,31 @@ export class VirtualismStudioAgent {
 
     const studioLock = this.deps.prompts.studioSessionStateOf(input.session);
     const focusLines: string[] = [];
+    const foldedCache = new Map<LayerId, FoldedLayerComposition | null>();
+
+    const resolveFoldedForLayer = (layerId: LayerId): FoldedLayerComposition | undefined => {
+      const cached = foldedCache.get(layerId);
+      if (cached !== undefined) {
+        return cached ?? undefined;
+      }
+      const target = this.deps.assets.getLayer(layerId);
+      if (target === undefined) {
+        foldedCache.set(layerId, null);
+        return undefined;
+      }
+      try {
+        const linearized = linearizeLayerIncludes([target.id], (id) =>
+          this.deps.assets.getLayer(id),
+        );
+        const folded = foldLayerStack(linearized);
+        foldedCache.set(layerId, folded);
+        return folded;
+      } catch {
+        const singleFolded = foldLayerStack([target]);
+        foldedCache.set(layerId, singleFolded);
+        return singleFolded;
+      }
+    };
 
     if (studioLock?.activeProjectId !== undefined) {
       const project = this.deps.assets.getLayer(studioLock.activeProjectId);
@@ -441,7 +1199,9 @@ export class VirtualismStudioAgent {
           const linearized = linearizeLayerIncludes([project.id], (id) =>
             this.deps.assets.getLayer(id),
           );
-          const foldedSummary = summarizeFoldedComposition(foldLayerStack(linearized));
+          const foldedProject = foldLayerStack(linearized);
+          foldedCache.set(project.id, foldedProject);
+          const foldedSummary = summarizeFoldedComposition(foldedProject);
           focusLines.push(
             `  <active_project id="${escapeXmlAttr(project.id)}" title="${escapeXmlAttr(project.title)}">${escapeXmlText(
               JSON.stringify({
@@ -464,13 +1224,17 @@ export class VirtualismStudioAgent {
       }
     }
 
+    const focusedLayer =
+      studioLock?.focusedLayerId !== undefined
+        ? this.deps.assets.getLayer(studioLock.focusedLayerId)
+        : undefined;
+
     if (
       studioLock?.focusedLayerId !== undefined &&
       studioLock.focusedLayerId !== studioLock.activeProjectId
     ) {
-      const focused = this.deps.assets.getLayer(studioLock.focusedLayerId);
-      if (focused !== undefined) {
-        focusLines.push(formatFocusedLayerSummaryXml(focused));
+      if (focusedLayer !== undefined) {
+        focusLines.push(formatFocusedLayerSummaryXml(focusedLayer));
       } else {
         focusLines.push(
           `  <missing_focused_layer id="${escapeXmlAttr(studioLock.focusedLayerId)}" />`,
@@ -483,7 +1247,7 @@ export class VirtualismStudioAgent {
         ? `<studio_workspace_focus>\n${focusLines.join('\n')}\n</studio_workspace_focus>`
         : '<studio_workspace_focus empty="true" />';
 
-    // Collect user prompt text from current turn messages to hydrate @layer and @cas references
+    // Collect user prompt text from current turn messages to hydrate all @-element & @cas mentions
     const textChunks: string[] = [];
     for (const msg of input.messages) {
       if (msg.source.kind === 'virtualism:studio-context') {
@@ -499,21 +1263,100 @@ export class VirtualismStudioAgent {
     const assetLines: string[] = [];
     const imageBlocks: ImageBlock[] = [];
 
-    const hydratedLayerIds = mentions.layerIds.slice(0, MAX_HYDRATED_LAYERS_PER_TURN);
-    for (const layerId of hydratedLayerIds) {
-      const layer = this.deps.assets.getLayer(layerId);
-      if (layer === undefined) {
-        assetLines.push(`  <missing_layer id="${escapeXmlAttr(layerId)}" />`);
-      } else {
-        assetLines.push(
-          `  <referenced_layer id="${escapeXmlAttr(layer.id)}">${escapeXmlText(JSON.stringify(layer))}</referenced_layer>`,
-        );
+    const hasNonCasMentions = mentions.elements.some((m) => m.kind !== 'cas');
+    if (hasNonCasMentions) {
+      const activeFolded =
+        studioLock?.activeProjectId !== undefined
+          ? resolveFoldedForLayer(studioLock.activeProjectId)
+          : studioLock?.focusedLayerId !== undefined
+            ? resolveFoldedForLayer(studioLock.focusedLayerId)
+            : undefined;
+      const focusedFolded =
+        studioLock?.focusedLayerId !== undefined &&
+        studioLock.focusedLayerId !== studioLock.activeProjectId
+          ? resolveFoldedForLayer(studioLock.focusedLayerId)
+          : undefined;
+      let cachedCatalog: readonly PromptLayerDef[] | undefined;
+      const scope: ElementHydrationScope = {
+        assets: this.deps.assets,
+        ...(activeFolded !== undefined ? { activeFolded } : {}),
+        ...(focusedLayer !== undefined ? { focusedLayer } : {}),
+        ...(focusedFolded !== undefined ? { focusedFolded } : {}),
+        resolveFoldedForLayer,
+        listAllLayers: () => {
+          cachedCatalog ??= this.deps.assets.listLayers();
+          return cachedCatalog;
+        },
+      };
+
+      const emittedLayerIds = new Set<LayerId>();
+      let hydratedElements = 0;
+      let omittedElements = 0;
+
+      for (const mention of mentions.elements) {
+        if (mention.kind === 'cas') {
+          continue;
+        }
+        if (
+          (mention.kind === 'project' || mention.kind === 'layer') &&
+          emittedLayerIds.has(mention.layerId)
+        ) {
+          continue;
+        }
+        if (hydratedElements >= MAX_HYDRATED_ELEMENTS_PER_TURN) {
+          omittedElements += 1;
+          continue;
+        }
+
+        switch (mention.kind) {
+          case 'project':
+          case 'layer': {
+            emittedLayerIds.add(mention.layerId);
+            assetLines.push(hydrateLayerOrProjectMention(scope, mention.layerId));
+            break;
+          }
+          case 'section': {
+            assetLines.push(hydrateSectionMention(scope, mention));
+            break;
+          }
+          case 'trigger': {
+            assetLines.push(hydrateTriggerMention(scope, mention));
+            break;
+          }
+          case 'state': {
+            assetLines.push(hydrateStateFieldMention(scope, mention));
+            break;
+          }
+          case 'table': {
+            assetLines.push(hydrateTableMention(scope, mention));
+            break;
+          }
+          case 'script': {
+            assetLines.push(hydrateScriptMention(scope, mention));
+            break;
+          }
+          case 'ui': {
+            assetLines.push(hydrateFrontendUiMention(scope, mention));
+            break;
+          }
+          case 'actor': {
+            assetLines.push(hydrateActorMention(scope, mention));
+            break;
+          }
+          case 'opening': {
+            assetLines.push(hydrateOpeningMention(scope, mention));
+            break;
+          }
+          default:
+            assertNever(mention);
+        }
+
+        hydratedElements += 1;
       }
-    }
-    if (mentions.layerIds.length > MAX_HYDRATED_LAYERS_PER_TURN) {
-      assetLines.push(
-        `  <truncated_layers omittedCount="${mentions.layerIds.length - MAX_HYDRATED_LAYERS_PER_TURN}" />`,
-      );
+
+      if (omittedElements > 0) {
+        assetLines.push(`  <truncated_elements omittedCount="${omittedElements}" />`);
+      }
     }
 
     const hydratedCasShas = mentions.casSha256s.slice(0, MAX_HYDRATED_CAS_ASSETS_PER_TURN);

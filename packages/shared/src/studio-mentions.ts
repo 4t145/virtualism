@@ -1,4 +1,5 @@
 import {
+  assertNever,
   CAS_SHA256_PATTERN,
   type CasAssetUri,
   type CasSha256,
@@ -8,8 +9,122 @@ import {
   SLUG_ID_PATTERN,
 } from './ids.ts';
 
+export const STUDIO_PROJECT_MENTION_PREFIX = '@project:' as const;
 export const STUDIO_LAYER_MENTION_PREFIX = '@layer:' as const;
+export const STUDIO_SECTION_MENTION_PREFIX = '@section:' as const;
+export const STUDIO_TRIGGER_MENTION_PREFIX = '@trigger:' as const;
+export const STUDIO_STATE_MENTION_PREFIX = '@state:' as const;
+export const STUDIO_TABLE_MENTION_PREFIX = '@table:' as const;
+export const STUDIO_SCRIPT_MENTION_PREFIX = '@script:' as const;
+export const STUDIO_UI_MENTION_PREFIX = '@ui:' as const;
+export const STUDIO_ACTOR_MENTION_PREFIX = '@actor:' as const;
+export const STUDIO_OPENING_MENTION_PREFIX = '@opening:' as const;
 export const STUDIO_CAS_MENTION_PREFIX = '@cas:' as const;
+
+export type StudioMentionCategory =
+  | 'sections'
+  | 'triggers'
+  | 'state'
+  | 'scripts'
+  | 'capabilities'
+  | 'layers'
+  | 'media';
+
+export type StudioElementMentionKind =
+  | 'project'
+  | 'layer'
+  | 'section'
+  | 'trigger'
+  | 'state'
+  | 'table'
+  | 'script'
+  | 'ui'
+  | 'actor'
+  | 'opening'
+  | 'cas';
+
+export type ParsedStudioElementMention =
+  | {
+      readonly kind: 'project';
+      readonly category: 'layers';
+      readonly layerId: LayerId;
+      readonly canonical: string;
+    }
+  | {
+      readonly kind: 'layer';
+      readonly category: 'layers';
+      readonly layerId: LayerId;
+      readonly canonical: string;
+    }
+  | {
+      readonly kind: 'section';
+      readonly category: 'sections';
+      readonly targetId: string;
+      readonly layerId?: LayerId;
+      readonly canonical: string;
+    }
+  | {
+      readonly kind: 'trigger';
+      readonly category: 'triggers';
+      readonly targetId: string;
+      readonly layerId?: LayerId;
+      readonly canonical: string;
+    }
+  | {
+      readonly kind: 'state';
+      readonly category: 'state';
+      readonly fieldPath: string;
+      readonly layerId?: LayerId;
+      readonly canonical: string;
+    }
+  | {
+      readonly kind: 'table';
+      readonly category: 'state';
+      readonly tableKey: string;
+      readonly layerId?: LayerId;
+      readonly canonical: string;
+    }
+  | {
+      readonly kind: 'script';
+      readonly category: 'scripts';
+      readonly scriptId: string;
+      readonly layerId?: LayerId;
+      readonly canonical: string;
+    }
+  | {
+      readonly kind: 'ui';
+      readonly category: 'scripts';
+      readonly layerId: LayerId;
+      readonly canonical: string;
+    }
+  | {
+      readonly kind: 'actor';
+      readonly category: 'capabilities';
+      readonly characterId: string;
+      readonly layerId?: LayerId;
+      readonly canonical: string;
+    }
+  | {
+      readonly kind: 'opening';
+      readonly category: 'capabilities';
+      readonly openingId: string;
+      readonly layerId?: LayerId;
+      readonly canonical: string;
+    }
+  | {
+      readonly kind: 'cas';
+      readonly category: 'media';
+      readonly sha256: CasSha256;
+      readonly canonical: string;
+    };
+
+export type StudioPromptSegment =
+  | { readonly kind: 'text'; readonly text: string }
+  | {
+      readonly kind: 'mention';
+      readonly mention: ParsedStudioElementMention;
+      readonly raw: string;
+    };
 
 export interface MediaAssetSummary {
   readonly sha256: CasSha256;
@@ -31,6 +146,7 @@ export interface UploadMediaAssetInput {
 export interface StudioAssetMentions {
   readonly layerIds: readonly LayerId[];
   readonly casSha256s: readonly CasSha256[];
+  readonly elements: readonly ParsedStudioElementMention[];
 }
 
 export interface ActiveStudioAtQuery {
@@ -39,66 +155,387 @@ export interface ActiveStudioAtQuery {
   readonly query: string;
 }
 
-// Captures the full non-delimiter ASCII run after `@layer:` so invalid suffixes
-// (uppercase letters, slashes, >64-char slugs) fail `SLUG_ID_PATTERN` cleanly
-// instead of matching a truncated prefix, while stopping before CJK or punctuation.
-const LAYER_MENTION_PATTERN = /(?<![A-Za-z0-9_])@layer:([#$%&+\-./0-9=@A-Z\\^_a-z|~]+)/g;
+const ELEMENT_ID_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/;
+const STATE_FIELD_PATH_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/;
+const STATE_FIELD_SEGMENT_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9_-]*$/;
+const FORBIDDEN_ELEMENT_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'prototype',
+  'constructor',
+]);
 
-// Unified scan preserves appearance order across mixed `@cas:<sha256>` and `cas://sha256/<sha256>`
-// references while rejecting overlong or non-hex trailing characters.
-const CAS_REFERENCE_PATTERN = /(?<![A-Za-z0-9_])(?:@cas:|cas:\/\/sha256\/)([A-Za-z0-9_-]+)/g;
+// Unified scanner captures the full non-delimiter ASCII run after every supported `@<kind>:` or
+// `cas://sha256/` prefix so malformed suffixes (uppercase slugs, extra slashes, overlong digests)
+// fail validation cleanly instead of matching a truncated prefix, while stopping before CJK chars,
+// whitespace, and enclosing punctuation such as `,`, `;`, `)`, `]`, `"`, `'`, or `` ` ``.
+const STUDIO_MENTION_TOKEN_PATTERN =
+  /(?<![A-Za-z0-9_])(?:@(project|layer|section|trigger|state|table|script|ui|actor|opening|cas):|cas:\/\/sha256\/)([#$%&+\-./0-9=@A-Z\\^_a-z|~]+)/g;
 
+const TRAILING_DOTS_PATTERN = /\.+$/;
 const WHITESPACE_CHAR_PATTERN = /\s/;
+
+function formatQualifiedBody(target: string, layerId?: LayerId): string {
+  return layerId !== undefined ? `${layerId}/${target}` : target;
+}
+
+export function formatProjectMention(layerId: LayerId): string {
+  return `${STUDIO_PROJECT_MENTION_PREFIX}${layerId}`;
+}
 
 export function formatLayerMention(layerId: LayerId): string {
   return `${STUDIO_LAYER_MENTION_PREFIX}${layerId}`;
+}
+
+export function formatSectionMention(sectionId: string, layerId?: LayerId): string {
+  return `${STUDIO_SECTION_MENTION_PREFIX}${formatQualifiedBody(sectionId, layerId)}`;
+}
+
+export function formatTriggerMention(triggerId: string, layerId?: LayerId): string {
+  return `${STUDIO_TRIGGER_MENTION_PREFIX}${formatQualifiedBody(triggerId, layerId)}`;
+}
+
+export function formatStateFieldMention(fieldPath: string, layerId?: LayerId): string {
+  return `${STUDIO_STATE_MENTION_PREFIX}${formatQualifiedBody(fieldPath, layerId)}`;
+}
+
+export function formatTableMention(tableKey: string, layerId?: LayerId): string {
+  return `${STUDIO_TABLE_MENTION_PREFIX}${formatQualifiedBody(tableKey, layerId)}`;
+}
+
+export function formatScriptMention(scriptId: string, layerId?: LayerId): string {
+  return `${STUDIO_SCRIPT_MENTION_PREFIX}${formatQualifiedBody(scriptId, layerId)}`;
+}
+
+export function formatUiMention(layerId: LayerId): string {
+  return `${STUDIO_UI_MENTION_PREFIX}${layerId}`;
+}
+
+export function formatActorMention(characterId: string, layerId?: LayerId): string {
+  return `${STUDIO_ACTOR_MENTION_PREFIX}${formatQualifiedBody(characterId, layerId)}`;
+}
+
+export function formatOpeningMention(openingId: string, layerId?: LayerId): string {
+  return `${STUDIO_OPENING_MENTION_PREFIX}${formatQualifiedBody(openingId, layerId)}`;
 }
 
 export function formatCasMention(sha256: CasSha256): string {
   return `${STUDIO_CAS_MENTION_PREFIX}${sha256}`;
 }
 
-/**
- * Extracts canonical `@layer:<layerId>`, `@cas:<sha256>`, and `cas://sha256/<sha256>`
- * references from a Studio prompt, deduplicated in appearance order while ignoring invalid IDs.
- */
-export function extractStudioAssetMentions(text: string): StudioAssetMentions {
-  const layerIds: LayerId[] = [];
-  const seenLayers = new Set<LayerId>();
+function isValidElementId(value: string): boolean {
+  return (
+    ELEMENT_ID_PATTERN.test(value) && !FORBIDDEN_ELEMENT_KEYS.has(value) && !value.includes('..')
+  );
+}
 
-  for (const match of text.matchAll(LAYER_MENTION_PATTERN)) {
-    const rawCandidate = match[1];
-    if (rawCandidate === undefined) {
-      continue;
-    }
-    // Strip sentence-ending periods (e.g. "Update @layer:elena.") while keeping internal dots (`v1.2`).
-    const candidate = rawCandidate.replace(/\.+$/, '');
-    if (!SLUG_ID_PATTERN.test(candidate)) {
-      continue;
-    }
-    const layerId = parseLayerId(candidate);
-    if (!seenLayers.has(layerId)) {
-      seenLayers.add(layerId);
-      layerIds.push(layerId);
+function isValidStateFieldPath(value: string): boolean {
+  if (!STATE_FIELD_PATH_PATTERN.test(value)) {
+    return false;
+  }
+  const segments = value.split('.');
+  for (const segment of segments) {
+    if (!STATE_FIELD_SEGMENT_PATTERN.test(segment) || FORBIDDEN_ELEMENT_KEYS.has(segment)) {
+      return false;
     }
   }
+  return true;
+}
 
+function splitOptionalLayerQualifier(
+  body: string,
+): { readonly layerId?: LayerId; readonly target: string } | undefined {
+  const slashIndex = body.indexOf('/');
+  if (slashIndex === -1) {
+    return body.length > 0 ? { target: body } : undefined;
+  }
+  if (body.indexOf('/', slashIndex + 1) !== -1) {
+    return undefined;
+  }
+  const rawLayerId = body.slice(0, slashIndex);
+  const target = body.slice(slashIndex + 1);
+  if (target.length === 0 || !SLUG_ID_PATTERN.test(rawLayerId)) {
+    return undefined;
+  }
+  return {
+    layerId: parseLayerId(rawLayerId),
+    target,
+  };
+}
+
+function parseMentionKind(raw: string | undefined): StudioElementMentionKind | undefined {
+  if (raw === undefined) {
+    return 'cas';
+  }
+  switch (raw) {
+    case 'project':
+    case 'layer':
+    case 'section':
+    case 'trigger':
+    case 'state':
+    case 'table':
+    case 'script':
+    case 'ui':
+    case 'actor':
+    case 'opening':
+    case 'cas':
+      return raw;
+    default:
+      return undefined;
+  }
+}
+
+function parseMentionBody(
+  kind: StudioElementMentionKind,
+  body: string,
+): ParsedStudioElementMention | undefined {
+  if (body.length === 0) {
+    return undefined;
+  }
+
+  switch (kind) {
+    case 'project': {
+      if (!SLUG_ID_PATTERN.test(body)) {
+        return undefined;
+      }
+      const layerId = parseLayerId(body);
+      return {
+        kind: 'project',
+        category: 'layers',
+        layerId,
+        canonical: formatProjectMention(layerId),
+      };
+    }
+
+    case 'layer': {
+      if (!SLUG_ID_PATTERN.test(body)) {
+        return undefined;
+      }
+      const layerId = parseLayerId(body);
+      return {
+        kind: 'layer',
+        category: 'layers',
+        layerId,
+        canonical: formatLayerMention(layerId),
+      };
+    }
+
+    case 'ui': {
+      if (!SLUG_ID_PATTERN.test(body)) {
+        return undefined;
+      }
+      const layerId = parseLayerId(body);
+      return {
+        kind: 'ui',
+        category: 'scripts',
+        layerId,
+        canonical: formatUiMention(layerId),
+      };
+    }
+
+    case 'cas': {
+      if (!CAS_SHA256_PATTERN.test(body)) {
+        return undefined;
+      }
+      const sha256 = parseCasSha256(body);
+      return {
+        kind: 'cas',
+        category: 'media',
+        sha256,
+        canonical: formatCasMention(sha256),
+      };
+    }
+
+    case 'section': {
+      const qualified = splitOptionalLayerQualifier(body);
+      if (qualified === undefined || !isValidElementId(qualified.target)) {
+        return undefined;
+      }
+      return {
+        kind: 'section',
+        category: 'sections',
+        targetId: qualified.target,
+        ...(qualified.layerId !== undefined ? { layerId: qualified.layerId } : {}),
+        canonical: formatSectionMention(qualified.target, qualified.layerId),
+      };
+    }
+
+    case 'trigger': {
+      const qualified = splitOptionalLayerQualifier(body);
+      if (qualified === undefined || !isValidElementId(qualified.target)) {
+        return undefined;
+      }
+      return {
+        kind: 'trigger',
+        category: 'triggers',
+        targetId: qualified.target,
+        ...(qualified.layerId !== undefined ? { layerId: qualified.layerId } : {}),
+        canonical: formatTriggerMention(qualified.target, qualified.layerId),
+      };
+    }
+
+    case 'state': {
+      const qualified = splitOptionalLayerQualifier(body);
+      if (qualified === undefined || !isValidStateFieldPath(qualified.target)) {
+        return undefined;
+      }
+      return {
+        kind: 'state',
+        category: 'state',
+        fieldPath: qualified.target,
+        ...(qualified.layerId !== undefined ? { layerId: qualified.layerId } : {}),
+        canonical: formatStateFieldMention(qualified.target, qualified.layerId),
+      };
+    }
+
+    case 'table': {
+      const qualified = splitOptionalLayerQualifier(body);
+      if (qualified === undefined || !isValidElementId(qualified.target)) {
+        return undefined;
+      }
+      return {
+        kind: 'table',
+        category: 'state',
+        tableKey: qualified.target,
+        ...(qualified.layerId !== undefined ? { layerId: qualified.layerId } : {}),
+        canonical: formatTableMention(qualified.target, qualified.layerId),
+      };
+    }
+
+    case 'script': {
+      const qualified = splitOptionalLayerQualifier(body);
+      if (qualified === undefined || !isValidElementId(qualified.target)) {
+        return undefined;
+      }
+      return {
+        kind: 'script',
+        category: 'scripts',
+        scriptId: qualified.target,
+        ...(qualified.layerId !== undefined ? { layerId: qualified.layerId } : {}),
+        canonical: formatScriptMention(qualified.target, qualified.layerId),
+      };
+    }
+
+    case 'actor': {
+      const qualified = splitOptionalLayerQualifier(body);
+      if (qualified === undefined || !SLUG_ID_PATTERN.test(qualified.target)) {
+        return undefined;
+      }
+      return {
+        kind: 'actor',
+        category: 'capabilities',
+        characterId: qualified.target,
+        ...(qualified.layerId !== undefined ? { layerId: qualified.layerId } : {}),
+        canonical: formatActorMention(qualified.target, qualified.layerId),
+      };
+    }
+
+    case 'opening': {
+      const qualified = splitOptionalLayerQualifier(body);
+      if (qualified === undefined || !isValidElementId(qualified.target)) {
+        return undefined;
+      }
+      return {
+        kind: 'opening',
+        category: 'capabilities',
+        openingId: qualified.target,
+        ...(qualified.layerId !== undefined ? { layerId: qualified.layerId } : {}),
+        canonical: formatOpeningMention(qualified.target, qualified.layerId),
+      };
+    }
+
+    default:
+      return assertNever(kind);
+  }
+}
+
+/**
+ * Losslessly splits a Studio prompt into plain-text segments and validated element mention tokens,
+ * stripping sentence-ending periods back into adjacent text while rejecting malformed identifiers.
+ */
+export function tokenizeStudioMentions(text: string): readonly StudioPromptSegment[] {
+  if (text.length === 0) {
+    return [];
+  }
+
+  const segments: StudioPromptSegment[] = [];
+  let cursor = 0;
+
+  for (const match of text.matchAll(STUDIO_MENTION_TOKEN_PATTERN)) {
+    const matchIndex = match.index;
+    const rawBody = match[2];
+    if (matchIndex === undefined || rawBody === undefined) {
+      continue;
+    }
+
+    // Strip sentence-ending periods (e.g. "Update @state:pc.hp.") back into surrounding text
+    // while preserving internal dots (`v1.2`, `pc.abilities.str`).
+    const trailingDots = TRAILING_DOTS_PATTERN.exec(rawBody);
+    const trailingDotCount = trailingDots !== null ? trailingDots[0].length : 0;
+    const body = trailingDotCount > 0 ? rawBody.slice(0, -trailingDotCount) : rawBody;
+
+    const kind = parseMentionKind(match[1]);
+    if (kind === undefined) {
+      continue;
+    }
+    const mention = parseMentionBody(kind, body);
+    if (mention === undefined) {
+      continue;
+    }
+
+    const tokenEnd = matchIndex + match[0].length - trailingDotCount;
+    if (matchIndex > cursor) {
+      segments.push({ kind: 'text', text: text.slice(cursor, matchIndex) });
+    }
+    segments.push({
+      kind: 'mention',
+      mention,
+      raw: text.slice(matchIndex, tokenEnd),
+    });
+    cursor = tokenEnd;
+  }
+
+  if (cursor < text.length) {
+    segments.push({ kind: 'text', text: text.slice(cursor) });
+  }
+
+  return segments;
+}
+
+/**
+ * Extracts canonical Studio editable-element references (`@project:`, `@layer:`, `@section:`,
+ * `@trigger:`, `@state:`, `@table:`, `@script:`, `@ui:`, `@actor:`, `@opening:`, `@cas:`,
+ * and `cas://sha256/...`) deduplicated in appearance order while ignoring invalid tokens.
+ */
+export function extractStudioAssetMentions(text: string): StudioAssetMentions {
+  const elements: ParsedStudioElementMention[] = [];
+  const seenCanonical = new Set<string>();
+  const layerIds: LayerId[] = [];
+  const seenLayers = new Set<LayerId>();
   const casSha256s: CasSha256[] = [];
   const seenCas = new Set<CasSha256>();
 
-  for (const match of text.matchAll(CAS_REFERENCE_PATTERN)) {
-    const candidate = match[1];
-    if (candidate === undefined || !CAS_SHA256_PATTERN.test(candidate)) {
+  for (const segment of tokenizeStudioMentions(text)) {
+    if (segment.kind !== 'mention') {
       continue;
     }
-    const sha256 = parseCasSha256(candidate);
-    if (!seenCas.has(sha256)) {
-      seenCas.add(sha256);
-      casSha256s.push(sha256);
+    const { mention } = segment;
+    if (!seenCanonical.has(mention.canonical)) {
+      seenCanonical.add(mention.canonical);
+      elements.push(mention);
+    }
+    if (
+      (mention.kind === 'layer' || mention.kind === 'project') &&
+      !seenLayers.has(mention.layerId)
+    ) {
+      seenLayers.add(mention.layerId);
+      layerIds.push(mention.layerId);
+    } else if (mention.kind === 'cas' && !seenCas.has(mention.sha256)) {
+      seenCas.add(mention.sha256);
+      casSha256s.push(mention.sha256);
     }
   }
 
-  return { layerIds, casSha256s };
+  return { layerIds, casSha256s, elements };
 }
 
 /**

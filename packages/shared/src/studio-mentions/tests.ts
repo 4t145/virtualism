@@ -3,21 +3,56 @@ import {
   detectActiveStudioAtQuery,
   extractStudioAssetMentions,
   foldLayerStack,
+  formatActorMention,
   formatCasMention,
   formatLayerMention,
+  formatOpeningMention,
+  formatProjectMention,
+  formatScriptMention,
+  formatSectionMention,
+  formatStateFieldMention,
+  formatTableMention,
+  formatTriggerMention,
+  formatUiMention,
   parseCasSha256,
   parseLayerId,
   parsePromptLayerDef,
   sandboxUiLayoutModeSchema,
   sandboxUiSurfaceDefSchema,
+  tokenizeStudioMentions,
 } from '../index.ts';
 
 const SHA_A = parseCasSha256('0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef');
 const SHA_B = parseCasSha256('fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210');
 
 describe('studio-mentions grammar and helpers', () => {
-  it('formats canonical @layer and @cas mention tokens', () => {
-    expect(formatLayerMention(parseLayerId('elena.v1_alpha-01'))).toBe('@layer:elena.v1_alpha-01');
+  it('formats canonical mention tokens across all 11 editable element kinds', () => {
+    const layerId = parseLayerId('elena.v1_alpha-01');
+    const projectId = parseLayerId('skyship-odyssey');
+
+    expect(formatProjectMention(projectId)).toBe('@project:skyship-odyssey');
+    expect(formatLayerMention(layerId)).toBe('@layer:elena.v1_alpha-01');
+    expect(formatSectionMention('dm-core')).toBe('@section:dm-core');
+    expect(formatSectionMention('dm-core', layerId)).toBe('@section:elena.v1_alpha-01/dm-core');
+    expect(formatTriggerMention('low-hp')).toBe('@trigger:low-hp');
+    expect(formatTriggerMention('low-hp', layerId)).toBe('@trigger:elena.v1_alpha-01/low-hp');
+    expect(formatStateFieldMention('pc.abilities.str')).toBe('@state:pc.abilities.str');
+    expect(formatStateFieldMention('pc.hp', projectId)).toBe('@state:skyship-odyssey/pc.hp');
+    expect(formatTableMention('loot_weights')).toBe('@table:loot_weights');
+    expect(formatTableMention('loot_weights', projectId)).toBe(
+      '@table:skyship-odyssey/loot_weights',
+    );
+    expect(formatScriptMention('storm_check')).toBe('@script:storm_check');
+    expect(formatScriptMention('storm_check', layerId)).toBe(
+      '@script:elena.v1_alpha-01/storm_check',
+    );
+    expect(formatUiMention(projectId)).toBe('@ui:skyship-odyssey');
+    expect(formatActorMention('valen')).toBe('@actor:valen');
+    expect(formatActorMention('valen', layerId)).toBe('@actor:elena.v1_alpha-01/valen');
+    expect(formatOpeningMention('opening-harbor')).toBe('@opening:opening-harbor');
+    expect(formatOpeningMention('opening-harbor', projectId)).toBe(
+      '@opening:skyship-odyssey/opening-harbor',
+    );
     expect(formatCasMention(SHA_A)).toBe(`@cas:${SHA_A}`);
   });
 
@@ -37,15 +72,265 @@ describe('studio-mentions grammar and helpers', () => {
       parseLayerId('dockside'),
     ]);
     expect(extracted.casSha256s).toEqual([SHA_B, SHA_A]);
+    expect(extracted.elements.map((el) => el.canonical)).toEqual([
+      '@layer:elena',
+      '@layer:mist-harbor',
+      '@layer:v1.2_alpha',
+      '@layer:dockside',
+      `@cas:${SHA_B}`,
+      `@cas:${SHA_A}`,
+    ]);
   });
 
-  it('ignores malformed layer IDs, invalid CAS hashes, and embedded email-like tokens', () => {
+  it('parses all 11 mention kinds including layer-qualified targets and deep dotted state paths', () => {
+    const prompt = [
+      'Refactor @project:my-rpg and @layer:rules-base (also re-referencing @layer:my-rpg).',
+      'Trim @section:combat-rules and @section:rules-base/intro.v1.',
+      'Tighten @trigger:low_hp and @trigger:rules-base/ambush-rule.',
+      'Raise @state:pc.abilities.str and @state:rules-base/combat.round.',
+      'Sync @table:weapons_v2 and @table:rules-base/loot_table.',
+      'Fix @script:damage_roll and @script:rules-base/critCheck.',
+      'Redesign @ui:my-rpg for @actor:valen and @actor:cast-pack/elena.',
+      'Rewrite @opening:opening-dock and @opening:my-rpg/opening-alt.',
+      `Attach @cas:${SHA_A} and cas://sha256/${SHA_A}.`,
+    ].join('\n');
+
+    const extracted = extractStudioAssetMentions(prompt);
+
+    // layerIds includes unique IDs from both @project and @layer in appearance order
+    expect(extracted.layerIds).toEqual([parseLayerId('my-rpg'), parseLayerId('rules-base')]);
+    expect(extracted.casSha256s).toEqual([SHA_A]);
+
+    expect(extracted.elements).toEqual([
+      {
+        kind: 'project',
+        category: 'layers',
+        layerId: parseLayerId('my-rpg'),
+        canonical: '@project:my-rpg',
+      },
+      {
+        kind: 'layer',
+        category: 'layers',
+        layerId: parseLayerId('rules-base'),
+        canonical: '@layer:rules-base',
+      },
+      {
+        kind: 'layer',
+        category: 'layers',
+        layerId: parseLayerId('my-rpg'),
+        canonical: '@layer:my-rpg',
+      },
+      {
+        kind: 'section',
+        category: 'sections',
+        targetId: 'combat-rules',
+        canonical: '@section:combat-rules',
+      },
+      {
+        kind: 'section',
+        category: 'sections',
+        targetId: 'intro.v1',
+        layerId: parseLayerId('rules-base'),
+        canonical: '@section:rules-base/intro.v1',
+      },
+      {
+        kind: 'trigger',
+        category: 'triggers',
+        targetId: 'low_hp',
+        canonical: '@trigger:low_hp',
+      },
+      {
+        kind: 'trigger',
+        category: 'triggers',
+        targetId: 'ambush-rule',
+        layerId: parseLayerId('rules-base'),
+        canonical: '@trigger:rules-base/ambush-rule',
+      },
+      {
+        kind: 'state',
+        category: 'state',
+        fieldPath: 'pc.abilities.str',
+        canonical: '@state:pc.abilities.str',
+      },
+      {
+        kind: 'state',
+        category: 'state',
+        fieldPath: 'combat.round',
+        layerId: parseLayerId('rules-base'),
+        canonical: '@state:rules-base/combat.round',
+      },
+      {
+        kind: 'table',
+        category: 'state',
+        tableKey: 'weapons_v2',
+        canonical: '@table:weapons_v2',
+      },
+      {
+        kind: 'table',
+        category: 'state',
+        tableKey: 'loot_table',
+        layerId: parseLayerId('rules-base'),
+        canonical: '@table:rules-base/loot_table',
+      },
+      {
+        kind: 'script',
+        category: 'scripts',
+        scriptId: 'damage_roll',
+        canonical: '@script:damage_roll',
+      },
+      {
+        kind: 'script',
+        category: 'scripts',
+        scriptId: 'critCheck',
+        layerId: parseLayerId('rules-base'),
+        canonical: '@script:rules-base/critCheck',
+      },
+      {
+        kind: 'ui',
+        category: 'scripts',
+        layerId: parseLayerId('my-rpg'),
+        canonical: '@ui:my-rpg',
+      },
+      {
+        kind: 'actor',
+        category: 'capabilities',
+        characterId: 'valen',
+        canonical: '@actor:valen',
+      },
+      {
+        kind: 'actor',
+        category: 'capabilities',
+        characterId: 'elena',
+        layerId: parseLayerId('cast-pack'),
+        canonical: '@actor:cast-pack/elena',
+      },
+      {
+        kind: 'opening',
+        category: 'capabilities',
+        openingId: 'opening-dock',
+        canonical: '@opening:opening-dock',
+      },
+      {
+        kind: 'opening',
+        category: 'capabilities',
+        openingId: 'opening-alt',
+        layerId: parseLayerId('my-rpg'),
+        canonical: '@opening:my-rpg/opening-alt',
+      },
+      {
+        kind: 'cas',
+        category: 'media',
+        sha256: SHA_A,
+        canonical: `@cas:${SHA_A}`,
+      },
+    ]);
+
+    // Verify exactOptionalPropertyTypes hygiene: unqualified mentions omit layerId key
+    const unqualifiedSection = extracted.elements.find(
+      (e) => e.canonical === '@section:combat-rules',
+    );
+    expect(unqualifiedSection).toBeDefined();
+    expect(unqualifiedSection !== undefined && Object.hasOwn(unqualifiedSection, 'layerId')).toBe(
+      false,
+    );
+  });
+
+  it('tokenizes prompts losslessly across CJK boundaries, sentence punctuation, and CAS URIs', () => {
+    expect(tokenizeStudioMentions('')).toEqual([]);
+    expect(tokenizeStudioMentions('plain text only')).toEqual([
+      { kind: 'text', text: 'plain text only' },
+    ]);
+
+    const cjkPrompt = '请精简 @section:dm-core，并把 @state:pc.hp 上限调高。';
+    const cjkSegments = tokenizeStudioMentions(cjkPrompt);
+    expect(cjkSegments).toEqual([
+      { kind: 'text', text: '请精简 ' },
+      {
+        kind: 'mention',
+        raw: '@section:dm-core',
+        mention: {
+          kind: 'section',
+          category: 'sections',
+          targetId: 'dm-core',
+          canonical: '@section:dm-core',
+        },
+      },
+      { kind: 'text', text: '，并把 ' },
+      {
+        kind: 'mention',
+        raw: '@state:pc.hp',
+        mention: {
+          kind: 'state',
+          category: 'state',
+          fieldPath: 'pc.hp',
+          canonical: '@state:pc.hp',
+        },
+      },
+      { kind: 'text', text: ' 上限调高。' },
+    ]);
+
+    const punctuatedPrompt = `Update @state:pc.hp. Check (@section:base-lore/combat-rules)... and <img src="cas://sha256/${SHA_B}" />!`;
+    const punctuatedSegments = tokenizeStudioMentions(punctuatedPrompt);
+    expect(punctuatedSegments).toEqual([
+      { kind: 'text', text: 'Update ' },
+      {
+        kind: 'mention',
+        raw: '@state:pc.hp',
+        mention: {
+          kind: 'state',
+          category: 'state',
+          fieldPath: 'pc.hp',
+          canonical: '@state:pc.hp',
+        },
+      },
+      { kind: 'text', text: '. Check (' },
+      {
+        kind: 'mention',
+        raw: '@section:base-lore/combat-rules',
+        mention: {
+          kind: 'section',
+          category: 'sections',
+          targetId: 'combat-rules',
+          layerId: parseLayerId('base-lore'),
+          canonical: '@section:base-lore/combat-rules',
+        },
+      },
+      { kind: 'text', text: ')... and <img src="' },
+      {
+        kind: 'mention',
+        raw: `cas://sha256/${SHA_B}`,
+        mention: {
+          kind: 'cas',
+          category: 'media',
+          sha256: SHA_B,
+          canonical: `@cas:${SHA_B}`,
+        },
+      },
+      { kind: 'text', text: '" />!' },
+    ]);
+
+    // Lossless roundtrip check
+    const reconstruct = (input: string): string =>
+      tokenizeStudioMentions(input)
+        .map((seg) => (seg.kind === 'text' ? seg.text : seg.raw))
+        .join('');
+    expect(reconstruct(cjkPrompt)).toBe(cjkPrompt);
+    expect(reconstruct(punctuatedPrompt)).toBe(punctuatedPrompt);
+  });
+
+  it('ignores malformed IDs, invalid state paths, forbidden keys, and embedded email-like tokens', () => {
     const overlongLayer = 'a'.repeat(65);
+    const overlongTarget = 'b'.repeat(129);
     const overlongSha = `${SHA_A}0`;
     const upperSha = SHA_A.toUpperCase();
     const prompt = [
       `Invalid layers: @layer:UpperCase @layer:-leading @layer:../escape @layer:foo/bar @layer:${overlongLayer} @layer: @layer:...`,
-      `Embedded email: user@layer:elena foo@cas:${SHA_A} notcas://sha256/${SHA_B}`,
+      `Invalid project/ui: @project:UpperCase @project:a/b @ui:UpperCase @ui:a/b`,
+      `Invalid qualified targets: @section:/no-layer @section:base-lore/ @section:Upper/sec @section:a/b/c @section:../escape @section:${overlongTarget}`,
+      `Invalid state paths: @state:pc..hp @state:-hp @state:pc.-hp @state:pc.__proto__ @state:constructor @state:${overlongTarget}`,
+      `Invalid prototype keys: @section:__proto__ @trigger:prototype @table:constructor @script:__proto__ @opening:prototype`,
+      `Invalid actor: @actor:UpperCase @actor:-bad @actor:a/b/c`,
+      `Embedded email: user@layer:elena foo@cas:${SHA_A} bar@section:dm-core baz@state:pc.hp notcas://sha256/${SHA_B}`,
       `Invalid CAS: @cas:deadbeef @cas:${upperSha} @cas:${overlongSha} cas://sha256/${upperSha} cas://sha256/${overlongSha}`,
       `Valid survivor: @layer:ok-layer and @cas:${SHA_A}`,
     ].join('\n');
@@ -53,7 +338,25 @@ describe('studio-mentions grammar and helpers', () => {
     expect(extractStudioAssetMentions(prompt)).toEqual({
       layerIds: [parseLayerId('ok-layer')],
       casSha256s: [SHA_A],
+      elements: [
+        {
+          kind: 'layer',
+          category: 'layers',
+          layerId: parseLayerId('ok-layer'),
+          canonical: '@layer:ok-layer',
+        },
+        {
+          kind: 'cas',
+          category: 'media',
+          sha256: SHA_A,
+          canonical: `@cas:${SHA_A}`,
+        },
+      ],
     });
+
+    // Malformed tokens stay untouched inside surrounding text segments
+    const invalidOnly = 'Keep @state:pc..hp and @section:__proto__ as plain text.';
+    expect(tokenizeStudioMentions(invalidOnly)).toEqual([{ kind: 'text', text: invalidOnly }]);
   });
 
   it('detects active @ autocomplete queries at cursorOffset accurately', () => {

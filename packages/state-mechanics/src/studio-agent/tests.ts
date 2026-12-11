@@ -614,6 +614,10 @@ describe('VirtualismStudioAgent, scoped Studio tools, and multimodal hydration',
       expect(studioSection?.interpolate).toBe(false);
       const assembledStudioPrompt = studioSection?.text() ?? '';
       expect(assembledStudioPrompt).toContain('<studio_architect_role>');
+      expect(assembledStudioPrompt).toContain('<studio_element_mentions>');
+      expect(assembledStudioPrompt).toContain('@section:<sectionId>');
+      expect(assembledStudioPrompt).toContain('@state:<fieldPath>');
+      expect(assembledStudioPrompt).toContain('@ui:<layerId>');
       expect(assembledStudioPrompt).toContain('window.Virtualism.onState');
       expect(assembledStudioPrompt).toContain('var(--vt-surface-canvas)');
       expect(assembledStudioPrompt).not.toContain('STORY_PREFIX');
@@ -1024,7 +1028,7 @@ describe('VirtualismStudioAgent, scoped Studio tools, and multimodal hydration',
       expect(textPart).toContain('<studio_workspace_focus>');
       expect(textPart).toContain('<active_project id="main-project"');
       expect(textPart).toContain('<focused_layer id="base-lore"');
-      expect(textPart).toContain('<referenced_layer id="base-lore">');
+      expect(textPart).toContain('<referenced_layer id="base-lore" kind="vlayer">');
       expect(textPart).toContain('Seven floating islands orbit the storm core.');
       expect(textPart).toContain('<missing_layer id="unknown-layer" />');
       expect(textPart).toContain(`uri="${pngAsset.uri}"`);
@@ -1075,6 +1079,352 @@ describe('VirtualismStudioAgent, scoped Studio tools, and multimodal hydration',
       expect((augmentedOnThrow[1]?.content ?? []).filter((b) => b.type === 'image')).toHaveLength(
         0,
       );
+    } finally {
+      fakeAgents.detachAll();
+      await ctx.fiber.dispose();
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('hydrates all 11 editable-element mention kinds, catalog fallbacks, missing tags, and truncation bounds', async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), 'vt-studio-elements-hydrate-test-'));
+    const { ctx } = await bootBaseContext();
+    const fakeAgents = createFakeAgentRegistry(ctx);
+
+    try {
+      const assets = createInMemoryAssets();
+      const avatarAsset = assets.putCasBlob(
+        new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01]),
+        'image/png',
+        'aria-avatar.png',
+      );
+
+      assets.service.saveLayer(
+        parsePromptLayerDef({
+          id: parseLayerId('base-mechanics'),
+          version: '1.0.0',
+          title: 'Skyship Base Mechanics',
+          kind: 'vlayer',
+          sections: {
+            'combat-rules': {
+              slot: 'body',
+              title: 'Combat Rules',
+              after: ['setting'],
+              content: 'Resolve boarding actions with contested agility checks.',
+            },
+          },
+          triggers: {
+            'storm-lore': {
+              channel: 'lore',
+              anchors: ['tempest', 'maelstrom'],
+              content: 'The Maelstrom rips copper sails apart.',
+            },
+            'low-hull': {
+              channel: 'rule',
+              guard: 'state.pc.hp <= 10',
+              content: 'Warn the crew that structural integrity is critical.',
+            },
+          },
+          state: {
+            fieldsPatch: {
+              pc: {
+                kind: 'object',
+                properties: {
+                  hp: { kind: 'integer', min: 0, max: 100, description: 'Current health' },
+                  abilities: {
+                    kind: 'object',
+                    properties: {
+                      str: { kind: 'integer', min: 1, max: 20, description: 'Strength' },
+                    },
+                  },
+                },
+              },
+              combat: {
+                kind: 'object',
+                properties: {
+                  enemies: {
+                    kind: 'collection',
+                    itemFields: {
+                      hp: { kind: 'integer', min: 0, max: 200 },
+                    },
+                  },
+                },
+              },
+            },
+            initialStateMerge: {
+              pc: {
+                hp: 42,
+                abilities: { str: 16 },
+              },
+              combat: {
+                enemies: {
+                  drake_1: { hp: 35 },
+                },
+              },
+            },
+          },
+          tables: {
+            loot_weights: { common: 70, rare: 25, relic: 5 },
+          },
+          scripts: {
+            storm_check: {
+              id: 'storm_check',
+              description: 'Roll storm survival check',
+              code: 'return { ok: true, roll: ctx.dice.roll("1d20").total };',
+            },
+          },
+          capabilities: {
+            cast: {
+              actors: {
+                aria: {
+                  id: 'aria',
+                  name: 'Captain Aria',
+                  aliases: ['Aria'],
+                  presentation: {
+                    avatar: avatarAsset.uri,
+                    accentHue: 210,
+                  },
+                },
+              },
+            },
+          },
+        }),
+      );
+
+      assets.service.saveLayer(
+        parsePromptLayerDef({
+          id: parseLayerId('main-rpg'),
+          version: '1.0.0',
+          title: 'Skyship Chronicles',
+          kind: 'vrecipe',
+          includes: [parseLayerId('base-mechanics')],
+          sections: {
+            setting: {
+              slot: 'preamble',
+              title: 'Premise',
+              content: 'Floating bastions drift above the clouds.',
+            },
+          },
+          capabilities: {
+            openings: {
+              items: {
+                'opening-deck': {
+                  id: 'opening-deck',
+                  title: 'Storm on the Foredeck',
+                  segments: [
+                    {
+                      kind: 'narration',
+                      id: 'seg-1',
+                      markdown: 'Lightning cracks across the brass rigging.',
+                      closed: true,
+                    },
+                  ],
+                },
+              },
+            },
+          },
+          sandboxUi: {
+            mode: 'stage',
+            title: 'Skyship Bridge HUD',
+            heightPx: 480,
+            html: '<main data-bridge="true"><h1>Bridge</h1></main>',
+          },
+        }),
+      );
+
+      // Unattached library layer to verify explicit <layerId>/<id> and catalog scan fallbacks
+      assets.service.saveLayer(
+        parsePromptLayerDef({
+          id: parseLayerId('external-pack'),
+          version: '1.0.0',
+          title: 'External Lore Pack',
+          kind: 'vlayer',
+          sections: {
+            'extra-sec': {
+              slot: 'postamble',
+              title: 'Appendix',
+              content: 'External appendix lore text.',
+            },
+          },
+          tables: {
+            catalog_table: { guild: 'Navigators' },
+          },
+          capabilities: {
+            cast: {
+              actors: {
+                valen: {
+                  id: 'valen',
+                  name: 'Quartermaster Valen',
+                  presentation: {},
+                },
+              },
+            },
+          },
+        }),
+      );
+
+      const studioAgent = new VirtualismStudioAgent({
+        assets: assets.service,
+        prompts: ctx.virtualismPrompts,
+        sessions: ctx.sessions,
+        agents: fakeAgents.registry,
+        sandboxRunner: new SandboxScriptRunner(),
+        sessionCwd: join(tempDir, 'studio-cwd'),
+      });
+
+      const created = await studioAgent.createSession(
+        { activeProjectId: parseLayerId('main-rpg') },
+        new AbortController().signal,
+      );
+      const studioSession = ctx.sessions.get(created.sessionId);
+      if (studioSession === undefined) {
+        throw new Error('Expected studio session');
+      }
+
+      const fullPrompt = createUserMessage({
+        content: [
+          {
+            type: 'text',
+            text: [
+              'Review @project:main-rpg and duplicate @layer:main-rpg plus @layer:base-mechanics.',
+              'Edit @section:combat-rules and @section:external-pack/extra-sec.',
+              'Check @trigger:storm-lore and @trigger:low-hull.',
+              'Adjust @state:pc.hp, @state:pc.abilities.str, and @state:combat.enemies.hp.',
+              'Inspect @table:loot_weights, @table:catalog_table, and @script:storm_check.',
+              'Redesign @ui:main-rpg using @actor:aria, @actor:valen, @opening:opening-deck,',
+              `and @cas:${avatarAsset.sha256}.`,
+            ].join('\n'),
+          },
+        ],
+        source: { kind: 'user' },
+      });
+
+      const augmented = await studioAgent.augmentPreStepMessages({
+        session: studioSession,
+        turn: 1,
+        step: 1,
+        messages: [fullPrompt],
+        signal: new AbortController().signal,
+      });
+
+      const textPart = extractTextContent(augmented[1]?.content ?? []);
+
+      // @project:main-rpg and @layer:main-rpg deduplicate to a single <referenced_layer id="main-rpg">
+      const mainProjectLayerMatches = textPart.match(/<referenced_layer id="main-rpg"/g) ?? [];
+      expect(mainProjectLayerMatches).toHaveLength(1);
+      expect(textPart).toContain('<referenced_layer id="main-rpg" kind="vrecipe">');
+      expect(textPart).toContain('<referenced_layer id="base-mechanics" kind="vlayer">');
+
+      // Sections (folded + layer-qualified external)
+      expect(textPart).toContain(
+        '<referenced_section id="combat-rules" slot="body" sourceLayerId="base-mechanics" title="Combat Rules">',
+      );
+      expect(textPart).toContain('Resolve boarding actions with contested agility checks.');
+      expect(textPart).toContain(
+        '<referenced_section id="extra-sec" slot="postamble" sourceLayerId="external-pack" title="Appendix">',
+      );
+
+      // Triggers (lore + rule)
+      expect(textPart).toContain(
+        '<referenced_trigger id="storm-lore" channel="lore" sourceLayerId="base-mechanics">',
+      );
+      expect(textPart).toContain(
+        '<referenced_trigger id="low-hull" channel="rule" sourceLayerId="base-mechanics">',
+      );
+
+      // State fields (nested object, deep nested leaf, collection itemFields)
+      expect(textPart).toContain('<referenced_state_field path="pc.hp">');
+      expect(textPart).toContain('"initialValue":42');
+      expect(textPart).toContain('"winningLayerId":"base-mechanics"');
+      expect(textPart).toContain('<referenced_state_field path="pc.abilities.str">');
+      expect(textPart).toContain('"initialValue":16');
+      expect(textPart).toContain('<referenced_state_field path="combat.enemies.hp">');
+      expect(textPart).toContain('"max":200');
+
+      // Tables (folded + catalog fallback)
+      expect(textPart).toContain(
+        '<referenced_table key="loot_weights" sourceLayerId="base-mechanics">',
+      );
+      expect(textPart).toContain(
+        '<referenced_table key="catalog_table" sourceLayerId="external-pack">',
+      );
+
+      // Script
+      expect(textPart).toContain(
+        '<referenced_script id="storm_check" description="Roll storm survival check" sourceLayerId="base-mechanics">',
+      );
+      expect(textPart).toContain('ctx.dice.roll("1d20").total');
+
+      // Frontend UI
+      expect(textPart).toContain(
+        '<referenced_frontend layerId="main-rpg" mode="stage" title="Skyship Bridge HUD" heightPx="480">',
+      );
+      expect(textPart).toContain('&lt;main data-bridge="true"&gt;');
+
+      // Actors (folded + catalog fallback)
+      expect(textPart).toContain('<referenced_actor id="aria" sourceLayerId="base-mechanics">');
+      expect(textPart).toContain('Captain Aria');
+      expect(textPart).toContain('<referenced_actor id="valen" sourceLayerId="external-pack">');
+      expect(textPart).toContain('Quartermaster Valen');
+
+      // Opening
+      expect(textPart).toContain(
+        '<referenced_opening id="opening-deck" title="Storm on the Foredeck" sourceLayerId="main-rpg">',
+      );
+      expect(textPart).toContain('Lightning cracks across the brass rigging.');
+
+      // CAS asset
+      expect(textPart).toContain(`uri="${avatarAsset.uri}"`);
+
+      // Verify missing_* tags for nonexistent elements of every kind
+      const missingPrompt = createUserMessage({
+        content: [
+          {
+            type: 'text',
+            text: [
+              '@project:nope-proj @section:nope-sec @trigger:nope-trig @state:nope.path',
+              '@table:nope-table @script:nope-script @ui:base-mechanics @actor:nope-actor @opening:nope-open',
+            ].join(' '),
+          },
+        ],
+        source: { kind: 'user' },
+      });
+      const missingAug = await studioAgent.augmentPreStepMessages({
+        session: studioSession,
+        turn: 2,
+        step: 1,
+        messages: [missingPrompt],
+        signal: new AbortController().signal,
+      });
+      const missingText = extractTextContent(missingAug[1]?.content ?? []);
+      expect(missingText).toContain('<missing_layer id="nope-proj" />');
+      expect(missingText).toContain('<missing_section id="nope-sec" />');
+      expect(missingText).toContain('<missing_trigger id="nope-trig" />');
+      expect(missingText).toContain('<missing_state_field path="nope.path" />');
+      expect(missingText).toContain('<missing_table key="nope-table" />');
+      expect(missingText).toContain('<missing_script id="nope-script" />');
+      expect(missingText).toContain('<missing_frontend layerId="base-mechanics" />');
+      expect(missingText).toContain('<missing_actor id="nope-actor" />');
+      expect(missingText).toContain('<missing_opening id="nope-open" />');
+
+      // Verify truncation guard above MAX_HYDRATED_ELEMENTS_PER_TURN (16)
+      const manyMentions = Array.from({ length: 19 }, (_, idx) => `@section:sec-${idx}`).join(' ');
+      const truncAug = await studioAgent.augmentPreStepMessages({
+        session: studioSession,
+        turn: 3,
+        step: 1,
+        messages: [
+          createUserMessage({
+            content: [{ type: 'text', text: manyMentions }],
+            source: { kind: 'user' },
+          }),
+        ],
+        signal: new AbortController().signal,
+      });
+      const truncText = extractTextContent(truncAug[1]?.content ?? []);
+      expect(truncText).toContain('<missing_section id="sec-15" />');
+      expect(truncText).not.toContain('<missing_section id="sec-16" />');
+      expect(truncText).toContain('<truncated_elements omittedCount="3" />');
     } finally {
       fakeAgents.detachAll();
       await ctx.fiber.dispose();
