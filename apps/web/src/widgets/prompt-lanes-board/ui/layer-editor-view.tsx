@@ -90,6 +90,7 @@ export interface LayerEditorViewProps {
   readonly onSetRemoteInput: (layerId: LayerId, lock: RemoteLayerInputLock | undefined) => void;
   readonly onPublishLocalToLibrary?: (layerId: LayerId) => Promise<void>;
   readonly onExportLocalLayer?: (layerId: LayerId) => Promise<void>;
+  readonly onOpenFullFrontendPreview?: (surface: SandboxUiSurfaceDef) => void;
 }
 
 function isStudioPrimitiveKey(value: string): value is StudioPrimitiveKey {
@@ -149,6 +150,7 @@ export function LayerEditorView({
   onSetRemoteInput,
   onPublishLocalToLibrary,
   onExportLocalLayer,
+  onOpenFullFrontendPreview,
 }: LayerEditorViewProps) {
   const { l10n } = useLocalization();
   const { service: studioService } = useTavernStudioState();
@@ -347,6 +349,7 @@ export function LayerEditorView({
               onSetSandboxUi={onSetSandboxUi}
               onSetPermissions={onSetPermissions}
               onSetRemoteInput={onSetRemoteInput}
+              {...(onOpenFullFrontendPreview !== undefined ? { onOpenFullFrontendPreview } : {})}
             />
           </TabsContent>
 

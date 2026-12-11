@@ -5722,10 +5722,13 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         event: { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
       } as unknown as FollowFrame);
 
-      // 6. Verify Studio IDE updated LIVE (new section visible immediately) & synthetic context never rendered
+      // 6. Verify Studio IDE updated LIVE (new section + Header UI Preview button visible immediately) & synthetic context never rendered
       await waitFor(() => {
         expect(
           canvasView.container.querySelector('[data-draft-section="stage:guide"]'),
+        ).not.toBeNull();
+        expect(
+          canvasView.container.querySelector('[data-open-frontend-preview="true"]'),
         ).not.toBeNull();
         expect(
           agentPane.querySelector(`[data-studio-preview-frontend="${projId}"]`),
@@ -5733,7 +5736,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       });
       expect(agentPane.textContent).not.toContain('SYNTHETIC_INTERNAL');
 
-      // 7. Click 1-click `Preview UI` -> jumps to Tab 4 (`scripts`) with live Stage preview open!
+      // 7. Click 1-click `Preview UI` -> focuses Tab 4 (`scripts`) AND opens full-window FrontendPreviewDialog!
       const previewUiBtn = agentPane.querySelector(
         `[data-studio-preview-frontend="${projId}"]`,
       ) as HTMLElement;
@@ -5746,7 +5749,24 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         expect(
           canvasView.container.querySelector('[data-sandbox-preview-stage-viewport="true"]'),
         ).not.toBeNull();
+        const modal = document.body.querySelector('[data-frontend-preview-dialog="true"]');
+        expect(modal).not.toBeNull();
+        expect(modal?.querySelector('iframe[sandbox="allow-scripts"]')).not.toBeNull();
+        expect(modal?.querySelector('iframe')?.getAttribute('srcdoc')).toContain(
+          'Observatory Deck',
+        );
       });
+
+      // Switch viewport presets inside the full-window FrontendPreviewDialog
+      const previewModal = document.body.querySelector(
+        '[data-frontend-preview-dialog="true"]',
+      ) as HTMLElement;
+      const mobilePresetBtn = previewModal.querySelector(
+        '[data-preview-viewport-btn="mobile"]',
+      ) as HTMLElement;
+      expect(mobilePresetBtn).not.toBeNull();
+      fireEvent.click(mobilePresetBtn);
+      expect(previewModal.querySelector('[data-preview-viewport="mobile"]')).not.toBeNull();
 
       canvasView.unmount();
 

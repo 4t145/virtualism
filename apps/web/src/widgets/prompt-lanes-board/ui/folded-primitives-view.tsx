@@ -10,12 +10,14 @@ import {
   type PromptLayerDef,
   type ResolvedLayerSection,
   type ResolvedLayerTrigger,
+  type SandboxUiSurfaceDef,
 } from '@virtualism/shared';
 import {
   Anchor,
   Code2,
   Database,
   Info,
+  LayoutPanelTop,
   Pin,
   Plus,
   Puzzle,
@@ -52,6 +54,7 @@ import {
   type SectionEditInitialValue,
 } from './editors/section-edit-dialog.tsx';
 import { TriggerEditDialog, type TriggerEditInitialValue } from './editors/trigger-edit-dialog.tsx';
+import { SandboxPreviewWorkbench } from './sandbox-preview-workbench.tsx';
 import { SectionCard } from './section-card.tsx';
 import { StateTreeDiffExplorer } from './state-tree-diff-explorer.tsx';
 import { DeletedDiffCard } from './text-diff-block.tsx';
@@ -84,6 +87,8 @@ export interface FoldedPrimitivesViewProps {
   readonly onMaskCapability: (capId: string) => void;
   readonly onRemoveCapabilityKey: (capId: string) => void;
   readonly onPromoteToRecipe?: () => void;
+  readonly onOpenFullFrontendPreview?: (surface: SandboxUiSurfaceDef) => void;
+  readonly onJumpToEditSandboxUi?: () => void;
 }
 
 function isStudioPrimitiveKey(value: string): value is StudioPrimitiveKey {
@@ -128,6 +133,8 @@ export function FoldedPrimitivesView({
   onMaskCapability,
   onRemoveCapabilityKey,
   onPromoteToRecipe,
+  onOpenFullFrontendPreview,
+  onJumpToEditSandboxUi,
 }: FoldedPrimitivesViewProps) {
   const { l10n } = useLocalization();
   const { service: studioService } = useTavernStudioState();
@@ -642,41 +649,70 @@ export function FoldedPrimitivesView({
 
         {/* Tab 4: Folded Sandbox Scripts, HUD & Emergent Tools */}
         <TabsContent value="scripts" className="space-y-3 pt-2.5 text-xs">
-          {foldedScripts.length === 0 && folded.sandboxUi === undefined ? (
-            <p className="rounded-lg border border-dashed border-border-subtle bg-surface-canvas/50 p-4 text-center text-fg-muted">
-              {formatFluentMessage(l10n, 'lanes-folded-scripts-empty')}
-            </p>
-          ) : (
-            <div className="space-y-2.5">
-              {foldedScripts.length > 0 && (
-                <div className="space-y-1.5 rounded-lg border border-border-subtle bg-surface-canvas p-3">
-                  <div className="flex items-center gap-1.5 font-semibold text-fg-primary">
-                    <Code2 className="h-3.5 w-3.5 text-accent-primary" aria-hidden="true" />
-                    <span>{formatFluentMessage(l10n, 'lanes-sandbox-scripts-heading')}</span>
-                    <Badge variant="muted" className="font-mono text-[10px]">
-                      {foldedScripts.length}
-                    </Badge>
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {foldedScripts.map((script) => (
-                      <Badge key={script.id} variant="accent" className="font-mono text-[11px]">
-                        {script.id}
-                      </Badge>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {folded.sandboxUi !== undefined && (
-                <div className="flex items-center justify-between gap-2 rounded-lg border border-border-subtle bg-surface-canvas px-3 py-2">
-                  <span className="font-semibold text-fg-primary">
-                    {formatFluentMessage(l10n, 'lanes-sandbox-ui-heading')}
-                  </span>
-                  <Badge variant="accent" className="text-[10px]">
-                    {folded.sandboxUi.title ??
-                      formatFluentMessage(l10n, 'lanes-sandbox-ui-configured')}
+          {foldedScripts.length > 0 && (
+            <div className="space-y-1.5 rounded-lg border border-border-subtle bg-surface-canvas p-3">
+              <div className="flex items-center gap-1.5 font-semibold text-fg-primary">
+                <Code2 className="h-3.5 w-3.5 text-accent-primary" aria-hidden="true" />
+                <span>{formatFluentMessage(l10n, 'lanes-sandbox-scripts-heading')}</span>
+                <Badge variant="muted" className="font-mono text-[10px]">
+                  {foldedScripts.length}
+                </Badge>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {foldedScripts.map((script) => (
+                  <Badge key={script.id} variant="accent" className="font-mono text-[11px]">
+                    {script.id}
                   </Badge>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {folded.sandboxUi !== undefined ? (
+            <SandboxPreviewWorkbench
+              surface={folded.sandboxUi}
+              folded={folded}
+              worldTitle={selfDraft.title}
+              {...(onOpenFullFrontendPreview !== undefined
+                ? { onExpandFullPreview: onOpenFullFrontendPreview }
+                : {})}
+              {...(onJumpToEditSandboxUi !== undefined
+                ? { onEditHtml: onJumpToEditSandboxUi }
+                : {})}
+            />
+          ) : (
+            <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-dashed border-border-subtle bg-surface-canvas/50 p-3.5">
+              <div className="flex min-w-0 items-start gap-2">
+                <LayoutPanelTop
+                  className="mt-0.5 h-4 w-4 shrink-0 text-fg-muted"
+                  aria-hidden="true"
+                />
+                <div className="space-y-0.5">
+                  <div className="font-medium text-fg-primary">
+                    {formatFluentMessage(l10n, 'lanes-sandbox-ui-heading')}
+                  </div>
+                  <p className="text-[11px] text-fg-muted">
+                    {formatFluentMessage(
+                      l10n,
+                      foldedScripts.length === 0
+                        ? 'lanes-folded-scripts-empty'
+                        : 'lanes-merged-sandbox-ui-empty-desc',
+                    )}
+                  </p>
                 </div>
+              </div>
+              {onJumpToEditSandboxUi !== undefined && (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  className="h-7 shrink-0 px-2.5 text-xs"
+                  data-merged-configure-sandbox-ui="true"
+                  onClick={onJumpToEditSandboxUi}
+                >
+                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{formatFluentMessage(l10n, 'lanes-merged-configure-sandbox-ui-btn')}</span>
+                </Button>
               )}
             </div>
           )}

@@ -1,5 +1,10 @@
 import { useLocalization } from '@fluent/react';
-import { foldLayerStack, type LayerId, type PromptLayerDef } from '@virtualism/shared';
+import {
+  foldLayerStack,
+  type LayerId,
+  type PromptLayerDef,
+  type SandboxUiSurfaceDef,
+} from '@virtualism/shared';
 import {
   Anchor,
   Code2,
@@ -29,6 +34,7 @@ import type { StudioPrimitiveKey } from '../model/geometric-matrix.ts';
 import { resolveLayerDisplayTitle } from '../model/tree-diff.ts';
 import { CapabilitiesHostEditor } from './editors/capabilities-host-editor.tsx';
 import { ExpandablePromptBody } from './expandable-prompt-body.tsx';
+import { SandboxPreviewWorkbench } from './sandbox-preview-workbench.tsx';
 import { SectionPositionBadges } from './section-position-badges.tsx';
 
 export interface BaseLayerReadonlyViewProps {
@@ -40,6 +46,7 @@ export interface BaseLayerReadonlyViewProps {
   readonly onTabChange: (tab: StudioPrimitiveKey) => void;
   readonly onForkIntoProject?: (layerId: LayerId) => Promise<void>;
   readonly onOpenStandalone: (layerId: LayerId) => void;
+  readonly onOpenFullFrontendPreview?: (surface: SandboxUiSurfaceDef) => void;
 }
 
 function isStudioPrimitiveKey(value: string): value is StudioPrimitiveKey {
@@ -65,6 +72,7 @@ export function BaseLayerReadonlyView({
   onTabChange,
   onForkIntoProject,
   onOpenStandalone,
+  onOpenFullFrontendPreview,
 }: BaseLayerReadonlyViewProps) {
   const { l10n } = useLocalization();
 
@@ -566,15 +574,14 @@ export function BaseLayerReadonlyView({
                 )}
 
                 {layer.sandboxUi !== undefined && layer.sandboxUi !== null && (
-                  <div className="flex items-center justify-between gap-2 rounded-lg border border-border-subtle bg-surface-canvas px-3 py-2">
-                    <span className="font-semibold text-fg-primary">
-                      {formatFluentMessage(l10n, 'lanes-sandbox-ui-heading')}
-                    </span>
-                    <Badge variant="accent" className="text-[10px]">
-                      {layer.sandboxUi.title ??
-                        formatFluentMessage(l10n, 'lanes-sandbox-ui-configured')}
-                    </Badge>
-                  </div>
+                  <SandboxPreviewWorkbench
+                    surface={layer.sandboxUi}
+                    folded={singleFolded}
+                    worldTitle={layer.title}
+                    {...(onOpenFullFrontendPreview !== undefined
+                      ? { onExpandFullPreview: onOpenFullFrontendPreview }
+                      : {})}
+                  />
                 )}
               </div>
             )}

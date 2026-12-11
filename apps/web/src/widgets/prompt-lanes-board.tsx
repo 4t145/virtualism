@@ -9,6 +9,7 @@ import {
   type PromptLayerDef,
   promptLayerDefSchema,
   readOpeningsCapability,
+  type SandboxUiSurfaceDef,
   type SessionId,
 } from '@virtualism/shared';
 import { ShieldAlert } from 'lucide-react';
@@ -51,6 +52,7 @@ import { CompilePreviewDialog } from './prompt-lanes-board/ui/compile-preview-di
 import { CrossLayerOverridesBar } from './prompt-lanes-board/ui/cross-layer-overrides-bar.tsx';
 import { DocPropertiesDrawer } from './prompt-lanes-board/ui/doc-properties-drawer.tsx';
 import { FoldedPrimitivesView } from './prompt-lanes-board/ui/folded-primitives-view.tsx';
+import { FrontendPreviewDialog } from './prompt-lanes-board/ui/frontend-preview-dialog.tsx';
 import { LayerEditorView } from './prompt-lanes-board/ui/layer-editor-view.tsx';
 import {
   LayerPickerDialog,
@@ -300,6 +302,9 @@ export function PromptLanesBoardWidget({
   const [docPropsOpen, setDocPropsOpen] = useState(false);
   const [layerPickerMode, setLayerPickerMode] = useState<LayerPickerMode | null>(null);
   const [compilePreviewOpen, setCompilePreviewOpen] = useState(false);
+  const [frontendPreviewOverride, setFrontendPreviewOverride] =
+    useState<SandboxUiSurfaceDef | null>(null);
+  const [frontendPreviewOpen, setFrontendPreviewOpen] = useState(false);
   const [workSaveMode, setWorkSaveMode] = useState<WorkSaveMode | null>(null);
   const [savingWork, setSavingWork] = useState(false);
   const [creatingItem, setCreatingItem] = useState(false);
@@ -652,11 +657,46 @@ export function PromptLanesBoardWidget({
     });
   };
 
+  const handleOpenFullFrontendPreview = useCallback((surface: SandboxUiSurfaceDef): void => {
+    setFrontendPreviewOverride(surface);
+    setFrontendPreviewOpen(true);
+  }, []);
+
+  const handleJumpToEditSandboxUi = useCallback((): void => {
+    const snap = store.getSnapshot();
+    let winningLayer: PromptLayerDef | undefined;
+    for (let i = snap.effectiveLayers.length - 1; i >= 0; i -= 1) {
+      const candidate = snap.effectiveLayers[i];
+      if (candidate !== undefined && candidate.sandboxUi !== undefined) {
+        winningLayer = candidate.sandboxUi === null ? undefined : candidate;
+        break;
+      }
+    }
+    if (winningLayer !== undefined && isProjectLocalLayer(winningLayer, snap.activeWork.draft.id)) {
+      store.selectLocalLayer(winningLayer.id, 'scripts');
+      return;
+    }
+    store.selectSelfLayer('scripts');
+  }, [store]);
+
   const handleStudioPreviewFrontend = useCallback(
     (layerId: LayerId): void => {
       const opened = store.openLayerForEditing(layerId, 'scripts');
       if (!opened && layerId === store.getSnapshot().activeWork.draft.id) {
         store.setActivePrimitiveTab('scripts');
+      }
+      const snap = store.getSnapshot();
+      const targetLayer = snap.catalog.find((item) => item.id === layerId);
+      const explicitSurface =
+        targetLayer?.sandboxUi !== undefined && targetLayer.sandboxUi !== null
+          ? targetLayer.sandboxUi
+          : undefined;
+      if (snap.folded.sandboxUi !== undefined) {
+        setFrontendPreviewOverride(null);
+        setFrontendPreviewOpen(true);
+      } else if (explicitSurface !== undefined) {
+        setFrontendPreviewOverride(explicitSurface);
+        setFrontendPreviewOpen(true);
       }
     },
     [store],
@@ -1025,6 +1065,7 @@ export function PromptLanesBoardWidget({
       : state.activeWork.draft;
   const editingLocalLayer =
     state.focus.kind === 'local-layer' && state.focusedLocalLayer !== undefined;
+  const activeFrontendPreviewSurface = frontendPreviewOverride ?? state.folded.sandboxUi;
 
   const renderRightDetailPane = () => {
     switch (state.focus.kind) {
@@ -1076,6 +1117,7 @@ export function PromptLanesBoardWidget({
             onSetSandboxUi={(surface) => store.setDraftSandboxUi(surface)}
             onSetPermissions={(permissions) => store.setDraftPermissions(permissions)}
             onSetRemoteInput={(layerId, lock) => store.setDraftRemoteInput(layerId, lock)}
+            onOpenFullFrontendPreview={handleOpenFullFrontendPreview}
           />
         );
 
@@ -1132,6 +1174,7 @@ export function PromptLanesBoardWidget({
             onSetRemoteInput={(layerId, lock) => store.setDraftRemoteInput(layerId, lock)}
             onPublishLocalToLibrary={handlePublishLocalToLibrary}
             onExportLocalLayer={(layerId) => handleExportLayer(layerId, 'vlayer')}
+            onOpenFullFrontendPreview={handleOpenFullFrontendPreview}
           />
         );
       }
@@ -1184,6 +1227,8 @@ export function PromptLanesBoardWidget({
               onMaskCapability={(capId) => store.maskDraftCapability(capId)}
               onRemoveCapabilityKey={(capId) => store.removeDraftCapabilityKey(capId)}
               onPromoteToRecipe={() => store.promoteToRecipe()}
+              onOpenFullFrontendPreview={handleOpenFullFrontendPreview}
+              onJumpToEditSandboxUi={handleJumpToEditSandboxUi}
             />
           </>
         );
@@ -1201,6 +1246,7 @@ export function PromptLanesBoardWidget({
             onTabChange={(tab) => store.setActivePrimitiveTab(tab)}
             onForkIntoProject={handleForkBaseIntoProject}
             onOpenStandalone={handleOpenLayer}
+            onOpenFullFrontendPreview={handleOpenFullFrontendPreview}
           />
         );
 
@@ -1238,6 +1284,11 @@ export function PromptLanesBoardWidget({
         onUpdateKind={(kind) => store.updateDraftMeta({ kind })}
         onSelectOpeningId={setSelectedOpeningId}
         onOpenCompilePreview={() => setCompilePreviewOpen(true)}
+        hasSandboxUi={state.folded.sandboxUi !== undefined}
+        onOpenFrontendPreview={() => {
+          setFrontendPreviewOverride(null);
+          setFrontendPreviewOpen(true);
+        }}
         onRetryAutoSave={() => {
           void flushAutoSave();
         }}
@@ -1434,6 +1485,23 @@ export function PromptLanesBoardWidget({
           ? { hostCompiledTier0: state.hostCompiledTier0 }
           : {})}
         targetLabel={activeWorkDisplayTitle}
+      />
+
+      {/* Full-Window Live Custom HTML UI Preview Dialog */}
+      <FrontendPreviewDialog
+        open={frontendPreviewOpen && activeFrontendPreviewSurface !== undefined}
+        onOpenChange={(nextOpen) => {
+          setFrontendPreviewOpen(nextOpen);
+          if (!nextOpen) {
+            setFrontendPreviewOverride(null);
+          }
+        }}
+        {...(activeFrontendPreviewSurface !== undefined
+          ? { surface: activeFrontendPreviewSurface }
+          : {})}
+        folded={state.folded}
+        targetLabel={activeWorkDisplayTitle}
+        onJumpToEditor={handleJumpToEditSandboxUi}
       />
 
       {/* Save As Copy Dialog */}

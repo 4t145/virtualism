@@ -5,6 +5,7 @@ import {
   Check,
   ChevronRight,
   FileCode2,
+  LayoutPanelTop,
   Loader2,
   Package,
   PanelLeft,
@@ -52,6 +53,8 @@ export interface StudioHeaderBarProps {
   readonly onUpdateKind: (kind: LayerKind) => void;
   readonly onSelectOpeningId: (openingId: string) => void;
   readonly onOpenCompilePreview: () => void;
+  readonly hasSandboxUi?: boolean;
+  readonly onOpenFrontendPreview?: () => void;
   readonly onRetryAutoSave: () => void;
   readonly onStartSession: () => Promise<void>;
 }
@@ -82,6 +85,8 @@ export function StudioHeaderBar({
   onUpdateKind,
   onSelectOpeningId,
   onOpenCompilePreview,
+  hasSandboxUi = false,
+  onOpenFrontendPreview,
   onRetryAutoSave,
   onStartSession,
 }: StudioHeaderBarProps) {
@@ -257,6 +262,19 @@ export function StudioHeaderBar({
           <FileCode2 className="h-3.5 w-3.5" aria-hidden="true" />
           <span>{formatFluentMessage(l10n, 'lanes-studio-compile-preview-btn')}</span>
         </Button>
+
+        {hasSandboxUi && onOpenFrontendPreview !== undefined && (
+          <Button
+            variant="secondary"
+            size="sm"
+            className="h-8 gap-1.5 border border-accent-primary/40 bg-accent-primary/10 px-2.5 text-xs text-fg-primary hover:bg-accent-primary/20"
+            data-open-frontend-preview="true"
+            onClick={onOpenFrontendPreview}
+          >
+            <LayoutPanelTop className="h-3.5 w-3.5 text-accent-primary" aria-hidden="true" />
+            <span>{formatFluentMessage(l10n, 'lanes-studio-frontend-preview-btn')}</span>
+          </Button>
+        )}
 
         {onToggleStudioAgent !== undefined && (
           <Button

@@ -38,6 +38,7 @@ lanes-studio-telemetry-tools =
        *[other] { $count } tools
     }
 lanes-studio-compile-preview-btn = Compile Preview
+lanes-studio-frontend-preview-btn = UI Preview
 lanes-studio-ai-agent-btn = AI Copilot
 lanes-studio-save-btn = Save
 lanes-studio-save-copy-btn = Save As Copy…
@@ -474,12 +475,42 @@ lanes-sandbox-ui-preview-heading = Live Frontend Preview
 lanes-sandbox-ui-preview-toggle-open = Show Live Preview
 lanes-sandbox-ui-preview-toggle-close = Hide Preview
 lanes-sandbox-ui-preview-reset-btn = Reset Preview State
+lanes-sandbox-ui-preview-reload-btn = Reload Page
+lanes-sandbox-ui-preview-expand-btn = Full-Window Preview
+lanes-sandbox-ui-preview-edit-btn = Edit HTML
+lanes-sandbox-ui-preview-viewport-group-aria = Preview viewport size presets
+lanes-sandbox-ui-preview-viewport-fluid = Fluid
+lanes-sandbox-ui-preview-viewport-desktop = Desktop
+lanes-sandbox-ui-preview-viewport-mobile = Mobile
+lanes-sandbox-ui-preview-inspector-btn = State & Source
+lanes-sandbox-ui-preview-tab-simulator = State & Turn Simulator
+lanes-sandbox-ui-preview-tab-source = HTML Source
+lanes-sandbox-ui-preview-simulate-label = Simulate Narrative Turn (test dialogue rendering with 0 tokens)
+lanes-sandbox-ui-preview-simulate-input =
+    .placeholder = Enter simulated AI narration to push into turns…
+    .aria-label = Simulated AI narration text
+lanes-sandbox-ui-preview-simulate-send = Push Turn
+lanes-sandbox-ui-preview-state-heading = Live Simulated World State (publicWorldState)
+lanes-sandbox-ui-preview-state-empty = World state is currently empty; updates from commitLocalAction appear here live.
+lanes-sandbox-ui-preview-action-log-heading = Recent Preview Events ({ $count })
+lanes-sandbox-ui-preview-log-local-action = Local action: { $actionId }
+lanes-sandbox-ui-preview-log-prompt = Prompt sent: { $prompt }
+lanes-sandbox-ui-preview-log-simulated-turn = Simulated narration turn { $turn }
+lanes-sandbox-ui-preview-source-heading = HTML Source (Read-Only)
+lanes-sandbox-ui-preview-copy-html = Copy HTML
+lanes-sandbox-ui-preview-copied-html = Copied HTML
+lanes-sandbox-ui-inherited-badge = Inherited
+lanes-sandbox-ui-inherited-desc = Active custom HTML UI is inherited from a base layer. Preview it live below or load its source into this layer to override.
+lanes-sandbox-ui-override-inherited-btn = Override Inherited HTML
 lanes-sandbox-ui-preview-echo-narration = (Preview simulation) Received prompt from custom frontend: { $prompt }
 lanes-sandbox-ui-preview-turns-badge =
     { $count ->
         [one] 1 preview turn
        *[other] { $count } preview turns
     }
+lanes-frontend-preview-dialog-title = Live Custom HTML UI Preview
+lanes-frontend-preview-dialog-desc = Interact with this custom HTML surface inside a cross-origin-isolated sandbox with viewport presets, reload, state inspection, and simulated narrative turns.
+lanes-frontend-preview-jump-editor-btn = Edit HTML Code
 
 lanes-sandbox-perm-heading = External Permissions & User Grant (permissions)
 lanes-sandbox-perm-desc = Capabilities stay disabled unless both declared here and explicitly granted by the user.
@@ -904,6 +935,8 @@ lanes-explorer-action-delete-module = Delete Module
 
 lanes-overrides-category-scripts = Scripts & UI
 lanes-folded-scripts-empty = No sandbox scripts or custom HTML HUD configured in this stack.
+lanes-merged-sandbox-ui-empty-desc = No custom HTML UI configured yet. Create and live-preview an interactive HUD panel or full-viewport game stage.
+lanes-merged-configure-sandbox-ui-btn = Configure Custom HTML UI
 lanes-base-readonly-scripts-empty = This external dependency defines no sandbox scripts or custom HTML HUD.
 
 lanes-cap-host-heading = Mounted Capabilities

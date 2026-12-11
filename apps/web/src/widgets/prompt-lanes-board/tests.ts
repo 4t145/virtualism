@@ -1968,6 +1968,7 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
     };
     const folded = foldLayerStack([draftLayer]);
     const onSetSandboxUi = vi.fn();
+    const onOpenFullFrontendPreview = vi.fn();
 
     try {
       const view = render(
@@ -1984,6 +1985,7 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
               onSetSandboxUi,
               onSetPermissions: () => undefined,
               onSetRemoteInput: () => undefined,
+              onOpenFullFrontendPreview,
             }),
           }),
         }),
@@ -2012,12 +2014,38 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
       const heightInput = view.container.querySelector('[data-sandbox-ui-height="true"]');
       expect((heightInput as HTMLInputElement | null)?.disabled).toBe(true);
 
+      // Brand-new layer has no preview until HTML is entered
+      expect(view.container.querySelector('[data-sandbox-ui-live-preview="true"]')).toBeNull();
+
       const titleInput = view.container.querySelector('[data-sandbox-ui-title="true"]');
       const htmlInput = view.container.querySelector('[data-sandbox-ui-html="true"]');
       if (titleInput instanceof HTMLInputElement && htmlInput instanceof HTMLTextAreaElement) {
         fireEvent.change(titleInput, { target: { value: 'Starlight VN Stage' } });
         fireEvent.change(htmlInput, { target: { value: '<main id="stage-ui">Deck</main>' } });
       }
+
+      // Typing HTML immediately auto-renders the live Stage preview EVEN BEFORE clicking Apply!
+      const autoPreviewRoot = await waitFor(() => {
+        const el = view.container.querySelector('[data-sandbox-ui-live-preview="true"]');
+        expect(el).not.toBeNull();
+        return el as HTMLElement;
+      });
+      expect(
+        autoPreviewRoot.querySelector('[data-sandbox-preview-stage-viewport="true"]'),
+      ).not.toBeNull();
+
+      // Editor header full-window preview button passes the live unsaved surface
+      const openFullBtn = view.container.querySelector('[data-editor-open-full-preview="true"]');
+      expect(openFullBtn).not.toBeNull();
+      if (openFullBtn instanceof HTMLElement) {
+        fireEvent.click(openFullBtn);
+      }
+      expect(onOpenFullFrontendPreview).toHaveBeenCalledWith({
+        title: 'Starlight VN Stage',
+        html: '<main id="stage-ui">Deck</main>',
+        mode: 'stage',
+        heightPx: 280,
+      });
 
       // Applying emits `mode: 'stage'` on SandboxUiSurfaceDef
       const applyBtn = view.container.querySelector('[data-apply-sandbox-ui="true"]');
@@ -2032,9 +2060,13 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
         heightPx: 280,
       });
 
-      // Toggle Live Frontend Preview open and verify interactive state merge + prompt turn echo + reset
+      // Toggle preview closed and back open cleanly
       const previewToggleBtn = view.container.querySelector('[data-toggle-sandbox-preview="true"]');
       expect(previewToggleBtn).not.toBeNull();
+      if (previewToggleBtn instanceof HTMLElement) {
+        fireEvent.click(previewToggleBtn);
+      }
+      expect(view.container.querySelector('[data-sandbox-ui-live-preview="true"]')).toBeNull();
       if (previewToggleBtn instanceof HTMLElement) {
         fireEvent.click(previewToggleBtn);
       }
@@ -2048,18 +2080,29 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
         previewRoot.querySelector('[data-sandbox-preview-stage-viewport="true"]'),
       ).not.toBeNull();
 
-      const iframe = previewRoot.querySelector('iframe');
-      expect(iframe).not.toBeNull();
-      expect(iframe?.getAttribute('sandbox')).toBe('allow-scripts');
+      const iframeBeforeReload = previewRoot.querySelector('iframe');
+      expect(iframeBeforeReload).not.toBeNull();
+      expect(iframeBeforeReload?.getAttribute('sandbox')).toBe('allow-scripts');
+
+      // Clicking Reload Page cleanly remounts the sandboxed iframe
+      const reloadBtn = previewRoot.querySelector('[data-reload-sandbox-preview="true"]');
+      expect(reloadBtn).not.toBeNull();
+      if (reloadBtn instanceof HTMLElement) {
+        fireEvent.click(reloadBtn);
+      }
+      const iframe = await waitFor(() => {
+        const nextIframe = previewRoot.querySelector('iframe');
+        expect(nextIframe).not.toBeNull();
+        expect(nextIframe).not.toBe(iframeBeforeReload);
+        return nextIframe as HTMLIFrameElement;
+      });
 
       const fakeIframeWindow = { postMessage: vi.fn() } as unknown as Window;
-      if (iframe !== null) {
-        Object.defineProperty(iframe, 'contentWindow', {
-          configurable: true,
-          value: fakeIframeWindow,
-        });
-        fireEvent.load(iframe);
-      }
+      Object.defineProperty(iframe, 'contentWindow', {
+        configurable: true,
+        value: fakeIframeWindow,
+      });
+      fireEvent.load(iframe);
 
       // Initial preview state includes folded initialWorldState, cast actors, and opening turn
       expect(fakeIframeWindow.postMessage).toHaveBeenCalledWith(
@@ -2120,6 +2163,58 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
         );
       });
 
+      // Open Simulator & Source Inspector -> push simulated AI narration turn & inspect HTML source
+      const inspectorToggle = previewRoot.querySelector('[data-toggle-preview-inspector="true"]');
+      expect(inspectorToggle).not.toBeNull();
+      if (inspectorToggle instanceof HTMLElement) {
+        fireEvent.click(inspectorToggle);
+      }
+      const simInput = await waitFor(() => {
+        const input = previewRoot.querySelector('[data-simulate-narrative-turn-input="true"]');
+        expect(input).not.toBeNull();
+        return input as HTMLInputElement;
+      });
+      expect(previewRoot.querySelector('[data-sandbox-preview-world-state="true"]')).not.toBeNull();
+      fireEvent.change(simInput, {
+        target: { value: 'A silver comet arcs silently across the observatory dome.' },
+      });
+      const simSendBtn = previewRoot.querySelector('[data-simulate-narrative-turn-send="true"]');
+      expect(simSendBtn).not.toBeNull();
+      if (simSendBtn instanceof HTMLElement) {
+        fireEvent.click(simSendBtn);
+      }
+      await waitFor(() => {
+        expect(fakeIframeWindow.postMessage).toHaveBeenCalledWith(
+          expect.objectContaining({
+            type: 'virtualism:state',
+            turn: 2,
+            turns: expect.arrayContaining([
+              expect.objectContaining({
+                turn: 2,
+                segments: [
+                  expect.objectContaining({
+                    kind: 'narration',
+                    markdown: 'A silver comet arcs silently across the observatory dome.',
+                  }),
+                ],
+              }),
+            ]),
+          }),
+          '*',
+        );
+      });
+
+      const sourceTab = previewRoot.querySelector('[data-preview-inspector-tab="source"]');
+      expect(sourceTab).not.toBeNull();
+      if (sourceTab instanceof HTMLElement) {
+        fireEvent.mouseDown(sourceTab);
+        fireEvent.click(sourceTab);
+      }
+      await waitFor(() => {
+        const pre = previewRoot.querySelector('[data-sandbox-preview-html-source="true"]');
+        expect(pre?.textContent).toContain('<main id="stage-ui">Deck</main>');
+      });
+
       // Reset Preview State restores initialWorldState and initial opening turns
       const resetBtn = previewRoot.querySelector('[data-reset-sandbox-preview="true"]');
       expect(resetBtn).not.toBeNull();
@@ -2142,6 +2237,281 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
       disposeLanesI18n();
       i18nCtrl.dispose();
       themeCtrl.dispose();
+    }
+  });
+
+  it('renders ubiquitous live HTML preview across Merged Overview, Base Readonly View, Header UI Preview Dialog, and Inherited Override shortcut', async () => {
+    clearPersistedWorkspace();
+    const i18nCtrl = createTavernI18nService({ initialLocale: 'zh-CN' });
+    const disposeLanesI18n = i18nCtrl.service.registerResources({
+      namespace: 'widgets.prompt-lanes-board',
+      resources: { 'en-US': promptLanesEnUs, 'zh-CN': promptLanesZhCn },
+    });
+    const disposeBundleI18n = i18nCtrl.service.registerResources({
+      namespace: 'features.bundle-import',
+      resources: { 'en-US': bundleImportEnUs, 'zh-CN': bundleImportZhCn },
+    });
+    const disposeHudI18n = i18nCtrl.service.registerResources({
+      namespace: 'entities.sandbox-hud',
+      resources: { 'en-US': sandboxHudEnUs, 'zh-CN': sandboxHudZhCn },
+    });
+    const themeCtrl = createTavernThemeService({ initialPreference: 'dark' });
+    const studioService = createTavernStudioService();
+    const a2ui = {
+      getSnapshot: () => ({ revision: 0, surfaces: {} }),
+      subscribe: () => () => undefined,
+      registerComponent: () => () => undefined,
+      applyMessage: () => undefined,
+      clearSession: () => undefined,
+    } as unknown as TavernA2UIService;
+    const liveSession = createTavernLiveSessionBridge();
+    const rpc = createTavernRpcClient({
+      async call(_channel, endpoint) {
+        if (endpoint === 'layers/previewStack') {
+          return {
+            ok: true,
+            value: {
+              linearizedLayers: [],
+              folded: foldLayerStack([]),
+              compiledTier0: '<world />',
+              estimatedPrefixTokens: 12,
+            },
+          };
+        }
+        if (endpoint === 'sandbox/getPermissions') {
+          return { ok: true, value: { targetId: 'proj-hud-demo', granted: {} } };
+        }
+        return { ok: true, value: {} };
+      },
+    });
+    const shellValue: TavernShellContextValue = {
+      theme: themeCtrl.service,
+      i18n: i18nCtrl.service,
+      a2ui,
+      tavernStudio: studioService,
+      liveSession,
+      rpc,
+      remote: {} as TavernShellContextValue['remote'],
+      activePanel: 'canvas',
+      previousWorkspacePanel: 'canvas',
+      activeSettingsSection: 'appearance',
+      setActivePanel: () => undefined,
+      openSettings: () => undefined,
+      setSettingsSection: () => undefined,
+      exitSettings: () => undefined,
+      activeSessionId: undefined,
+      setActiveSessionId: () => undefined,
+      renderSlot: () => null,
+      SessionProvider: ({ children }) => createElement('div', null, children),
+    };
+
+    const projId = parseLayerId('proj-hud-demo');
+    const localUiLayerId = parseLayerId('local-hud-stage');
+    const sharedBaseUiId = parseLayerId('shared-base-hud');
+    const plainProjId = parseLayerId('proj-plain-empty');
+
+    const sharedBaseLayer: PromptLayerDef = {
+      id: sharedBaseUiId,
+      version: '1.0.0',
+      title: 'Shared Compass HUD',
+      kind: 'vlayer',
+      sandboxUi: {
+        mode: 'hud',
+        title: 'Base Compass HUD',
+        heightPx: 220,
+        html: '<div id="base-compass">North</div>',
+      },
+    };
+    const localUiLayer: PromptLayerDef = {
+      id: localUiLayerId,
+      version: '1.0.0',
+      title: 'Project Stage Surface',
+      kind: 'vlayer',
+      ownerProjectId: projId,
+      sandboxUi: {
+        mode: 'stage',
+        title: 'Observatory Custom Stage',
+        html: '<section id="local-stage">Starlight Deck</section>',
+      },
+    };
+    const projectWithUi: PromptLayerDef = {
+      id: projId,
+      version: '1.0.0',
+      title: 'Observatory Project',
+      kind: 'vrecipe',
+      includes: [sharedBaseUiId, localUiLayerId],
+    };
+    const plainProject: PromptLayerDef = {
+      id: plainProjId,
+      version: '1.0.0',
+      title: 'Plain Text Project',
+      kind: 'vrecipe',
+    };
+
+    const store = createLayerAlgebraStore();
+
+    try {
+      const view = render(
+        createElement(LocalizationProvider, {
+          l10n: i18nCtrl.service.getSnapshot().l10n,
+          children: createElement(TavernShellProvider, {
+            value: shellValue,
+            children: createElement(PromptLanesBoardWidget, {
+              layers: [projectWithUi, localUiLayer, sharedBaseLayer, plainProject],
+              catalogLoaded: true,
+              initialRecipeId: projId,
+              algebraStore: store,
+            }),
+          }),
+        }),
+      );
+
+      // 1. Header bar displays `UI Preview` button whenever `folded.sandboxUi` exists
+      const headerPreviewBtn = await waitFor(() => {
+        const btn = view.container.querySelector('[data-open-frontend-preview="true"]');
+        expect(btn).not.toBeNull();
+        return btn as HTMLElement;
+      });
+      fireEvent.click(headerPreviewBtn);
+
+      // Full-window FrontendPreviewDialog mounts with fluid/desktop/mobile viewport switcher
+      const dialog = await waitFor(() => {
+        const el = document.body.querySelector('[data-frontend-preview-dialog="true"]');
+        expect(el).not.toBeNull();
+        return el as HTMLElement;
+      });
+      expect(dialog.querySelector('iframe[sandbox="allow-scripts"]')).not.toBeNull();
+      expect(dialog.querySelector('[data-preview-viewport="fluid"]')).not.toBeNull();
+
+      const mobileBtn = dialog.querySelector('[data-preview-viewport-btn="mobile"]');
+      expect(mobileBtn).not.toBeNull();
+      if (mobileBtn instanceof HTMLElement) {
+        fireEvent.click(mobileBtn);
+      }
+      expect(dialog.querySelector('[data-preview-viewport="mobile"]')).not.toBeNull();
+
+      const desktopBtn = dialog.querySelector('[data-preview-viewport-btn="desktop"]');
+      expect(desktopBtn).not.toBeNull();
+      if (desktopBtn instanceof HTMLElement) {
+        fireEvent.click(desktopBtn);
+      }
+      expect(dialog.querySelector('[data-preview-viewport="desktop"]')).not.toBeNull();
+
+      // Clicking "Edit HTML Code" closes modal and focuses the winning project-local layer on Tab 4
+      const jumpEditorBtn = dialog.querySelector('[data-frontend-preview-jump-editor="true"]');
+      expect(jumpEditorBtn).not.toBeNull();
+      if (jumpEditorBtn instanceof HTMLElement) {
+        fireEvent.click(jumpEditorBtn);
+      }
+      await waitFor(() => {
+        expect(document.body.querySelector('[data-frontend-preview-dialog="true"]')).toBeNull();
+        expect(store.getSnapshot().focus).toEqual({
+          kind: 'local-layer',
+          layerId: localUiLayerId,
+        });
+        expect(store.getSnapshot().activePrimitiveTab).toBe('scripts');
+      });
+
+      // 2. Merged Overview (`focus.kind === 'merged'`) Tab 4 renders live SandboxUiFrame directly
+      store.selectMergedOverview('scripts');
+      const mergedPreview = await waitFor(() => {
+        const el = view.container.querySelector(
+          '[data-folded-primitives-view="true"] [data-sandbox-ui-live-preview="true"]',
+        );
+        expect(el).not.toBeNull();
+        return el as HTMLElement;
+      });
+      expect(mergedPreview.querySelector('iframe[sandbox="allow-scripts"]')).not.toBeNull();
+
+      // Clicking "Edit HTML" inside Merged Overview jumps to winning local layer on Tab 4
+      const editHtmlBtn = mergedPreview.querySelector('[data-edit-sandbox-html="true"]');
+      expect(editHtmlBtn).not.toBeNull();
+      if (editHtmlBtn instanceof HTMLElement) {
+        fireEvent.click(editHtmlBtn);
+      }
+      await waitFor(() => {
+        expect(store.getSnapshot().focus).toEqual({
+          kind: 'local-layer',
+          layerId: localUiLayerId,
+        });
+        expect(store.getSnapshot().activePrimitiveTab).toBe('scripts');
+      });
+
+      // 3. Base Readonly View (`focus.kind === 'base'`) Tab 4 renders live SandboxUiFrame & expands modal
+      store.selectBaseLayer(sharedBaseUiId, 'scripts');
+      const basePreview = await waitFor(() => {
+        const el = view.container.querySelector(
+          `[data-base-layer-readonly-view="${sharedBaseUiId}"] [data-sandbox-ui-live-preview="true"]`,
+        );
+        expect(el).not.toBeNull();
+        return el as HTMLElement;
+      });
+      expect(basePreview.querySelector('iframe[sandbox="allow-scripts"]')).not.toBeNull();
+      const baseExpandBtn = basePreview.querySelector('[data-expand-sandbox-preview="true"]');
+      expect(baseExpandBtn).not.toBeNull();
+      if (baseExpandBtn instanceof HTMLElement) {
+        fireEvent.click(baseExpandBtn);
+      }
+      await waitFor(() => {
+        const expandedDialog = document.body.querySelector('[data-frontend-preview-dialog="true"]');
+        expect(expandedDialog).not.toBeNull();
+        expect(expandedDialog?.querySelector('iframe')?.getAttribute('srcdoc')).toContain(
+          'base-compass',
+        );
+      });
+
+      // Close modal via close button
+      const closeBtn = document.body.querySelector('[data-frontend-preview-close="true"]');
+      expect(closeBtn).not.toBeNull();
+      if (closeBtn instanceof HTMLElement) {
+        fireEvent.click(closeBtn);
+      }
+      await waitFor(() => {
+        expect(document.body.querySelector('[data-frontend-preview-dialog="true"]')).toBeNull();
+      });
+
+      // 4. Self layer inheriting sandboxUi shows 1-click "Override Inherited HTML" shortcut
+      store.selectSelfLayer('scripts');
+      const overrideBtn = await waitFor(() => {
+        const btn = view.container.querySelector('[data-override-inherited-sandbox-ui="true"]');
+        expect(btn).not.toBeNull();
+        return btn as HTMLElement;
+      });
+      fireEvent.click(overrideBtn);
+      await waitFor(() => {
+        const textarea = view.container.querySelector(
+          '[data-sandbox-ui-html="true"]',
+        ) as HTMLTextAreaElement | null;
+        expect(textarea?.value).toContain('Starlight Deck');
+      });
+
+      // 5. Project without sandboxUi hides header preview button & shows 1-click configure CTA in Merged Overview
+      store.openLayerForEditing(plainProjId, { focus: { kind: 'merged' }, tab: 'scripts' });
+      await waitFor(() => {
+        expect(view.container.querySelector('[data-open-frontend-preview="true"]')).toBeNull();
+        expect(
+          view.container.querySelector('[data-merged-configure-sandbox-ui="true"]'),
+        ).not.toBeNull();
+      });
+      const mergedConfigureBtn = view.container.querySelector(
+        '[data-merged-configure-sandbox-ui="true"]',
+      );
+      if (mergedConfigureBtn instanceof HTMLElement) {
+        fireEvent.click(mergedConfigureBtn);
+      }
+      await waitFor(() => {
+        expect(store.getSnapshot().focus).toEqual({ kind: 'self' });
+        expect(store.getSnapshot().activePrimitiveTab).toBe('scripts');
+      });
+
+      view.unmount();
+    } finally {
+      disposeHudI18n();
+      disposeBundleI18n();
+      disposeLanesI18n();
+      i18nCtrl.dispose();
+      themeCtrl.dispose();
+      clearPersistedWorkspace();
     }
   });
 
