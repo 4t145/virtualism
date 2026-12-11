@@ -2606,19 +2606,68 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         expect(moveFolderCalls).toEqual([{ layerIds: ['elena'], folder: 'archive/npcs' }]);
       });
 
-      // Filter Explorer tree by `#trpg` tag -> shows only SRD Rules Engine
-      const trpgTagChip = container.querySelector('[data-explorer-tag="trpg"]');
-      expect(trpgTagChip).not.toBeNull();
-      if (trpgTagChip instanceof HTMLElement) {
-        fireEvent.click(trpgTagChip);
+      // Two-section split Explorer removes the `#tag` pill cloud, supports free-text search (including tags),
+      // and expands/collapses the Projects and Shared Library panes independently
+      expect(container.querySelector('[data-explorer-tag-bar="true"]')).toBeNull();
+      const explorerSearch = container.querySelector('[data-explorer-search="true"]');
+      expect(explorerSearch).not.toBeNull();
+      if (explorerSearch instanceof HTMLInputElement) {
+        fireEvent.change(explorerSearch, { target: { value: 'trpg' } });
       }
       await waitFor(() => {
         expect(container.querySelector('[data-explorer-file="dnd-5e-srd-rules"]')).not.toBeNull();
         expect(container.querySelector('[data-explorer-file="lin-wan-companion"]')).toBeNull();
       });
-      if (trpgTagChip instanceof HTMLElement) {
-        fireEvent.click(trpgTagChip);
+      if (explorerSearch instanceof HTMLInputElement) {
+        fireEvent.change(explorerSearch, { target: { value: '' } });
       }
+      await waitFor(() => {
+        expect(container.querySelector('[data-explorer-file="lin-wan-companion"]')).not.toBeNull();
+      });
+
+      const projectsSection = container.querySelector('[data-explorer-projects-section="true"]');
+      const librarySection = container.querySelector('[data-explorer-library-section="true"]');
+      const projectsToggle = container.querySelector('[data-explorer-section-toggle="projects"]');
+      const libraryToggle = container.querySelector('[data-explorer-section-toggle="library"]');
+      expect(projectsSection).not.toBeNull();
+      expect(librarySection).not.toBeNull();
+      expect(projectsToggle?.getAttribute('aria-expanded')).toBe('true');
+      expect(libraryToggle?.getAttribute('aria-expanded')).toBe('true');
+
+      if (projectsToggle instanceof HTMLElement) {
+        fireEvent.click(projectsToggle);
+      }
+      await waitFor(() => {
+        expect(projectsToggle?.getAttribute('aria-expanded')).toBe('false');
+        expect(
+          projectsSection?.querySelector('[data-explorer-file="lin-wan-companion"]'),
+        ).toBeNull();
+        expect(
+          librarySection?.querySelector('[data-explorer-file="dnd-5e-srd-rules"]'),
+        ).not.toBeNull();
+      });
+      if (projectsToggle instanceof HTMLElement) {
+        fireEvent.click(projectsToggle);
+      }
+
+      if (libraryToggle instanceof HTMLElement) {
+        fireEvent.click(libraryToggle);
+      }
+      await waitFor(() => {
+        expect(libraryToggle?.getAttribute('aria-expanded')).toBe('false');
+        expect(librarySection?.querySelector('[data-explorer-file="dnd-5e-srd-rules"]')).toBeNull();
+        expect(
+          projectsSection?.querySelector('[data-explorer-file="lin-wan-companion"]'),
+        ).not.toBeNull();
+      });
+      if (libraryToggle instanceof HTMLElement) {
+        fireEvent.click(libraryToggle);
+      }
+      await waitFor(() => {
+        expect(
+          librarySection?.querySelector('[data-explorer-file="dnd-5e-srd-rules"]'),
+        ).not.toBeNull();
+      });
 
       // Open `Import ▾` popover -> `From Remote URL…` -> UrlImportDialog pulls a remote `.vrecipe`
       const importMenuBtn = container.querySelector('[data-explorer-import-btn="true"]');

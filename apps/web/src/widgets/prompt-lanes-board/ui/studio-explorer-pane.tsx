@@ -41,7 +41,15 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { type DragEvent, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import {
+  type CSSProperties,
+  type DragEvent,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import {
   type BundleImportFlowStore,
   CodeTrustDialog,
@@ -51,10 +59,9 @@ import {
 } from '../../../features/bundle-import.ts';
 import { formatFluentAttribute, formatFluentMessage } from '../../../shared/i18n.ts';
 import type { TavernRpcClient } from '../../../shared/rpc-client.ts';
-import { Badge, Button, cn, Input } from '../../../shared/ui.ts';
+import { Button, cn, Input } from '../../../shared/ui.ts';
 import {
   buildFolderTree,
-  collectCatalogTags,
   type FolderTreeNode,
   matchesKindAndFolderAndTags,
   planFolderSubtreeRename,
@@ -91,6 +98,56 @@ export interface StudioExplorerPaneProps {
 }
 
 type ExplorerSectionKind = 'projects' | 'library';
+type FloatingMenuKind = 'root' | 'local';
+
+const FILE_POPOVER_WIDTH_PX = 192;
+const LOCAL_POPOVER_WIDTH_PX = 176;
+const FILE_POPOVER_EST_HEIGHT_PX = 256;
+const LOCAL_POPOVER_EST_HEIGHT_PX = 136;
+const POPOVER_VIEWPORT_MARGIN_PX = 8;
+const POPOVER_TRIGGER_GAP_PX = 4;
+
+interface FloatingMenuState {
+  readonly layerId: LayerId;
+  readonly style: Readonly<CSSProperties>;
+}
+
+/**
+ * Computes viewport-fixed popover coordinates anchored to the row menu trigger so
+ * menus are never clipped by independently scrollable split-pane containers.
+ */
+function computeFloatingMenuStyle(
+  triggerEl: HTMLElement,
+  kind: FloatingMenuKind,
+): Readonly<CSSProperties> {
+  const rect = triggerEl.getBoundingClientRect();
+  if (rect.width === 0 && rect.height === 0) {
+    return { top: 0, left: 0 };
+  }
+  const menuWidth = kind === 'local' ? LOCAL_POPOVER_WIDTH_PX : FILE_POPOVER_WIDTH_PX;
+  const estimatedHeight =
+    kind === 'local' ? LOCAL_POPOVER_EST_HEIGHT_PX : FILE_POPOVER_EST_HEIGHT_PX;
+  const viewportHeight = typeof window !== 'undefined' ? window.innerHeight : 800;
+  const viewportWidth = typeof window !== 'undefined' ? window.innerWidth : 1280;
+  const spaceBelow = viewportHeight - rect.bottom;
+  const openUpward = spaceBelow < estimatedHeight && rect.top > spaceBelow;
+  const left = Math.max(
+    POPOVER_VIEWPORT_MARGIN_PX,
+    Math.min(rect.right - menuWidth, viewportWidth - menuWidth - POPOVER_VIEWPORT_MARGIN_PX),
+  );
+  if (openUpward) {
+    const bottom = Math.max(
+      POPOVER_VIEWPORT_MARGIN_PX,
+      viewportHeight - rect.top + POPOVER_TRIGGER_GAP_PX,
+    );
+    return { bottom, left };
+  }
+  const top = Math.min(
+    viewportHeight - POPOVER_VIEWPORT_MARGIN_PX,
+    rect.bottom + POPOVER_TRIGGER_GAP_PX,
+  );
+  return { top, left };
+}
 
 function sortByTitle(layers: readonly PromptLayerDef[]): readonly PromptLayerDef[] {
   return [...layers].sort((a, b) => compareUtf16(a.title, b.title));
@@ -128,12 +185,11 @@ function groupByFolder(layers: readonly PromptLayerDef[]): {
 interface ExplorerLocalChildRowProps {
   readonly projectId: LayerId;
   readonly layer: PromptLayerDef;
-  readonly depth: number;
   readonly isActiveLocal: boolean;
-  readonly menuOpen: boolean;
+  readonly menuStyle: Readonly<CSSProperties> | undefined;
   readonly busy: boolean;
   readonly onOpenProjectLocalLayer: (projectId: LayerId, localLayerId: LayerId) => void;
-  readonly onToggleMenu: (layerId: LayerId) => void;
+  readonly onToggleMenu: (layerId: LayerId, triggerEl: HTMLElement, kind: FloatingMenuKind) => void;
   readonly onCloseMenu: () => void;
   readonly onPublishLocalToLibrary: (layerId: LayerId) => Promise<void>;
   readonly onExportLayer: (layerId: LayerId, format: ExportBundleFormat) => Promise<void>;
@@ -143,9 +199,8 @@ interface ExplorerLocalChildRowProps {
 function ExplorerLocalChildRow({
   projectId,
   layer,
-  depth,
   isActiveLocal,
-  menuOpen,
+  menuStyle,
   busy,
   onOpenProjectLocalLayer,
   onToggleMenu,
@@ -155,7 +210,7 @@ function ExplorerLocalChildRow({
   onDeleteLayer,
 }: ExplorerLocalChildRowProps) {
   const { l10n } = useLocalization();
-  const indentPadding = Math.min(depth, 6) * 12;
+  const menuOpen = menuStyle !== undefined;
 
   return (
     <li
@@ -163,22 +218,29 @@ function ExplorerLocalChildRow({
       data-explorer-file-ownership="local"
       data-explorer-owner-project={projectId}
       className="relative"
-      style={{ paddingLeft: `${indentPadding}px` }}
     >
       <div
         className={cn(
-          'group flex items-center gap-0.5 rounded-md pr-0.5 text-[11px] transition-colors',
+          'group relative flex min-h-[26px] items-center gap-0.5 rounded-md pr-0.5 text-[11px] transition-colors',
           isActiveLocal
-            ? 'bg-accent-primary/15 font-medium text-accent-primary'
-            : 'text-fg-secondary hover:bg-surface-elevated hover:text-fg-primary',
+            ? 'bg-accent-primary/15 font-medium text-fg-primary ring-1 ring-inset ring-accent-primary/35'
+            : 'text-fg-secondary hover:bg-surface-elevated/80 hover:text-fg-primary',
         )}
       >
+        {isActiveLocal && (
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute left-0.5 top-1.5 bottom-1.5 w-0.5 rounded-full bg-accent-primary"
+          />
+        )}
+
         <button
           type="button"
           data-explorer-file={layer.id}
           data-explorer-file-kind="vlayer"
           data-explorer-local-file={layer.id}
           aria-current={isActiveLocal ? 'true' : undefined}
+          title={layer.title}
           onClick={() => onOpenProjectLocalLayer(projectId, layer.id)}
           className="flex min-w-0 flex-1 items-center gap-1.5 px-2 py-1 text-left cursor-pointer"
         >
@@ -189,7 +251,7 @@ function ExplorerLocalChildRow({
             )}
             aria-hidden="true"
           />
-          <span className="truncate">{layer.title}</span>
+          <span className="min-w-0 flex-1 truncate">{layer.title}</span>
         </button>
 
         <div data-explorer-popover-root="true" className="relative shrink-0">
@@ -205,11 +267,13 @@ function ExplorerLocalChildRow({
             })}
             onClick={(event) => {
               event.stopPropagation();
-              onToggleMenu(layer.id);
+              onToggleMenu(layer.id, event.currentTarget, 'local');
             }}
             className={cn(
               'flex h-5 w-5 items-center justify-center rounded text-fg-muted transition-opacity hover:bg-surface-canvas hover:text-fg-primary cursor-pointer',
-              menuOpen ? 'opacity-100' : 'opacity-65 group-hover:opacity-100',
+              menuOpen
+                ? 'bg-surface-canvas text-fg-primary opacity-100'
+                : 'opacity-45 group-hover:opacity-100 focus-visible:opacity-100',
             )}
           >
             <MoreHorizontal className="h-3 w-3" aria-hidden="true" />
@@ -219,7 +283,8 @@ function ExplorerLocalChildRow({
             <div
               role="menu"
               data-explorer-file-popover={layer.id}
-              className="absolute right-0 top-6 z-30 w-44 rounded-lg border border-border-strong bg-surface-panel p-1 text-xs shadow-lg"
+              style={menuStyle}
+              className="fixed z-50 w-44 rounded-lg border border-border-strong bg-surface-panel p-1 text-xs shadow-lg"
             >
               <button
                 type="button"
@@ -284,16 +349,18 @@ interface ExplorerFileRowProps {
   readonly section: ExplorerSectionKind;
   readonly layer: PromptLayerDef;
   readonly localChildren: readonly PromptLayerDef[];
-  readonly depth: number;
+  readonly isFiltering: boolean;
+  readonly collapsedPaths: ReadonlySet<string>;
   readonly activeRootId: LayerId | undefined;
   readonly activeProjectRoot: boolean;
   readonly focus: StudioStackFocus;
   readonly canAddAsBase: boolean;
-  readonly openFileMenuId: LayerId | null;
+  readonly openFileMenu: FloatingMenuState | null;
   readonly deletingLayerId: LayerId | null;
+  readonly onToggleCollapse: (key: string) => void;
   readonly onOpenLayer: (layerId: LayerId) => void;
   readonly onOpenProjectLocalLayer: (projectId: LayerId, localLayerId: LayerId) => void;
-  readonly onToggleMenu: (layerId: LayerId) => void;
+  readonly onToggleMenu: (layerId: LayerId, triggerEl: HTMLElement, kind: FloatingMenuKind) => void;
   readonly onCloseMenu: () => void;
   readonly onCreateLocalLayerForProject: (projectId: LayerId) => Promise<void>;
   readonly onAddBaseLayer: (layerId: LayerId) => void;
@@ -308,13 +375,15 @@ function ExplorerFileRow({
   section,
   layer,
   localChildren,
-  depth,
+  isFiltering,
+  collapsedPaths,
   activeRootId,
   activeProjectRoot,
   focus,
   canAddAsBase,
-  openFileMenuId,
+  openFileMenu,
   deletingLayerId,
+  onToggleCollapse,
   onOpenLayer,
   onOpenProjectLocalLayer,
   onToggleMenu,
@@ -332,34 +401,72 @@ function ExplorerFileRow({
   const isProject = section === 'projects';
   const isRootActive = activeRootId === layer.id;
   const isDirectlyFocused = isRootActive && focus.kind !== 'local-layer';
-  const menuOpen = openFileMenuId === layer.id;
+  const menuStyle = openFileMenu?.layerId === layer.id ? openFileMenu.style : undefined;
+  const menuOpen = menuStyle !== undefined;
   const busy = deletingLayerId === layer.id;
-  const indentPadding = Math.min(depth, 5) * 12;
+  const hasLocalChildren = isProject && localChildren.length > 0;
+  const childrenCollapseKey = `project-children:${layer.id}`;
+  const childrenExpanded = isFiltering || !collapsedPaths.has(childrenCollapseKey);
 
   return (
     <li
       data-explorer-file-row={layer.id}
       data-explorer-file-ownership={isProject ? 'project' : 'library'}
-      className="relative space-y-0.5"
+      className="relative"
     >
       <div
-        style={indentPadding > 0 ? { paddingLeft: `${indentPadding}px` } : undefined}
         className={cn(
-          'group flex items-center gap-0.5 rounded-md pr-0.5 text-xs transition-colors',
+          'group relative flex min-h-[28px] items-center gap-0.5 rounded-md pr-0.5 text-xs transition-colors',
           isDirectlyFocused
-            ? 'bg-accent-primary/15 font-medium text-accent-primary'
+            ? 'bg-accent-primary/15 font-medium text-fg-primary ring-1 ring-inset ring-accent-primary/35'
             : isRootActive
-              ? 'bg-surface-elevated font-medium text-fg-primary'
-              : 'text-fg-secondary hover:bg-surface-elevated hover:text-fg-primary',
+              ? 'bg-surface-elevated/90 font-medium text-fg-primary'
+              : 'text-fg-secondary hover:bg-surface-elevated/80 hover:text-fg-primary',
         )}
       >
+        {isDirectlyFocused && (
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute left-0.5 top-1.5 bottom-1.5 w-0.5 rounded-full bg-accent-primary"
+          />
+        )}
+
+        {hasLocalChildren && (
+          <button
+            type="button"
+            data-explorer-project-toggle={layer.id}
+            aria-expanded={childrenExpanded}
+            aria-label={formatFluentAttribute(
+              l10n,
+              'lanes-explorer-project-children-toggle-aria',
+              'aria-label',
+              { title: layer.title },
+            )}
+            onClick={(event) => {
+              event.stopPropagation();
+              onToggleCollapse(childrenCollapseKey);
+            }}
+            className="ml-1 flex h-5 w-4 shrink-0 items-center justify-center rounded text-fg-muted hover:text-fg-primary cursor-pointer"
+          >
+            {childrenExpanded ? (
+              <ChevronDown className="h-3 w-3" aria-hidden="true" />
+            ) : (
+              <ChevronRight className="h-3 w-3" aria-hidden="true" />
+            )}
+          </button>
+        )}
+
         <button
           type="button"
           data-explorer-file={layer.id}
           data-explorer-file-kind={kind}
           aria-current={isDirectlyFocused ? 'true' : undefined}
+          title={layer.title}
           onClick={() => onOpenLayer(layer.id)}
-          className="flex min-w-0 flex-1 items-center gap-1.5 px-2 py-1 text-left cursor-pointer"
+          className={cn(
+            'flex min-w-0 flex-1 items-center gap-1.5 py-1 text-left cursor-pointer',
+            hasLocalChildren ? 'pr-1 pl-0.5' : 'px-2',
+          )}
         >
           {isProject ? (
             <Play
@@ -372,215 +479,273 @@ function ExplorerFileRow({
           ) : (
             <Package
               className={cn(
-                'h-3 w-3 shrink-0',
-                isDirectlyFocused ? 'text-accent-primary' : 'text-fg-muted',
+                'h-3 w-3 shrink-0 transition-colors',
+                isDirectlyFocused
+                  ? 'text-accent-primary'
+                  : 'text-fg-muted group-hover:text-accent-primary',
               )}
               aria-hidden="true"
             />
           )}
-          <span className="truncate">{layer.title}</span>
-          {isProject && localChildren.length > 0 && (
-            <span className="ml-auto shrink-0 font-mono text-[10px] text-fg-muted">
+          <span className="min-w-0 flex-1 truncate">{layer.title}</span>
+          {hasLocalChildren && (
+            <span className="shrink-0 rounded-full bg-surface-canvas/85 px-1.5 font-mono text-[10px] leading-4 text-fg-muted ring-1 ring-inset ring-border-subtle">
               {localChildren.length}
             </span>
           )}
         </button>
 
-        <div data-explorer-popover-root="true" className="relative shrink-0">
-          <button
-            type="button"
-            data-explorer-file-menu={layer.id}
-            aria-expanded={menuOpen}
-            aria-label={formatFluentAttribute(l10n, 'lanes-explorer-file-menu-aria', 'aria-label', {
-              title: layer.title,
-            })}
-            title={formatFluentAttribute(l10n, 'lanes-explorer-file-menu-aria', 'title', {
-              title: layer.title,
-            })}
-            onClick={(event) => {
-              event.stopPropagation();
-              onToggleMenu(layer.id);
-            }}
-            className={cn(
-              'flex h-6 w-6 items-center justify-center rounded text-fg-muted transition-opacity hover:bg-surface-canvas hover:text-fg-primary cursor-pointer',
-              menuOpen ? 'opacity-100' : 'opacity-65 group-hover:opacity-100',
-            )}
-          >
-            <MoreHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
-          </button>
-
-          {menuOpen && (
-            <div
-              role="menu"
-              data-explorer-file-popover={layer.id}
-              className="absolute right-0 top-7 z-30 w-48 rounded-lg border border-border-strong bg-surface-panel p-1 text-xs shadow-lg"
-            >
-              {isProject && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  data-file-action-new-local={layer.id}
-                  onClick={() => {
-                    onCloseMenu();
-                    void onCreateLocalLayerForProject(layer.id);
-                  }}
-                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-fg-primary transition-colors hover:bg-surface-elevated cursor-pointer"
-                >
-                  <FilePlus2
-                    className="h-3.5 w-3.5 shrink-0 text-accent-primary"
-                    aria-hidden="true"
-                  />
-                  <span className="truncate">
-                    {formatFluentMessage(l10n, 'lanes-explorer-action-new-local')}
-                  </span>
-                </button>
+        <div className="flex shrink-0 items-center gap-0.5">
+          {isProject && (
+            <button
+              type="button"
+              data-quick-new-local={layer.id}
+              aria-label={formatFluentAttribute(
+                l10n,
+                'lanes-explorer-quick-new-local-aria',
+                'aria-label',
+                { title: layer.title },
               )}
+              title={formatFluentAttribute(l10n, 'lanes-explorer-quick-new-local-aria', 'title', {
+                title: layer.title,
+              })}
+              onClick={(event) => {
+                event.stopPropagation();
+                void onCreateLocalLayerForProject(layer.id);
+              }}
+              className="flex h-5 w-5 items-center justify-center rounded text-fg-muted opacity-0 transition-opacity hover:bg-surface-canvas hover:text-accent-primary group-hover:opacity-100 focus-visible:opacity-100 cursor-pointer"
+            >
+              <Plus className="h-3 w-3" aria-hidden="true" />
+            </button>
+          )}
 
-              <button
-                type="button"
-                role="menuitem"
-                data-file-action-add-base={layer.id}
-                disabled={!canAddAsBase}
-                onClick={() => {
-                  onAddBaseLayer(layer.id);
-                  onCloseMenu();
-                }}
-                className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-fg-primary transition-colors hover:bg-surface-elevated disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
+          {!isProject && canAddAsBase && (
+            <button
+              type="button"
+              data-quick-add-base={layer.id}
+              aria-label={formatFluentAttribute(
+                l10n,
+                'lanes-explorer-quick-add-base-aria',
+                'aria-label',
+                { title: layer.title },
+              )}
+              title={formatFluentAttribute(l10n, 'lanes-explorer-quick-add-base-aria', 'title', {
+                title: layer.title,
+              })}
+              onClick={(event) => {
+                event.stopPropagation();
+                onAddBaseLayer(layer.id);
+              }}
+              className="flex h-5 w-5 items-center justify-center rounded text-fg-muted opacity-0 transition-opacity hover:bg-surface-canvas hover:text-accent-primary group-hover:opacity-100 focus-visible:opacity-100 cursor-pointer"
+            >
+              <Plus className="h-3 w-3" aria-hidden="true" />
+            </button>
+          )}
+
+          <div data-explorer-popover-root="true" className="relative shrink-0">
+            <button
+              type="button"
+              data-explorer-file-menu={layer.id}
+              aria-expanded={menuOpen}
+              aria-label={formatFluentAttribute(
+                l10n,
+                'lanes-explorer-file-menu-aria',
+                'aria-label',
+                { title: layer.title },
+              )}
+              title={formatFluentAttribute(l10n, 'lanes-explorer-file-menu-aria', 'title', {
+                title: layer.title,
+              })}
+              onClick={(event) => {
+                event.stopPropagation();
+                onToggleMenu(layer.id, event.currentTarget, 'root');
+              }}
+              className={cn(
+                'flex h-5 w-5 items-center justify-center rounded text-fg-muted transition-opacity hover:bg-surface-canvas hover:text-fg-primary cursor-pointer',
+                menuOpen
+                  ? 'bg-surface-canvas text-fg-primary opacity-100'
+                  : 'opacity-45 group-hover:opacity-100 focus-visible:opacity-100',
+              )}
+            >
+              <MoreHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+
+            {menuOpen && (
+              <div
+                role="menu"
+                data-explorer-file-popover={layer.id}
+                style={menuStyle}
+                className="fixed z-50 w-48 rounded-lg border border-border-strong bg-surface-panel p-1 text-xs shadow-lg"
               >
-                <Layers className="h-3.5 w-3.5 shrink-0 text-accent-primary" aria-hidden="true" />
-                <span className="truncate">
-                  {formatFluentMessage(
-                    l10n,
-                    isProject
-                      ? 'lanes-explorer-action-add-project-base'
-                      : 'lanes-explorer-action-add-base',
-                  )}
-                </span>
-              </button>
+                {isProject && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-file-action-new-local={layer.id}
+                    onClick={() => {
+                      onCloseMenu();
+                      void onCreateLocalLayerForProject(layer.id);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-fg-primary transition-colors hover:bg-surface-elevated cursor-pointer"
+                  >
+                    <FilePlus2
+                      className="h-3.5 w-3.5 shrink-0 text-accent-primary"
+                      aria-hidden="true"
+                    />
+                    <span className="truncate">
+                      {formatFluentMessage(l10n, 'lanes-explorer-action-new-local')}
+                    </span>
+                  </button>
+                )}
 
-              {!isProject && (
                 <button
                   type="button"
                   role="menuitem"
-                  data-file-action-fork-local={layer.id}
-                  disabled={!activeProjectRoot}
+                  data-file-action-add-base={layer.id}
+                  disabled={!canAddAsBase}
                   onClick={() => {
+                    onAddBaseLayer(layer.id);
                     onCloseMenu();
-                    void onForkIntoCurrentProject(layer.id);
                   }}
                   className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-fg-primary transition-colors hover:bg-surface-elevated disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
                 >
-                  <CopyPlus
-                    className="h-3.5 w-3.5 shrink-0 text-accent-primary"
+                  <Layers className="h-3.5 w-3.5 shrink-0 text-accent-primary" aria-hidden="true" />
+                  <span className="truncate">
+                    {formatFluentMessage(
+                      l10n,
+                      isProject
+                        ? 'lanes-explorer-action-add-project-base'
+                        : 'lanes-explorer-action-add-base',
+                    )}
+                  </span>
+                </button>
+
+                {!isProject && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-file-action-fork-local={layer.id}
+                    disabled={!activeProjectRoot}
+                    onClick={() => {
+                      onCloseMenu();
+                      void onForkIntoCurrentProject(layer.id);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-fg-primary transition-colors hover:bg-surface-elevated disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
+                  >
+                    <CopyPlus
+                      className="h-3.5 w-3.5 shrink-0 text-accent-primary"
+                      aria-hidden="true"
+                    />
+                    <span className="truncate">
+                      {formatFluentMessage(l10n, 'lanes-explorer-action-fork-local')}
+                    </span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-file-action-move={layer.id}
+                  onClick={() => {
+                    onRequestMove(layer);
+                    onCloseMenu();
+                  }}
+                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-fg-primary transition-colors hover:bg-surface-elevated cursor-pointer"
+                >
+                  <FolderInput
+                    className="h-3.5 w-3.5 shrink-0 text-fg-secondary"
                     aria-hidden="true"
                   />
                   <span className="truncate">
-                    {formatFluentMessage(l10n, 'lanes-explorer-action-fork-local')}
+                    {formatFluentMessage(l10n, 'lanes-explorer-action-move')}
                   </span>
                 </button>
-              )}
 
-              <button
-                type="button"
-                role="menuitem"
-                data-file-action-move={layer.id}
-                onClick={() => {
-                  onRequestMove(layer);
-                  onCloseMenu();
-                }}
-                className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-fg-primary transition-colors hover:bg-surface-elevated cursor-pointer"
-              >
-                <FolderInput
-                  className="h-3.5 w-3.5 shrink-0 text-fg-secondary"
-                  aria-hidden="true"
-                />
-                <span className="truncate">
-                  {formatFluentMessage(l10n, 'lanes-explorer-action-move')}
-                </span>
-              </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-file-action-export={layer.id}
+                  data-export-format={kind}
+                  onClick={() => {
+                    onCloseMenu();
+                    void onExportLayer(layer.id, kind);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-fg-primary transition-colors hover:bg-surface-elevated cursor-pointer"
+                >
+                  <Download className="h-3.5 w-3.5 shrink-0 text-fg-secondary" aria-hidden="true" />
+                  <span className="truncate">
+                    {formatFluentMessage(
+                      l10n,
+                      isProject
+                        ? 'lanes-explorer-action-export-vrecipe'
+                        : 'lanes-explorer-action-export-vlayer',
+                    )}
+                  </span>
+                </button>
 
-              <button
-                type="button"
-                role="menuitem"
-                data-file-action-export={layer.id}
-                data-export-format={kind}
-                onClick={() => {
-                  onCloseMenu();
-                  void onExportLayer(layer.id, kind);
-                }}
-                className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-fg-primary transition-colors hover:bg-surface-elevated cursor-pointer"
-              >
-                <Download className="h-3.5 w-3.5 shrink-0 text-fg-secondary" aria-hidden="true" />
-                <span className="truncate">
-                  {formatFluentMessage(
-                    l10n,
-                    isProject
-                      ? 'lanes-explorer-action-export-vrecipe'
-                      : 'lanes-explorer-action-export-vlayer',
-                  )}
-                </span>
-              </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-file-action-poster={layer.id}
+                  onClick={() => {
+                    onCloseMenu();
+                    void onExportLayer(layer.id, 'polyglot-poster');
+                  }}
+                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-fg-primary transition-colors hover:bg-surface-elevated cursor-pointer"
+                >
+                  <ImageIcon
+                    className="h-3.5 w-3.5 shrink-0 text-fg-secondary"
+                    aria-hidden="true"
+                  />
+                  <span className="truncate">
+                    {formatFluentMessage(l10n, 'lanes-explorer-action-export-poster')}
+                  </span>
+                </button>
 
-              <button
-                type="button"
-                role="menuitem"
-                data-file-action-poster={layer.id}
-                onClick={() => {
-                  onCloseMenu();
-                  void onExportLayer(layer.id, 'polyglot-poster');
-                }}
-                className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-fg-primary transition-colors hover:bg-surface-elevated cursor-pointer"
-              >
-                <ImageIcon className="h-3.5 w-3.5 shrink-0 text-fg-secondary" aria-hidden="true" />
-                <span className="truncate">
-                  {formatFluentMessage(l10n, 'lanes-explorer-action-export-poster')}
-                </span>
-              </button>
+                <div className="my-1 border-t border-border-subtle" />
 
-              <div className="my-1 border-t border-border-subtle" />
-
-              <button
-                type="button"
-                role="menuitem"
-                data-file-action-delete={layer.id}
-                disabled={busy}
-                onClick={() => {
-                  onCloseMenu();
-                  void onDeleteLayer(layer);
-                }}
-                className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-status-danger transition-colors hover:bg-status-danger/10 disabled:opacity-45 cursor-pointer"
-              >
-                <Trash2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span className="truncate">
-                  {formatFluentMessage(
-                    l10n,
-                    isProject
-                      ? 'lanes-explorer-action-delete-project'
-                      : 'lanes-explorer-action-delete-module',
-                  )}
-                </span>
-              </button>
-            </div>
-          )}
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-file-action-delete={layer.id}
+                  disabled={busy}
+                  onClick={() => {
+                    onCloseMenu();
+                    void onDeleteLayer(layer);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-status-danger transition-colors hover:bg-status-danger/10 disabled:opacity-45 cursor-pointer"
+                >
+                  <Trash2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span className="truncate">
+                    {formatFluentMessage(
+                      l10n,
+                      isProject
+                        ? 'lanes-explorer-action-delete-project'
+                        : 'lanes-explorer-action-delete-module',
+                    )}
+                  </span>
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
       {/* Nested Project-Local Layers directly beneath their owning Project */}
-      {isProject && localChildren.length > 0 && (
+      {hasLocalChildren && childrenExpanded && (
         <ul
           data-explorer-project-children={layer.id}
-          className="space-y-0.5 border-l border-border-subtle/70 ml-3 pl-1"
+          className="ml-3.5 mt-0.5 space-y-0.5 border-l border-border-subtle pl-1.5"
         >
           {localChildren.map((localLayer) => (
             <ExplorerLocalChildRow
               key={localLayer.id}
               projectId={layer.id}
               layer={localLayer}
-              depth={depth}
               isActiveLocal={
                 isRootActive && focus.kind === 'local-layer' && focus.layerId === localLayer.id
               }
-              menuOpen={openFileMenuId === localLayer.id}
+              menuStyle={openFileMenu?.layerId === localLayer.id ? openFileMenu.style : undefined}
               busy={deletingLayerId === localLayer.id}
               onOpenProjectLocalLayer={onOpenProjectLocalLayer}
               onToggleMenu={onToggleMenu}
@@ -601,12 +766,13 @@ interface ExplorerFolderBranchProps {
   readonly node: FolderTreeNode;
   readonly filesByFolder: ReadonlyMap<string, readonly PromptLayerDef[]>;
   readonly localChildrenByProject: ReadonlyMap<LayerId, readonly PromptLayerDef[]>;
+  readonly isFiltering: boolean;
   readonly selectedFolder: string | undefined;
   readonly collapsedPaths: ReadonlySet<string>;
   readonly activeRootId: LayerId | undefined;
   readonly activeProjectRoot: boolean;
   readonly focus: StudioStackFocus;
-  readonly openFileMenuId: LayerId | null;
+  readonly openFileMenu: FloatingMenuState | null;
   readonly deletingLayerId: LayerId | null;
   readonly canAddBaseCheck: (layerId: LayerId) => boolean;
   readonly onToggleCollapse: (key: string) => void;
@@ -614,7 +780,11 @@ interface ExplorerFolderBranchProps {
   readonly onRenameFolder: (node: FolderTreeNode) => void;
   readonly onOpenLayer: (layerId: LayerId) => void;
   readonly onOpenProjectLocalLayer: (projectId: LayerId, localLayerId: LayerId) => void;
-  readonly onToggleFileMenu: (layerId: LayerId) => void;
+  readonly onToggleFileMenu: (
+    layerId: LayerId,
+    triggerEl: HTMLElement,
+    kind: FloatingMenuKind,
+  ) => void;
   readonly onCloseFileMenu: () => void;
   readonly onCreateLocalLayerForProject: (projectId: LayerId) => Promise<void>;
   readonly onAddBaseLayer: (layerId: LayerId) => void;
@@ -630,12 +800,13 @@ function ExplorerFolderBranch({
   node,
   filesByFolder,
   localChildrenByProject,
+  isFiltering,
   selectedFolder,
   collapsedPaths,
   activeRootId,
   activeProjectRoot,
   focus,
-  openFileMenuId,
+  openFileMenu,
   deletingLayerId,
   canAddBaseCheck,
   onToggleCollapse,
@@ -659,17 +830,15 @@ function ExplorerFolderBranch({
   const isSelected = selectedFolder === node.path;
   const directFiles = filesByFolder.get(node.path) ?? [];
   const hasEntries = node.children.length > 0 || directFiles.length > 0;
-  const indentPadding = Math.min(node.depth, 5) * 12;
 
   return (
-    <li className="space-y-0.5">
+    <li>
       <div
-        style={indentPadding > 0 ? { paddingLeft: `${indentPadding}px` } : undefined}
         className={cn(
-          'group flex items-center gap-0.5 rounded-md pr-0.5 text-xs transition-colors',
+          'group flex min-h-[28px] items-center gap-0.5 rounded-md pr-0.5 text-xs transition-colors',
           isSelected
-            ? 'bg-surface-elevated font-medium text-fg-primary'
-            : 'text-fg-secondary hover:bg-surface-elevated/70 hover:text-fg-primary',
+            ? 'bg-accent-primary/10 font-medium text-fg-primary ring-1 ring-inset ring-accent-primary/25'
+            : 'text-fg-secondary hover:bg-surface-elevated/80 hover:text-fg-primary',
         )}
       >
         <button
@@ -696,6 +865,7 @@ function ExplorerFolderBranch({
           type="button"
           data-explorer-folder={node.path}
           aria-pressed={isSelected}
+          title={node.path}
           onClick={() => onSelectFolder(node.path)}
           className="flex min-w-0 flex-1 items-center gap-1.5 py-1 pr-1 text-left cursor-pointer"
         >
@@ -704,7 +874,10 @@ function ExplorerFolderBranch({
           ) : (
             <Folder className="h-3.5 w-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
           )}
-          <span className="truncate">{node.name}</span>
+          <span className="min-w-0 flex-1 truncate">{node.name}</span>
+          <span className="shrink-0 rounded-full bg-surface-canvas/85 px-1.5 font-mono text-[10px] leading-4 text-fg-muted ring-1 ring-inset ring-border-subtle">
+            {node.totalCount}
+          </span>
         </button>
 
         <button
@@ -723,14 +896,14 @@ function ExplorerFolderBranch({
             event.stopPropagation();
             onRenameFolder(node);
           }}
-          className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-fg-muted opacity-0 transition-opacity hover:bg-surface-canvas hover:text-fg-primary group-hover:opacity-100 focus-visible:opacity-100 cursor-pointer"
+          className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-fg-muted opacity-0 transition-opacity hover:bg-surface-canvas hover:text-fg-primary group-hover:opacity-100 focus-visible:opacity-100 cursor-pointer"
         >
           <FolderPen className="h-3 w-3" aria-hidden="true" />
         </button>
       </div>
 
-      {!isCollapsed && (
-        <ul className="space-y-0.5">
+      {!isCollapsed && hasEntries && (
+        <ul className="ml-2.5 mt-0.5 space-y-0.5 border-l border-border-subtle/70 pl-1.5">
           {node.children.map((child) => (
             <ExplorerFolderBranch
               key={child.path}
@@ -738,12 +911,13 @@ function ExplorerFolderBranch({
               node={child}
               filesByFolder={filesByFolder}
               localChildrenByProject={localChildrenByProject}
+              isFiltering={isFiltering}
               selectedFolder={selectedFolder}
               collapsedPaths={collapsedPaths}
               activeRootId={activeRootId}
               activeProjectRoot={activeProjectRoot}
               focus={focus}
-              openFileMenuId={openFileMenuId}
+              openFileMenu={openFileMenu}
               deletingLayerId={deletingLayerId}
               canAddBaseCheck={canAddBaseCheck}
               onToggleCollapse={onToggleCollapse}
@@ -769,13 +943,15 @@ function ExplorerFolderBranch({
               section={section}
               layer={layer}
               localChildren={localChildrenByProject.get(layer.id) ?? []}
-              depth={node.depth + 1}
+              isFiltering={isFiltering}
+              collapsedPaths={collapsedPaths}
               activeRootId={activeRootId}
               activeProjectRoot={activeProjectRoot}
               focus={focus}
               canAddAsBase={canAddBaseCheck(layer.id)}
-              openFileMenuId={openFileMenuId}
+              openFileMenu={openFileMenu}
               deletingLayerId={deletingLayerId}
+              onToggleCollapse={onToggleCollapse}
               onOpenLayer={onOpenLayer}
               onOpenProjectLocalLayer={onOpenProjectLocalLayer}
               onToggleMenu={onToggleFileMenu}
@@ -836,11 +1012,13 @@ export function StudioExplorerPane({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [dragActive, setDragActive] = useState(false);
   const [importMenuOpen, setImportMenuOpen] = useState(false);
-  const [openFileMenuId, setOpenFileMenuId] = useState<LayerId | null>(null);
+  const [openFileMenu, setOpenFileMenu] = useState<FloatingMenuState | null>(null);
   const [urlImportOpen, setUrlImportOpen] = useState(false);
 
+  const [projectsOpen, setProjectsOpen] = useState(true);
+  const [libraryOpen, setLibraryOpen] = useState(true);
+
   const [searchQuery, setSearchQuery] = useState('');
-  const [activeTags, setActiveTags] = useState<readonly string[]>([]);
   const [selectedFolder, setSelectedFolder] = useState<string | undefined>(undefined);
   const [customFolders, setCustomFolders] = useState<readonly string[]>([]);
   const [collapsedPaths, setCollapsedPaths] = useState<ReadonlySet<string>>(() => new Set());
@@ -854,7 +1032,7 @@ export function StudioExplorerPane({
   const [moveError, setMoveError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!importMenuOpen && openFileMenuId === null) {
+    if (!importMenuOpen && openFileMenu === null) {
       return undefined;
     }
     const handlePointerDown = (event: MouseEvent): void => {
@@ -865,12 +1043,12 @@ export function StudioExplorerPane({
         return;
       }
       setImportMenuOpen(false);
-      setOpenFileMenuId(null);
+      setOpenFileMenu(null);
     };
     const handleKeyDown = (event: KeyboardEvent): void => {
       if (event.key === 'Escape') {
         setImportMenuOpen(false);
-        setOpenFileMenuId(null);
+        setOpenFileMenu(null);
       }
     };
     document.addEventListener('mousedown', handlePointerDown);
@@ -879,7 +1057,7 @@ export function StudioExplorerPane({
       document.removeEventListener('mousedown', handlePointerDown);
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [importMenuOpen, openFileMenuId]);
+  }, [importMenuOpen, openFileMenu]);
 
   const catalogById = useMemo(() => {
     const map = new Map<LayerId, PromptLayerDef>();
@@ -925,43 +1103,22 @@ export function StudioExplorerPane({
     };
   }, [catalog]);
 
-  const catalogTags = useMemo(
-    () => collectCatalogTags([...allProjects, ...allLibraryModules]),
-    [allProjects, allLibraryModules],
-  );
-
-  const isFiltering = searchQuery.trim().length > 0 || activeTags.length > 0;
+  const isFiltering = searchQuery.trim().length > 0;
 
   const filteredProjects = useMemo(() => {
     return allProjects.filter((project) => {
-      if (
-        matchesKindAndFolderAndTags(project, {
-          tags: activeTags,
-          searchQuery,
-        })
-      ) {
+      if (matchesKindAndFolderAndTags(project, { searchQuery })) {
         return true;
       }
       // Keep parent project visible when search matches one of its owned project-local layers
       const children = localChildrenByProject.get(project.id) ?? [];
-      return children.some((child) =>
-        matchesKindAndFolderAndTags(child, {
-          tags: activeTags,
-          searchQuery,
-        }),
-      );
+      return children.some((child) => matchesKindAndFolderAndTags(child, { searchQuery }));
     });
-  }, [allProjects, localChildrenByProject, activeTags, searchQuery]);
+  }, [allProjects, localChildrenByProject, searchQuery]);
 
   const filteredLibraryModules = useMemo(
-    () =>
-      allLibraryModules.filter((layer) =>
-        matchesKindAndFolderAndTags(layer, {
-          tags: activeTags,
-          searchQuery,
-        }),
-      ),
-    [allLibraryModules, activeTags, searchQuery],
+    () => allLibraryModules.filter((layer) => matchesKindAndFolderAndTags(layer, { searchQuery })),
+    [allLibraryModules, searchQuery],
   );
 
   const allExistingFolders = useMemo(
@@ -1016,12 +1173,6 @@ export function StudioExplorerPane({
 
   const handleSelectFolder = (path: string): void => {
     setSelectedFolder((prev) => (prev === path ? undefined : path));
-  };
-
-  const handleToggleTag = (tag: string): void => {
-    setActiveTags((prev) =>
-      prev.includes(tag) ? prev.filter((item) => item !== tag) : [...prev, tag],
-    );
   };
 
   const handleCreateFolderSubmit = (): void => {
@@ -1179,9 +1330,27 @@ export function StudioExplorerPane({
     });
   };
 
-  const handleToggleFileMenu = (id: LayerId): void => {
+  const handleToggleFileMenu = (
+    id: LayerId,
+    triggerEl: HTMLElement,
+    kind: FloatingMenuKind,
+  ): void => {
     setImportMenuOpen(false);
-    setOpenFileMenuId((prev) => (prev === id ? null : id));
+    setOpenFileMenu((prev) => {
+      if (prev?.layerId === id) {
+        return null;
+      }
+      return {
+        layerId: id,
+        style: computeFloatingMenuStyle(triggerEl, kind),
+      };
+    });
+  };
+
+  const handlePaneScroll = (): void => {
+    if (openFileMenu !== null) {
+      setOpenFileMenu(null);
+    }
   };
 
   return (
@@ -1200,7 +1369,7 @@ export function StudioExplorerPane({
       }}
       onDrop={handleDrop}
       className={cn(
-        'flex min-h-0 w-64 shrink-0 flex-col border-r border-border-subtle bg-surface-panel transition-colors',
+        'flex h-full min-h-0 w-64 shrink-0 flex-col overflow-hidden border-r border-border-subtle bg-surface-panel transition-colors',
         dragActive && 'ring-2 ring-inset ring-accent-primary bg-accent-primary/5',
       )}
     >
@@ -1220,8 +1389,8 @@ export function StudioExplorerPane({
       />
 
       {/* Top Compact Action Strip */}
-      <div className="flex shrink-0 items-center justify-between gap-1 border-b border-border-subtle px-2.5 py-2">
-        <span className="truncate text-xs font-semibold text-fg-primary">
+      <div className="flex h-9 shrink-0 items-center justify-between gap-1.5 border-b border-border-subtle px-2.5">
+        <span className="truncate text-xs font-semibold tracking-tight text-fg-primary">
           {formatFluentMessage(l10n, 'lanes-explorer-heading')}
         </span>
 
@@ -1229,11 +1398,11 @@ export function StudioExplorerPane({
           <Button
             variant={importMenuOpen ? 'secondary' : 'ghost'}
             size="sm"
-            className="h-6 gap-0.5 px-1.5 text-[11px]"
+            className="h-6 gap-0.5 px-1.5 text-[11px] text-fg-secondary hover:text-fg-primary"
             data-explorer-import-btn="true"
             aria-expanded={importMenuOpen}
             onClick={() => {
-              setOpenFileMenuId(null);
+              setOpenFileMenu(null);
               setImportMenuOpen((prev) => !prev);
             }}
           >
@@ -1508,8 +1677,8 @@ export function StudioExplorerPane({
         </div>
       )}
 
-      {/* Search & #Tag Filter Strip */}
-      <div className="shrink-0 space-y-1.5 border-b border-border-subtle px-2 py-2">
+      {/* Compact Single-Row Search Bar */}
+      <div className="shrink-0 border-b border-border-subtle bg-surface-panel px-2.5 py-2">
         <div className="relative">
           <Search
             className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-fg-muted"
@@ -1521,7 +1690,7 @@ export function StudioExplorerPane({
             onChange={(event) => setSearchQuery(event.target.value)}
             placeholder={formatFluentAttribute(l10n, 'lanes-explorer-search-input', 'placeholder')}
             aria-label={formatFluentAttribute(l10n, 'lanes-explorer-search-input', 'aria-label')}
-            className="h-7 pl-7 pr-6 text-xs"
+            className="h-7 border-border-subtle bg-surface-canvas/85 pl-7 pr-6 text-xs focus-visible:border-accent-primary focus-visible:bg-surface-canvas"
           />
           {searchQuery.length > 0 && (
             <button
@@ -1534,233 +1703,269 @@ export function StudioExplorerPane({
             </button>
           )}
         </div>
-
-        {catalogTags.length > 0 && (
-          <div data-explorer-tag-bar="true" className="flex flex-wrap items-center gap-1">
-            {catalogTags.map((entry) => {
-              const active = activeTags.includes(entry.tag);
-              return (
-                <button
-                  key={entry.tag}
-                  type="button"
-                  data-explorer-tag={entry.tag}
-                  aria-pressed={active}
-                  onClick={() => handleToggleTag(entry.tag)}
-                  className={cn(
-                    'rounded border px-1.5 py-0.5 text-[10px] transition-colors cursor-pointer',
-                    active
-                      ? 'border-accent-primary bg-accent-primary/15 font-medium text-accent-primary'
-                      : 'border-border-subtle bg-surface-canvas text-fg-muted hover:border-border-strong hover:text-fg-primary',
-                  )}
-                >
-                  {formatFluentMessage(l10n, 'lanes-editor-tag-pill', { tag: entry.tag })}
-                </button>
-              );
-            })}
-            {activeTags.length > 0 && (
-              <button
-                type="button"
-                onClick={() => setActiveTags([])}
-                className="px-1 text-[10px] text-fg-muted underline-offset-2 hover:text-fg-primary hover:underline cursor-pointer"
-              >
-                {formatFluentMessage(l10n, 'lanes-explorer-clear-tags')}
-              </button>
-            )}
-          </div>
-        )}
       </div>
 
-      {/* Two-Tier Resource Tree: Section 1 (我的项目) + Section 2 (公共模块库) */}
-      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-1.5 py-2">
-        {/* Section 1: Projects */}
-        <section data-explorer-projects-section="true" className="space-y-1">
-          <div className="flex items-center justify-between gap-1 px-1">
-            <div className="flex min-w-0 items-center gap-1.5">
-              <span className="truncate text-[11px] font-semibold text-fg-primary">
+      {/* Two-Section Split IDE Panes: Pane 1 (我的项目) + Pane 2 (公共模块库) */}
+      <div
+        data-explorer-split-panes="true"
+        className="flex min-h-0 flex-1 flex-col overflow-hidden"
+      >
+        {/* Pane 1: Projects */}
+        <section
+          data-explorer-projects-section="true"
+          className={projectsOpen ? 'flex min-h-0 flex-1 flex-col overflow-hidden' : 'shrink-0'}
+        >
+          <div
+            className={cn(
+              'flex h-8 shrink-0 items-center justify-between gap-1 bg-surface-elevated/55 px-2 select-none',
+              projectsOpen && 'border-b border-border-subtle',
+            )}
+          >
+            <button
+              type="button"
+              data-explorer-section-toggle="projects"
+              aria-expanded={projectsOpen}
+              onClick={() => setProjectsOpen((prev) => !prev)}
+              className="flex min-w-0 flex-1 items-center gap-1.5 rounded py-1 pr-1 text-left transition-colors hover:text-fg-primary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring cursor-pointer"
+            >
+              {projectsOpen ? (
+                <ChevronDown className="h-3.5 w-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
+              ) : (
+                <ChevronRight className="h-3.5 w-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
+              )}
+              <Play className="h-3.5 w-3.5 shrink-0 text-status-success" aria-hidden="true" />
+              <span className="truncate text-[11px] font-semibold tracking-tight text-fg-primary">
                 {formatFluentMessage(l10n, 'lanes-explorer-projects-heading')}
               </span>
-              <Badge variant="muted" className="px-1 py-0 font-mono text-[10px]">
+              <span className="shrink-0 rounded-full bg-surface-canvas/90 px-1.5 font-mono text-[10px] leading-4 text-fg-muted ring-1 ring-inset ring-border-subtle">
                 {filteredProjects.length}
-              </Badge>
-            </div>
+              </span>
+            </button>
+
             <Button
               variant="ghost"
               size="sm"
-              className="h-6 gap-0.5 px-1.5 text-[11px]"
+              className="h-6 shrink-0 gap-0.5 px-1.5 text-[11px] font-medium text-fg-secondary hover:bg-surface-canvas hover:text-fg-primary"
               disabled={creatingItem}
               data-explorer-new-project="true"
               data-explorer-new-btn="true"
-              onClick={() => {
+              onClick={(event) => {
+                event.stopPropagation();
                 void onCreateProject(selectedFolder);
               }}
             >
-              <Plus className="h-3 w-3" aria-hidden="true" />
+              <Plus className="h-3 w-3 shrink-0" aria-hidden="true" />
               <span>{formatFluentMessage(l10n, 'lanes-explorer-new-project-btn')}</span>
             </Button>
           </div>
 
-          {projectFolderTree.roots.length === 0 && projectGroups.rootFiles.length === 0 ? (
-            <p className="rounded-md border border-dashed border-border-subtle px-2 py-2.5 text-center text-[11px] text-fg-muted">
-              {formatFluentMessage(l10n, 'lanes-explorer-projects-empty')}
-            </p>
-          ) : (
-            <ul className="space-y-0.5">
-              {projectFolderTree.roots.map((node) => (
-                <ExplorerFolderBranch
-                  key={`projects:${node.path}`}
-                  section="projects"
-                  node={node}
-                  filesByFolder={projectGroups.filesByFolder}
-                  localChildrenByProject={localChildrenByProject}
-                  selectedFolder={selectedFolder}
-                  collapsedPaths={collapsedPaths}
-                  activeRootId={activeRootId}
-                  activeProjectRoot={activeProjectRoot}
-                  focus={focus}
-                  openFileMenuId={openFileMenuId}
-                  deletingLayerId={deletingLayerId}
-                  canAddBaseCheck={canAddBaseCheck}
-                  onToggleCollapse={handleToggleCollapse}
-                  onSelectFolder={handleSelectFolder}
-                  onRenameFolder={handleRequestRenameFolder}
-                  onOpenLayer={onOpenLayer}
-                  onOpenProjectLocalLayer={onOpenProjectLocalLayer}
-                  onToggleFileMenu={handleToggleFileMenu}
-                  onCloseFileMenu={() => setOpenFileMenuId(null)}
-                  onCreateLocalLayerForProject={onCreateLocalLayerForProject}
-                  onAddBaseLayer={onAddBaseLayer}
-                  onForkIntoCurrentProject={onForkIntoCurrentProject}
-                  onPublishLocalToLibrary={onPublishLocalToLibrary}
-                  onRequestMoveLayer={handleRequestMoveLayer}
-                  onExportLayer={onExportLayer}
-                  onDeleteLayer={onDeleteLayer}
-                />
-              ))}
+          {projectsOpen && (
+            <div
+              data-explorer-projects-body="true"
+              onScroll={handlePaneScroll}
+              className="min-h-0 flex-1 overflow-y-auto px-1.5 py-1.5"
+            >
+              {projectFolderTree.roots.length === 0 && projectGroups.rootFiles.length === 0 ? (
+                <p className="rounded-md border border-dashed border-border-subtle px-2.5 py-3 text-center text-[11px] text-fg-muted">
+                  {formatFluentMessage(
+                    l10n,
+                    isFiltering ? 'lanes-explorer-search-empty' : 'lanes-explorer-projects-empty',
+                  )}
+                </p>
+              ) : (
+                <ul className="space-y-0.5">
+                  {projectFolderTree.roots.map((node) => (
+                    <ExplorerFolderBranch
+                      key={`projects:${node.path}`}
+                      section="projects"
+                      node={node}
+                      filesByFolder={projectGroups.filesByFolder}
+                      localChildrenByProject={localChildrenByProject}
+                      isFiltering={isFiltering}
+                      selectedFolder={selectedFolder}
+                      collapsedPaths={collapsedPaths}
+                      activeRootId={activeRootId}
+                      activeProjectRoot={activeProjectRoot}
+                      focus={focus}
+                      openFileMenu={openFileMenu}
+                      deletingLayerId={deletingLayerId}
+                      canAddBaseCheck={canAddBaseCheck}
+                      onToggleCollapse={handleToggleCollapse}
+                      onSelectFolder={handleSelectFolder}
+                      onRenameFolder={handleRequestRenameFolder}
+                      onOpenLayer={onOpenLayer}
+                      onOpenProjectLocalLayer={onOpenProjectLocalLayer}
+                      onToggleFileMenu={handleToggleFileMenu}
+                      onCloseFileMenu={() => setOpenFileMenu(null)}
+                      onCreateLocalLayerForProject={onCreateLocalLayerForProject}
+                      onAddBaseLayer={onAddBaseLayer}
+                      onForkIntoCurrentProject={onForkIntoCurrentProject}
+                      onPublishLocalToLibrary={onPublishLocalToLibrary}
+                      onRequestMoveLayer={handleRequestMoveLayer}
+                      onExportLayer={onExportLayer}
+                      onDeleteLayer={onDeleteLayer}
+                    />
+                  ))}
 
-              {projectGroups.rootFiles.map((project) => (
-                <ExplorerFileRow
-                  key={project.id}
-                  section="projects"
-                  layer={project}
-                  localChildren={localChildrenByProject.get(project.id) ?? []}
-                  depth={0}
-                  activeRootId={activeRootId}
-                  activeProjectRoot={activeProjectRoot}
-                  focus={focus}
-                  canAddAsBase={canAddBaseCheck(project.id)}
-                  openFileMenuId={openFileMenuId}
-                  deletingLayerId={deletingLayerId}
-                  onOpenLayer={onOpenLayer}
-                  onOpenProjectLocalLayer={onOpenProjectLocalLayer}
-                  onToggleMenu={handleToggleFileMenu}
-                  onCloseMenu={() => setOpenFileMenuId(null)}
-                  onCreateLocalLayerForProject={onCreateLocalLayerForProject}
-                  onAddBaseLayer={onAddBaseLayer}
-                  onForkIntoCurrentProject={onForkIntoCurrentProject}
-                  onPublishLocalToLibrary={onPublishLocalToLibrary}
-                  onRequestMove={handleRequestMoveLayer}
-                  onExportLayer={onExportLayer}
-                  onDeleteLayer={onDeleteLayer}
-                />
-              ))}
-            </ul>
+                  {projectGroups.rootFiles.map((project) => (
+                    <ExplorerFileRow
+                      key={project.id}
+                      section="projects"
+                      layer={project}
+                      localChildren={localChildrenByProject.get(project.id) ?? []}
+                      isFiltering={isFiltering}
+                      collapsedPaths={collapsedPaths}
+                      activeRootId={activeRootId}
+                      activeProjectRoot={activeProjectRoot}
+                      focus={focus}
+                      canAddAsBase={canAddBaseCheck(project.id)}
+                      openFileMenu={openFileMenu}
+                      deletingLayerId={deletingLayerId}
+                      onToggleCollapse={handleToggleCollapse}
+                      onOpenLayer={onOpenLayer}
+                      onOpenProjectLocalLayer={onOpenProjectLocalLayer}
+                      onToggleMenu={handleToggleFileMenu}
+                      onCloseMenu={() => setOpenFileMenu(null)}
+                      onCreateLocalLayerForProject={onCreateLocalLayerForProject}
+                      onAddBaseLayer={onAddBaseLayer}
+                      onForkIntoCurrentProject={onForkIntoCurrentProject}
+                      onPublishLocalToLibrary={onPublishLocalToLibrary}
+                      onRequestMove={handleRequestMoveLayer}
+                      onExportLayer={onExportLayer}
+                      onDeleteLayer={onDeleteLayer}
+                    />
+                  ))}
+                </ul>
+              )}
+            </div>
           )}
         </section>
 
-        {/* Section 2: Shared Library Modules */}
+        {/* Pane 2: Shared Library Modules */}
         <section
           data-explorer-library-section="true"
-          className="space-y-1 border-t border-border-subtle pt-2.5"
+          className={cn(
+            'border-t border-border-strong/70',
+            libraryOpen ? 'flex min-h-0 flex-1 flex-col overflow-hidden' : 'shrink-0',
+          )}
         >
-          <div className="flex items-center justify-between gap-1 px-1">
-            <div className="flex min-w-0 items-center gap-1.5">
-              <span className="truncate text-[11px] font-semibold text-fg-primary">
+          <div className="flex h-8 shrink-0 items-center justify-between gap-1 border-b border-border-subtle bg-surface-elevated/55 px-2 select-none">
+            <button
+              type="button"
+              data-explorer-section-toggle="library"
+              aria-expanded={libraryOpen}
+              onClick={() => setLibraryOpen((prev) => !prev)}
+              className="flex min-w-0 flex-1 items-center gap-1.5 rounded py-1 pr-1 text-left transition-colors hover:text-fg-primary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring cursor-pointer"
+            >
+              {libraryOpen ? (
+                <ChevronDown className="h-3.5 w-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
+              ) : (
+                <ChevronRight className="h-3.5 w-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
+              )}
+              <Package className="h-3.5 w-3.5 shrink-0 text-accent-primary" aria-hidden="true" />
+              <span className="truncate text-[11px] font-semibold tracking-tight text-fg-primary">
                 {formatFluentMessage(l10n, 'lanes-explorer-library-heading')}
               </span>
-              <Badge variant="muted" className="px-1 py-0 font-mono text-[10px]">
+              <span className="shrink-0 rounded-full bg-surface-canvas/90 px-1.5 font-mono text-[10px] leading-4 text-fg-muted ring-1 ring-inset ring-border-subtle">
                 {filteredLibraryModules.length}
-              </Badge>
-            </div>
+              </span>
+            </button>
+
             <Button
               variant="ghost"
               size="sm"
-              className="h-6 gap-0.5 px-1.5 text-[11px]"
+              className="h-6 shrink-0 gap-0.5 px-1.5 text-[11px] font-medium text-fg-secondary hover:bg-surface-canvas hover:text-fg-primary"
               disabled={creatingItem}
               data-explorer-new-library-layer="true"
-              onClick={() => {
+              onClick={(event) => {
+                event.stopPropagation();
                 void onCreateLibraryLayer(selectedFolder);
               }}
             >
-              <Plus className="h-3 w-3" aria-hidden="true" />
+              <Plus className="h-3 w-3 shrink-0" aria-hidden="true" />
               <span>{formatFluentMessage(l10n, 'lanes-explorer-new-library-btn')}</span>
             </Button>
           </div>
 
-          {libraryFolderTree.roots.length === 0 && libraryGroups.rootFiles.length === 0 ? (
-            <p className="rounded-md border border-dashed border-border-subtle px-2 py-2.5 text-center text-[11px] text-fg-muted">
-              {formatFluentMessage(l10n, 'lanes-explorer-library-empty')}
-            </p>
-          ) : (
-            <ul className="space-y-0.5">
-              {libraryFolderTree.roots.map((node) => (
-                <ExplorerFolderBranch
-                  key={`library:${node.path}`}
-                  section="library"
-                  node={node}
-                  filesByFolder={libraryGroups.filesByFolder}
-                  localChildrenByProject={localChildrenByProject}
-                  selectedFolder={selectedFolder}
-                  collapsedPaths={collapsedPaths}
-                  activeRootId={activeRootId}
-                  activeProjectRoot={activeProjectRoot}
-                  focus={focus}
-                  openFileMenuId={openFileMenuId}
-                  deletingLayerId={deletingLayerId}
-                  canAddBaseCheck={canAddBaseCheck}
-                  onToggleCollapse={handleToggleCollapse}
-                  onSelectFolder={handleSelectFolder}
-                  onRenameFolder={handleRequestRenameFolder}
-                  onOpenLayer={onOpenLayer}
-                  onOpenProjectLocalLayer={onOpenProjectLocalLayer}
-                  onToggleFileMenu={handleToggleFileMenu}
-                  onCloseFileMenu={() => setOpenFileMenuId(null)}
-                  onCreateLocalLayerForProject={onCreateLocalLayerForProject}
-                  onAddBaseLayer={onAddBaseLayer}
-                  onForkIntoCurrentProject={onForkIntoCurrentProject}
-                  onPublishLocalToLibrary={onPublishLocalToLibrary}
-                  onRequestMoveLayer={handleRequestMoveLayer}
-                  onExportLayer={onExportLayer}
-                  onDeleteLayer={onDeleteLayer}
-                />
-              ))}
+          {libraryOpen && (
+            <div
+              data-explorer-library-body="true"
+              onScroll={handlePaneScroll}
+              className="min-h-0 flex-1 overflow-y-auto px-1.5 py-1.5"
+            >
+              {libraryFolderTree.roots.length === 0 && libraryGroups.rootFiles.length === 0 ? (
+                <p className="rounded-md border border-dashed border-border-subtle px-2.5 py-3 text-center text-[11px] text-fg-muted">
+                  {formatFluentMessage(
+                    l10n,
+                    isFiltering ? 'lanes-explorer-search-empty' : 'lanes-explorer-library-empty',
+                  )}
+                </p>
+              ) : (
+                <ul className="space-y-0.5">
+                  {libraryFolderTree.roots.map((node) => (
+                    <ExplorerFolderBranch
+                      key={`library:${node.path}`}
+                      section="library"
+                      node={node}
+                      filesByFolder={libraryGroups.filesByFolder}
+                      localChildrenByProject={localChildrenByProject}
+                      isFiltering={isFiltering}
+                      selectedFolder={selectedFolder}
+                      collapsedPaths={collapsedPaths}
+                      activeRootId={activeRootId}
+                      activeProjectRoot={activeProjectRoot}
+                      focus={focus}
+                      openFileMenu={openFileMenu}
+                      deletingLayerId={deletingLayerId}
+                      canAddBaseCheck={canAddBaseCheck}
+                      onToggleCollapse={handleToggleCollapse}
+                      onSelectFolder={handleSelectFolder}
+                      onRenameFolder={handleRequestRenameFolder}
+                      onOpenLayer={onOpenLayer}
+                      onOpenProjectLocalLayer={onOpenProjectLocalLayer}
+                      onToggleFileMenu={handleToggleFileMenu}
+                      onCloseFileMenu={() => setOpenFileMenu(null)}
+                      onCreateLocalLayerForProject={onCreateLocalLayerForProject}
+                      onAddBaseLayer={onAddBaseLayer}
+                      onForkIntoCurrentProject={onForkIntoCurrentProject}
+                      onPublishLocalToLibrary={onPublishLocalToLibrary}
+                      onRequestMoveLayer={handleRequestMoveLayer}
+                      onExportLayer={onExportLayer}
+                      onDeleteLayer={onDeleteLayer}
+                    />
+                  ))}
 
-              {libraryGroups.rootFiles.map((layer) => (
-                <ExplorerFileRow
-                  key={layer.id}
-                  section="library"
-                  layer={layer}
-                  localChildren={[]}
-                  depth={0}
-                  activeRootId={activeRootId}
-                  activeProjectRoot={activeProjectRoot}
-                  focus={focus}
-                  canAddAsBase={canAddBaseCheck(layer.id)}
-                  openFileMenuId={openFileMenuId}
-                  deletingLayerId={deletingLayerId}
-                  onOpenLayer={onOpenLayer}
-                  onOpenProjectLocalLayer={onOpenProjectLocalLayer}
-                  onToggleMenu={handleToggleFileMenu}
-                  onCloseMenu={() => setOpenFileMenuId(null)}
-                  onCreateLocalLayerForProject={onCreateLocalLayerForProject}
-                  onAddBaseLayer={onAddBaseLayer}
-                  onForkIntoCurrentProject={onForkIntoCurrentProject}
-                  onPublishLocalToLibrary={onPublishLocalToLibrary}
-                  onRequestMove={handleRequestMoveLayer}
-                  onExportLayer={onExportLayer}
-                  onDeleteLayer={onDeleteLayer}
-                />
-              ))}
-            </ul>
+                  {libraryGroups.rootFiles.map((layer) => (
+                    <ExplorerFileRow
+                      key={layer.id}
+                      section="library"
+                      layer={layer}
+                      localChildren={[]}
+                      isFiltering={isFiltering}
+                      collapsedPaths={collapsedPaths}
+                      activeRootId={activeRootId}
+                      activeProjectRoot={activeProjectRoot}
+                      focus={focus}
+                      canAddAsBase={canAddBaseCheck(layer.id)}
+                      openFileMenu={openFileMenu}
+                      deletingLayerId={deletingLayerId}
+                      onToggleCollapse={handleToggleCollapse}
+                      onOpenLayer={onOpenLayer}
+                      onOpenProjectLocalLayer={onOpenProjectLocalLayer}
+                      onToggleMenu={handleToggleFileMenu}
+                      onCloseMenu={() => setOpenFileMenu(null)}
+                      onCreateLocalLayerForProject={onCreateLocalLayerForProject}
+                      onAddBaseLayer={onAddBaseLayer}
+                      onForkIntoCurrentProject={onForkIntoCurrentProject}
+                      onPublishLocalToLibrary={onPublishLocalToLibrary}
+                      onRequestMove={handleRequestMoveLayer}
+                      onExportLayer={onExportLayer}
+                      onDeleteLayer={onDeleteLayer}
+                    />
+                  ))}
+                </ul>
+              )}
+            </div>
           )}
         </section>
       </div>
@@ -1768,7 +1973,10 @@ export function StudioExplorerPane({
       {/* Selected Folder Footer Indicator */}
       {selectedFolder !== undefined && (
         <div className="flex shrink-0 items-center justify-between gap-1.5 border-t border-border-subtle bg-surface-canvas/70 px-2.5 py-1 text-[10px] text-fg-muted">
-          <span className="truncate font-mono">{selectedFolder}</span>
+          <div className="flex min-w-0 items-center gap-1">
+            <Folder className="h-3 w-3 shrink-0 text-accent-primary" aria-hidden="true" />
+            <span className="truncate font-mono">{selectedFolder}</span>
+          </div>
           <button
             type="button"
             aria-label={formatFluentMessage(l10n, 'common-action-close')}

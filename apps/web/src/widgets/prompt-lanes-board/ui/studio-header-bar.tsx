@@ -110,6 +110,7 @@ export function StudioHeaderBar({
     selectedOpeningId.length > 0 && availableOpenings.some((o) => o.id === selectedOpeningId)
       ? selectedOpeningId
       : (availableOpenings[0]?.id ?? '');
+  const effectiveOpeningTitle = availableOpenings.find((o) => o.id === effectiveOpeningId)?.title;
 
   return (
     <header
@@ -291,10 +292,12 @@ export function StudioHeaderBar({
         )}
 
         {availableOpenings.length > 1 && (
-          <div className="w-36">
+          <div className="min-w-0 w-40 max-w-[180px]">
             <Select value={effectiveOpeningId} onValueChange={onSelectOpeningId}>
               <SelectTrigger
+                data-studio-opening-select="true"
                 aria-label={formatFluentMessage(l10n, 'lanes-studio-opening-select-aria')}
+                {...(effectiveOpeningTitle !== undefined ? { title: effectiveOpeningTitle } : {})}
                 className="h-8 text-xs"
               >
                 <SelectValue />

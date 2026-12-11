@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { FluentResource } from '@fluent/bundle';
 import { LocalizationProvider } from '@fluent/react';
 import { cleanup, fireEvent, render, waitFor, within } from '@testing-library/react';
 import {
@@ -21,6 +22,10 @@ import sandboxHudZhCn from '../../entities/sandbox-hud/i18n/zh-CN.ftl';
 import bundleImportEnUs from '../../features/bundle-import/i18n/en-US.ftl';
 import bundleImportZhCn from '../../features/bundle-import/i18n/zh-CN.ftl';
 import {
+  createBundleImportApi,
+  createBundleImportFlowStore,
+} from '../../features/bundle-import.ts';
+import {
   buildMultiActorCapabilityConfig,
   readMultiActorMaxTurns,
   setCastPlayerPersonaInConfig,
@@ -34,6 +39,11 @@ import { createTavernRpcClient } from '../../shared/rpc-client.ts';
 import { createTavernThemeService } from '../../shared/theme.ts';
 import {
   createTavernStudioService,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
   type TavernShellContextValue,
   TavernShellProvider,
 } from '../../shared/ui.ts';
@@ -79,6 +89,8 @@ import {
 } from './model/workspace-persistence.ts';
 import { AdvancedSandboxEditor } from './ui/editors/advanced-sandbox-editor.tsx';
 import { computeStackDropTargetIndex } from './ui/stack-workbench-pane.tsx';
+import { StudioExplorerPane } from './ui/studio-explorer-pane.tsx';
+import { StudioHeaderBar } from './ui/studio-header-bar.tsx';
 
 describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', () => {
   const loreLayer: PromptLayerDef = {
@@ -2673,5 +2685,326 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
       studioAgentSessionId: studioSid,
     });
     clearPersistedWorkspace();
+  });
+
+  it('enforces single-line SelectTrigger truncation and renders long opening labels with tooltips in StudioHeaderBar', () => {
+    const i18nCtrl = createTavernI18nService({ initialLocale: 'zh-CN' });
+    const disposeLanesI18n = i18nCtrl.service.registerResources({
+      namespace: 'widgets.prompt-lanes-board',
+      resources: { 'zh-CN': promptLanesZhCn, 'en-US': promptLanesEnUs },
+    });
+
+    const longOpeningA = '探索开局：火把照亮的坠星前庭与深邃回廊（长标题防溢出验证）';
+    const longOpeningB = '潜行开局：雨夜码头的潮汐暗门与秘密通道';
+
+    try {
+      // 1. Primitive `<Select>` preserves selected label inside `<SelectTrigger>` with single-line truncation classes
+      const primitiveView = render(
+        createElement(
+          Select,
+          { value: 'opening-a' },
+          createElement(
+            SelectTrigger,
+            { 'data-test-select-trigger': 'true', className: 'h-7 px-2 text-[11px]' } as Record<
+              string,
+              unknown
+            >,
+            createElement(SelectValue, null),
+          ),
+          createElement(
+            SelectContent,
+            null,
+            createElement(SelectItem, { value: 'opening-a' }, longOpeningA),
+            createElement(SelectItem, { value: 'opening-b' }, longOpeningB),
+          ),
+        ),
+      );
+
+      const primitiveTrigger = primitiveView.container.querySelector(
+        '[data-test-select-trigger="true"]',
+      );
+      expect(primitiveTrigger).not.toBeNull();
+      expect(primitiveTrigger?.className).toContain('whitespace-nowrap');
+      expect(primitiveTrigger?.className).toContain('overflow-hidden');
+      expect(primitiveTrigger?.className).toContain('min-w-0');
+      expect(primitiveTrigger?.className).toContain('text-left');
+      expect(primitiveTrigger?.className).toContain('[&>span]:truncate');
+      expect(primitiveTrigger?.className).toContain('[&>span]:min-w-0');
+      expect(primitiveTrigger?.className).toContain('[&>span]:flex-1');
+      expect(primitiveTrigger?.textContent).toContain(longOpeningA);
+      primitiveView.unmount();
+
+      // 2. `StudioHeaderBar` opening selector uses single-line truncation, bounded wrapper width, and full title tooltip
+      const store = createLayerAlgebraStore();
+      const activeWork = store.getSnapshot().activeWork;
+      const headerView = render(
+        createElement(LocalizationProvider, {
+          l10n: i18nCtrl.service.getSnapshot().l10n,
+          children: createElement(StudioHeaderBar, {
+            activeWork,
+            focus: { kind: 'self' },
+            explorerOpen: true,
+            docPropsOpen: false,
+            autoSaveStatus: 'saved',
+            hasPendingDirty: false,
+            launchingSession: false,
+            availableOpenings: [
+              { id: 'opening-a', title: longOpeningA, order: 1, segments: [] },
+              { id: 'opening-b', title: longOpeningB, order: 2, segments: [] },
+            ],
+            selectedOpeningId: 'opening-a',
+            onToggleExplorer: () => undefined,
+            onToggleDocProps: () => undefined,
+            onSelectProjectRoot: () => undefined,
+            onUpdateTitle: () => undefined,
+            onUpdateKind: () => undefined,
+            onSelectOpeningId: () => undefined,
+            onOpenCompilePreview: () => undefined,
+            onRetryAutoSave: () => undefined,
+            onStartSession: async () => undefined,
+          }),
+        }),
+      );
+
+      const openingTrigger = headerView.container.querySelector(
+        '[data-studio-opening-select="true"]',
+      );
+      expect(openingTrigger).not.toBeNull();
+      expect(openingTrigger?.getAttribute('title')).toBe(longOpeningA);
+      expect(openingTrigger?.className).toContain('whitespace-nowrap');
+      expect(openingTrigger?.className).toContain('[&>span]:truncate');
+      expect(openingTrigger?.textContent).toContain(longOpeningA);
+      expect(openingTrigger?.parentElement?.className).toContain('max-w-[180px]');
+      headerView.unmount();
+    } finally {
+      disposeLanesI18n();
+      i18nCtrl.dispose();
+    }
+  });
+
+  it('renders StudioExplorerPane as two independently collapsible split panes without tag cloud and supports 1-click quick-add base & local layer actions', async () => {
+    const i18nCtrl = createTavernI18nService({ initialLocale: 'zh-CN' });
+    const disposeLanesI18n = i18nCtrl.service.registerResources({
+      namespace: 'widgets.prompt-lanes-board',
+      resources: { 'zh-CN': promptLanesZhCn, 'en-US': promptLanesEnUs },
+    });
+    const disposeBundleI18n = i18nCtrl.service.registerResources({
+      namespace: 'features.bundle-import',
+      resources: { 'zh-CN': bundleImportZhCn, 'en-US': bundleImportEnUs },
+    });
+
+    const rpc = createTavernRpcClient({
+      async call() {
+        return { ok: true, value: {} };
+      },
+    });
+    const importStore = createBundleImportFlowStore({ api: createBundleImportApi(rpc) });
+
+    const projAId = parseLayerId('proj-citadel');
+    const localChildId = parseLayerId('local-citadel-map');
+    const sharedLibId = parseLayerId('lib-srd-core');
+    const alreadyBaseId = parseLayerId('lib-existing-base');
+
+    const projA: PromptLayerDef = {
+      id: projAId,
+      version: '1.0.0',
+      title: '坠星圣坛远征',
+      kind: 'vrecipe',
+      folder: 'campaigns',
+      tags: ['fantasy', 'campaign'],
+      includes: [alreadyBaseId, localChildId],
+    };
+    const localChild: PromptLayerDef = {
+      id: localChildId,
+      version: '1.0.0',
+      title: '前庭机关图层',
+      kind: 'vlayer',
+      ownerProjectId: projAId,
+    };
+    const sharedLib: PromptLayerDef = {
+      id: sharedLibId,
+      version: '1.0.0',
+      title: 'D&D 5e 规则模块',
+      kind: 'vlayer',
+      folder: 'rules/dnd',
+      tags: ['trpg', 'srd'],
+    };
+    const alreadyBase: PromptLayerDef = {
+      id: alreadyBaseId,
+      version: '1.0.0',
+      title: '已挂基底模块',
+      kind: 'vlayer',
+      tags: ['core'],
+    };
+
+    const onAddBaseLayer = vi.fn();
+    const onCreateLocalLayerForProject = vi.fn(async () => undefined);
+    const onCreateProject = vi.fn(async () => undefined);
+    const onCreateLibraryLayer = vi.fn(async () => undefined);
+
+    try {
+      const view = render(
+        createElement(LocalizationProvider, {
+          l10n: i18nCtrl.service.getSnapshot().l10n,
+          children: createElement(StudioExplorerPane, {
+            catalog: [projA, localChild, sharedLib, alreadyBase],
+            activeWork: {
+              draft: projA,
+              isNew: false,
+              isDirty: false,
+              hasCustomId: false,
+            },
+            focus: { kind: 'self' },
+            baseEntryIds: [alreadyBaseId],
+            pendingCodeTrust: [],
+            loadingCatalog: false,
+            deletingLayerId: null,
+            rpc,
+            importStore,
+            onCreateProject,
+            onCreateLibraryLayer,
+            onCreateLocalLayerForProject,
+            onOpenLayer: () => undefined,
+            onOpenProjectLocalLayer: () => undefined,
+            onAddBaseLayer,
+            onForkIntoCurrentProject: async () => undefined,
+            onPublishLocalToLibrary: async () => undefined,
+            onExportLayer: async () => undefined,
+            onDeleteLayer: async () => undefined,
+            onRefreshCatalog: () => undefined,
+            onStatusNotice: () => undefined,
+          }),
+        }),
+      );
+
+      // 1. Tag cloud is completely absent
+      expect(view.container.querySelector('[data-explorer-tag-bar="true"]')).toBeNull();
+      expect(view.container.querySelector('[data-explorer-tag]')).toBeNull();
+
+      // 2. Both split panes render with independent scroll containers & toggle buttons
+      const projectsSection = view.container.querySelector(
+        '[data-explorer-projects-section="true"]',
+      );
+      const librarySection = view.container.querySelector('[data-explorer-library-section="true"]');
+      const projectsToggle = view.container.querySelector(
+        '[data-explorer-section-toggle="projects"]',
+      );
+      const libraryToggle = view.container.querySelector(
+        '[data-explorer-section-toggle="library"]',
+      );
+      expect(projectsSection?.className).toContain('flex-1');
+      expect(librarySection?.className).toContain('flex-1');
+      expect(librarySection?.className).toContain('border-t');
+      expect(projectsToggle?.getAttribute('aria-expanded')).toBe('true');
+      expect(libraryToggle?.getAttribute('aria-expanded')).toBe('true');
+
+      // Project local child is nested and collapsible via its toggle
+      expect(
+        view.container.querySelector(
+          `[data-explorer-project-children="${projAId}"] [data-explorer-local-file="${localChildId}"]`,
+        ),
+      ).not.toBeNull();
+      const projChildrenToggle = view.container.querySelector(
+        `[data-explorer-project-toggle="${projAId}"]`,
+      );
+      expect(projChildrenToggle?.getAttribute('aria-expanded')).toBe('true');
+      if (projChildrenToggle instanceof HTMLElement) {
+        fireEvent.click(projChildrenToggle);
+      }
+      expect(projChildrenToggle?.getAttribute('aria-expanded')).toBe('false');
+      expect(
+        view.container.querySelector(`[data-explorer-project-children="${projAId}"]`),
+      ).toBeNull();
+
+      // 3. Quick-add base button appears only for addable library modules, not already-added bases
+      const quickAddBtn = view.container.querySelector(`[data-quick-add-base="${sharedLibId}"]`);
+      expect(quickAddBtn).not.toBeNull();
+      expect(view.container.querySelector(`[data-quick-add-base="${alreadyBaseId}"]`)).toBeNull();
+      if (quickAddBtn instanceof HTMLElement) {
+        fireEvent.click(quickAddBtn);
+      }
+      expect(onAddBaseLayer).toHaveBeenCalledTimes(1);
+      expect(onAddBaseLayer).toHaveBeenCalledWith(sharedLibId);
+
+      // 4. Quick-create local layer button on project row triggers callback cleanly
+      const quickNewLocalBtn = view.container.querySelector(`[data-quick-new-local="${projAId}"]`);
+      expect(quickNewLocalBtn).not.toBeNull();
+      if (quickNewLocalBtn instanceof HTMLElement) {
+        fireEvent.click(quickNewLocalBtn);
+      }
+      expect(onCreateLocalLayerForProject).toHaveBeenCalledWith(projAId);
+
+      // 5. Clicking section `+ 新建项目` / `+ 新建模块` stops propagation and never collapses the section
+      const newProjectBtn = view.container.querySelector('[data-explorer-new-project="true"]');
+      const newLibraryBtn = view.container.querySelector(
+        '[data-explorer-new-library-layer="true"]',
+      );
+      if (newProjectBtn instanceof HTMLElement) {
+        fireEvent.click(newProjectBtn);
+      }
+      if (newLibraryBtn instanceof HTMLElement) {
+        fireEvent.click(newLibraryBtn);
+      }
+      expect(onCreateProject).toHaveBeenCalledTimes(1);
+      expect(onCreateLibraryLayer).toHaveBeenCalledTimes(1);
+      expect(projectsToggle?.getAttribute('aria-expanded')).toBe('true');
+      expect(libraryToggle?.getAttribute('aria-expanded')).toBe('true');
+
+      // 6. Collapsing Projects leaves Library expanded, and collapsing Library leaves Projects expanded
+      if (projectsToggle instanceof HTMLElement) {
+        fireEvent.click(projectsToggle);
+      }
+      expect(projectsToggle?.getAttribute('aria-expanded')).toBe('false');
+      expect(projectsSection?.className).toContain('shrink-0');
+      expect(view.container.querySelector('[data-explorer-projects-body="true"]')).toBeNull();
+      expect(view.container.querySelector('[data-explorer-library-body="true"]')).not.toBeNull();
+
+      if (projectsToggle instanceof HTMLElement) {
+        fireEvent.click(projectsToggle);
+      }
+      if (libraryToggle instanceof HTMLElement) {
+        fireEvent.click(libraryToggle);
+      }
+      expect(libraryToggle?.getAttribute('aria-expanded')).toBe('false');
+      expect(librarySection?.className).toContain('shrink-0');
+      expect(view.container.querySelector('[data-explorer-library-body="true"]')).toBeNull();
+      expect(view.container.querySelector('[data-explorer-projects-body="true"]')).not.toBeNull();
+
+      // 7. Re-expanding Library & searching by tag (`trpg`) still filters cleanly via search input
+      if (libraryToggle instanceof HTMLElement) {
+        fireEvent.click(libraryToggle);
+      }
+      const searchInput = view.container.querySelector('[data-explorer-search="true"]');
+      if (searchInput instanceof HTMLInputElement) {
+        fireEvent.change(searchInput, { target: { value: 'trpg' } });
+      }
+      await waitFor(() => {
+        expect(
+          view.container.querySelector(`[data-explorer-file="${sharedLibId}"]`),
+        ).not.toBeNull();
+        expect(view.container.querySelector(`[data-explorer-file="${projAId}"]`)).toBeNull();
+      });
+
+      view.unmount();
+    } finally {
+      disposeBundleI18n();
+      disposeLanesI18n();
+      i18nCtrl.dispose();
+    }
+  });
+
+  it('maintains 100% Fluent message key parity between prompt-lanes-board zh-CN.ftl and en-US.ftl', () => {
+    const collectKeys = (source: string): string[] => {
+      const resource = new FluentResource(source);
+      const keys: string[] = [];
+      for (const entry of resource.body) {
+        keys.push(entry.id);
+        for (const attrName of Object.keys(entry.attributes)) {
+          keys.push(`${entry.id}.${attrName}`);
+        }
+      }
+      return keys.sort();
+    };
+    expect(collectKeys(promptLanesZhCn)).toEqual(collectKeys(promptLanesEnUs));
   });
 });
