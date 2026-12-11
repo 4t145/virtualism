@@ -426,11 +426,25 @@ export function ChatPage() {
     }
   }, [activeSessionId, activeSandboxUiMode]);
 
+  const effectiveWorldTitle = useMemo<string | undefined>(() => {
+    if (timeline.scenarioId !== undefined) {
+      const parsedScenarioLayerId = layerIdSchema.safeParse(timeline.scenarioId);
+      if (parsedScenarioLayerId.success) {
+        const scenarioLayer = availableLayerById.get(parsedScenarioLayerId.data);
+        const trimmedTitle = scenarioLayer?.title.trim();
+        if (trimmedTitle !== undefined && trimmedTitle.length > 0) {
+          return trimmedTitle;
+        }
+      }
+    }
+    return timeline.worldTitle;
+  }, [availableLayerById, timeline.scenarioId, timeline.worldTitle]);
+
   const storyData = useMemo<StoryRenderData>(
     () => ({
       ...(activeSessionId !== undefined ? { sessionId: activeSessionId } : {}),
       mode: timeline.mode,
-      ...(timeline.worldTitle !== undefined ? { worldTitle: timeline.worldTitle } : {}),
+      ...(effectiveWorldTitle !== undefined ? { worldTitle: effectiveWorldTitle } : {}),
       ...(timeline.scenarioId !== undefined ? { scenarioId: timeline.scenarioId } : {}),
       ...(timeline.layerOrder !== undefined ? { layerOrder: timeline.layerOrder } : {}),
       hasStateTracking: timeline.hasStateTracking ?? Object.keys(worldState.publicState).length > 0,
@@ -449,7 +463,7 @@ export function ChatPage() {
     [
       activeSessionId,
       timeline.mode,
-      timeline.worldTitle,
+      effectiveWorldTitle,
       timeline.scenarioId,
       timeline.layerOrder,
       timeline.hasStateTracking,

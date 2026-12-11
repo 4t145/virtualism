@@ -1,9 +1,9 @@
 # Chat thread widget localization (en-US)
-chat-thread-empty-title = Welcome to Virtualism Tavern
-chat-thread-empty-desc = Launch a scenario from the Library or type your opening action below.
-chat-thread-mode-dm = DM Mode
-chat-thread-mode-companion = Companion Chat
-chat-thread-mode-multi-agent = Multi-Agent Room
+chat-thread-empty-title = Start a Conversation
+chat-thread-empty-desc = Send a message below to begin.
+chat-thread-mode-dm = Structured Narrative
+chat-thread-mode-companion = Standard Chat
+chat-thread-mode-multi-agent = Multi-Agent
 chat-thread-zero-tools = 0 Tools
 chat-thread-turn-count =
     { $count ->

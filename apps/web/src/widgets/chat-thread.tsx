@@ -82,18 +82,15 @@ export function ChatThreadWidget({
           <h2 className="truncate text-sm font-semibold text-fg-primary">
             {timeline.worldTitle ?? formatFluentMessage(l10n, 'app-brand-name')}
           </h2>
-          <Badge variant="muted">
-            {formatFluentMessage(
-              l10n,
-              timeline.mode === 'multi-agent'
-                ? 'chat-thread-mode-multi-agent'
-                : !timeline.dramaXmlEnabled
-                  ? 'chat-thread-mode-companion'
+          {(timeline.mode === 'multi-agent' || timeline.dramaXmlEnabled) && (
+            <Badge variant="muted">
+              {formatFluentMessage(
+                l10n,
+                timeline.mode === 'multi-agent'
+                  ? 'chat-thread-mode-multi-agent'
                   : 'chat-thread-mode-dm',
-            )}
-          </Badge>
-          {timeline.activeToolNames !== undefined && timeline.activeToolNames.length === 0 && (
-            <Badge variant="success">{formatFluentMessage(l10n, 'chat-thread-zero-tools')}</Badge>
+              )}
+            </Badge>
           )}
           {gameplayTurns > 0 && (
             <Badge variant="default">

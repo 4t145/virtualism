@@ -6273,6 +6273,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
             .querySelector('[data-default-story-renderer="true"]')
             ?.getAttribute('data-story-stage-mode'),
         ).toBe('stage');
+        expect(chatView.container.querySelector('header h2')?.textContent).toBe('Neon Dispatch');
         expect(chatView.container.querySelector('iframe')?.getAttribute('srcdoc')).toContain(
           'Hot Synced',
         );
@@ -6290,6 +6291,37 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       });
 
       chatView.unmount();
+
+      // 8. Pure zero-character standard TurnRow labels assistant bubbles "Assistant" / "助手" (never Companion)
+      const pureTurnView = render(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <TavernShellProvider value={makeShell(storySessionId)}>
+            <TurnRow
+              sessionId={storySessionId}
+              dramaXmlEnabled={false}
+              characters={{}}
+              turn={{
+                turn: 1,
+                status: 'completed',
+                reasoning: [],
+                segments: [
+                  {
+                    kind: 'narration',
+                    id: 'pure-seg-1',
+                    markdown: 'Service ready.',
+                    closed: true,
+                  },
+                ],
+                toolCalls: [],
+                roomEntries: [],
+              }}
+            />
+          </TavernShellProvider>
+        </LocalizationProvider>,
+      );
+      expect(pureTurnView.container.textContent).toContain('Assistant');
+      expect(pureTurnView.container.textContent).not.toContain('Companion');
+      pureTurnView.unmount();
     } finally {
       disposeRpCaps();
       navStore.dispose();

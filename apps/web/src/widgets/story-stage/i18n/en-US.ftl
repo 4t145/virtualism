@@ -1,8 +1,8 @@
 # Unified story stage & in-stage HUD/world-sheet localization (en-US)
-story-stage-default-title = Virtualism Tavern
-story-stage-mode-dm = DM Mode
-story-stage-mode-companion = Companion Chat
-story-stage-mode-multi-agent = Multi-Agent Room
+story-stage-default-title = Virtualism
+story-stage-mode-dm = Structured Narrative
+story-stage-mode-companion = Standard Chat
+story-stage-mode-multi-agent = Multi-Agent
 story-stage-zero-tools = 0 Tools
 story-stage-turn-count =
     { $count ->

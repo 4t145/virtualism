@@ -4,9 +4,11 @@ import { cleanup, fireEvent, render } from '@testing-library/react';
 import { parseCharacterId, type SandboxUiSurfaceDef, SessionId } from '@virtualism/shared';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createTavernA2UIService } from '../../entities/a2ui-surface.ts';
+import narrativeTurnEnUs from '../../entities/narrative-turn/i18n/en-US.ftl';
+import narrativeTurnZhCn from '../../entities/narrative-turn/i18n/zh-CN.ftl';
 import sandboxHudEnUs from '../../entities/sandbox-hud/i18n/en-US.ftl';
 import sandboxHudZhCn from '../../entities/sandbox-hud/i18n/zh-CN.ftl';
-import { createTavernI18nService } from '../../shared/i18n.ts';
+import { createTavernI18nService, formatFluentMessage } from '../../shared/i18n.ts';
 import { createTavernLiveSessionBridge } from '../../shared/live-session.ts';
 import { createTavernRpcClient } from '../../shared/rpc-client.ts';
 import {
@@ -631,6 +633,129 @@ describe('widgets/story-stage DefaultStoryRenderer stage & hud modes', () => {
       disposePlugin();
       disposeStage();
       disposeHud();
+      i18nCtrl.dispose();
+      themeCtrl.dispose();
+    }
+  });
+
+  it('keeps pure zero-character standard sessions domain-neutral (no 1v1 Companion or 0 Tools copy in StoryStageWidget, and Assistant label in narrative-turn)', () => {
+    const i18nCtrl = createTavernI18nService({ initialLocale: 'zh-CN' });
+    const disposeStage = i18nCtrl.service.registerResources({
+      namespace: 'widgets.story-stage',
+      resources: { 'en-US': storyStageEnUs, 'zh-CN': storyStageZhCn },
+    });
+    const disposeNarrative = i18nCtrl.service.registerResources({
+      namespace: 'entities.narrative-turn',
+      resources: { 'en-US': narrativeTurnEnUs, 'zh-CN': narrativeTurnZhCn },
+    });
+    const themeCtrl = createTavernThemeService({ initialPreference: 'dark' });
+    const a2ui = createTavernA2UIService();
+    const storyUI = createTavernStoryUIService(DefaultStoryRenderer);
+    const liveSession = createTavernLiveSessionBridge();
+
+    const shellValue: TavernShellContextValue = {
+      theme: themeCtrl.service,
+      i18n: i18nCtrl.service,
+      a2ui,
+      storyUI,
+      liveSession,
+      rpc: createTavernRpcClient({
+        call: async () => ({
+          ok: false,
+          error: { code: 'UNUSED', message: 'unused', details: {} },
+        }),
+      }),
+      remote: {} as TavernShellContextValue['remote'],
+      activePanel: 'chat',
+      previousWorkspacePanel: 'chat',
+      activeSettingsSection: 'appearance',
+      setActivePanel: () => undefined,
+      openSettings: () => undefined,
+      setSettingsSection: () => undefined,
+      exitSettings: () => undefined,
+      activeSessionId: undefined,
+      setActiveSessionId: () => undefined,
+      renderSlot: () => null,
+      SessionProvider: ({ children }) => <>{children}</>,
+    };
+
+    const pureServiceData: StoryRenderData = {
+      sessionId: SessionId('sess-pure-service-1'),
+      mode: 'dm',
+      hasStateTracking: false,
+      conversation: {
+        turns: [],
+        isStreaming: false,
+        streamError: null,
+        dramaXmlEnabled: false,
+      },
+      characters: {},
+      worldState: {
+        publicState: {},
+        recentChanges: {},
+        latestTurn: 0,
+        pendingSummaries: [],
+        revision: 0,
+      },
+      hudSurfaces: [],
+      a2uiSurfaces: {},
+    };
+
+    try {
+      // zh-CN check
+      const zhL10n = i18nCtrl.service.getSnapshot().l10n;
+      const { container, rerender } = render(
+        <LocalizationProvider l10n={zhL10n}>
+          <TavernShellProvider value={shellValue}>
+            <StoryStageWidget
+              activeToolCount={0}
+              data={pureServiceData}
+              actions={createStubActions()}
+              parts={{
+                conversationStream: <div data-test-stream="true" />,
+                composer: <div data-test-composer="true" />,
+              }}
+            />
+          </TavernShellProvider>
+        </LocalizationProvider>,
+      );
+
+      const zhHeaderText = container.querySelector('header')?.textContent ?? '';
+      expect(zhHeaderText).toContain('Virtualism');
+      expect(zhHeaderText).not.toContain('酒馆');
+      expect(zhHeaderText).not.toContain('1v1');
+      expect(zhHeaderText).not.toContain('陪伴');
+      expect(zhHeaderText).not.toContain('0 工具');
+      expect(formatFluentMessage(zhL10n, 'narrative-role-companion')).toBe('助手');
+
+      // en-US check
+      i18nCtrl.service.setLocale('en-US');
+      const enL10n = i18nCtrl.service.getSnapshot().l10n;
+      rerender(
+        <LocalizationProvider l10n={enL10n}>
+          <TavernShellProvider value={shellValue}>
+            <StoryStageWidget
+              activeToolCount={0}
+              data={pureServiceData}
+              actions={createStubActions()}
+              parts={{
+                conversationStream: <div data-test-stream="true" />,
+                composer: <div data-test-composer="true" />,
+              }}
+            />
+          </TavernShellProvider>
+        </LocalizationProvider>,
+      );
+
+      const enHeaderText = container.querySelector('header')?.textContent ?? '';
+      expect(enHeaderText).toContain('Virtualism');
+      expect(enHeaderText).not.toContain('Tavern');
+      expect(enHeaderText).not.toContain('Companion');
+      expect(enHeaderText).not.toContain('0 Tools');
+      expect(formatFluentMessage(enL10n, 'narrative-role-companion')).toBe('Assistant');
+    } finally {
+      disposeNarrative();
+      disposeStage();
       i18nCtrl.dispose();
       themeCtrl.dispose();
     }

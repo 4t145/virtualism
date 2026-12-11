@@ -1,8 +1,8 @@
 # Unified story stage & in-stage HUD/world-sheet localization (zh-CN)
-story-stage-default-title = Virtualism 酒馆
-story-stage-mode-dm = DM 导演模式
-story-stage-mode-companion = 1v1 陪伴对话
-story-stage-mode-multi-agent = 多智能体群聊模式
+story-stage-default-title = Virtualism
+story-stage-mode-dm = 结构化叙事
+story-stage-mode-companion = 标准对话
+story-stage-mode-multi-agent = 多智能体
 story-stage-zero-tools = 0 工具
 story-stage-turn-count = 共 { $count } 轮对话
 story-stage-stream-error = 会话流同步异常：{ $message }

@@ -1,6 +1,6 @@
 # Narrative turn entity localization (zh-CN)
 narrative-role-narrator = 旁白
-narrative-role-companion = 陪伴助手
+narrative-role-companion = 助手
 narrative-role-player = 你
 narrative-role-unknown = 未知角色
 narrative-opening-badge = 开局序幕

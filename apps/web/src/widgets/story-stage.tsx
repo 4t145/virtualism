@@ -39,7 +39,6 @@ export function StoryStageWidget({
   data,
   actions,
   parts,
-  activeToolCount,
   shellControls,
   className,
 }: StoryStageWidgetProps) {
@@ -134,18 +133,15 @@ export function StoryStageWidget({
         <header className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-surface-panel px-4 py-2">
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             <h2 className="truncate text-sm font-semibold text-fg-primary">{stageTitle}</h2>
-            <Badge variant="muted">
-              {formatFluentMessage(
-                l10n,
-                data.mode === 'multi-agent'
-                  ? 'story-stage-mode-multi-agent'
-                  : !data.conversation.dramaXmlEnabled
-                    ? 'story-stage-mode-companion'
+            {(data.mode === 'multi-agent' || data.conversation.dramaXmlEnabled) && (
+              <Badge variant="muted">
+                {formatFluentMessage(
+                  l10n,
+                  data.mode === 'multi-agent'
+                    ? 'story-stage-mode-multi-agent'
                     : 'story-stage-mode-dm',
-              )}
-            </Badge>
-            {activeToolCount === 0 && (
-              <Badge variant="success">{formatFluentMessage(l10n, 'story-stage-zero-tools')}</Badge>
+                )}
+              </Badge>
             )}
             {gameplayTurns > 0 && (
               <Badge variant="default">
