@@ -5,6 +5,7 @@ node_modules/
 # Build & TypeScript Outputs
 lib/
 dist/
+/dist
 .nsh/
 target/
 *.tsbuildinfo

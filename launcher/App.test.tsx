@@ -3,11 +3,13 @@ import {
   type CommandRunOutput,
   createFakeProcessHandle,
   type FakeProcessController,
+  findVirtualismRootFromSeeds,
   type HttpTextResponse,
   LauncherDomainError,
   type LauncherHostAdapter,
   type ProcessHandle,
 } from './src/model/host-adapter';
+import { createLauncherStore } from './src/model/launcher-store';
 import {
   createNodeRuntimeManager,
   extractExpectedSha256,
@@ -36,6 +38,7 @@ interface MemoryHostOptions {
   readonly arch?: string;
   readonly dataDir?: string | null;
   readonly appRootDir?: string;
+  readonly discoveredAppRootDir?: string;
   readonly initialFiles?: Readonly<Record<string, string>>;
   readonly httpResponses?: Readonly<Record<string, HttpTextResponse>>;
   readonly onRunCommand?: (command: string, args: readonly string[]) => Promise<CommandRunOutput>;
@@ -59,9 +62,16 @@ function createMemoryHostAdapter(options: MemoryHostOptions = {}): {
   const archName = options.arch ?? 'x86_64';
   const dataDirPath = options.dataDir !== undefined ? options.dataDir : '/mock/data';
   const appRootDir = options.appRootDir ?? '/mock/app';
+  const discoveredAppRootDir = options.discoveredAppRootDir ?? appRootDir;
 
   const files = new Map<string, string>(Object.entries(options.initialFiles ?? {}));
-  const dirs = new Set<string>(dataDirPath !== null ? [dataDirPath, appRootDir] : [appRootDir]);
+  const dirs = new Set<string>();
+  if (dataDirPath !== null && dataDirPath.length > 0) {
+    dirs.add(dataDirPath);
+  }
+  if (appRootDir.length > 0) {
+    dirs.add(appRootDir);
+  }
   const unlinked: string[] = [];
   const spawned: Array<{ readonly command: string; readonly args: readonly string[] }> = [];
   const openedUrls: string[] = [];
@@ -82,6 +92,7 @@ function createMemoryHostAdapter(options: MemoryHostOptions = {}): {
     homeDir: () => '/mock/home',
     env: () => undefined,
     defaultAppRootDir: () => appRootDir,
+    discoverAppRootDir: async () => discoveredAppRootDir,
     pathJoin: (...segments) => joinPosix(...segments),
     pathDirname: (filePath) => {
       const idx = filePath.lastIndexOf('/');
@@ -557,6 +568,115 @@ describe('managed Node 24 installer and supervisor workflows', () => {
   });
 });
 
+describe('packaged app-root discovery', () => {
+  test('findVirtualismRootFromSeeds walks upward from dist/linux/Virtualism to find workspace root', async () => {
+    const bundleEnv = createMemoryHostAdapter({
+      appRootDir: '',
+      initialFiles: {
+        '/workspace/virtualism/packages/bundle/bin/virtualism.mjs': '#!/usr/bin/env node',
+      },
+    });
+    expect(
+      await findVirtualismRootFromSeeds(bundleEnv.adapter, [
+        '/workspace/virtualism/dist/linux/Virtualism',
+      ]),
+    ).toBe('/workspace/virtualism');
+
+    const startWebEnv = createMemoryHostAdapter({
+      appRootDir: '',
+      initialFiles: {
+        '/opt/virtualism-src/scripts/start-web.mjs': '// start-web',
+      },
+    });
+    expect(
+      await findVirtualismRootFromSeeds(startWebEnv.adapter, [
+        '/opt/virtualism-src/dist/linux/Virtualism/',
+      ]),
+    ).toBe('/opt/virtualism-src');
+
+    const tooDeepEnv = createMemoryHostAdapter({
+      appRootDir: '',
+      initialFiles: {
+        '/root/packages/bundle/bin/virtualism.mjs': '#!/usr/bin/env node',
+      },
+    });
+    expect(
+      await findVirtualismRootFromSeeds(tooDeepEnv.adapter, ['/root/a/b/c/d/e/f/g/h/i/j/k/l/m']),
+    ).toBe('');
+  });
+
+  test('findVirtualismRootFromSeeds checks co-bundled app and resources/app before ancestor root', async () => {
+    const coBundledEnv = createMemoryHostAdapter({
+      appRootDir: '',
+      initialFiles: {
+        '/workspace/virtualism/packages/bundle/bin/virtualism.mjs': '#!/usr/bin/env node',
+        '/workspace/virtualism/dist/linux/Virtualism/app/packages/bundle/bin/virtualism.mjs':
+          '#!/usr/bin/env node',
+      },
+    });
+    expect(
+      await findVirtualismRootFromSeeds(coBundledEnv.adapter, [
+        '   ',
+        '/workspace/virtualism/dist/linux/Virtualism/',
+        '/workspace/virtualism/dist/linux/Virtualism',
+      ]),
+    ).toBe('/workspace/virtualism/dist/linux/Virtualism/app');
+
+    const resourcesAppEnv = createMemoryHostAdapter({
+      appRootDir: '',
+      initialFiles: {
+        '/workspace/virtualism/packages/bundle/bin/virtualism.mjs': '#!/usr/bin/env node',
+        '/workspace/virtualism/dist/linux/Virtualism/resources/app/scripts/start-web.mjs':
+          '// bundled start-web',
+      },
+    });
+    expect(
+      await findVirtualismRootFromSeeds(resourcesAppEnv.adapter, [
+        '/workspace/virtualism/dist/linux/Virtualism',
+      ]),
+    ).toBe('/workspace/virtualism/dist/linux/Virtualism/resources/app');
+  });
+
+  test('createLauncherStore populates empty defaultAppRootDir via discoverAppRootDir and launches cleanly', async () => {
+    const discoveredRoot = '/discovered/virtualism';
+    const expectedScript = `${discoveredRoot}/packages/bundle/bin/virtualism.mjs`;
+    const env = createMemoryHostAdapter({
+      appRootDir: '',
+      discoveredAppRootDir: discoveredRoot,
+      initialFiles: {
+        [expectedScript]: '#!/usr/bin/env node',
+      },
+      onRunCommand: async (command, args) => {
+        if (command === 'node' && args[0] === '--version') {
+          return { code: 0, signal: null, stdout: 'v24.12.0\n', stderr: '' };
+        }
+        if (command === 'which' && args[0] === 'node') {
+          return { code: 0, signal: null, stdout: '/usr/bin/node\n', stderr: '' };
+        }
+        return { code: 1, signal: null, stdout: '', stderr: '' };
+      },
+    });
+
+    const store = createLauncherStore(env.adapter);
+    expect(store.settings().appRootDir).toBe('');
+
+    await store.initialize();
+    expect(store.settings().appRootDir).toBe(discoveredRoot);
+    expect(store.draft().appRootDir).toBe(discoveredRoot);
+
+    await store.startService();
+    expect(store.serviceState().kind).toBe('starting');
+    expect(env.spawned[0]?.args[0]).toBe(expectedScript);
+
+    store.stopService();
+    await store.resetSettings();
+    expect(store.settings().appRootDir).toBe(discoveredRoot);
+    expect(store.draft().appRootDir).toBe(discoveredRoot);
+
+    store.dispose();
+  });
+});
+
 describe('Launcher UI headless interaction flows', () => {
   test('renders bilingual dashboard and toggles locale between zh-CN and en-US', async () => {
     const app = await open('./App.tsx', {
@@ -702,5 +822,36 @@ describe('Launcher UI headless interaction flows', () => {
     await app.press('id:btn-toggle-service');
     await app.waitFor('text:Stopped');
     expect(app.enabled('id:btn-copy-url')).toBe(false);
+  });
+
+  test('discovers appRootDir when defaultAppRootDir is empty (packaged binary) and starts cleanly', async () => {
+    const app = await open('./App.tsx', {
+      width: 760,
+      height: 560,
+      platform: 'linux',
+      locale: 'en-US',
+      host: {
+        params: {
+          testHarness: 'stub',
+          nodeSource: 'system',
+          nodeVersion: 'v24.12.0',
+          appRootDir: '',
+          discoveredAppRoot: '/packaged/virtualism-workspace',
+          entryScript: 'bundle',
+        },
+      },
+    });
+
+    await app.waitFor('text:Start Service');
+    await app.press('id:btn-toggle-service');
+    await app.waitFor('text:Starting');
+
+    const announcedUrl = 'http://127.0.0.1:3180/?token=pkg-discovery-token';
+    await app.host.send('test.process.stdout', `WebApp listening at ${announcedUrl}`);
+    await app.waitFor('text:Running');
+    await app.waitFor(`text:${announcedUrl}`);
+
+    await app.press('id:btn-toggle-service');
+    await app.waitFor('text:Stopped');
   });
 });

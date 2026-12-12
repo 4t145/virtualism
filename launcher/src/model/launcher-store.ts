@@ -90,7 +90,13 @@ export function createLauncherStore(hostAdapter: LauncherHostAdapter): LauncherS
   }
 
   async function initialize(): Promise<void> {
-    const loaded = await loadSettings(hostAdapter, defaultSettings);
+    let loaded = await loadSettings(hostAdapter, defaultSettings);
+    if (loaded.appRootDir.trim().length === 0) {
+      const discovered = (await hostAdapter.discoverAppRootDir()).trim();
+      if (discovered.length > 0) {
+        loaded = { ...loaded, appRootDir: discovered };
+      }
+    }
     currentSettings.set(loaded);
     draft.set(settingsToDraft(loaded));
     activeLocale.set(loaded.locale);
@@ -141,7 +147,10 @@ export function createLauncherStore(hostAdapter: LauncherHostAdapter): LauncherS
   }
 
   async function resetSettings(): Promise<void> {
-    const resetValues = createDefaultSettings(hostAdapter.defaultAppRootDir(), activeLocale());
+    const defaultRoot = hostAdapter.defaultAppRootDir().trim();
+    const resolvedRoot =
+      defaultRoot.length > 0 ? defaultRoot : (await hostAdapter.discoverAppRootDir()).trim();
+    const resetValues = createDefaultSettings(resolvedRoot, activeLocale());
     draftError.set(null);
     currentSettings.set(resetValues);
     draft.set(settingsToDraft(resetValues));

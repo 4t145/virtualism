@@ -22,7 +22,8 @@
     "launcher:test": "nsh test launcher",
     "launcher:dev": "nsh dev launcher",
     "launcher:build": "nsh build -o launcher/.nsh/out launcher",
-    "launcher:package": "nsh package --target linux -o launcher/.nsh/out launcher"
+    "launcher:package": "nsh package --target linux -o launcher/.nsh/out launcher",
+    "package:launcher:linux": "nsh package --target linux -o dist/linux launcher"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.10",

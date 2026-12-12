@@ -64,6 +64,7 @@ export interface LauncherHostAdapter {
   homeDir(): string | null;
   env(name: string): string | undefined;
   defaultAppRootDir(): string;
+  discoverAppRootDir(): Promise<string>;
   pathJoin(...segments: readonly string[]): string;
   pathDirname(filePath: string): string;
   fileExists(filePath: string): Promise<boolean>;
@@ -90,12 +91,121 @@ export interface LauncherHostAdapter {
   storageRemove(key: string): Promise<void>;
 }
 
+export type AppRootDiscoveryHost = Pick<
+  LauncherHostAdapter,
+  'fileExists' | 'pathJoin' | 'pathDirname'
+>;
+
+const MAX_APP_ROOT_SEARCH_STEPS = 12;
+
+const VIRTUALISM_ENTRY_RELATIVE_PATHS = [
+  ['packages', 'bundle', 'bin', 'virtualism.mjs'],
+  ['scripts', 'start-web.mjs'],
+] as const;
+
 function getErrorCode(error: unknown): string | undefined {
   if (typeof error === 'object' && error !== null && 'code' in error) {
     const code = (error as { readonly code?: unknown }).code;
     return typeof code === 'string' ? code : undefined;
   }
   return undefined;
+}
+
+function normalizeSeedDir(rawDir: string): string {
+  const trimmed = rawDir.trim();
+  if (trimmed.length <= 1) {
+    return trimmed;
+  }
+  const stripped = trimmed.replace(/[\\/]+$/, '');
+  if (stripped.length === 0) {
+    return trimmed[0] ?? '/';
+  }
+  if (/^[A-Za-z]:$/.test(stripped)) {
+    return `${stripped}${trimmed[stripped.length] ?? '/'}`;
+  }
+  return stripped;
+}
+
+async function hasVirtualismLaunchEntry(
+  hostAdapter: AppRootDiscoveryHost,
+  candidateRoot: string,
+): Promise<boolean> {
+  for (const segments of VIRTUALISM_ENTRY_RELATIVE_PATHS) {
+    if (await hostAdapter.fileExists(hostAdapter.pathJoin(candidateRoot, ...segments))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Searches upward from ordered seed directories to locate the Virtualism workspace or co-bundled
+ * app root containing `packages/bundle/bin/virtualism.mjs` or `scripts/start-web.mjs`.
+ * At each ancestor directory, co-bundled `app` and `resources/app` subdirectories take precedence
+ * over the ancestor directory itself.
+ */
+export async function findVirtualismRootFromSeeds(
+  hostAdapter: AppRootDiscoveryHost,
+  seedDirs: readonly string[],
+): Promise<string> {
+  const seenSeeds = new Set<string>();
+  const checkedCandidates = new Set<string>();
+
+  for (const rawSeed of seedDirs) {
+    const seed = normalizeSeedDir(rawSeed);
+    if (seed.length === 0 || seenSeeds.has(seed)) {
+      continue;
+    }
+    seenSeeds.add(seed);
+
+    let cur = seed;
+    for (let step = 0; step < MAX_APP_ROOT_SEARCH_STEPS; step += 1) {
+      const candidates = [
+        hostAdapter.pathJoin(cur, 'app'),
+        hostAdapter.pathJoin(cur, 'resources', 'app'),
+        cur,
+      ];
+      for (const candidate of candidates) {
+        if (checkedCandidates.has(candidate)) {
+          continue;
+        }
+        checkedCandidates.add(candidate);
+        if (await hasVirtualismLaunchEntry(hostAdapter, candidate)) {
+          return candidate;
+        }
+      }
+
+      const parent = normalizeSeedDir(hostAdapter.pathDirname(cur));
+      if (parent.length === 0 || parent === cur) {
+        break;
+      }
+      cur = parent;
+    }
+  }
+
+  return '';
+}
+
+async function readSymlinkSafely(linkPath: string): Promise<string | null> {
+  try {
+    const target = await fs.readlink(linkPath);
+    const trimmed = target.trim();
+    return trimmed.length > 0 ? trimmed : null;
+  } catch (error) {
+    const code = getErrorCode(error);
+    if (
+      code === 'ENOENT' ||
+      code === 'ENOTDIR' ||
+      code === 'EINVAL' ||
+      code === 'EACCES' ||
+      code === 'ERR_ACCESS_DENIED' ||
+      code === 'ERR_FEATURE_UNAVAILABLE_ON_PLATFORM'
+    ) {
+      return null;
+    }
+    console.debug(`Could not read symlink ${linkPath}`, error);
+    return null;
+  }
 }
 
 function detectRepoAppRootFromModuleUrl(): string {
@@ -115,7 +225,7 @@ function detectRepoAppRootFromModuleUrl(): string {
 export function createDesktopHostAdapter(): LauncherHostAdapter {
   const inferredRoot = detectRepoAppRootFromModuleUrl();
 
-  return {
+  const adapter: LauncherHostAdapter = {
     platform(): string {
       return os.platform();
     },
@@ -146,6 +256,47 @@ export function createDesktopHostAdapter(): LauncherHostAdapter {
       }
       return inferredRoot;
     },
+    async discoverAppRootDir(): Promise<string> {
+      const fromEnv = process.env['VIRTUALISM_APP_ROOT'];
+      if (typeof fromEnv === 'string' && fromEnv.trim().length > 0) {
+        return fromEnv.trim();
+      }
+
+      const seeds: string[] = [];
+
+      const appImage = process.env['APPIMAGE'];
+      if (typeof appImage === 'string' && appImage.trim().length > 0) {
+        seeds.push(path.dirname(appImage.trim()));
+      }
+
+      const exePath = await readSymlinkSafely('/proc/self/exe');
+      if (exePath !== null) {
+        seeds.push(path.dirname(exePath));
+      }
+
+      const owd = process.env['OWD'];
+      if (typeof owd === 'string' && owd.trim().length > 0) {
+        seeds.push(owd.trim());
+      }
+
+      const procCwd = await readSymlinkSafely('/proc/self/cwd');
+      if (procCwd !== null) {
+        seeds.push(procCwd);
+      }
+
+      if (inferredRoot.length > 0) {
+        seeds.push(inferredRoot);
+      }
+
+      const home = adapter.homeDir();
+      if (home !== null && home.trim().length > 0) {
+        seeds.push(path.join(home, 'Github', '4t145', 'virtualism'));
+        seeds.push(path.join(home, 'virtualism'));
+      }
+
+      const discovered = await findVirtualismRootFromSeeds(adapter, seeds);
+      return discovered.length > 0 ? discovered : inferredRoot;
+    },
     pathJoin(...segments: readonly string[]): string {
       return path.join(...segments);
     },
@@ -157,7 +308,12 @@ export function createDesktopHostAdapter(): LauncherHostAdapter {
         return await fs.exists(filePath);
       } catch (error) {
         const code = getErrorCode(error);
-        if (code === 'ENOENT' || code === 'ERR_ACCESS_DENIED') {
+        if (
+          code === 'ENOENT' ||
+          code === 'ENOTDIR' ||
+          code === 'EACCES' ||
+          code === 'ERR_ACCESS_DENIED'
+        ) {
           return false;
         }
         throw error;
@@ -278,6 +434,8 @@ export function createDesktopHostAdapter(): LauncherHostAdapter {
       await Storage.removeItem(key);
     },
   };
+
+  return adapter;
 }
 
 export interface FakeProcessController {
@@ -376,6 +534,7 @@ export function createTestBridgeHostAdapter(): LauncherHostAdapter {
   const archName = readStringParam(params, 'arch', 'x86_64');
   const dataDirPath = readStringParam(params, 'dataDir', '/virtualism-test-data');
   const appRootPath = readStringParam(params, 'appRootDir', '/virtualism-test-app');
+  const discoveredAppRootPath = readStringParam(params, 'discoveredAppRoot', appRootPath);
   const nodeVersion =
     typeof params['nodeVersion'] === 'string' ? params['nodeVersion'] : 'v24.12.0';
   const nodeSource = readStringParam(params, 'nodeSource', 'system');
@@ -383,8 +542,11 @@ export function createTestBridgeHostAdapter(): LauncherHostAdapter {
   const autoAnnounceUrl =
     typeof params['autoAnnounceUrl'] === 'string' ? params['autoAnnounceUrl'] : null;
 
+  const effectiveAppRoot = discoveredAppRootPath.length > 0 ? discoveredAppRootPath : appRootPath;
   const files = new Map<string, string>();
-  const dirs = new Set<string>([dataDirPath, appRootPath]);
+  const dirs = new Set<string>(
+    effectiveAppRoot.length > 0 ? [dataDirPath, effectiveAppRoot] : [dataDirPath],
+  );
 
   const joinPosix = (...segments: readonly string[]): string => {
     const cleaned = segments
@@ -394,13 +556,15 @@ export function createTestBridgeHostAdapter(): LauncherHostAdapter {
     return cleaned.length > 0 ? cleaned : '/';
   };
 
-  if (entryScriptMode === 'bundle') {
-    files.set(
-      joinPosix(appRootPath, 'packages', 'bundle', 'bin', 'virtualism.mjs'),
-      '#!/usr/bin/env node',
-    );
-  } else if (entryScriptMode === 'start-web') {
-    files.set(joinPosix(appRootPath, 'scripts', 'start-web.mjs'), '// start-web');
+  if (effectiveAppRoot.length > 0) {
+    if (entryScriptMode === 'bundle') {
+      files.set(
+        joinPosix(effectiveAppRoot, 'packages', 'bundle', 'bin', 'virtualism.mjs'),
+        '#!/usr/bin/env node',
+      );
+    } else if (entryScriptMode === 'start-web') {
+      files.set(joinPosix(effectiveAppRoot, 'scripts', 'start-web.mjs'), '// start-web');
+    }
   }
 
   if (nodeSource === 'managed' && nodeVersion.length > 0) {
@@ -456,6 +620,9 @@ export function createTestBridgeHostAdapter(): LauncherHostAdapter {
     },
     defaultAppRootDir(): string {
       return appRootPath;
+    },
+    async discoverAppRootDir(): Promise<string> {
+      return discoveredAppRootPath;
     },
     pathJoin(...segments: readonly string[]): string {
       return joinPosix(...segments);
