@@ -972,7 +972,8 @@ describe('pages/settings layout, styling invariants, and Fluent parity', () => {
 
       cleanup();
 
-      // Verify AppearanceControls radiogroup alignment & min-w-0 cards
+      // Verify AppearanceControls enforces bounded 3-way radiogroup for Appearance Mode
+      // and O(1) horizontal dropdown rows for Color Theme & Interface Language (zero live preview strip)
       const appearanceView = render(
         <LocalizationProvider l10n={shell.i18n.getSnapshot().l10n}>
           <TavernShellProvider value={shell}>
@@ -981,17 +982,39 @@ describe('pages/settings layout, styling invariants, and Fluent parity', () => {
         </LocalizationProvider>,
       );
 
+      expect(appearanceView.container.querySelector('[data-theme-live-preview="true"]')).toBeNull();
+
       const radiogroups = within(appearanceView.container).getAllByRole('radiogroup');
-      expect(radiogroups).toHaveLength(3);
-      for (const group of radiogroups) {
-        expect(group.className).toContain('items-stretch');
-        const labels = group.querySelectorAll('label');
-        expect(labels.length).toBeGreaterThanOrEqual(2);
+      expect(radiogroups).toHaveLength(1);
+      const schemeGroup = radiogroups[0];
+      expect(schemeGroup).toBeDefined();
+      if (schemeGroup !== undefined) {
+        expect(schemeGroup.className).toContain('items-stretch');
+        const labels = schemeGroup.querySelectorAll('label');
+        expect(labels).toHaveLength(3);
         for (const label of labels) {
           expect(label.className).toContain('min-w-0');
           expect(label.className).toContain('h-full');
         }
       }
+
+      const themeCard = appearanceView.container.querySelector('[data-theme-preset-picker="true"]');
+      const themeTrigger = appearanceView.container.querySelector(
+        '[data-theme-combobox-trigger="true"]',
+      );
+      expect(themeCard instanceof HTMLElement).toBe(true);
+      expect(themeTrigger instanceof HTMLButtonElement).toBe(true);
+      expect(themeCard?.firstElementChild?.className).toContain('min-w-0');
+      expect(themeCard?.firstElementChild?.className).toContain('sm:flex-row');
+
+      const localeCard = appearanceView.container.querySelector('[data-locale-picker="true"]');
+      const localeTrigger = appearanceView.container.querySelector(
+        '[data-locale-select-trigger="true"]',
+      );
+      expect(localeCard instanceof HTMLElement).toBe(true);
+      expect(localeTrigger instanceof HTMLButtonElement).toBe(true);
+      expect(localeCard?.firstElementChild?.className).toContain('min-w-0');
+      expect(localeCard?.firstElementChild?.className).toContain('sm:flex-row');
     } finally {
       dispose();
     }
@@ -1016,7 +1039,7 @@ describe('pages/settings layout, styling invariants, and Fluent parity', () => {
     }
   });
 
-  it('scales AppearanceControls theme picker cleanly to 12+ presets with single live preview, instant filtering, label fallback, and active switching', () => {
+  it('scales AppearanceControls theme combobox to 12+ presets with O(1) inline footprint, portal search, label fallback, and keyboard navigation', () => {
     const { shell, dispose } = createTestShellContext({
       locale: 'zh-CN',
       section: 'appearance',
@@ -1076,52 +1099,99 @@ describe('pages/settings layout, styling invariants, and Fluent parity', () => {
         return;
       }
 
-      // Single shared live preview strip (never repeated N times)
-      const previews = picker.querySelectorAll('[data-theme-live-preview="true"]');
-      expect(previews).toHaveLength(1);
-      expect(previews[0]?.getAttribute('data-vt-theme')).toBe('obsidian');
-
-      // All 14 presets (2 built-in + 12 registered) render as compact swatch tiles
-      const allTiles = picker.querySelectorAll('[data-theme-tile]');
-      expect(allTiles).toHaveLength(14);
+      // O(1) inline footprint: zero fake live preview strip, zero inline theme tiles/options, single combobox trigger + preset count badge
+      expect(container.querySelector('[data-theme-live-preview="true"]')).toBeNull();
+      expect(picker.querySelectorAll('[data-theme-option]')).toHaveLength(0);
+      expect(document.querySelector('[data-theme-combobox-popover="true"]')).toBeNull();
       expect(within(picker).getByText('14')).toBeTruthy();
 
-      // Dynamic plugin theme without FTL key falls back to preset.id cleanly
-      const untranslatedTile = picker.querySelector('[data-theme-tile="plugin-untranslated"]');
-      expect(untranslatedTile?.textContent).toContain('plugin-untranslated');
-      expect(untranslatedTile?.textContent).not.toContain('theme-preset-missing-key');
+      const trigger = picker.querySelector('[data-theme-combobox-trigger="true"]');
+      expect(trigger instanceof HTMLButtonElement).toBe(true);
+      if (!(trigger instanceof HTMLButtonElement)) {
+        return;
+      }
+      expect(trigger.getAttribute('aria-expanded')).toBe('false');
 
-      // Filter by localized label
-      const searchInput = picker.querySelector('[data-theme-search="true"]');
+      // Open popover in document.body -> all 14 options rendered inside floating listbox
+      fireEvent.click(trigger);
+      expect(trigger.getAttribute('aria-expanded')).toBe('true');
+
+      const popover = document.querySelector('[data-theme-combobox-popover="true"]');
+      expect(popover instanceof HTMLElement).toBe(true);
+      if (!(popover instanceof HTMLElement)) {
+        return;
+      }
+      expect(popover.querySelectorAll('[data-theme-option]')).toHaveLength(14);
+      // Inline card still contains 0 theme options because popover is portaled to document.body
+      expect(picker.querySelectorAll('[data-theme-option]')).toHaveLength(0);
+
+      // Untranslated plugin theme displays preset.id once (never raw message ID, never duplicated)
+      const untranslatedOption = popover.querySelector('[data-theme-option="plugin-untranslated"]');
+      expect(untranslatedOption?.textContent).toBe('plugin-untranslated');
+      expect(untranslatedOption?.textContent).not.toContain('theme-preset-missing-key');
+
+      // Filter by localized label (`北欧霜蓝`)
+      const searchInput = popover.querySelector('[data-theme-search="true"]');
       expect(searchInput instanceof HTMLInputElement).toBe(true);
       if (!(searchInput instanceof HTMLInputElement)) {
         return;
       }
       fireEvent.change(searchInput, { target: { value: '北欧霜蓝' } });
-      expect(picker.querySelectorAll('[data-theme-tile]')).toHaveLength(1);
-      expect(picker.querySelector('[data-theme-tile="nord-frost"]')).not.toBeNull();
+      expect(popover.querySelectorAll('[data-theme-option]')).toHaveLength(1);
+      expect(popover.querySelector('[data-theme-option="nord-frost"]')).not.toBeNull();
 
-      // Click filtered tile -> switches active theme & updates single live preview
-      const nordRadio = within(picker).getByRole('radio', { name: /北欧霜蓝/ });
-      fireEvent.click(nordRadio);
-      expect(shell.theme.getSnapshot().activeThemeId).toBe(parseThemeId('nord-frost'));
-      expect(
-        picker.querySelector('[data-theme-live-preview="true"]')?.getAttribute('data-vt-theme'),
-      ).toBe('nord-frost');
-
-      // Filter by preset ID case-insensitively
+      // Filter by case-insensitive preset ID (`AMBER-TERM`)
       fireEvent.change(searchInput, { target: { value: 'AMBER-TERM' } });
-      expect(picker.querySelectorAll('[data-theme-tile]')).toHaveLength(1);
-      expect(picker.querySelector('[data-theme-tile="amber-terminal"]')).not.toBeNull();
+      expect(popover.querySelectorAll('[data-theme-option]')).toHaveLength(1);
+      expect(popover.querySelector('[data-theme-option="amber-terminal"]')).not.toBeNull();
 
       // Unmatched query renders empty search state
       fireEvent.change(searchInput, { target: { value: 'nonexistent-palette-xyz' } });
-      expect(picker.querySelectorAll('[data-theme-tile]')).toHaveLength(0);
-      expect(picker.querySelector('[data-theme-search-empty="true"]')).not.toBeNull();
+      expect(popover.querySelectorAll('[data-theme-option]')).toHaveLength(0);
+      expect(popover.querySelector('[data-theme-search-empty="true"]')).not.toBeNull();
 
-      // Clearing search restores all 14 tiles
-      fireEvent.change(searchInput, { target: { value: '' } });
-      expect(picker.querySelectorAll('[data-theme-tile]')).toHaveLength(14);
+      // Filter back to `北欧霜蓝` and click option -> updates activeThemeId, closes popover, reflects label in trigger
+      fireEvent.change(searchInput, { target: { value: '北欧霜蓝' } });
+      const nordOption = popover.querySelector('[data-theme-option="nord-frost"]');
+      expect(nordOption instanceof HTMLButtonElement).toBe(true);
+      if (nordOption instanceof HTMLButtonElement) {
+        fireEvent.click(nordOption);
+      }
+      expect(shell.theme.getSnapshot().activeThemeId).toBe(parseThemeId('nord-frost'));
+      expect(document.querySelector('[data-theme-combobox-popover="true"]')).toBeNull();
+      expect(trigger.getAttribute('aria-expanded')).toBe('false');
+      expect(trigger.textContent).toContain('北欧霜蓝');
+
+      // Reopen popover -> Escape closes it without changing theme
+      fireEvent.click(trigger);
+      const popover2 = document.querySelector('[data-theme-combobox-popover="true"]');
+      expect(popover2 instanceof HTMLElement).toBe(true);
+      const searchInput2 = popover2?.querySelector('[data-theme-search="true"]');
+      expect(searchInput2 instanceof HTMLInputElement).toBe(true);
+      if (searchInput2 instanceof HTMLInputElement) {
+        fireEvent.keyDown(searchInput2, { key: 'Escape' });
+      }
+      expect(document.querySelector('[data-theme-combobox-popover="true"]')).toBeNull();
+      expect(shell.theme.getSnapshot().activeThemeId).toBe(parseThemeId('nord-frost'));
+
+      // Reopen popover -> ArrowDown advances from active (`nord-frost`) to next preset (`solar-sand`), Enter commits
+      fireEvent.click(trigger);
+      const popover3 = document.querySelector('[data-theme-combobox-popover="true"]');
+      const searchInput3 = popover3?.querySelector('[data-theme-search="true"]');
+      expect(searchInput3 instanceof HTMLInputElement).toBe(true);
+      if (searchInput3 instanceof HTMLInputElement) {
+        fireEvent.keyDown(searchInput3, { key: 'ArrowDown' });
+        fireEvent.keyDown(searchInput3, { key: 'Enter' });
+      }
+      expect(shell.theme.getSnapshot().activeThemeId).toBe(parseThemeId('solar-sand'));
+      expect(document.querySelector('[data-theme-combobox-popover="true"]')).toBeNull();
+      expect(trigger.textContent).toContain('暖沙日光');
+
+      // Reopen popover -> outside pointerdown closes it cleanly
+      fireEvent.click(trigger);
+      expect(document.querySelector('[data-theme-combobox-popover="true"]')).not.toBeNull();
+      fireEvent.pointerDown(document.body);
+      expect(document.querySelector('[data-theme-combobox-popover="true"]')).toBeNull();
     } finally {
       for (const disposeTheme of themeDisposers) {
         disposeTheme();

@@ -1320,7 +1320,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
     }
   });
 
-  it('switches Theme, Color Scheme, and Language via radio selection cards and navigates all 4 Settings sections neutrally', async () => {
+  it('switches Theme via searchable combobox, Appearance Mode via 3-way radiogroup, and Language via Select, and navigates all 4 Settings sections neutrally', async () => {
     const themeCtrl = createTavernThemeService({
       initialThemeId: OBSIDIAN_THEME_ID,
       initialPreference: 'dark',
@@ -1470,17 +1470,22 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       );
 
       try {
-        // 1. Appearance section uses strictly radio selection cards (no select dropdowns).
-        expect(screen.queryByRole('combobox')).toBeNull();
-        const themeGroup = screen.getByRole('radiogroup', { name: 'Color Theme' });
+        // 1. Appearance section uses O(1) combobox/select dropdowns for unbounded Theme & Language,
+        // and keeps the bounded 3-way radiogroup for Appearance Mode (zero fake live preview strip).
+        expect(view.container.querySelector('[data-theme-live-preview="true"]')).toBeNull();
+        expect(screen.getAllByRole('radiogroup')).toHaveLength(1);
         const schemeGroup = screen.getByRole('radiogroup', { name: 'Appearance Mode' });
-        const localeGroup = screen.getByRole('radiogroup', { name: 'Interface Language' });
 
-        const parchmentCard = within(themeGroup).getByRole('radio', { name: /Parchment/i });
-        expect(parchmentCard.matches(':checked')).toBe(false);
-        fireEvent.click(parchmentCard);
+        const themeTrigger = view.container.querySelector('[data-theme-combobox-trigger="true"]');
+        expect(themeTrigger instanceof HTMLButtonElement).toBe(true);
+        if (themeTrigger instanceof HTMLButtonElement) {
+          fireEvent.click(themeTrigger);
+        }
+        const parchmentOption = screen.getByRole('option', { name: /Parchment/i });
+        expect(parchmentOption.getAttribute('aria-selected')).toBe('false');
+        fireEvent.click(parchmentOption);
         expect(themeCtrl.service.getSnapshot().activeThemeId).toBe(PARCHMENT_THEME_ID);
-        expect(parchmentCard.matches(':checked')).toBe(true);
+        expect(themeTrigger?.textContent).toContain('Parchment');
 
         const lightCard = within(schemeGroup).getByRole('radio', { name: /Light/i });
         fireEvent.click(lightCard);
@@ -1488,14 +1493,24 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         expect(themeCtrl.service.getSnapshot().resolvedScheme).toBe('light');
         expect(lightCard.matches(':checked')).toBe(true);
 
-        const zhCard = within(localeGroup).getByRole('radio', { name: /简体中文/i });
-        fireEvent.click(zhCard);
+        const localeTrigger = view.container.querySelector('[data-locale-select-trigger="true"]');
+        expect(localeTrigger instanceof HTMLButtonElement).toBe(true);
+        if (localeTrigger instanceof HTMLButtonElement) {
+          fireEvent.keyDown(localeTrigger, { key: 'ArrowDown' });
+        }
+        fireEvent.click(await screen.findByRole('option', { name: /简体中文/ }));
         expect(i18nCtrl.service.getSnapshot().locale).toBe('zh-CN');
         expect(screen.getByRole('button', { name: '返回工作区' })).toBeTruthy();
 
         // Switch back to en-US to verify bidirectional live localization.
-        const updatedLocaleGroup = screen.getByRole('radiogroup', { name: '界面语言' });
-        fireEvent.click(within(updatedLocaleGroup).getByRole('radio', { name: /English/i }));
+        const updatedLocaleTrigger = view.container.querySelector(
+          '[data-locale-select-trigger="true"]',
+        );
+        expect(updatedLocaleTrigger instanceof HTMLButtonElement).toBe(true);
+        if (updatedLocaleTrigger instanceof HTMLButtonElement) {
+          fireEvent.keyDown(updatedLocaleTrigger, { key: 'ArrowDown' });
+        }
+        fireEvent.click(await screen.findByRole('option', { name: /English/ }));
         expect(i18nCtrl.service.getSnapshot().locale).toBe('en-US');
 
         // 2. Switch to Models & Providers section: zero standalone Gemini hero quick-connect card;
@@ -5358,7 +5373,6 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         expect(slotWrapper?.firstElementChild?.className).toContain('flex-1');
 
         // 2. Toggle Light -> Dark -> System & Parchment with synchronous dshTheme callbacks
-        const themeGroup = screen.getByRole('radiogroup', { name: 'Color Theme' });
         const schemeGroup = screen.getByRole('radiogroup', { name: 'Appearance Mode' });
 
         fireEvent.click(within(schemeGroup).getByRole('radio', { name: /Light/i }));
@@ -5376,7 +5390,12 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         expect(themeCtrl.service.getSnapshot().resolvedScheme).toBe('light');
         expect(document.documentElement.getAttribute('data-vt-scheme')).toBe('light');
 
-        fireEvent.click(within(themeGroup).getByRole('radio', { name: /Parchment/i }));
+        const themeTrigger = view.container.querySelector('[data-theme-combobox-trigger="true"]');
+        expect(themeTrigger instanceof HTMLButtonElement).toBe(true);
+        if (themeTrigger instanceof HTMLButtonElement) {
+          fireEvent.click(themeTrigger);
+        }
+        fireEvent.click(screen.getByRole('option', { name: /Parchment/i }));
         expect(themeCtrl.service.getSnapshot().activeThemeId).toBe(PARCHMENT_THEME_ID);
         expect(themeCtrl.service.getSnapshot().preference).toBe('system');
         expect(themeCtrl.service.getSnapshot().resolvedScheme).toBe('light');
