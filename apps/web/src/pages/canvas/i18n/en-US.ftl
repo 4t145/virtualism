@@ -1,3 +1,3 @@
 # Canvas page localization (en-US)
 canvas-title = Layer Studio
-canvas-subtitle = Author prompt layers, stack and reorder them freely, inspect cross-layer overrides, and preview live compiled output
+canvas-subtitle = Edit prompt layers, arrange stack order, inspect cross-layer diffs, and preview compiled output

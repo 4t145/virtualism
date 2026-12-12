@@ -202,7 +202,7 @@ describe('widgets/story-stage DefaultStoryRenderer stage & hud modes', () => {
       // 1-click escape hatch switches to Classic View with stream, composer, and return bar
       const switchClassicBtn = container.querySelector('[data-toggle-stage-classic="true"]');
       expect(switchClassicBtn).not.toBeNull();
-      expect(switchClassicBtn?.textContent).toContain('Switch to Classic View');
+      expect(switchClassicBtn?.textContent).toContain('Standard Chat View');
       if (switchClassicBtn instanceof HTMLElement) {
         fireEvent.click(switchClassicBtn);
       }
@@ -218,7 +218,7 @@ describe('widgets/story-stage DefaultStoryRenderer stage & hud modes', () => {
 
       const returnStageBtn = container.querySelector('[data-return-custom-stage="true"]');
       expect(returnStageBtn).not.toBeNull();
-      expect(returnStageBtn?.textContent).toContain('Return to Custom Stage');
+      expect(returnStageBtn?.textContent).toContain('Return to Custom UI');
 
       // Clicking Return to Custom Stage restores full-viewport stage mode
       if (returnStageBtn instanceof HTMLElement) {

@@ -1,8 +1,10 @@
 // @vitest-environment happy-dom
+import fs from 'node:fs';
+import path from 'node:path';
 import { FluentResource } from '@fluent/bundle';
 import { LocalizationProvider } from '@fluent/react';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { SessionId, VIRTUALISM_RPC_SCHEMAS } from '@virtualism/shared';
+import { parseThemeId, SessionId, VIRTUALISM_RPC_SCHEMAS } from '@virtualism/shared';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createTavernA2UIService } from '../../entities/a2ui-surface.ts';
 import pluginMarketEnUs from '../../features/plugin-market/i18n/en-US.ftl';
@@ -15,7 +17,7 @@ import { createTavernI18nService } from '../../shared/i18n.ts';
 import { createTavernLiveSessionBridge } from '../../shared/live-session.ts';
 import { createTavernRpcClient } from '../../shared/rpc-client.ts';
 import type { TavernSettingsSectionId } from '../../shared/slots.ts';
-import { createTavernThemeService } from '../../shared/theme.ts';
+import { createTavernThemeService, OBSIDIAN_PRESET } from '../../shared/theme.ts';
 import { Badge, type TavernShellContextValue, TavernShellProvider } from '../../shared/ui.ts';
 import { SettingsPage } from '../settings.tsx';
 import settingsEnUs from './i18n/en-US.ftl';
@@ -1011,6 +1013,172 @@ describe('pages/settings layout, styling invariants, and Fluent parity', () => {
       expect(enEntry).toBeDefined();
       expect(zhEntry?.hasValue).toBe(enEntry?.hasValue);
       expect(zhEntry?.attributes).toEqual(enEntry?.attributes);
+    }
+  });
+
+  it('scales AppearanceControls theme picker cleanly to 12+ presets with single live preview, instant filtering, label fallback, and active switching', () => {
+    const { shell, dispose } = createTestShellContext({
+      locale: 'zh-CN',
+      section: 'appearance',
+    });
+
+    const extraThemeSpecs = [
+      { id: 'nord-frost', labelMessageId: 'theme-preset-nord-frost', zhLabel: '北欧霜蓝' },
+      { id: 'solar-sand', labelMessageId: 'theme-preset-solar-sand', zhLabel: '暖沙日光' },
+      { id: 'forest-moss', labelMessageId: 'theme-preset-forest-moss', zhLabel: '冷杉苔绿' },
+      { id: 'slate-mono', labelMessageId: 'theme-preset-slate-mono', zhLabel: '石板单色' },
+      { id: 'copper-dusk', labelMessageId: 'theme-preset-copper-dusk', zhLabel: '暮铜低饱和' },
+      { id: 'ocean-ink', labelMessageId: 'theme-preset-ocean-ink', zhLabel: '深海墨蓝' },
+      { id: 'paper-warm', labelMessageId: 'theme-preset-paper-warm', zhLabel: '米白宣纸' },
+      { id: 'graphite-pro', labelMessageId: 'theme-preset-graphite-pro', zhLabel: '石墨灰阶' },
+      { id: 'amber-terminal', labelMessageId: 'theme-preset-amber-terminal', zhLabel: '琥珀终端' },
+      { id: 'jade-mist', labelMessageId: 'theme-preset-jade-mist', zhLabel: '青玉雾色' },
+      { id: 'crimson-night', labelMessageId: 'theme-preset-crimson-night', zhLabel: '绯红暗夜' },
+      // Plugin theme without any registered Fluent message — must display `preset.id` instead of raw message ID
+      { id: 'plugin-untranslated', labelMessageId: 'theme-preset-missing-key', zhLabel: undefined },
+    ] as const;
+
+    const disposeFtl = shell.i18n.registerResources({
+      namespace: 'tests.extra-themes',
+      resources: {
+        'zh-CN': extraThemeSpecs
+          .filter((item) => item.zhLabel !== undefined)
+          .map((item) => `${item.labelMessageId} = ${item.zhLabel}`)
+          .join('\n'),
+        'en-US': extraThemeSpecs
+          .filter((item) => item.zhLabel !== undefined)
+          .map((item) => `${item.labelMessageId} = ${item.id}`)
+          .join('\n'),
+      },
+    });
+
+    const themeDisposers = extraThemeSpecs.map((spec) =>
+      shell.theme.registerThemePreset({
+        id: parseThemeId(spec.id),
+        labelMessageId: spec.labelMessageId,
+        radiusBase: OBSIDIAN_PRESET.radiusBase,
+        schemes: OBSIDIAN_PRESET.schemes,
+      }),
+    );
+
+    try {
+      const { container } = render(
+        <LocalizationProvider l10n={shell.i18n.getSnapshot().l10n}>
+          <TavernShellProvider value={shell}>
+            <AppearanceControls />
+          </TavernShellProvider>
+        </LocalizationProvider>,
+      );
+
+      const picker = container.querySelector('[data-theme-preset-picker="true"]');
+      expect(picker instanceof HTMLElement).toBe(true);
+      if (!(picker instanceof HTMLElement)) {
+        return;
+      }
+
+      // Single shared live preview strip (never repeated N times)
+      const previews = picker.querySelectorAll('[data-theme-live-preview="true"]');
+      expect(previews).toHaveLength(1);
+      expect(previews[0]?.getAttribute('data-vt-theme')).toBe('obsidian');
+
+      // All 14 presets (2 built-in + 12 registered) render as compact swatch tiles
+      const allTiles = picker.querySelectorAll('[data-theme-tile]');
+      expect(allTiles).toHaveLength(14);
+      expect(within(picker).getByText('14')).toBeTruthy();
+
+      // Dynamic plugin theme without FTL key falls back to preset.id cleanly
+      const untranslatedTile = picker.querySelector('[data-theme-tile="plugin-untranslated"]');
+      expect(untranslatedTile?.textContent).toContain('plugin-untranslated');
+      expect(untranslatedTile?.textContent).not.toContain('theme-preset-missing-key');
+
+      // Filter by localized label
+      const searchInput = picker.querySelector('[data-theme-search="true"]');
+      expect(searchInput instanceof HTMLInputElement).toBe(true);
+      if (!(searchInput instanceof HTMLInputElement)) {
+        return;
+      }
+      fireEvent.change(searchInput, { target: { value: '北欧霜蓝' } });
+      expect(picker.querySelectorAll('[data-theme-tile]')).toHaveLength(1);
+      expect(picker.querySelector('[data-theme-tile="nord-frost"]')).not.toBeNull();
+
+      // Click filtered tile -> switches active theme & updates single live preview
+      const nordRadio = within(picker).getByRole('radio', { name: /北欧霜蓝/ });
+      fireEvent.click(nordRadio);
+      expect(shell.theme.getSnapshot().activeThemeId).toBe(parseThemeId('nord-frost'));
+      expect(
+        picker.querySelector('[data-theme-live-preview="true"]')?.getAttribute('data-vt-theme'),
+      ).toBe('nord-frost');
+
+      // Filter by preset ID case-insensitively
+      fireEvent.change(searchInput, { target: { value: 'AMBER-TERM' } });
+      expect(picker.querySelectorAll('[data-theme-tile]')).toHaveLength(1);
+      expect(picker.querySelector('[data-theme-tile="amber-terminal"]')).not.toBeNull();
+
+      // Unmatched query renders empty search state
+      fireEvent.change(searchInput, { target: { value: 'nonexistent-palette-xyz' } });
+      expect(picker.querySelectorAll('[data-theme-tile]')).toHaveLength(0);
+      expect(picker.querySelector('[data-theme-search-empty="true"]')).not.toBeNull();
+
+      // Clearing search restores all 14 tiles
+      fireEvent.change(searchInput, { target: { value: '' } });
+      expect(picker.querySelectorAll('[data-theme-tile]')).toHaveLength(14);
+    } finally {
+      for (const disposeTheme of themeDisposers) {
+        disposeTheme();
+      }
+      disposeFtl();
+      dispose();
+    }
+  });
+
+  it('keeps all web .ftl resources free of legacy roleplay/design-intent phrasing and maintains 100% zh-CN/en-US parity', () => {
+    const webSrcRoot = path.resolve(import.meta.dirname, '../..');
+    const ftlFiles: string[] = [];
+    const walkFtl = (dir: string): void => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const fullPath = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          walkFtl(fullPath);
+        } else if (entry.name.endsWith('.ftl')) {
+          ftlFiles.push(fullPath);
+        }
+      }
+    };
+    walkFtl(webSrcRoot);
+    ftlFiles.sort();
+
+    const zhFiles = ftlFiles.filter((filePath) => filePath.endsWith(`${path.sep}zh-CN.ftl`));
+    expect(zhFiles.length).toBeGreaterThanOrEqual(21);
+
+    const forbiddenPhrases = [
+      '文学叙事',
+      'Virtualism 酒馆',
+      'Virtualism Tavern',
+      '状态卷轴',
+      'Mozilla Fluent',
+      'Nix Flake',
+    ] as const;
+
+    for (const filePath of ftlFiles) {
+      const content = fs.readFileSync(filePath, 'utf8');
+      for (const phrase of forbiddenPhrases) {
+        expect(
+          content,
+          `${path.relative(webSrcRoot, filePath)} must not contain "${phrase}"`,
+        ).not.toContain(phrase);
+      }
+    }
+
+    for (const zhPath of zhFiles) {
+      const enPath = zhPath.replace(/zh-CN\.ftl$/, 'en-US.ftl');
+      const zhInv = extractFluentInventory(fs.readFileSync(zhPath, 'utf8'));
+      const enInv = extractFluentInventory(fs.readFileSync(enPath, 'utf8'));
+      const zhIds = [...zhInv.keys()].sort();
+      const enIds = [...enInv.keys()].sort();
+      expect(zhIds, `Key parity mismatch in ${path.relative(webSrcRoot, zhPath)}`).toEqual(enIds);
+      for (const id of zhIds) {
+        expect(zhInv.get(id)).toEqual(enInv.get(id));
+      }
     }
   });
 });

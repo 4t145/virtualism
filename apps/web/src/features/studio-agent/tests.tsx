@@ -991,7 +991,7 @@ describe('features/studio-agent', () => {
       );
 
       // Tool card localized title & 1-click actions
-      expect(screen.getByText('设计自定义前端界面')).toBeTruthy();
+      expect(screen.getByText('编辑自定义界面')).toBeTruthy();
       const jumpBtn = view.container.querySelector(`[data-studio-jump-layer="${projLayer.id}"]`);
       expect(jumpBtn).not.toBeNull();
       if (jumpBtn instanceof HTMLElement) {
@@ -1548,7 +1548,7 @@ describe('features/studio-agent', () => {
           labelFragment: '图层 · 港口风物层',
           clickable: true,
         },
-        { canonical: `@cas:${mapSha}`, labelFragment: '素材 · 星城海图', clickable: false },
+        { canonical: `@cas:${mapSha}`, labelFragment: '媒体 · 星城海图', clickable: false },
       ];
 
       await waitFor(() => {

@@ -98,7 +98,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
     ).toContain('2');
     expect(formatFluentMessage(zh, 'bundle-trust-dialog-title')).toContain('安全确认');
     expect(formatFluentMessage(zh, 'bundle-url-import-title')).toContain('URL');
-    expect(formatFluentMessage(zh, 'chat-theater-launcher-title')).toContain('选择一个故事开始');
+    expect(formatFluentMessage(zh, 'chat-theater-launcher-title')).toContain('新建会话');
     expect(formatFluentMessage(zh, 'settings-title')).toContain('设置');
     expect(formatFluentMessage(zh, 'settings-plugins-upload-desc')).toContain('.vrecipe');
     expect(formatFluentMessage(zh, 'settings-plugins-upload-desc')).toContain('.vlayer');
@@ -108,37 +108,37 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
     expect(
       formatFluentMessage(zh, 'market-static-import-layers-success', { name: 'pack-a', layers: 2 }),
     ).toBe('已导入 pack-a（共 2 层）。');
-    expect(formatFluentMessage(zh, 'market-title')).toContain('市场');
+    expect(formatFluentMessage(zh, 'market-title')).toContain('扩展');
     expect(formatFluentMessage(zh, 'canvas-title')).toBe('图层工坊');
     expect(formatFluentMessage(zh, 'a2ui-modal-title')).toContain('交互');
     expect(formatFluentMessage(zh, 'lanes-tier0-heading')).toBe('常驻提示词');
     expect(formatFluentMessage(zh, 'lanes-prim-tab-scripts')).toBe('脚本与界面');
     expect(formatFluentMessage(zh, 'lanes-prim-tab-capabilities')).toBe('扩展能力');
     expect(formatFluentMessage(zh, 'rp-cap-cast-label')).toContain('角色');
-    expect(formatFluentMessage(zh, 'rp-cap-openings-label')).toContain('开局');
+    expect(formatFluentMessage(zh, 'rp-cap-openings-label')).toContain('开场');
     expect(formatFluentMessage(zh, 'lanes-explorer-heading')).toBe('资源目录');
-    expect(formatFluentMessage(zh, 'lanes-tools-heading')).toBe('自动挂载工具');
-    expect(formatFluentMessage(zh, 'lanes-studio-identity-title')).toBe('纯净原生对话');
+    expect(formatFluentMessage(zh, 'lanes-tools-heading')).toBe('挂载工具');
+    expect(formatFluentMessage(zh, 'lanes-studio-identity-title')).toBe('空白对话');
     expect(formatFluentMessage(zh, 'lanes-studio-ai-agent-btn')).toBe('AI 助手');
-    expect(formatFluentMessage(zh, 'studio-agent-title')).toBe('AI 创作助手');
-    expect(formatFluentMessage(zh, 'cache-diag-title')).toContain('水位线');
+    expect(formatFluentMessage(zh, 'studio-agent-title')).toBe('AI 助手');
+    expect(formatFluentMessage(zh, 'cache-diag-title')).toContain('KV Cache');
 
     i18nController.service.setLocale('en-US');
     const en = i18nController.service.getSnapshot().l10n;
     expect(formatFluentAttribute(en, 'chat-composer-input', 'placeholder')).toContain(
-      'Describe your action',
+      'Type a message',
     );
-    expect(formatFluentMessage(en, 'chat-theater-launcher-title')).toBe('Choose a Story to Begin');
+    expect(formatFluentMessage(en, 'chat-theater-launcher-title')).toBe('New Session');
     expect(formatFluentMessage(en, 'lanes-tier0-heading')).toBe('System Prompts');
     expect(formatFluentMessage(en, 'lanes-prim-tab-scripts')).toBe('Scripts & UI');
     expect(formatFluentMessage(en, 'lanes-prim-tab-capabilities')).toBe('Capabilities');
-    expect(formatFluentMessage(en, 'rp-cap-cast-label')).toContain('Cast');
+    expect(formatFluentMessage(en, 'rp-cap-cast-label')).toContain('Characters');
     expect(formatFluentMessage(en, 'rp-cap-openings-label')).toContain('Opening');
     expect(formatFluentMessage(en, 'lanes-explorer-heading')).toBe('Explorer');
-    expect(formatFluentMessage(en, 'lanes-tools-heading')).toBe('Auto-Mounted Tools');
-    expect(formatFluentMessage(en, 'lanes-studio-identity-title')).toBe('Pure Native Chat');
+    expect(formatFluentMessage(en, 'lanes-tools-heading')).toBe('Mounted Tools');
+    expect(formatFluentMessage(en, 'lanes-studio-identity-title')).toBe('Blank Chat');
     expect(formatFluentMessage(en, 'lanes-studio-ai-agent-btn')).toBe('AI Copilot');
-    expect(formatFluentMessage(en, 'studio-agent-title')).toBe('AI Studio Copilot');
+    expect(formatFluentMessage(en, 'studio-agent-title')).toBe('AI Copilot');
     expect(formatFluentMessage(en, 'cache-diag-title')).toContain('KV Cache');
     expect(formatFluentMessage(en, 'chat-composer-visibility-public')).toContain('Public');
     expect(
@@ -420,7 +420,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
     expect(screen.getByText('Dice Check')).toBeTruthy();
     expect(screen.getByText('Total 20')).toBeTruthy();
     expect(screen.getByText('Critical Success')).toBeTruthy();
-    expect(screen.getByText('Clue unlocked: vault.code')).toBeTruthy();
+    expect(screen.getByText('Condition met: vault.code')).toBeTruthy();
     expect(screen.getByText('Recalled 1 memory entry')).toBeTruthy();
 
     disposeSlices();
@@ -484,7 +484,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       );
 
       // Without a plugin card, renders generic mechanic fallback card
-      expect(screen.getByText('Mechanic: fate_compass')).toBeTruthy();
+      expect(screen.getByText('Rule: fate_compass')).toBeTruthy();
 
       // Mounting a plugin mechanic card reactively switches rendering
       const disposeCard = storyUI.registerMechanicCard({
@@ -501,7 +501,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       // Disposing reverts cleanly to generic fallback card
       disposeCard();
       await waitFor(() => {
-        expect(screen.getByText('Mechanic: fate_compass')).toBeTruthy();
+        expect(screen.getByText('Rule: fate_compass')).toBeTruthy();
       });
 
       view.unmount();
@@ -806,7 +806,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
     });
     expect(submittedTurns[0]).toContain('<ui_action surface="shop" action="haggle">');
     expect(submittedTurns[0]).toContain('{"offerGold":3}');
-    expect(screen.getAllByText(/Private Whisper · .*Elena/)).toHaveLength(2);
+    expect(screen.getAllByText(/Private Message · .*Elena/)).toHaveLength(2);
 
     disposeCatalog();
     disposeSlices();
@@ -1083,7 +1083,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         expect(sessionListCalls).toBe(1);
         expect(retainedScopes.has(bootSessionId)).toBe(true);
         // Proves real renderSessionArea + <SessionProvider session={activeSessionScopeTarget}> mounted the active session stage!
-        expect(view.getByPlaceholderText(/Describe your action/i)).toBeTruthy();
+        expect(view.getByPlaceholderText(/Type a message/i)).toBeTruthy();
       } finally {
         view.unmount();
       }
@@ -1249,7 +1249,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         expect(nav.querySelector('[data-vt-brand-mark="tactile"]')).not.toBeNull();
         const navButtons = within(nav).getAllByRole('button');
         expect(navButtons.map((btn) => btn.getAttribute('aria-label'))).toEqual([
-          'Theater',
+          'Chat',
           'Studio',
           'Settings',
         ]);
@@ -1275,7 +1275,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         });
 
         // Switch back to chat, then click Studio -> enter Settings -> NavRail disappears.
-        fireEvent.click(within(nav).getByRole('button', { name: 'Theater' }));
+        fireEvent.click(within(nav).getByRole('button', { name: 'Chat' }));
         await waitFor(() => {
           expect(navStore.getSnapshot().activePanel).toBe('chat');
         });
@@ -1472,8 +1472,8 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       try {
         // 1. Appearance section uses strictly radio selection cards (no select dropdowns).
         expect(screen.queryByRole('combobox')).toBeNull();
-        const themeGroup = screen.getByRole('radiogroup', { name: 'Theme Presets' });
-        const schemeGroup = screen.getByRole('radiogroup', { name: 'Color Scheme' });
+        const themeGroup = screen.getByRole('radiogroup', { name: 'Color Theme' });
+        const schemeGroup = screen.getByRole('radiogroup', { name: 'Appearance Mode' });
         const localeGroup = screen.getByRole('radiogroup', { name: 'Interface Language' });
 
         const parchmentCard = within(themeGroup).getByRole('radio', { name: /Parchment/i });
@@ -1543,8 +1543,8 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
           expect(screen.getByText('@community/dice-kit')).toBeTruthy();
         });
 
-        // 4. Switch to Credential Vault section: shows credential status table.
-        fireEvent.click(within(settingsNav).getByRole('button', { name: /Credential Vault/i }));
+        // 4. Switch to Credentials section: shows credential status table.
+        fireEvent.click(within(settingsNav).getByRole('button', { name: /Credentials/i }));
         await waitFor(() => {
           expect(screen.getByText('Write or Update Credential')).toBeTruthy();
           expect(screen.getByText('sk-...99')).toBeTruthy();
@@ -1766,7 +1766,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         const compiledEl = dialogEl?.querySelector('[data-compiled-tier0-text="true"]');
         expect(compiledEl?.textContent).toContain('Lanterns hum in the drizzle.');
         expect(screen.getByText('Host Compiled')).toBeTruthy();
-        expect(screen.getByText('0 Tools (Pure Conversation)')).toBeTruthy();
+        expect(screen.getByText('0 Tools')).toBeTruthy();
       });
 
       // Switch CompilePreviewDialog to Trigger Probe tab and run Live Trigger Probe
@@ -1782,7 +1782,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         expect(probeCalls).toHaveLength(1);
         expect(screen.getByText('plugin:vector-mini')).toBeTruthy();
         expect(screen.getByText('Selected')).toBeTruthy();
-        expect(screen.getByText('Tail Budget 140 / 1,600 tok')).toBeTruthy();
+        expect(screen.getByText('Injection Budget 140 / 1,600 tok')).toBeTruthy();
       });
 
       // Close CompilePreviewDialog and launch session via 1-Click Test Play
@@ -1793,7 +1793,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
           fireEvent.click(closeBtn);
         }
       }
-      fireEvent.click(screen.getByRole('button', { name: 'Test Play' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Test Run' }));
       await waitFor(() => {
         expect(launchedStacks).toHaveLength(1);
         expect(activatedSession).toBe(SessionId('sess-from-canvas'));
@@ -1973,11 +1973,11 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       expect(container.querySelector('aside[data-story-stage="true"]')).toBeNull();
       expect(storyStageEl?.getAttribute('data-story-renderer-id')).toBe(DEFAULT_STORY_RENDERER_ID);
       if (storyStageEl instanceof HTMLElement) {
-        expect(within(storyStageEl).getByText('Freeform')).toBeTruthy();
+        expect(within(storyStageEl).getByText('Stateless')).toBeTruthy();
         expect(within(storyStageEl).getByText('Gentle and unhurried')).toBeTruthy();
         expect(within(storyStageEl).getByText('Here is a mug of warm cocoa for you.')).toBeTruthy();
         expect(storyStageEl.querySelector('[data-cache-diagnostics="true"]')).toBeNull();
-        // Zero-state companion session hides unnecessary World Sheet toggle button
+        // Zero-state companion session hides unnecessary State Panel toggle button
         expect(storyStageEl.querySelector('[data-toggle-world-sheet="true"]')).toBeNull();
       }
 
@@ -1985,7 +1985,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       const debugEl = container.querySelector('[data-debug-observability="true"]');
       expect(debugEl).not.toBeNull();
       await waitFor(() => {
-        expect(screen.getByText('0 Tools (Pure Conversation)')).toBeTruthy();
+        expect(within(debugEl as HTMLElement).getByText('0 Tools')).toBeTruthy();
         expect(debugEl?.querySelector('[data-cache-turn-toggle="1-1"]')).not.toBeNull();
       });
       // Level 2 details are collapsed by default; Level 1 shows trigger count pill
@@ -1999,9 +1999,9 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       }
       await waitFor(() => {
         expect(debugEl?.querySelector('[data-cache-turn-details="1-1"]')).not.toBeNull();
-        expect(screen.getByText('Lore: mem-cocoa')).toBeTruthy();
+        expect(screen.getByText('Entry: mem-cocoa')).toBeTruthy();
         expect(screen.getByText('builtin:bm25')).toBeTruthy();
-        expect(screen.getByText('Tail Budget 120 / 1,600 tok')).toBeTruthy();
+        expect(screen.getByText('Injection Budget 120 / 1,600 tok')).toBeTruthy();
       });
       expect(container.querySelectorAll('[data-cache-diagnostics="true"]')).toHaveLength(1);
 
@@ -2299,7 +2299,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
 
       await waitFor(() => {
         expect(view.container.querySelector('[data-debug-observability="true"]')).not.toBeNull();
-        expect(screen.getByText('Runtime Execution Context')).toBeTruthy();
+        expect(screen.getByText('Runtime Context')).toBeTruthy();
         expect(screen.getByText('commit_turn_effects')).toBeTruthy();
       });
 
@@ -3130,7 +3130,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       if (mixTitleEl instanceof HTMLInputElement) {
         fireEvent.change(mixTitleEl, { target: { value: 'Rainy Cafe Mix' } });
       }
-      fireEvent.click(screen.getByRole('button', { name: 'Test Play' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Test Run' }));
       await waitFor(() => {
         expect(createSessionPayloads).toHaveLength(1);
         const launch = VIRTUALISM_RPC_SCHEMAS['sessions/createFromLayers'].request.parse(
@@ -3359,7 +3359,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       if (fieldForm instanceof HTMLElement) {
         fireEvent.click(within(fieldForm).getByRole('button', { name: 'Save' }));
       }
-      fireEvent.change(screen.getByRole('textbox', { name: 'Initial world state JSON' }), {
+      fireEvent.change(screen.getByRole('textbox', { name: 'Initial state JSON' }), {
         target: { value: '{"warmth": 80}' },
       });
       fireEvent.click(screen.getByRole('button', { name: 'Validate & Apply JSON' }));
@@ -3471,18 +3471,18 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       };
 
       await mountCapability('cast');
-      fireEvent.click(await screen.findByRole('button', { name: 'Add Actor' }));
-      fireEvent.change(screen.getByRole('textbox', { name: 'Actor character ID' }), {
+      fireEvent.click(await screen.findByRole('button', { name: 'Add Character' }));
+      fireEvent.change(screen.getByRole('textbox', { name: 'Character ID' }), {
         target: { value: 'aria' },
       });
-      fireEvent.change(screen.getByRole('textbox', { name: 'Actor display name' }), {
+      fireEvent.change(screen.getByRole('textbox', { name: 'Character display name' }), {
         target: { value: 'Aria' },
       });
       const actorFormEl = view.container.querySelector('[data-cast-actor-form="true"]');
       if (actorFormEl instanceof HTMLElement) {
         fireEvent.click(within(actorFormEl).getByRole('button', { name: 'Save' }));
       }
-      fireEvent.change(screen.getByRole('textbox', { name: 'Player persona name' }), {
+      fireEvent.change(screen.getByRole('textbox', { name: 'User profile name' }), {
         target: { value: 'Traveler' },
       });
 
@@ -3569,7 +3569,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       });
 
       // Test Play launches cleanly from the saved copied project
-      fireEvent.click(screen.getByRole('button', { name: 'Test Play' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Test Run' }));
       await waitFor(() => {
         expect(createSessionPayloads).toHaveLength(2);
         const launch = VIRTUALISM_RPC_SCHEMAS['sessions/createFromLayers'].request.parse(
@@ -3803,7 +3803,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
           view.container.querySelector('[data-theater-story-card="custom-story-voyage"]'),
         ).not.toBeNull();
         expect(view.container.querySelector('[data-theater-pure-chat-card="true"]')).not.toBeNull();
-        expect(screen.getByText('Pure Native Chat')).toBeTruthy();
+        expect(screen.getByText('Blank Chat')).toBeTruthy();
         expect(view.container.querySelector('[data-theater-tag="tactical"]')).not.toBeNull();
       });
 
@@ -5041,7 +5041,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       fireEvent.click(within(trigDialog).getByRole('button', { name: 'Save' }));
 
       rpcCallOrder.length = 0;
-      fireEvent.click(screen.getByRole('button', { name: 'Test Play' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Test Run' }));
       await waitFor(() => {
         expect(launchedPayloads).toHaveLength(1);
         const saveIdx = rpcCallOrder.indexOf('layers/saveBatch');
@@ -5358,8 +5358,8 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         expect(slotWrapper?.firstElementChild?.className).toContain('flex-1');
 
         // 2. Toggle Light -> Dark -> System & Parchment with synchronous dshTheme callbacks
-        const themeGroup = screen.getByRole('radiogroup', { name: 'Theme Presets' });
-        const schemeGroup = screen.getByRole('radiogroup', { name: 'Color Scheme' });
+        const themeGroup = screen.getByRole('radiogroup', { name: 'Color Theme' });
+        const schemeGroup = screen.getByRole('radiogroup', { name: 'Appearance Mode' });
 
         fireEvent.click(within(schemeGroup).getByRole('radio', { name: /Light/i }));
         expect(themeCtrl.service.getSnapshot().preference).toBe('light');
@@ -5418,13 +5418,13 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         expect(screen.queryByText(/Applied settings update:/)).toBeNull();
         expect(screen.queryByText(/Host settings store offline/)).toBeNull();
 
-        // Unmounted host pluginMarket hides `Market Indexes` tab cleanly with no error banner
+        // Unmounted host pluginMarket hides `Extension Indexes` tab cleanly with no error banner
         await waitFor(() => {
-          expect(screen.queryByRole('tab', { name: /Market Indexes/i })).toBeNull();
+          expect(screen.queryByRole('tab', { name: /Extension Indexes/i })).toBeNull();
         });
         expect(screen.getByRole('tab', { name: /Installed/i })).toBeTruthy();
-        expect(screen.getByRole('tab', { name: /Static Community Feeds/i })).toBeTruthy();
-        expect(screen.queryByText(/Extension market request failed/i)).toBeNull();
+        expect(screen.getByRole('tab', { name: /Static Feeds/i })).toBeTruthy();
+        expect(screen.queryByText(/Request failed/i)).toBeNull();
         expect(screen.getByText(/\.vrecipe.*\.vlayer.*\.vtavern.*\.json.*\.png/)).toBeTruthy();
 
         // Upload local package through BundleDropzone with real Host `{ ok: true, outcome }`
@@ -5973,7 +5973,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         '[data-studio-mention-chip="@section:world:seed"]',
       ) as HTMLElement | null;
       expect(stateChip?.textContent).toContain('State · pc.hp');
-      expect(actorChip?.textContent).toContain('Actor · Elena');
+      expect(actorChip?.textContent).toContain('Character · Elena');
       expect(sectionChip?.textContent).toContain('Prompt · Observatory Seed');
 
       if (stateChip !== null) {
@@ -6381,7 +6381,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
 
       // User can still manually re-open the Sessions drawer via PanelLeft toggle button
       const toggleSessionsBtn = within(chatView.container).getByRole('button', {
-        name: 'Toggle story list sidebar',
+        name: 'Toggle sessions sidebar',
       });
       fireEvent.click(toggleSessionsBtn);
       await waitFor(() => {

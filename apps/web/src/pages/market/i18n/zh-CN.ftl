@@ -1,3 +1,3 @@
 # Market page localization (zh-CN)
-market-title = 去中心化扩展与资产市场
-market-subtitle = 浏览静态社区订阅源并管理本机已安装的 DSH 扩展包
+market-title = 扩展与资源包
+market-subtitle = 浏览静态资源源并管理已安装的扩展包

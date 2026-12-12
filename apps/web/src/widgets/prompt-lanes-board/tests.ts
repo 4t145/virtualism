@@ -3046,7 +3046,7 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
         `[data-explorer-project-children="${projAId}"] [data-explorer-local-file="${localChildId}"]`,
       );
       expect(localRowEl).not.toBeNull();
-      expect(localRowEl?.textContent?.trim()).toBe('未命名新图层');
+      expect(localRowEl?.textContent?.trim()).toBe('未命名图层');
 
       const projChildrenToggle = view.container.querySelector(
         `[data-explorer-project-toggle="${projAId}"]`,
@@ -3271,14 +3271,14 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
       );
 
       // Server received fallbackTitle, parent echoed it back into `layers` prop, yet `<Input>` stays ""!
-      expect(saveBatchPayloads[0]?.[0]?.title).toBe('未命名新图层');
+      expect(saveBatchPayloads[0]?.[0]?.title).toBe('未命名图层');
       expect(titleInput.value).toBe('');
 
       // Meanwhile Explorer tree row & Stack row display non-blank localized fallback titles
       const explorerRow = view.container.querySelector(`[data-explorer-file="${projId}"]`);
       expect(explorerRow?.textContent?.trim()).toBe('未命名项目');
       const selfStackBtn = view.container.querySelector('[data-select-self-layer="true"]');
-      expect(selfStackBtn?.textContent).toContain('未命名新图层');
+      expect(selfStackBtn?.textContent).toContain('未命名图层');
 
       // Typing a brand-new title afterward persists cleanly
       fireEvent.change(titleInput, { target: { value: '星港全新剧场' } });

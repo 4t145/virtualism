@@ -1,12 +1,12 @@
 # Layer Studio localization (en-US)
-lanes-board-no-layers = No saved layers yet. Author directly here or import a bundle from the Layer Shelf.
+lanes-board-no-layers = No saved layers yet. Create a project or import a bundle from the Explorer.
 lanes-board-save-error = Action failed: { $message }
 
 # Top Document Bar
 lanes-studio-untitled-layer = Untitled Layer
 lanes-studio-doc-title = ★ { $title }
-lanes-studio-badge-vrecipe = Playable Recipe (vrecipe)
-lanes-studio-badge-vlayer = Modular Layer (vlayer)
+lanes-studio-badge-vrecipe = Project (vrecipe)
+lanes-studio-badge-vlayer = Module (vlayer)
 lanes-studio-status-draft = Unsaved Draft
 lanes-studio-status-unsaved = Unsaved
 lanes-studio-unsaved-badge = Unsaved Edits
@@ -27,7 +27,7 @@ lanes-studio-bottom-compile-summary =
        *[other] { $layers } layers · ~{ $tokens } tok
     }
 lanes-studio-kind-short-vlayer = Module
-lanes-studio-kind-short-vrecipe = Recipe
+lanes-studio-kind-short-vrecipe = Project
 lanes-studio-doc-props-btn = Properties
 lanes-doc-props-title-project = Project Properties
 lanes-doc-props-title-module = Module Properties
@@ -36,7 +36,7 @@ lanes-doc-props-desc-root = Configure identifier, version, folder path, #tags, a
 lanes-doc-props-desc-local = Configure version, #tags, and summary for project-local layer "{ $title }".
 lanes-studio-new-doc-btn = New Blank
 lanes-studio-open-doc-btn = Open Layer…
-lanes-studio-identity-title = Pure Native Chat
+lanes-studio-identity-title = Blank Chat
 lanes-studio-telemetry-layers =
     { $count ->
         [one] 1 layer
@@ -54,30 +54,30 @@ lanes-studio-frontend-preview-btn = UI Preview
 lanes-studio-ai-agent-btn = AI Copilot
 lanes-studio-save-btn = Save
 lanes-studio-save-copy-btn = Save As Copy…
-lanes-studio-opening-select-aria = Select opening scene for test play
-lanes-studio-try-run-btn = Test Play
+lanes-studio-opening-select-aria = Select opening branch
+lanes-studio-try-run-btn = Test Run
 lanes-layer-saved-notice = Saved "{ $title }"
 lanes-layer-saved-copy-notice = Saved copy as "{ $title }"
 lanes-recipe-deleted-notice = Deleted layer "{ $title }"
 
-# Unified Work Save Dialog
-lanes-work-save-title-new = Save Work
+# Unified Project Save Dialog
+lanes-work-save-title-new = Save Project
 lanes-work-save-title-copy = Save As Copy
-lanes-work-save-desc-new = Name this work and save it to your Layer Shelf so you can play it directly or reuse it as a base layer.
+lanes-work-save-desc-new = Name and save this project to the Explorer to run it directly or include it as a base layer.
 lanes-work-save-desc-copy = Save an independent copy of the current base stack and ★ Self Layer without modifying the original layer.
-lanes-work-save-field-title-label = Work Title
+lanes-work-save-field-title-label = Project Title
 lanes-work-save-field-title-input =
-    .placeholder = e.g. Rainy Cafe Mix
-    .aria-label = Work title
-lanes-work-save-field-summary-label = One-Line Summary (optional)
+    .placeholder = e.g. Support Assistant Template
+    .aria-label = Project title
+lanes-work-save-field-summary-label = Summary (optional)
 lanes-work-save-field-summary-input =
-    .placeholder = Short note describing this work's tone or scenario…
-    .aria-label = Work summary
+    .placeholder = Brief description of this project…
+    .aria-label = Project summary
 lanes-save-advanced-id-toggle = Advanced: Custom Layer ID (auto: { $previewId })
 lanes-save-field-id-input =
     .placeholder = Leave blank to auto-generate ({ $previewId })
     .aria-label = Custom layer ID
-lanes-save-field-id-hint = Lowercase ASCII letters, digits, dots, hyphens, and underscores; non-ASCII titles auto-derive a deterministic slug.
+lanes-save-field-id-hint = Lowercase ASCII letters, digits, dots, hyphens, and underscores; non-ASCII titles derive a deterministic slug.
 lanes-work-save-payload-summary =
     Includes { $bases ->
         [one] 1 base layer
@@ -86,12 +86,12 @@ lanes-work-save-payload-summary =
         [one] 1 self-layer entry
        *[other] { $patches } self-layer entries
     }
-lanes-work-save-submit-new = Save Work
+lanes-work-save-submit-new = Save Project
 lanes-work-save-submit-copy = Save Copy
 lanes-work-save-copy-default-title = { $title } (Copy)
 lanes-save-submitting = Saving…
 
-# Left Column: Unified Work Structure Stack
+# Left Column: Unified Layer Stack
 lanes-stack-launching = Starting session…
 lanes-stack-work-heading = Layer Stack
 lanes-stack-merged-selector = Merged Overview
@@ -118,13 +118,13 @@ lanes-tree-toggle-aria =
 lanes-tree-cycle-badge = Cycle
 lanes-stack-vrecipe-blackbox-badge =
     { $count ->
-        [one] Recipe Pack · 1 enclosed layer
-       *[other] Recipe Pack · { $count } enclosed layers
+        [one] Project Pack · 1 enclosed layer
+       *[other] Project Pack · { $count } enclosed layers
     }
 
 lanes-dot-sections-title = System Prompts
-lanes-dot-triggers-title = Triggered Lore & Rules
-lanes-dot-state-title = World State
+lanes-dot-triggers-title = Triggers
+lanes-dot-state-title = State
 lanes-dot-capabilities-title = Capabilities
 
 # Single-Purpose Layer Picker Dialog (add-base / open-doc)
@@ -133,8 +133,8 @@ lanes-catalog-search-input =
     .placeholder = Search layers by title, ID, folder, or #tag…
     .aria-label = Search available layers
 lanes-catalog-filter-all = All
-lanes-catalog-filter-vrecipe = Playable Recipes (vrecipe)
-lanes-catalog-filter-vlayer = Modular Layers (vlayer)
+lanes-catalog-filter-vrecipe = Projects (vrecipe)
+lanes-catalog-filter-vlayer = Modules (vlayer)
 lanes-picker-folder-filter-aria = Filter layers by folder
 lanes-picker-folder-all = All Folders
 lanes-picker-folder-root = Root (/)
@@ -148,31 +148,31 @@ lanes-recipes-delete-aria =
     .aria-label = Delete layer "{ $title }"
 
 lanes-picker-base-title = Select Base Layer
-lanes-picker-base-desc = Pick an existing modular layer or recipe to stack underneath ★ Self Layer; later bases sit higher.
+lanes-picker-base-desc = Choose an existing module or project to stack underneath ★ Self Layer; later bases take higher precedence.
 lanes-picker-add-base-btn = Add as Base
 lanes-picker-current-self-badge = Current Self
 lanes-picker-in-base-badge = In Base Stack
 lanes-picker-cycle-blocked = Cycle Blocked
 
 lanes-picker-open-title = Open Existing Layer
-lanes-picker-open-desc = Choose a saved layer or recipe to load into the Layer Studio canvas.
+lanes-picker-open-desc = Choose a saved layer or project to open in Layer Studio.
 lanes-picker-open-doc-btn = Open to Edit
 lanes-picker-currently-open-badge = Currently Open
 
-# Right Column: Cross-Layer Overrides Bar & 4 Content Tabs
+# Right Column: Cross-Layer Overrides Bar & Content Tabs
 lanes-overrides-heading = Cross-Layer Overrides ({ $count })
-lanes-overrides-clean = No conflicts across layers (no shared items overridden or suppressed)
+lanes-overrides-clean = No overlapping items overridden or masked across layers
 lanes-overrides-category-sections = System Prompt
 lanes-overrides-category-triggers = Trigger
 lanes-overrides-category-state = State & Data
-lanes-overrides-category-cast = Cast & Openings
+lanes-overrides-category-cast = Characters & Openings
 lanes-overrides-category-advanced = Scripts & Advanced
 lanes-overrides-category-capabilities = Capability
-lanes-overrides-cap-drama-xml = Drama XML
-lanes-overrides-cap-mechanics = Mechanics
+lanes-overrides-cap-drama-xml = Structured XML
+lanes-overrides-cap-mechanics = Rules & Dice
 lanes-overrides-cap-a2ui = Interactive UI
 lanes-overrides-cap-multi-actor = Multi-Actor
-lanes-overrides-cap-cast = Cast
+lanes-overrides-cap-cast = Characters
 lanes-overrides-cap-openings = Openings
 lanes-overrides-pill = { $category } · { $item }: { $origin } → { $winner } ({ $action })
 lanes-overrides-pill-single = { $category } · { $item }: { $winner } ({ $action })
@@ -191,7 +191,7 @@ lanes-prim-tab-scripts = Scripts & UI
 lanes-prim-tab-capabilities = Capabilities
 
 # Merged Overview Context & Write-Through Copy
-lanes-merged-context-banner = Merged Overview: shows the final effective result of Base Layers + ★ Self Layer. Edits, masks, and capability toggles here write directly into ★ Self Layer without changing any base bricks.
+lanes-merged-context-banner = Merged Overview: shows the combined output of Base Layers + ★ Self Layer. Edits, masks, and capability changes write to ★ Self Layer without modifying base layers.
 lanes-section-revert-self =
     .aria-label = Revert Self Override (Restore Base)
     .title = Revert Self Override (Restore Base)
@@ -203,26 +203,26 @@ lanes-action-restore-base = Undo Mask (Restore Base)
 
 # Read-Only Base Layer Inspector
 lanes-base-readonly-title = 🔒 External Dependency (Read-Only): { $title }
-lanes-base-readonly-desc = External shared modules and recipes are read-only here to keep shared libraries safe. Fork a copy into this project to customize it locally, or open the original source module directly.
-lanes-base-readonly-fork-btn = Fork into Project to Edit
-lanes-base-readonly-open-btn = Open Shared Source ↗
+lanes-base-readonly-desc = External shared module (read-only). Duplicate into this project to edit locally, or open the source module.
+lanes-base-readonly-fork-btn = Duplicate into Project to Edit
+lanes-base-readonly-open-btn = Open Source Module ↗
 lanes-base-readonly-includes-label = Further includes:
 lanes-base-readonly-sections-empty = This base layer defines no system prompts.
-lanes-base-readonly-triggers-empty = This base layer defines no triggered lore or rules.
-lanes-base-readonly-state-empty = This base layer defines no world state fields, initial values, or lookup tables.
-lanes-base-readonly-cast-empty = This base layer defines no cast or opening scenes.
+lanes-base-readonly-triggers-empty = This base layer defines no trigger entries.
+lanes-base-readonly-state-empty = This base layer defines no state fields, initial values, or lookup tables.
+lanes-base-readonly-cast-empty = This base layer defines no characters or opening branches.
 lanes-base-readonly-caps-empty = This base layer declares no scripts or runtime options.
-lanes-folded-cast-empty = No cast or opening scenes configured in this stack.
+lanes-folded-cast-empty = No characters or opening branches configured in this stack.
 lanes-base-readonly-cap-enabled = Enabled
 lanes-base-readonly-cap-disabled = Disabled / Masked
 lanes-base-readonly-schema-fields = State Field Definitions (Read-Only)
-lanes-base-readonly-initial-state = Initial World State Patch (Read-Only)
-lanes-base-readonly-player-persona = Player Persona: { $name }
+lanes-base-readonly-initial-state = Initial State Patch (Read-Only)
+lanes-base-readonly-player-persona = User Profile: { $name }
 
 # Self-Layer Editor Metadata & Controls
 lanes-editor-meta-heading-new = ★ Self Layer Metadata (New Draft)
 lanes-editor-meta-heading-edit = ★ Self Layer Metadata
-lanes-editor-save-btn = Save Work
+lanes-editor-save-btn = Save Project
 lanes-editor-reset-btn = Reset Unsaved Changes
 lanes-editor-title-label = Layer Title
 lanes-editor-title-input =
@@ -235,11 +235,11 @@ lanes-editor-version-label = Version
 lanes-editor-version-input =
     .aria-label = Layer version
 lanes-editor-kind-label = Asset Kind
-lanes-editor-kind-vlayer = Modular Layer (vlayer)
-lanes-editor-kind-vrecipe = Playable Recipe (vrecipe)
+lanes-editor-kind-vlayer = Module (vlayer)
+lanes-editor-kind-vrecipe = Project (vrecipe)
 lanes-editor-folder-label = Virtual Folder (optional)
 lanes-editor-folder-input =
-    .placeholder = e.g. fantasy/characters (blank = Root)
+    .placeholder = e.g. templates/support (blank = Root)
     .aria-label = Virtual folder path
 lanes-editor-invalid-folder = Folder path cannot contain "." or ".." segments, control characters, or exceed 128 characters.
 lanes-editor-tags-label = Tags (#tags)
@@ -251,16 +251,16 @@ lanes-editor-tag-pill = #{ $tag }
 lanes-editor-tag-remove-aria =
     .aria-label = Remove tag { $tag }
 lanes-editor-summary-input =
-    .placeholder = Short summary describing this layer's role or tone (optional)…
+    .placeholder = Short summary describing this layer (optional)…
     .aria-label = Layer summary
 lanes-editor-invalid-layer-id = Layer ID must be 1–64 lowercase ASCII characters starting with a letter or digit (a-z, 0-9, ., _, -).
 lanes-editor-invalid-actor-id = Character ID must be a lowercase slug (e.g. elena).
 lanes-editor-actor-input =
-    .placeholder = Optional actor scope ID
-    .aria-label = Actor scope ID
+    .placeholder = Optional character scope ID
+    .aria-label = Character scope ID
 
 # Self-Layer Editor Tab 1: System Prompts
-lanes-editor-sections-hint = System prompt sections declared in ★ Self Layer: replace, append, prepend, or suppress lower layers
+lanes-editor-sections-hint = System prompt sections declared in ★ Self Layer: replace, append, prepend, or suppress lower layers.
 lanes-editor-sections-empty = No system prompts added to ★ Self Layer yet. Click above to add one.
 lanes-editor-cutout-section-badge = Masked in ★ Self Layer
 lanes-editor-mask-section-heading = Suppress Matching Lower-Layer Item
@@ -269,9 +269,9 @@ lanes-editor-mask-section-input =
     .aria-label = Section ID to suppress
 lanes-editor-mask-btn = Suppress
 
-# Self-Layer Editor Tab 2: Triggered Lore & Rules
-lanes-editor-triggers-hint = Lore memories and rules injected on demand via keywords, semantic cues, or state conditions
-lanes-editor-triggers-empty = No triggered lore or rules added to ★ Self Layer yet. Click above to add one.
+# Self-Layer Editor Tab 2: Triggers
+lanes-editor-triggers-hint = Entries and rules injected on demand via keywords, semantic cues, or state conditions.
+lanes-editor-triggers-empty = No trigger entries added to ★ Self Layer yet. Click above to add one.
 lanes-editor-trigger-channel-label = Trigger channel
 lanes-editor-sticky-input =
     .placeholder = Sticky turns
@@ -285,17 +285,17 @@ lanes-editor-mask-trigger-input =
     .placeholder = Enter lower-layer trigger ID to suppress…
     .aria-label = Trigger ID to suppress
 
-# Self-Layer Editor Tab 3: World State
-lanes-state-section-title = World State
+# Self-Layer Editor Tab 3: State
+lanes-state-section-title = State
 lanes-state-fields-count =
     { $count ->
         [one] 1 field
        *[other] { $count } fields
     }
 lanes-state-zero-badge = Stateless · 0 State Tools
-lanes-state-zero-desc = No state fields or initial values declared — runs as pure chat without <current_state> or commit_turn_effects.
-lanes-state-emergent-active-badge = World State Active · Auto-Mounts commit_turn_effects
-lanes-state-emergent-active-desc = World state fields or initial values detected — runtime automatically compiles public state schemas (including collection itemFields and descriptions) into <world_state_contract> and commit_turn_effects so the conversation agent updates the live UI before writing narrative prose.
+lanes-state-zero-desc = No state fields or initial values declared. Sessions run without <current_state> or commit_turn_effects.
+lanes-state-emergent-active-badge = State Active · Mounts commit_turn_effects
+lanes-state-emergent-active-desc = State fields or initial values declared. Runtime compiles public schemas into <world_state_contract> and mounts the commit_turn_effects tool.
 lanes-state-visibility-public = Public
 lanes-state-visibility-secret = Secret
 lanes-state-kind-integer = Integer (integer)
@@ -327,13 +327,13 @@ lanes-editor-state-nested-input =
     .aria-label = Nested state schema JSON
 lanes-editor-state-nested-invalid = Nested schema must be a valid JSON map of StateFieldSchema objects.
 lanes-editor-mask-state-heading = Suppress Matching Lower-Layer State Field
-lanes-editor-initial-state-heading = Initial World State (JSON)
+lanes-editor-initial-state-heading = Initial State (JSON)
 lanes-editor-initial-state-input =
-    .aria-label = Initial world state JSON
+    .aria-label = Initial state JSON
 lanes-editor-apply-json-btn = Validate & Apply JSON
 lanes-editor-state-json-invalid = Please enter a valid JSON object (e.g. { "{ \"trust\": 20 }" }).
 lanes-editor-state-json-applied = Initial state JSON applied to draft
-lanes-folded-initial-state-toggle = Inspect Merged Initial World State JSON
+lanes-folded-initial-state-toggle = Inspect Merged Initial State JSON
 
 # Self-Layer Editor Tab 4: Capabilities
 lanes-cap-section-title = Capabilities & Extensions
@@ -342,65 +342,65 @@ lanes-cap-tri-enable = Enable
 lanes-cap-tri-disable = Disable
 lanes-cap-inherited-on = Inherited On
 
-lanes-cap-drama-xml-label = Structured Drama XML (drama-xml)
-lanes-cap-drama-xml-desc = Off uses natural Markdown replies; On activates <narration>/<speech> scene protocol
-lanes-cap-mechanics-label = Narrative Mechanics & Dice (mechanics)
-lanes-cap-mechanics-desc = Auto-mounts the resolve_mechanic tool for the model
+lanes-cap-drama-xml-label = Structured XML (drama-xml)
+lanes-cap-drama-xml-desc = Enables <narration>/<speech> structured output format (defaults to plain Markdown when off)
+lanes-cap-mechanics-label = Rules & Dice (mechanics)
+lanes-cap-mechanics-desc = Mounts the resolve_mechanic tool for the model
 lanes-cap-a2ui-label = Interactive UI Surfaces (a2ui)
-lanes-cap-a2ui-desc = Auto-mounts the render_a2ui tool for declarative interactive surfaces
-lanes-cap-multi-actor-label = Multi-Actor Room (multi-actor)
-lanes-cap-multi-actor-desc = Runs isolated per-actor child sessions for group roleplay
-lanes-cap-cast-label = Cast & Presentation (cast)
-lanes-cap-cast-desc = Configures actors, avatars, accent hues, and optional player persona (0 extra tools)
+lanes-cap-a2ui-desc = Mounts the render_a2ui tool for declarative interactive surfaces
+lanes-cap-multi-actor-label = Multi-Actor Mode (multi-actor)
+lanes-cap-multi-actor-desc = Runs isolated per-character child sessions
+lanes-cap-cast-label = Characters (cast)
+lanes-cap-cast-desc = Configures characters, avatars, accent hues, and optional user profile (0 extra tools)
 lanes-cap-openings-label = Opening Branches (openings)
-lanes-cap-openings-desc = Configures selectable opening scenes and state overrides (0 extra tools)
+lanes-cap-openings-desc = Configures selectable initial messages and state overrides (0 extra tools)
 
-lanes-multi-actor-max-label = Max actors responding per turn (maxActorsPerTurn)
+lanes-multi-actor-max-label = Max characters responding per turn (maxActorsPerTurn)
 
-lanes-cast-panel-heading = Cast & Player Persona
-lanes-cast-add-actor-btn = Add Actor
-lanes-cast-mask-inherited-btn = Mask Inherited Cast
-lanes-cast-masked-notice = Inherited cast is masked in ★ Self Layer.
-lanes-cast-actors-empty = No actors configured yet. Click "Add Actor" to define cast profiles.
+lanes-cast-panel-heading = Characters & User Profile
+lanes-cast-add-actor-btn = Add Character
+lanes-cast-mask-inherited-btn = Mask Inherited Characters
+lanes-cast-masked-notice = Inherited characters are masked in ★ Self Layer.
+lanes-cast-actors-empty = No characters configured. Click "Add Character" to define profiles.
 lanes-cast-actor-id-input =
-    .placeholder = Actor ID (e.g. aria)
-    .aria-label = Actor character ID
+    .placeholder = Character ID (e.g. aria)
+    .aria-label = Character ID
 lanes-cast-actor-name-input =
     .placeholder = Display name (e.g. Aria)
-    .aria-label = Actor display name
+    .aria-label = Character display name
 lanes-cast-actor-aliases-input =
     .placeholder = Aliases (comma-separated, optional)
-    .aria-label = Actor aliases
+    .aria-label = Character aliases
 lanes-cast-actor-hue-input =
     .placeholder = Accent hue 0–360
-    .aria-label = Actor accent hue
+    .aria-label = Character accent hue
 lanes-cast-actor-avatar-input =
     .placeholder = Optional avatar URI (cas://sha256/...)
-    .aria-label = Actor avatar CAS URI
+    .aria-label = Character avatar CAS URI
 lanes-cast-invalid-avatar = Avatar URI must match cas://sha256/<64 lowercase hex>.
 lanes-cast-hue-badge = Hue { $hue }°
-lanes-cast-player-persona-heading = Player Persona (optional)
+lanes-cast-player-persona-heading = User Profile (playerPersona, optional)
 lanes-cast-player-name-input =
-    .placeholder = Player display name (e.g. Investigator)
-    .aria-label = Player persona name
+    .placeholder = Display name (e.g. Investigator)
+    .aria-label = User profile name
 lanes-cast-player-desc-input =
-    .placeholder = Player role description (optional)
-    .aria-label = Player persona description
+    .placeholder = Profile description (optional)
+    .aria-label = User profile description
 
-lanes-openings-panel-heading = Opening Scenes
+lanes-openings-panel-heading = Opening Branches
 lanes-openings-add-btn = Add Opening Branch
 lanes-openings-mask-inherited-btn = Mask Inherited Openings
-lanes-openings-masked-notice = Inherited opening scenes are masked in ★ Self Layer.
+lanes-openings-masked-notice = Inherited opening branches are masked in ★ Self Layer.
 lanes-openings-id-input =
-    .placeholder = Opening ID (e.g. opening-rain)
+    .placeholder = Branch ID (e.g. opening-default)
     .aria-label = Opening branch ID
 lanes-openings-title-input =
-    .placeholder = Opening title (e.g. Rainy Arrival)
+    .placeholder = Branch title (e.g. Default Opening)
     .aria-label = Opening branch title
 lanes-openings-segments-heading = Opening Segments (Narration / Speech)
 lanes-openings-add-segment = Add Segment
 lanes-openings-segment-kind-label = Segment kind
-lanes-openings-segment-narration = Narration / Prose
+lanes-openings-segment-narration = Narration / Text
 lanes-openings-segment-speech = Character Speech
 lanes-openings-segment-char-input =
     .placeholder = Character ID
@@ -409,24 +409,24 @@ lanes-openings-segment-emotion-input =
     .placeholder = Emotion
     .aria-label = Speech emotion
 lanes-openings-segment-text-input =
-    .placeholder = Write narration or dialogue Markdown…
+    .placeholder = Write narration or character speech Markdown…
     .aria-label = Opening segment text
 lanes-openings-overrides-input =
     .placeholder = Optional stateOverrides JSON
     .aria-label = Opening stateOverrides JSON
 lanes-openings-speech-char-required = Speech segments require a character ID.
-lanes-openings-vrecipe-gate-desc = Opening branches belong to playable recipes (vrecipe); modular layers (vlayer) only supply reusable lore, state, and capabilities.
-lanes-openings-vrecipe-gate-btn = Switch to Playable Recipe & Configure Openings
+lanes-openings-vrecipe-gate-desc = Opening branches apply only to projects (vrecipe); shared modules (vlayer) do not define launch entries.
+lanes-openings-vrecipe-gate-btn = Switch to Project (vrecipe) & Configure Openings
 
-# Tier-1 Sandbox Authoring Panel
-lanes-sandbox-panel-heading = Tier-1 Isolated Sandbox (Scripts, Tables, Custom HUD & Permissions)
-lanes-sandbox-panel-desc = Define deterministic Worker-thread scripts (resolve_mechanic), zero-token lookup tables (ctx.tables), isolated HTML HUDs, and explicit OCap permissions.
+# Sandbox Authoring Panel
+lanes-sandbox-panel-heading = Sandbox Extensions (Scripts, Tables, Custom UI & Permissions)
+lanes-sandbox-panel-desc = Configure Worker-thread scripts (resolve_mechanic), static JSON tables (ctx.tables), isolated HTML UI, and external permissions.
 lanes-sandbox-scripts-heading = Sandbox Rule Scripts (scripts)
 lanes-sandbox-scripts-desc = Executed in an isolated Worker thread via resolve_mechanic with ctx.dice, ctx.state, ctx.tables, and optional statePatch return.
 lanes-sandbox-scripts-add = Add Script
 lanes-sandbox-scripts-empty = No sandbox scripts defined on ★ Self Layer yet.
 lanes-sandbox-script-id-input =
-    .placeholder = Mechanic ID (e.g. calc_check)
+    .placeholder = Script ID (e.g. calc_check)
     .aria-label = Sandbox script ID
 lanes-sandbox-script-desc-input =
     .placeholder = Short tool description for the LLM (optional)
@@ -436,21 +436,21 @@ lanes-sandbox-script-code-input =
     .aria-label = Sandbox script JavaScript code
 lanes-sandbox-script-id-required = Script ID is required.
 lanes-sandbox-script-code-required = Enter JavaScript code before running a test.
-lanes-sandbox-test-args-label = Live Test Arguments (JSON)
+lanes-sandbox-test-args-label = Test Arguments (JSON)
 lanes-sandbox-test-args-input =
     .placeholder = { "{ \"dc\": 12 }" }
     .aria-label = Script test arguments JSON
 lanes-sandbox-test-run-btn = Test Script
 lanes-sandbox-test-ok-badge = Ran in { $ms } ms
 lanes-sandbox-test-output-label = Script Return Data
-lanes-sandbox-test-state-label = Reconciled Next World State
+lanes-sandbox-test-state-label = Merged Next State
 lanes-sandbox-test-error-badge = Script error [{ $code }]: { $message }
 lanes-sandbox-masked-badge = Masked (null)
 lanes-sandbox-inherited-scripts-label = Inherited scripts:
 
 lanes-sandbox-tables-heading = Static Lookup Tables
-lanes-sandbox-tables-short-hint = Zero-token JSON tables exposed via ctx.tables
-lanes-sandbox-tables-desc = Structured JSON reference tables exposed via ctx.tables with zero Tier 0 prompt token cost.
+lanes-sandbox-tables-short-hint = JSON tables via ctx.tables
+lanes-sandbox-tables-desc = Static JSON tables read by scripts via ctx.tables (excluded from system prompts).
 lanes-sandbox-tables-add = Add Static Table
 lanes-sandbox-table-inspect-toggle = Inspect Table JSON
 lanes-sandbox-tables-empty = No static lookup tables defined on ★ Self Layer yet.
@@ -458,34 +458,34 @@ lanes-sandbox-table-key-input =
     .placeholder = Table key (e.g. loot_table)
     .aria-label = Static table key
 lanes-sandbox-table-json-input =
-    .placeholder = { "{ \"common\": [\"Lantern\", \"Rope\"] }" }
+    .placeholder = { "{ \"common\": [\"item_a\", \"item_b\"] }" }
     .aria-label = Static table JSON object
 lanes-sandbox-inherited-tables-label = Inherited tables:
 
-lanes-sandbox-ui-heading = Custom HTML HUD
-lanes-sandbox-ui-configure-btn = Configure Custom HUD
+lanes-sandbox-ui-heading = Custom HTML UI
+lanes-sandbox-ui-configure-btn = Configure Custom UI
 lanes-sandbox-ui-configured = Configured
-lanes-sandbox-ui-desc = Renders inside a cross-origin-isolated iframe (sandbox="allow-scripts" only) communicating via window.Virtualism. Declare matching public fields under State & Data so the conversation agent automatically syncs UI updates via commit_turn_effects.
+lanes-sandbox-ui-desc = Renders inside an isolated iframe (sandbox="allow-scripts") communicating with public state and actions via window.Virtualism.
 lanes-sandbox-ui-title-input =
-    .placeholder = HUD Title (optional)
-    .aria-label = Sandbox HUD title
+    .placeholder = Custom UI title (optional)
+    .aria-label = Sandbox UI title
 lanes-sandbox-ui-height-input =
     .placeholder = Height px (280)
-    .aria-label = Sandbox HUD height in pixels
+    .aria-label = Sandbox UI height in pixels
 lanes-sandbox-ui-html-input =
     .placeholder = <div id="hud"></div><script>window.Virtualism.onState(s => { ... });</script>
-    .aria-label = Sandbox HUD HTML source
-lanes-sandbox-ui-apply = Apply HUD
-lanes-sandbox-ui-clear = Clear HUD
+    .aria-label = Sandbox UI HTML source
+lanes-sandbox-ui-apply = Apply UI
+lanes-sandbox-ui-clear = Clear UI
 lanes-sandbox-ui-mode-label = Presentation Mode
-lanes-sandbox-ui-mode-hud-title = Top Compact Strip
-lanes-sandbox-ui-mode-hud-desc = Small collapsible status strip pinned above the narrative stream with fixed pixel height
+lanes-sandbox-ui-mode-hud-title = Top Panel
+lanes-sandbox-ui-mode-hud-desc = Fixed-height collapsible panel above the chat stream
 lanes-sandbox-ui-mode-sidebar-title = Side-by-Side Split
-lanes-sandbox-ui-mode-sidebar-desc = Full-height custom companion panel docked on the left alongside the native story stream
-lanes-sandbox-ui-mode-stage-title = Full-Screen Custom UI
-lanes-sandbox-ui-mode-stage-desc = Takes over 100% of the story stage to freely lay out dialogue, player input, and panels
-lanes-sandbox-ui-stage-height-hint = Full-screen custom UI fills viewport height automatically (fixed height applies to Top Compact Strip only)
-lanes-sandbox-ui-sidebar-height-hint = Side-by-side split panel fills sidebar height automatically (fixed height applies to Top Compact Strip only)
+lanes-sandbox-ui-mode-sidebar-desc = Custom panel on the left alongside the native chat stream
+lanes-sandbox-ui-mode-stage-title = Fullscreen Custom UI
+lanes-sandbox-ui-mode-stage-desc = Occupies the full main viewport for custom chat, input, and panel layout
+lanes-sandbox-ui-stage-height-hint = Fullscreen UI fills viewport height automatically (fixed height applies to Top Panel only)
+lanes-sandbox-ui-sidebar-height-hint = Side-by-side split panel fills sidebar height automatically (fixed height applies to Top Panel only)
 lanes-sandbox-ui-preview-heading = Live Frontend Preview
 lanes-sandbox-ui-preview-toggle-open = Show Live Preview
 lanes-sandbox-ui-preview-toggle-close = Hide Preview
@@ -498,53 +498,53 @@ lanes-sandbox-ui-preview-viewport-fluid = Fluid
 lanes-sandbox-ui-preview-viewport-desktop = Desktop
 lanes-sandbox-ui-preview-viewport-mobile = Mobile
 lanes-sandbox-ui-preview-inspector-btn = State & Source
-lanes-sandbox-ui-preview-tab-simulator = State & Turn Simulator
+lanes-sandbox-ui-preview-tab-simulator = State & Message Simulator
 lanes-sandbox-ui-preview-tab-source = HTML Source
-lanes-sandbox-ui-preview-simulate-label = Simulate Narrative Turn (test dialogue rendering with 0 tokens)
+lanes-sandbox-ui-preview-simulate-label = Simulate Message (local preview, no model call)
 lanes-sandbox-ui-preview-simulate-input =
-    .placeholder = Enter simulated AI narration to push into turns…
-    .aria-label = Simulated AI narration text
+    .placeholder = Enter simulated reply text to push into turns…
+    .aria-label = Simulated reply text
 lanes-sandbox-ui-preview-simulate-send = Push Turn
-lanes-sandbox-ui-preview-state-heading = Live Simulated World State (publicWorldState)
-lanes-sandbox-ui-preview-state-empty = World state is currently empty; updates from commitLocalAction appear here live.
+lanes-sandbox-ui-preview-state-heading = Simulated State (publicWorldState)
+lanes-sandbox-ui-preview-state-empty = State is currently empty; updates from commitLocalAction appear here.
 lanes-sandbox-ui-preview-action-log-heading = Recent Preview Events ({ $count })
 lanes-sandbox-ui-preview-log-local-action = Local action: { $actionId }
 lanes-sandbox-ui-preview-log-prompt = Prompt sent: { $prompt }
-lanes-sandbox-ui-preview-log-simulated-turn = Simulated narration turn { $turn }
+lanes-sandbox-ui-preview-log-simulated-turn = Simulated turn { $turn }
 lanes-sandbox-ui-preview-source-heading = HTML Source (Read-Only)
 lanes-sandbox-ui-preview-copy-html = Copy HTML
 lanes-sandbox-ui-preview-copied-html = Copied HTML
 lanes-sandbox-ui-inherited-badge = Inherited
-lanes-sandbox-ui-inherited-desc = Active custom HTML UI is inherited from a base layer. Preview it live below or load its source into this layer to override.
+lanes-sandbox-ui-inherited-desc = Active custom HTML UI is inherited from a base layer. Preview it below or load its source into this layer to override.
 lanes-sandbox-ui-override-inherited-btn = Override Inherited HTML
-lanes-sandbox-ui-preview-echo-narration = (Preview simulation) Received prompt from custom frontend: { $prompt }
+lanes-sandbox-ui-preview-echo-narration = (Preview simulation) Received prompt from custom UI: { $prompt }
 lanes-sandbox-ui-preview-turns-badge =
     { $count ->
         [one] 1 preview turn
        *[other] { $count } preview turns
     }
-lanes-sandbox-ui-preview-host-chat-badge = Native Main Dialogue Preview
-lanes-sandbox-ui-preview-host-chat-empty = No story turns yet. Send a test action below or trigger sendPrompt from your custom interface.
+lanes-sandbox-ui-preview-host-chat-badge = Native Chat Box Preview
+lanes-sandbox-ui-preview-host-chat-empty = No turns yet. Send a test message below or trigger sendPrompt from your custom interface.
 lanes-sandbox-ui-preview-host-chat-input =
-    .placeholder = Type a test action in the preview dialogue box…
-    .aria-label = Preview main dialogue test input
+    .placeholder = Type a test message in the preview chat box…
+    .aria-label = Preview chat test input
 lanes-sandbox-ui-preview-host-chat-send = Send
-lanes-sandbox-ui-preview-missing-bridge-notice = This custom HTML does not embed story dialogue yet (snap.turns / sendPrompt), so Virtualism preserves the native main dialogue box automatically.
+lanes-sandbox-ui-preview-missing-bridge-notice = This custom HTML does not integrate the chat stream (snap.turns / sendPrompt); the native chat box is shown alongside it at runtime.
 lanes-sandbox-ui-preview-log-cancel = Frontend requested cancelTurn()
 lanes-sandbox-ui-preview-log-regenerate = Frontend requested regenerateTurn({ $turn })
-lanes-sandbox-ui-ai-design-full-stage-btn = Design Full-Screen UI with AI
-lanes-sandbox-ui-ai-upgrade-full-stage-btn = Upgrade to Full-Screen UI with AI
-lanes-sandbox-ui-stage-missing-bridge-desc = This full-screen HTML does not yet reference snap.turns dialogue rendering or window.Virtualism.sendPrompt input submission. Until integrated, Virtualism automatically keeps a fallback native dialogue column alongside it so the main dialogue box never disappears.
-lanes-sandbox-ui-ai-integrate-dialogue-btn = Ask AI to Integrate Main Dialogue Box
-lanes-ai-design-full-stage-upgrade-prompt = Based on the theme, world state, and mechanics of { $project }, upgrade/redesign { $ui } into a 100% full-viewport custom game interface (mode: "stage") that natively integrates the story dialogue stream (rendering snap.turns narration and actor speech), the main player composer (calling window.Virtualism.sendPrompt, plus cancelTurn and regenerateTurn controls), and the existing custom panels using adaptive light/dark theme tokens.
-lanes-ai-design-full-stage-create-prompt = Based on the theme, world state, cast, and mechanics of { $target }, design a 100% full-viewport custom game interface (mode: "stage") taking over the entire screen, natively integrating the story dialogue stream (rendering snap.turns narration and actor speech), the main player composer (calling window.Virtualism.sendPrompt, plus cancelTurn and regenerateTurn controls), and custom interactive panels using adaptive light/dark theme tokens.
-lanes-ai-design-full-stage-create-prompt-generic = Based on the active project's theme, world state, cast, and mechanics, design a 100% full-viewport custom game interface (mode: "stage") taking over the entire screen, natively integrating the story dialogue stream (rendering snap.turns narration and actor speech), the main player composer (calling window.Virtualism.sendPrompt, plus cancelTurn and regenerateTurn controls), and custom interactive panels using adaptive light/dark theme tokens.
-lanes-frontend-preview-dialog-title = Live Custom HTML UI Preview
-lanes-frontend-preview-dialog-desc = Interact with this custom HTML surface inside a cross-origin-isolated sandbox with viewport presets, reload, state inspection, and simulated narrative turns.
+lanes-sandbox-ui-ai-design-full-stage-btn = Design Fullscreen UI with AI
+lanes-sandbox-ui-ai-upgrade-full-stage-btn = Upgrade to Fullscreen UI with AI
+lanes-sandbox-ui-stage-missing-bridge-desc = This fullscreen HTML does not reference snap.turns rendering or window.Virtualism.sendPrompt input submission; a native chat column is kept alongside it at runtime.
+lanes-sandbox-ui-ai-integrate-dialogue-btn = Ask AI to Integrate Chat Box
+lanes-ai-design-full-stage-upgrade-prompt = Based on the state schema and rules of { $project }, upgrade { $ui } into a fullscreen custom UI (mode: "stage") that integrates the chat stream (rendering snap.turns), main input (calling window.Virtualism.sendPrompt, plus cancelTurn and regenerateTurn), and existing interactive panels using light/dark theme tokens.
+lanes-ai-design-full-stage-create-prompt = Based on the state schema, characters, and rules of { $target }, design a fullscreen custom UI (mode: "stage") that integrates the chat stream (rendering snap.turns), main input (calling window.Virtualism.sendPrompt, plus cancelTurn and regenerateTurn), and interactive panels using light/dark theme tokens.
+lanes-ai-design-full-stage-create-prompt-generic = Based on the active project's state schema, characters, and rules, design a fullscreen custom UI (mode: "stage") that integrates the chat stream (rendering snap.turns), main input (calling window.Virtualism.sendPrompt, plus cancelTurn and regenerateTurn), and interactive panels using light/dark theme tokens.
+lanes-frontend-preview-dialog-title = Custom HTML UI Preview
+lanes-frontend-preview-dialog-desc = Preview this custom HTML UI inside an isolated sandbox with viewport presets, reload, state inspection, and simulated messages.
 lanes-frontend-preview-jump-editor-btn = Edit HTML Code
 
 lanes-sandbox-perm-heading = External Permissions & User Grant (permissions)
-lanes-sandbox-perm-desc = Capabilities stay disabled unless both declared here and explicitly granted by the user.
+lanes-sandbox-perm-desc = Declare and authorize persistent storage or outbound HTTPS domains for sandbox scripts.
 lanes-sandbox-perm-storage-label = Persistent KV Storage (ctx.storage)
 lanes-sandbox-perm-storage-desc = Allows scripts to read and write scoped key-value state across turns.
 lanes-sandbox-perm-net-label = Allowed HTTPS Domains (ctx.net)
@@ -568,7 +568,7 @@ lanes-sandbox-perm-granted-notice = Permissions granted for this layer.
 lanes-sandbox-perm-revoked-notice = Permissions revoked for this layer.
 
 lanes-sandbox-remote-inputs-heading = Remote Dependency Locks (remoteInputs · { $count })
-lanes-sandbox-remote-inputs-desc = Pin remote URL and optional SHA-256 hashes for included base layers so recipes auto-pull dependencies like a Nix Flake.
+lanes-sandbox-remote-inputs-desc = Bind remote download URLs and optional SHA-256 checksums for dependency layers.
 lanes-sandbox-remote-id-input =
     .placeholder = Dependency layer ID
     .aria-label = Remote dependency layer ID
@@ -584,16 +584,16 @@ lanes-sandbox-remote-invalid-sha = SHA-256 must be 64 lowercase hex characters.
 
 # Live Compiled Preview & Trigger Probe Dialog
 lanes-compile-dialog-title = Compile Preview & Trigger Probe
-lanes-compile-dialog-desc = Inspect the compiled Tier 0 system prefix, auto-mounted tools, and public world state, or run live trigger probe tests.
-lanes-runtime-pane-heading = Live Compiled Preview
+lanes-compile-dialog-desc = Inspect the compiled system prompt, mounted tools, and public state, or test trigger activation.
+lanes-runtime-pane-heading = Compile Preview
 lanes-runtime-target-folded = Merged Overview
-lanes-runtime-tab-lanes = Compiled Preview
+lanes-runtime-tab-lanes = Compile Preview
 lanes-runtime-tab-probe = Trigger Probe
-lanes-runtime-lane0-title = Pinned System Prefix (KV Cache)
-lanes-runtime-lane1-title = Output & Expression Mode
-lanes-runtime-lane2-title = Dynamic Per-Turn Injection
-lanes-runtime-expr-markdown = Natural Markdown
-lanes-runtime-expr-drama = Drama XML
+lanes-runtime-lane0-title = System Prompt Prefix
+lanes-runtime-lane1-title = Output Format
+lanes-runtime-lane2-title = Per-Turn Dynamic Injection
+lanes-runtime-expr-markdown = Plain Markdown
+lanes-runtime-expr-drama = Structured XML
 lanes-runtime-multi-actor-badge = Multi-Actor · max { $max }/turn
 lanes-runtime-openings-badge =
     { $count ->
@@ -603,12 +603,12 @@ lanes-runtime-openings-badge =
 lanes-runtime-public-state-toggle = Public <current_state> Preview (secrets stripped)
 
 # Compiled Preview & Probe
-lanes-compiled-heading = Compiled System Prefix
+lanes-compiled-heading = Compiled System Prompt
 lanes-compiled-host-badge = Host Compiled
 lanes-compiled-local-badge = Local Preview
 lanes-compiled-copied = Copied
-lanes-compiled-empty-title = Pure Native Chat (No Extra Layers)
-lanes-compiled-empty-desc = No extra layers — chat directly with the base model.
+lanes-compiled-empty-title = Blank Chat (No Extra Layers)
+lanes-compiled-empty-desc = No system prompt layers — chat directly with the model.
 
 # Provenance & Errors
 lanes-prov-action-insert = added
@@ -620,28 +620,28 @@ lanes-prov-action-remove = suppressed
 lanes-prov-tooltip = Origin: { $origin } → Active: { $winner } ({ $action }, { $steps } step(s))
 
 lanes-fold-error = Layer stack error [{ $code }]: { $message }
-lanes-gate-when-blocked = Blocked: "{ $blockId }" declares a dynamic condition ({ $when }) and cannot be placed in the pinned system prefix without invalidating the KV cache.
-lanes-gate-macro-blocked = Blocked: "{ $blockId }" contains dynamic macro { $macro } and cannot be placed in the pinned system prefix without busting prefix cache hits every turn.
+lanes-gate-when-blocked = System prompt section "{ $blockId }" cannot use dynamic condition ({ $when }); use a trigger entry instead.
+lanes-gate-macro-blocked = System prompt section "{ $blockId }" cannot use dynamic macro { $macro }; use a trigger entry or state field instead.
 
 # Shared Section / Tool / Trigger Labels
 lanes-tier0-heading = System Prompts
-lanes-tier0-hint = Merged system prompt sections pinned across turns to maximize KV cache hits
+lanes-tier0-hint = Ordered static system prompt sections kept constant across turns.
 lanes-tier0-section-count =
     { $count ->
         [one] 1 active section
        *[other] { $count } active sections
     }
 lanes-prefix-tokens-badge = ~{ $tokens } tok
-lanes-tier0-empty = No system prompts in this work yet — launches as pure native chat.
+lanes-tier0-empty = No system prompts in this project — runs as blank chat.
 lanes-tier0-add-block = Add System Prompt
 lanes-tier0-block-id =
     .placeholder = Section ID (e.g. persona:tone)
     .aria-label = System prompt ID
 lanes-tier0-block-title =
-    .placeholder = Optional title (e.g. Voice & Tone)
+    .placeholder = Optional title (e.g. Response Style)
     .aria-label = System prompt title
 lanes-tier0-block-content =
-    .placeholder = Write static persona or world instructions (dynamic macros forbidden)…
+    .placeholder = Write static prompt instructions (dynamic macros unsupported)…
     .aria-label = System prompt content
 lanes-section-mode-label = Patch Mode
 lanes-section-suppress =
@@ -653,14 +653,14 @@ lanes-removed-sections-heading =
        *[other] { $count } sections masked in ★ Self Layer
     }
 
-lanes-tools-heading = Auto-Mounted Tools
-lanes-tools-zero-badge = 0 Tools (Pure Conversation)
-lanes-tools-zero-desc = No world state, mechanics, or interactive UI enabled — zero tool schema overhead for natural chat.
-lanes-openings-heading = Opening Scenes
-lanes-openings-empty = No preset opening scenes — conversation starts immediately on the first user message.
-lanes-actors-heading = Mounted Actors ({ $count })
+lanes-tools-heading = Mounted Tools
+lanes-tools-zero-badge = 0 Tools
+lanes-tools-zero-desc = No state, scripts, or interactive UI enabled; no extra tools mounted.
+lanes-openings-heading = Opening Branches
+lanes-openings-empty = No opening branches defined. Conversation begins on the first user message.
+lanes-actors-heading = Characters ({ $count })
 
-lanes-tier2-hint = Lore memories and rules injected on demand via keywords, semantic cues, or state guards
+lanes-tier2-hint = Entries and rules injected on demand via keywords, semantic cues, or state guards.
 lanes-tier2-when-badge = guard: { $when }
 lanes-tier2-keywords-badge = keywords: { $keywords }
 lanes-tier2-sticky-badge = sticky { $sticky }t
@@ -671,10 +671,10 @@ lanes-triggers-section =
         [one] 1 trigger
        *[other] { $count } triggers
     }
-lanes-triggers-empty = No triggered lore or rules in this work yet.
+lanes-triggers-empty = No trigger entries in this project yet.
 lanes-triggers-add = Add Trigger
-lanes-trigger-channel-lore = Lore / Memory
-lanes-trigger-channel-rule = Rule / Trait
+lanes-trigger-channel-lore = Entry / Context
+lanes-trigger-channel-rule = Rule / Constraint
 lanes-trigger-cue-preview = Cue: { $cue }
 lanes-trigger-suppress =
     .aria-label = Mask in ★ Self Layer (Hide)
@@ -685,7 +685,7 @@ lanes-removed-triggers-heading =
        *[other] { $count } triggers masked in ★ Self Layer
     }
 lanes-trigger-id-input =
-    .placeholder = Trigger ID (e.g. mem-rain-bus)
+    .placeholder = Trigger ID (e.g. entry-rain-bus)
     .aria-label = Trigger ID
 lanes-trigger-anchors-input =
     .placeholder = Exact keywords (comma-separated, optional)
@@ -697,11 +697,11 @@ lanes-trigger-guard-input =
     .placeholder = Optional state condition (e.g. state.trust >= 50)
     .aria-label = Trigger guard predicate
 lanes-trigger-content-input =
-    .placeholder = Memory, lore, or rule injected into the turn when triggered…
+    .placeholder = Context or rule text injected into the turn when triggered…
     .aria-label = Trigger content
 
-lanes-probe-title = Trigger Probe Lab
-lanes-probe-subtitle = Enter mock player input and optional world state to test condition guards, retrieval scores, and dynamic injection budgets.
+lanes-probe-title = Trigger Probe
+lanes-probe-subtitle = Enter a test message and optional state JSON to check condition guards, retrieval scores, and budget filtering.
 lanes-probe-candidate-count =
     { $count ->
         [one] 1 candidate
@@ -710,14 +710,14 @@ lanes-probe-candidate-count =
 lanes-probe-query-input =
     .placeholder = Type a test message to probe keywords, BM25, and conditions…
     .aria-label = Trigger probe test message
-lanes-probe-mock-state-toggle = Mock World State JSON (test state conditions)
+lanes-probe-mock-state-toggle = Mock State JSON (test state conditions)
 lanes-probe-mock-state-input =
-    .aria-label = Mock world state JSON
+    .aria-label = Mock state JSON
 lanes-probe-run-btn = Run Trigger Probe
 lanes-probe-running = Probing…
-lanes-probe-invalid-state = Mock world state must be a valid JSON object.
+lanes-probe-invalid-state = Mock state must be a valid JSON object.
 lanes-probe-scorers-label = Active Scorers:
-lanes-probe-budget = Tail Budget { $used } / { $limit } tok
+lanes-probe-budget = Injection Budget { $used } / { $limit } tok
 lanes-probe-empty-results = No trigger candidates evaluated.
 lanes-probe-status-selected = Selected
 lanes-probe-status-vetoed = Guard Vetoed
@@ -766,7 +766,7 @@ lanes-diff-field-title = Title
 lanes-diff-field-slot = Prompt Slot
 lanes-diff-field-before = Before
 lanes-diff-field-after = After
-lanes-diff-field-actor = Actor
+lanes-diff-field-actor = Character
 lanes-diff-field-channel = Channel
 lanes-diff-field-guard = Guard
 lanes-diff-field-anchors = Anchors
@@ -788,13 +788,13 @@ lanes-prompt-view-plain = Plain Text
 lanes-section-dialog-title-new = New System Prompt
 lanes-section-dialog-title-edit = Edit System Prompt
 lanes-section-dialog-title-override = Write Override to ★ Self Layer (System Prompt)
-lanes-section-dialog-desc-layer = Configure metadata and static prompt text for ★ Self Layer's Tier 0 system prefix.
-lanes-section-dialog-desc-override = Write this override directly into ★ Self Layer without modifying any lower base layers.
-lanes-trigger-dialog-title-new = New Triggered Lore / Rule
-lanes-trigger-dialog-title-edit = Edit Triggered Lore / Rule
+lanes-section-dialog-desc-layer = Configure metadata and static prompt text for ★ Self Layer.
+lanes-section-dialog-desc-override = Write this override directly into ★ Self Layer without modifying lower base layers.
+lanes-trigger-dialog-title-new = New Trigger Entry
+lanes-trigger-dialog-title-edit = Edit Trigger Entry
 lanes-trigger-dialog-title-override = Write Override to ★ Self Layer (Trigger)
-lanes-trigger-dialog-desc-layer = Configure activation conditions, keywords, semantic cue, and dynamic injection content.
-lanes-trigger-dialog-desc-override = Write this trigger override directly into ★ Self Layer without modifying any lower base layers.
+lanes-trigger-dialog-desc-layer = Configure activation conditions, keywords, semantic cue, and injection content.
+lanes-trigger-dialog-desc-override = Write this trigger override directly into ★ Self Layer without modifying lower base layers.
 lanes-edit-dialog-tab-write = Write
 lanes-edit-dialog-tab-preview = Markdown Preview
 lanes-edit-dialog-tab-diff = Diff vs Lower Layer
@@ -834,7 +834,7 @@ lanes-edit-dialog-add-anchor-btn =
 lanes-edit-dialog-remove-anchor-aria =
     .aria-label = Remove anchor { $id }
 lanes-edit-dialog-field-mode = Layer Mode
-lanes-edit-dialog-field-actor = Actor Scope
+lanes-edit-dialog-field-actor = Character Scope
 lanes-edit-dialog-field-trigger-id = Trigger ID
 lanes-edit-dialog-field-channel = Type
 lanes-edit-dialog-field-anchors = Exact Anchor Keywords
@@ -870,12 +870,12 @@ lanes-advanced-runtime-heading = Runtime Protocols & Options
 lanes-explorer-heading = Explorer
 lanes-explorer-new-btn = New
 lanes-explorer-import-btn = Import
-lanes-explorer-import-local = Upload Local Pack / Poster…
+lanes-explorer-import-local = Upload Local Pack / PNG Bundle Image…
 lanes-explorer-import-url = Import from URL…
 lanes-explorer-new-folder = New Folder…
 lanes-explorer-refresh = Refresh Explorer
 lanes-explorer-new-folder-input =
-    .placeholder = e.g. fantasy/characters
+    .placeholder = e.g. templates/support
     .aria-label = New folder path
 lanes-explorer-create-folder-confirm = Create Folder
 lanes-explorer-search-input =
@@ -896,7 +896,7 @@ lanes-explorer-action-add-base = Stack as Base
 lanes-explorer-action-move = Move to Folder…
 lanes-explorer-action-export-vrecipe = Export .vrecipe
 lanes-explorer-action-export-vlayer = Export .vlayer
-lanes-explorer-action-export-poster = Export Poster PNG
+lanes-explorer-action-export-poster = Export PNG Bundle Image
 lanes-explorer-pending-trust =
     { $count ->
         [one] 1 pending plugin
@@ -920,12 +920,12 @@ lanes-rename-folder-desc =
     } in this folder subtree to the new path without changing any layer ID.
 lanes-move-folder-input-label = Target Folder Path
 lanes-move-folder-input =
-    .placeholder = e.g. fantasy/characters (leave blank for Root)
+    .placeholder = e.g. templates/support (leave blank for Root)
     .aria-label = Target folder path
 lanes-move-folder-hint = Use "/" for nested directories, or leave blank to move to Root (/).
 lanes-move-folder-confirm = Move
 
-# Wave 2: Auto-Saving Project IDE & Pluggable Secondary Capabilities
+# Auto-Saving Project IDE & Pluggable Secondary Capabilities
 lanes-studio-autosave-saved = Auto-saved
 lanes-studio-autosave-saving = Saving…
 lanes-studio-autosave-error = Auto-save failed · Click to retry
@@ -944,16 +944,16 @@ lanes-stack-create-local-btn = New Layer
     .title = Create a local layer owned by this project
 
 lanes-local-layer-banner-title = Project-Local Layer: { $title }
-lanes-local-layer-banner-desc = Owned by this project and editable in-place with real-time auto-save.
+lanes-local-layer-banner-desc = Owned by this project and editable in-place with auto-save.
 lanes-local-publish-to-library-btn = Publish to Shared Library
 lanes-local-export-vlayer-btn = Export .vlayer
 lanes-local-published-notice = Published "{ $title }" to Shared Library
 
 lanes-fork-local-title = { $title } (Project Copy)
-lanes-fork-local-notice = Forked "{ $title }" into this project for local editing
+lanes-fork-local-notice = Duplicated "{ $title }" into this project for local editing
 
 lanes-explorer-tabs-aria = Switch explorer view
-lanes-explorer-projects-heading = My Projects
+lanes-explorer-projects-heading = Projects
 lanes-explorer-new-project-btn = New Project
 lanes-explorer-projects-empty = No projects yet. Click "New Project" to start.
 lanes-explorer-library-tab = Modules
@@ -970,20 +970,20 @@ lanes-explorer-project-children-toggle-aria =
     .aria-label = Expand or collapse local layers for "{ $title }"
 lanes-explorer-action-new-local = New Project Layer
 lanes-explorer-action-add-project-base = Include as Project Base
-lanes-explorer-action-fork-local = Fork into Current Project
+lanes-explorer-action-fork-local = Duplicate into Current Project
 lanes-explorer-action-delete-project = Delete Project
 lanes-explorer-action-delete-module = Delete Module
 
 lanes-overrides-category-scripts = Scripts & UI
-lanes-folded-scripts-empty = No sandbox scripts or custom HTML HUD configured in this stack.
-lanes-merged-sandbox-ui-empty-desc = No custom HTML UI configured yet. Create and live-preview an interactive HUD panel or full-viewport game stage.
+lanes-folded-scripts-empty = No sandbox scripts or custom HTML UI configured in this stack.
+lanes-merged-sandbox-ui-empty-desc = No custom HTML UI configured for this project.
 lanes-merged-configure-sandbox-ui-btn = Configure Custom HTML UI
-lanes-base-readonly-scripts-empty = This external dependency defines no sandbox scripts or custom HTML HUD.
+lanes-base-readonly-scripts-empty = This external dependency defines no sandbox scripts or custom HTML UI.
 
 lanes-cap-host-heading = Mounted Capabilities
 lanes-cap-mount-btn = Mount Capability
-lanes-cap-host-empty-title = No secondary capabilities mounted yet
-lanes-cap-host-empty-desc = Keep projects lean by default. Mount capability plugins (or any custom capability ID) on demand.
+lanes-cap-host-empty-title = No capabilities mounted
+lanes-cap-host-empty-desc = Mount registered capability extensions or custom JSON configurations.
 lanes-cap-source-own = Mounted Here
 lanes-cap-source-inherited = Inherited
 lanes-cap-source-override = Overridden Here
@@ -992,14 +992,14 @@ lanes-cap-unmount-btn = Unmount
 lanes-cap-mask-btn = Mask
 lanes-cap-revert-override-btn = Revert Override
 lanes-cap-restore-inherited-btn = Restore Inherited
-lanes-cap-picker-title = Mount Secondary Capability
-lanes-cap-picker-desc = Choose from registered Studio capability plugins or mount a custom capability ID with JSON configuration.
-lanes-cap-picker-no-registered = No capability plugins are registered in this Studio instance.
-lanes-cap-picker-recipe-recommended = Recipe Recommended
+lanes-cap-picker-title = Mount Capability
+lanes-cap-picker-desc = Choose from registered capability extensions or mount a custom capability ID with JSON configuration.
+lanes-cap-picker-no-registered = No capability extensions are registered.
+lanes-cap-picker-recipe-recommended = For Projects
 lanes-cap-picker-mounted = Mounted
 lanes-cap-picker-mount-action = Mount
 lanes-cap-custom-heading = Mount Custom Capability ID
-lanes-cap-custom-desc = Mount any custom or third-party capability identifier; unregistered capabilities automatically render a JSON tree and editor.
+lanes-cap-custom-desc = Mount a custom capability ID with JSON configuration; a generic JSON editor is provided automatically.
 lanes-cap-custom-id-input =
     .placeholder = Custom capability ID (e.g. my-plugin-combat)
     .aria-label = Custom capability ID
@@ -1016,22 +1016,22 @@ lanes-cap-generic-json-invalid = Please enter "true" or a valid JSON object.
 
 # Save Layer as Reusable Module & Explorer Folder Actions
 lanes-save-module-title-local = Save Local Layer as Module
-lanes-save-module-desc-local = Save this project-local layer into the Shared Library as a reusable .vlayer module with custom folder and tags.
+lanes-save-module-desc-local = Save this project-local layer into the Shared Library as a .vlayer module with folder and tags.
 lanes-save-module-title-self = Save Self Layer as Module
-lanes-save-module-desc-self = Extract only the prompts, triggers, state, scripts, and capabilities authored on this project's entry layer into a standalone atomic module.
+lanes-save-module-desc-self = Extract prompts, triggers, state, scripts, and capabilities authored on this project's entry layer into a standalone .vlayer module.
 lanes-save-module-title-copy = Save as Shared Module
-lanes-save-module-desc-copy = Create a standalone reusable .vlayer copy in the Shared Library for cross-project composition.
+lanes-save-module-desc-copy = Create a standalone .vlayer copy in the Shared Library.
 lanes-save-module-field-title-label = Module Title
 lanes-save-module-field-title-input =
-    .placeholder = e.g. Harbor Weather System, Character Persona Module
+    .placeholder = e.g. Output Formatting, Base State Schema
     .aria-label = Module title
 lanes-save-module-folder-pills-label = Quick-pick folder
 lanes-save-module-link-local-label = Reference this shared module in the current project after saving (replaces local layer)
-lanes-save-module-link-local-hint = Removes the redundant local layer and seamlessly replaces its slot in the project stack with the new shared module.
+lanes-save-module-link-local-hint = Removes the local layer and places the new shared module in the same stack slot.
 lanes-save-module-extract-mount-label = Mount into current project stack after extracting (and clear duplicated self-layer content)
-lanes-save-module-extract-mount-hint = Keeps the folded project output 100% identical while turning self-layer edits into a composable shared module.
+lanes-save-module-extract-mount-hint = Keeps the merged output identical while moving self-layer edits into the new shared module.
 lanes-save-module-merge-deps-label = Merge included dependencies into a standalone single-layer module
-lanes-save-module-merge-deps-hint = Materializes this layer and its { $count } included dependencies into a self-contained .vlayer; uncheck to copy only its own patches.
+lanes-save-module-merge-deps-hint = Combines this layer and its { $count } included dependencies into a self-contained .vlayer; uncheck to copy only its own patches.
 lanes-save-module-payload-summary = Includes { $patches } own layer patch entries
 lanes-save-module-payload-summary-merged = Merges { $deps } base dependencies + { $patches } own patch entries
 lanes-save-module-submit-btn = Save as Module
@@ -1041,7 +1041,7 @@ lanes-save-module-notice-extracted = Extracted self layer into module "{ $title 
 
 lanes-local-save-as-module-btn = Save as Module…
 lanes-self-save-as-module-btn = Save Self Layer as Module…
-lanes-self-save-as-module-hint = Extract edits authored directly on this project's entry layer into a standalone reusable module
+lanes-self-save-as-module-hint = Extract edits authored on this project's entry layer into a standalone module
 lanes-self-save-as-module-empty-title = No own edits on this layer to extract yet
 lanes-stack-save-self-module-aria =
     .aria-label = Save self layer as shared module…

@@ -1,6 +1,6 @@
 # Common shared vocabulary (en-US)
-app-brand-name = Virtualism Tavern
-app-brand-tagline = KV-cache-native interactive narrative stage
+app-brand-name = Virtualism
+app-brand-tagline = Modular prompt and interactive workspace
 
 common-action-save = Save
 common-action-cancel = Cancel
@@ -24,8 +24,8 @@ common-status-running = Streaming
 common-status-error = Error
 common-status-empty = Nothing here yet
 
-theme-preset-obsidian = Obsidian (Modern Neutral)
-theme-preset-parchment = Parchment (Literary Ink)
+theme-preset-obsidian = Obsidian
+theme-preset-parchment = Parchment
 
 ai-reasoning-title = Reasoning
 ai-reasoning-toggle =
@@ -42,7 +42,7 @@ ai-branch-next =
 ai-prompt-send = Send
 ai-prompt-stop = Stop
 
-# DSH UI Primitives chrome (MarkdownText, CodeBlock, DiffBlock, JsonTree)
+# UI Primitives chrome (MarkdownText, CodeBlock, DiffBlock, JsonTree)
 dsh-code-label = Code
 dsh-code-copy = Copy
 dsh-code-copied = Copied

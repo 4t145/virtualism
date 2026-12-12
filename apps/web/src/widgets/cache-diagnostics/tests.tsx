@@ -181,7 +181,7 @@ describe('widgets/cache-diagnostics', () => {
       </LocalizationProvider>,
     );
 
-    expect(screen.getByText('端点未回传')).toBeTruthy();
+    expect(screen.getByText('端点未返回')).toBeTruthy();
     expect(container.querySelectorAll('[data-provider-cache-notice="unreported"]')).toHaveLength(1);
     expect(container.querySelectorAll('[data-bar-segment="uncached"]')).toHaveLength(3);
     expect(container.querySelector('[data-trigger-telemetry="true"]')).toBeNull();
@@ -240,7 +240,7 @@ describe('widgets/cache-diagnostics', () => {
     expect(container.querySelector('[data-cache-turn-details="1-1"]')).not.toBeNull();
     expect(container.querySelector('[data-cache-turn-details="2-1"]')).not.toBeNull();
     expect(screen.getByText('Cold Start')).toBeTruthy();
-    expect(screen.getByText('Normal Incremental')).toBeTruthy();
+    expect(screen.getByText('Incremental')).toBeTruthy();
     expect(screen.getByText('Rule: low-sanity')).toBeTruthy();
 
     // Clicking again collapses cleanly
@@ -317,12 +317,12 @@ describe('widgets/cache-diagnostics', () => {
     }
 
     expect(container.querySelector('[data-cache-turn-details="1-1"]')).not.toBeNull();
-    expect(screen.getByText('Lore: mem-rain-bus')).toBeTruthy();
+    expect(screen.getByText('Entry: mem-rain-bus')).toBeTruthy();
     expect(screen.getByText('Pinned')).toBeTruthy();
     expect(screen.getByText('anchor')).toBeTruthy();
     expect(screen.getByText('builtin:bm25')).toBeTruthy();
     expect(screen.getByText('RRF 0.94 · ~180 tok')).toBeTruthy();
-    expect(screen.getByText('Tail Budget 180 / 1,600 tok')).toBeTruthy();
+    expect(screen.getByText('Injection Budget 180 / 1,600 tok')).toBeTruthy();
     expect(screen.getByText('Budget dropped: mem-overflow-diary')).toBeTruthy();
 
     i18n.dispose();

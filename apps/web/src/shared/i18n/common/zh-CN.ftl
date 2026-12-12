@@ -1,6 +1,6 @@
 # Common shared vocabulary (zh-CN)
-app-brand-name = Virtualism 酒馆
-app-brand-tagline = 缓存原生的现代互动叙事舞台
+app-brand-name = Virtualism
+app-brand-tagline = 模块化提示词与交互工作台
 
 common-action-save = 保存
 common-action-cancel = 取消
@@ -24,8 +24,8 @@ common-status-running = 生成中
 common-status-error = 出错
 common-status-empty = 暂无内容
 
-theme-preset-obsidian = 黑曜石（现代中性）
-theme-preset-parchment = 羊皮卷（书卷墨水）
+theme-preset-obsidian = 黑曜石
+theme-preset-parchment = 羊皮纸
 
 ai-reasoning-title = 思考过程
 ai-reasoning-toggle =
@@ -42,7 +42,7 @@ ai-branch-next =
 ai-prompt-send = 发送
 ai-prompt-stop = 停止生成
 
-# DSH UI Primitives chrome (MarkdownText, CodeBlock, DiffBlock, JsonTree)
+# UI Primitives chrome (MarkdownText, CodeBlock, DiffBlock, JsonTree)
 dsh-code-label = 代码
 dsh-code-copy = 复制
 dsh-code-copied = 已复制

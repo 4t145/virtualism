@@ -457,7 +457,7 @@ describe('entities/sandbox-hud', () => {
       expect(frame?.getAttribute('data-sandbox-layout-mode')).toBe('hud');
       expect(
         container.querySelector('[data-sandbox-isolated-badge="true"]')?.textContent,
-      ).toContain('Sandboxed UI');
+      ).toContain('Sandboxed');
 
       const iframe = container.querySelector('iframe');
       expect(iframe).not.toBeNull();
