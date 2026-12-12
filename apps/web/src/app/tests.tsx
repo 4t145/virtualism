@@ -6786,7 +6786,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         ).not.toBeNull();
       });
 
-      // Pressing Escape exits immersive fullscreen cleanly
+      // Pressing Escape exits immersive fullscreen cleanly and losslessly restores workspace sidebars
       fireEvent.keyDown(window, { key: 'Escape' });
       await waitFor(() => {
         expect(
@@ -6795,6 +6795,12 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         expect(
           activeView.container.querySelector('[data-immersive-floating-bar="true"]'),
         ).toBeNull();
+        expect(
+          activeView.container.querySelector('[data-debug-observability="true"]'),
+        ).not.toBeNull();
+        expect(
+          activeView.container.querySelectorAll('aside:not([data-debug-observability="true"])'),
+        ).toHaveLength(1);
       });
 
       activeView.unmount();

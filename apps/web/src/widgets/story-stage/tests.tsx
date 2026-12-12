@@ -23,6 +23,13 @@ import { type TavernShellContextValue, TavernShellProvider } from '../../shared/
 import { StoryStageWidget } from '../story-stage.tsx';
 import storyStageEnUs from './i18n/en-US.ftl';
 import storyStageZhCn from './i18n/zh-CN.ftl';
+import {
+  buildStageScopeKey,
+  createInitialStageViewState,
+  reduceStageViewState,
+  resolveStageView,
+  type StageSurfaceCapabilities,
+} from './model/stage-view-state.ts';
 import { DefaultStoryRenderer } from './ui/default-story-renderer.tsx';
 
 afterEach(() => {
@@ -570,7 +577,7 @@ describe('widgets/story-stage DefaultStoryRenderer stage & hud modes', () => {
       expect(container.querySelector('[data-sandbox-ui-header="true"]')).toBeNull();
       expect(container.querySelector('iframe')).not.toBeNull();
 
-      // 1b. Immersive Fullscreen hides the 48px header and exposes the floating exit/classic pill
+      // 1b. Immersive Fullscreen hides the 48px header and exposes ONLY the fixed-geometry exit pill
       const header = container.querySelector('header');
       const immersiveBtn = header?.querySelector('[data-toggle-immersive-stage="true"]');
       expect(immersiveBtn).not.toBeNull();
@@ -582,7 +589,9 @@ describe('widgets/story-stage DefaultStoryRenderer stage & hud modes', () => {
       expect(container.querySelector('header')).toBeNull();
       const floatingBar = container.querySelector('[data-immersive-floating-bar="true"]');
       expect(floatingBar).not.toBeNull();
-      expect(floatingBar?.querySelector('[data-toggle-stage-classic="true"]')).not.toBeNull();
+      expect(floatingBar?.querySelectorAll('button')).toHaveLength(1);
+      expect(floatingBar?.querySelector('[data-toggle-stage-classic="true"]')).toBeNull();
+      expect(floatingBar?.querySelector('[data-immersive-move-corner="true"]')).toBeNull();
 
       const exitImmersiveBtn = floatingBar?.querySelector('[data-exit-immersive-stage="true"]');
       expect(exitImmersiveBtn).not.toBeNull();
@@ -591,6 +600,10 @@ describe('widgets/story-stage DefaultStoryRenderer stage & hud modes', () => {
       }
       expect(stageSection?.getAttribute('data-story-immersive')).toBe('false');
       expect(container.querySelector('header')).not.toBeNull();
+      // Exiting immersive strictly preserves the non-native project stage (never falls back to classic)
+      expect(stageSection?.getAttribute('data-story-renderer-id')).toBe(DEFAULT_STORY_RENDERER_ID);
+      expect(container.querySelector('iframe')).not.toBeNull();
+      expect(container.querySelector('[data-test-stream="true"]')).toBeNull();
 
       // 2. Top 48px header hosts 1-click Switch to Classic View button
       const restoredHeader = container.querySelector('header');
@@ -761,7 +774,7 @@ describe('widgets/story-stage DefaultStoryRenderer stage & hud modes', () => {
     }
   });
 
-  it('renders leadingControls on far left of header, collapses fallback narrative pane in immersive fullscreen, exposes a 1-click repositionable exit pill, syncs shell immersiveFullscreen, and exits via parent or iframe Escape', () => {
+  it('renders leadingControls on far left of header, collapses fallback narrative pane in immersive fullscreen, exposes a fixed-geometry single-purpose exit pill, syncs shell immersiveFullscreen, and exits via parent or iframe Escape', () => {
     const i18nCtrl = createTavernI18nService({ initialLocale: 'en-US' });
     const disposeHud = i18nCtrl.service.registerResources({
       namespace: 'entities.sandbox-hud',
@@ -872,23 +885,23 @@ describe('widgets/story-stage DefaultStoryRenderer stage & hud modes', () => {
 
       const floatingBar = container.querySelector('[data-immersive-floating-bar="true"]');
       expect(floatingBar).not.toBeNull();
+      expect(floatingBar?.className).toContain('top-3');
+      expect(floatingBar?.className).toContain('right-3');
+      expect(floatingBar?.className).not.toContain('group');
       expect(floatingBar?.className).not.toContain('-translate-y-[calc(100%-6px)]');
-      expect(floatingBar?.getAttribute('data-immersive-corner')).toBe('top-right');
       expect(floatingBar?.querySelector('[data-immersive-pull-tab="true"]')).toBeNull();
+      expect(floatingBar?.querySelector('[data-immersive-move-corner="true"]')).toBeNull();
+      expect(floatingBar?.querySelector('[data-toggle-stage-classic="true"]')).toBeNull();
+      expect(floatingBar?.querySelectorAll('button')).toHaveLength(1);
 
-      // Corner-cycle micro-button moves pill across all 4 corners cleanly
-      const moveCornerBtn = floatingBar?.querySelector('[data-immersive-move-corner="true"]');
-      expect(moveCornerBtn).not.toBeNull();
-      if (moveCornerBtn instanceof HTMLElement) {
-        fireEvent.click(moveCornerBtn);
-        expect(floatingBar?.getAttribute('data-immersive-corner')).toBe('bottom-right');
-        fireEvent.click(moveCornerBtn);
-        expect(floatingBar?.getAttribute('data-immersive-corner')).toBe('bottom-left');
-        fireEvent.click(moveCornerBtn);
-        expect(floatingBar?.getAttribute('data-immersive-corner')).toBe('top-left');
-        fireEvent.click(moveCornerBtn);
-        expect(floatingBar?.getAttribute('data-immersive-corner')).toBe('top-right');
-      }
+      // Exit button keeps fixed geometry on hover (opacity-only transition, zero width/padding shifts)
+      const exitBtn = floatingBar?.querySelector('[data-exit-immersive-stage="true"]');
+      expect(exitBtn).not.toBeNull();
+      expect(exitBtn?.className).toContain('transition-opacity');
+      expect(exitBtn?.className).not.toContain('group-hover:max-w-');
+      expect(exitBtn?.className).not.toContain('group-hover:px-');
+      expect(exitBtn?.className).not.toContain('transition-all');
+      expect(exitBtn?.querySelector('span')?.className ?? '').not.toContain('max-w-0');
 
       // 4. Escape forwarded from inside focused custom HTML iframe exits immersive mode cleanly
       const stageIframe = container.querySelector('iframe');
@@ -942,7 +955,7 @@ describe('widgets/story-stage DefaultStoryRenderer stage & hud modes', () => {
     }
   });
 
-  it('allows entering and 1-click exiting immersive fullscreen for custom plugin stage renderers without sandboxUi', () => {
+  it('allows entering/exiting immersive fullscreen repeatedly and switching to Classic and back for custom plugin stage renderers without sandboxUi', () => {
     const i18nCtrl = createTavernI18nService({ initialLocale: 'en-US' });
     const disposeStage = i18nCtrl.service.registerResources({
       namespace: 'widgets.story-stage',
@@ -991,7 +1004,7 @@ describe('widgets/story-stage DefaultStoryRenderer stage & hud modes', () => {
     };
 
     try {
-      const { container } = render(
+      const { container, rerender } = render(
         <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
           <TavernShellProvider value={shellValue}>
             <StoryStageWidget
@@ -1006,32 +1019,295 @@ describe('widgets/story-stage DefaultStoryRenderer stage & hud modes', () => {
         </LocalizationProvider>,
       );
 
+      const stageSection = container.querySelector('[data-story-stage="true"]');
+      expect(stageSection?.getAttribute('data-story-renderer-id')).toBe('plugin:custom-crpg');
       expect(container.querySelector('[data-plugin-crpg-stage="true"]')).not.toBeNull();
-      const enterBtn = container.querySelector('[data-toggle-immersive-stage="true"]');
-      expect(enterBtn).not.toBeNull();
-      if (enterBtn instanceof HTMLElement) {
-        fireEvent.click(enterBtn);
+
+      // Repeated enter -> exit -> enter -> exit cycles preserve the plugin surface and NEVER fall back to classic
+      for (let cycle = 0; cycle < 2; cycle += 1) {
+        const enterBtn = container.querySelector('[data-toggle-immersive-stage="true"]');
+        expect(enterBtn).not.toBeNull();
+        if (enterBtn instanceof HTMLElement) {
+          fireEvent.click(enterBtn);
+        }
+
+        expect(shellImmersiveEvents.at(-1)).toBe(true);
+        expect(container.querySelector('header')).toBeNull();
+        const floatingBar = container.querySelector('[data-immersive-floating-bar="true"]');
+        expect(floatingBar).not.toBeNull();
+        expect(floatingBar?.querySelectorAll('button')).toHaveLength(1);
+        expect(floatingBar?.querySelector('[data-toggle-stage-classic="true"]')).toBeNull();
+        expect(floatingBar?.querySelector('[data-immersive-move-corner="true"]')).toBeNull();
+
+        const exitBtn = floatingBar?.querySelector('[data-exit-immersive-stage="true"]');
+        expect(exitBtn).not.toBeNull();
+        if (exitBtn instanceof HTMLElement) {
+          fireEvent.click(exitBtn);
+        }
+        expect(shellImmersiveEvents.at(-1)).toBe(false);
+        expect(container.querySelector('header')).not.toBeNull();
+        expect(stageSection?.getAttribute('data-story-renderer-id')).toBe('plugin:custom-crpg');
+        expect(container.querySelector('[data-plugin-crpg-stage="true"]')).not.toBeNull();
+        expect(container.querySelector('[data-test-stream="true"]')).toBeNull();
       }
 
-      expect(shellImmersiveEvents.at(-1)).toBe(true);
-      expect(container.querySelector('header')).toBeNull();
-      const floatingBar = container.querySelector('[data-immersive-floating-bar="true"]');
-      expect(floatingBar).not.toBeNull();
-      expect(floatingBar?.querySelector('[data-toggle-stage-classic="true"]')).toBeNull();
-      expect(floatingBar?.querySelector('[data-immersive-move-corner="true"]')).not.toBeNull();
-
-      const exitBtn = floatingBar?.querySelector('[data-exit-immersive-stage="true"]');
-      expect(exitBtn).not.toBeNull();
-      if (exitBtn instanceof HTMLElement) {
-        fireEvent.click(exitBtn);
+      // Plugin renderer can switch to Classic Narrative view in workspace header and return to plugin cleanly
+      const switchClassicBtn = container.querySelector('[data-toggle-stage-classic="true"]');
+      expect(switchClassicBtn).not.toBeNull();
+      if (switchClassicBtn instanceof HTMLElement) {
+        fireEvent.click(switchClassicBtn);
       }
-      expect(shellImmersiveEvents.at(-1)).toBe(false);
-      expect(container.querySelector('header')).not.toBeNull();
+      expect(stageSection?.getAttribute('data-story-renderer-id')).toBe(DEFAULT_STORY_RENDERER_ID);
+      expect(container.querySelector('[data-plugin-crpg-stage="true"]')).toBeNull();
+      expect(container.querySelector('[data-test-stream="true"]')).not.toBeNull();
+      expect(container.querySelector('[data-toggle-immersive-stage="true"]')).toBeNull();
+
+      const returnPluginBtn = container.querySelector('[data-toggle-plugin-renderer="true"]');
+      expect(returnPluginBtn).not.toBeNull();
+      if (returnPluginBtn instanceof HTMLElement) {
+        fireEvent.click(returnPluginBtn);
+      }
+      expect(stageSection?.getAttribute('data-story-renderer-id')).toBe('plugin:custom-crpg');
+      expect(container.querySelector('[data-plugin-crpg-stage="true"]')).not.toBeNull();
+
+      // Switching back to classic, changing to session B, then returning to session A synchronously resets to plugin
+      const switchClassicAgain = container.querySelector('[data-toggle-stage-classic="true"]');
+      if (switchClassicAgain instanceof HTMLElement) {
+        fireEvent.click(switchClassicAgain);
+      }
+      expect(stageSection?.getAttribute('data-story-renderer-id')).toBe(DEFAULT_STORY_RENDERER_ID);
+
+      rerender(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <TavernShellProvider value={shellValue}>
+            <StoryStageWidget
+              data={createStageData(undefined, 'sess-plugin-immersive-2')}
+              actions={createStubActions()}
+              parts={{
+                conversationStream: <div data-test-stream="true" />,
+                composer: <div data-test-composer="true" />,
+              }}
+            />
+          </TavernShellProvider>
+        </LocalizationProvider>,
+      );
+      expect(stageSection?.getAttribute('data-story-renderer-id')).toBe('plugin:custom-crpg');
+
+      rerender(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <TavernShellProvider value={shellValue}>
+            <StoryStageWidget
+              data={createStageData(undefined, 'sess-plugin-immersive-1')}
+              actions={createStubActions()}
+              parts={{
+                conversationStream: <div data-test-stream="true" />,
+                composer: <div data-test-composer="true" />,
+              }}
+            />
+          </TavernShellProvider>
+        </LocalizationProvider>,
+      );
+      expect(stageSection?.getAttribute('data-story-renderer-id')).toBe('plugin:custom-crpg');
     } finally {
       disposePlugin();
       disposeStage();
       i18nCtrl.dispose();
       themeCtrl.dispose();
     }
+  });
+});
+
+function extractFtlKeysAndAttributes(ftlSource: string): readonly string[] {
+  const keys: string[] = [];
+  let currentMessageId: string | null = null;
+  for (const line of ftlSource.split('\n')) {
+    const msgMatch = /^([a-z][a-z0-9-]*)\s*=/.exec(line);
+    if (msgMatch?.[1] !== undefined) {
+      currentMessageId = msgMatch[1];
+      keys.push(currentMessageId);
+      continue;
+    }
+    const attrMatch = /^\s+\.([a-z][a-z0-9-]*)\s*=/.exec(line);
+    if (attrMatch?.[1] !== undefined && currentMessageId !== null) {
+      keys.push(`${currentMessageId}.${attrMatch[1]}`);
+    }
+  }
+  return keys.sort();
+}
+
+describe('widgets/story-stage orthogonal state machine & i18n parity', () => {
+  it('maintains 100% Fluent message and attribute key parity between zh-CN.ftl and en-US.ftl', () => {
+    expect(extractFtlKeysAndAttributes(storyStageZhCn)).toEqual(
+      extractFtlKeysAndAttributes(storyStageEnUs),
+    );
+    expect(extractFtlKeysAndAttributes(storyStageEnUs)).not.toContain(
+      'story-stage-immersive-move-corner',
+    );
+  });
+
+  it('strictly preserves non-native surfaces across repeated ENTER_IMMERSIVE -> EXIT_IMMERSIVE cycles', () => {
+    const projectStageCaps: StageSurfaceCapabilities = {
+      scopeKey: buildStageScopeKey({ sessionId: 's-1', sandboxUiMode: 'stage' }),
+      sandboxUiMode: 'stage',
+      hasPluginRenderer: false,
+    };
+    let projectState = createInitialStageViewState(projectStageCaps.scopeKey);
+    for (let i = 0; i < 3; i += 1) {
+      projectState = reduceStageViewState(
+        projectState,
+        { type: 'ENTER_IMMERSIVE' },
+        projectStageCaps,
+      );
+      const inImmersive = resolveStageView(projectState, projectStageCaps);
+      expect(inImmersive.chrome).toBe('immersive');
+      expect(inImmersive.activeSurface).toEqual({ kind: 'project-stage' });
+
+      projectState = reduceStageViewState(
+        projectState,
+        { type: 'EXIT_IMMERSIVE' },
+        projectStageCaps,
+      );
+      const afterExit = resolveStageView(projectState, projectStageCaps);
+      expect(afterExit.chrome).toBe('workspace');
+      expect(afterExit.activeSurface).toEqual({ kind: 'project-stage' });
+    }
+
+    // Explicit `project` preference is also strictly preserved across enter/exit immersive
+    projectState = reduceStageViewState(
+      projectState,
+      { type: 'SELECT_SURFACE', surface: 'classic' },
+      projectStageCaps,
+    );
+    expect(resolveStageView(projectState, projectStageCaps).activeSurface).toEqual({
+      kind: 'classic',
+    });
+    projectState = reduceStageViewState(
+      projectState,
+      { type: 'SELECT_SURFACE', surface: 'project' },
+      projectStageCaps,
+    );
+    projectState = reduceStageViewState(
+      projectState,
+      { type: 'ENTER_IMMERSIVE' },
+      projectStageCaps,
+    );
+    projectState = reduceStageViewState(projectState, { type: 'EXIT_IMMERSIVE' }, projectStageCaps);
+    expect(projectState.preferredSurface).toBe('project');
+    expect(resolveStageView(projectState, projectStageCaps).activeSurface).toEqual({
+      kind: 'project-stage',
+    });
+
+    // Plugin surface (both plugin-only and dual project+plugin) strictly preserves `plugin` across enter/exit
+    const dualCaps: StageSurfaceCapabilities = {
+      scopeKey: buildStageScopeKey({
+        sessionId: 's-2',
+        sandboxUiMode: 'stage',
+        pluginRendererId: 'plugin:crpg',
+      }),
+      sandboxUiMode: 'stage',
+      hasPluginRenderer: true,
+    };
+    let pluginState = createInitialStageViewState(dualCaps.scopeKey);
+    pluginState = reduceStageViewState(
+      pluginState,
+      { type: 'SELECT_SURFACE', surface: 'plugin' },
+      dualCaps,
+    );
+    for (let i = 0; i < 3; i += 1) {
+      pluginState = reduceStageViewState(pluginState, { type: 'ENTER_IMMERSIVE' }, dualCaps);
+      expect(resolveStageView(pluginState, dualCaps).chrome).toBe('immersive');
+      expect(resolveStageView(pluginState, dualCaps).activeSurface).toEqual({ kind: 'plugin' });
+
+      pluginState = reduceStageViewState(pluginState, { type: 'EXIT_IMMERSIVE' }, dualCaps);
+      const exited = resolveStageView(pluginState, dualCaps);
+      expect(exited.chrome).toBe('workspace');
+      expect(exited.activeSurface).toEqual({ kind: 'plugin' });
+      expect(pluginState.preferredSurface).toBe('plugin');
+    }
+  });
+
+  it('rejects ENTER_IMMERSIVE on classic and project-companion surfaces and resolves fallback surfaces cleanly', () => {
+    const classicCaps: StageSurfaceCapabilities = {
+      scopeKey: buildStageScopeKey({ sessionId: 's-classic' }),
+      hasPluginRenderer: false,
+    };
+    const classicState = createInitialStageViewState(classicCaps.scopeKey);
+    expect(
+      resolveStageView(
+        reduceStageViewState(classicState, { type: 'ENTER_IMMERSIVE' }, classicCaps),
+        classicCaps,
+      ),
+    ).toMatchObject({
+      activeSurface: { kind: 'classic' },
+      chrome: 'workspace',
+      canEnterImmersive: false,
+    });
+
+    const sidebarCaps: StageSurfaceCapabilities = {
+      scopeKey: buildStageScopeKey({ sessionId: 's-sidebar', sandboxUiMode: 'sidebar' }),
+      sandboxUiMode: 'sidebar',
+      hasPluginRenderer: false,
+    };
+    const sidebarState = createInitialStageViewState(sidebarCaps.scopeKey);
+    expect(
+      resolveStageView(
+        reduceStageViewState(sidebarState, { type: 'ENTER_IMMERSIVE' }, sidebarCaps),
+        sidebarCaps,
+      ),
+    ).toMatchObject({
+      activeSurface: { kind: 'project-companion', mode: 'sidebar' },
+      chrome: 'workspace',
+      canEnterImmersive: false,
+    });
+
+    // Requesting unavailable `plugin` falls back cleanly to auto resolution (`project-companion`)
+    const unavailablePluginState = reduceStageViewState(
+      sidebarState,
+      { type: 'SELECT_SURFACE', surface: 'plugin' },
+      sidebarCaps,
+    );
+    expect(resolveStageView(unavailablePluginState, sidebarCaps).activeSurface).toEqual({
+      kind: 'project-companion',
+      mode: 'sidebar',
+    });
+  });
+
+  it('synchronously resets chrome and surface preference when scopeKey changes', () => {
+    const capsA: StageSurfaceCapabilities = {
+      scopeKey: buildStageScopeKey({
+        sessionId: 'sess-a',
+        sandboxUiMode: 'stage',
+        pluginRendererId: 'plugin:crpg',
+      }),
+      sandboxUiMode: 'stage',
+      hasPluginRenderer: true,
+    };
+    const capsB: StageSurfaceCapabilities = {
+      scopeKey: buildStageScopeKey({
+        sessionId: 'sess-b',
+        sandboxUiMode: 'stage',
+        pluginRendererId: 'plugin:crpg',
+      }),
+      sandboxUiMode: 'stage',
+      hasPluginRenderer: true,
+    };
+
+    let stateA = createInitialStageViewState(capsA.scopeKey);
+    stateA = reduceStageViewState(stateA, { type: 'SELECT_SURFACE', surface: 'plugin' }, capsA);
+    stateA = reduceStageViewState(stateA, { type: 'ENTER_IMMERSIVE' }, capsA);
+    expect(resolveStageView(stateA, capsA)).toMatchObject({
+      activeSurface: { kind: 'plugin' },
+      chrome: 'immersive',
+    });
+
+    // Passing stateA with capsB synchronously normalizes to workspace + auto (project-stage)
+    const resolvedB = resolveStageView(stateA, capsB);
+    expect(resolvedB.state).toEqual({
+      scopeKey: capsB.scopeKey,
+      preferredSurface: 'auto',
+      chrome: 'workspace',
+    });
+    expect(resolvedB.activeSurface).toEqual({ kind: 'project-stage' });
+    expect(resolvedB.chrome).toBe('workspace');
   });
 });

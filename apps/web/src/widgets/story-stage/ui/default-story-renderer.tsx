@@ -909,7 +909,7 @@ export function DefaultStoryRenderer({
     </div>
   ) : null;
 
-  if (isConfiguredSidebar && data.sandboxUi !== undefined) {
+  if (isConfiguredSidebar && !effectiveStageOverrideClassic && data.sandboxUi !== undefined) {
     return (
       <div
         data-default-story-renderer="true"
@@ -1004,7 +1004,7 @@ export function DefaultStoryRenderer({
   return (
     <div
       data-default-story-renderer="true"
-      data-story-stage-mode={isConfiguredStage ? 'classic' : isConfiguredHud ? 'hud' : 'classic'}
+      data-story-stage-mode={!effectiveStageOverrideClassic && isConfiguredHud ? 'hud' : 'classic'}
       className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-surface-canvas"
     >
       {streamErrorBanner}
@@ -1035,7 +1035,7 @@ export function DefaultStoryRenderer({
       {inStageHudDeck}
 
       {/* Tier-1 Cross-Origin-Isolated Story UI Sandbox (`sandboxUiSnapshot`, compact top HUD mode) */}
-      {isConfiguredHud && data.sandboxUi !== undefined && (
+      {isConfiguredHud && !effectiveStageOverrideClassic && data.sandboxUi !== undefined && (
         <div className="shrink-0 border-b border-border-subtle bg-surface-canvas px-4 py-2.5">
           <div className="mx-auto w-full max-w-4xl">
             <SandboxUiFrame

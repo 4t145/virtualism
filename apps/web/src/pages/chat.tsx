@@ -1102,12 +1102,11 @@ export function ChatPage() {
     [modelCatalog, activeModelSelection, commitModelSelection],
   );
 
+  // Preserve `showSessions` and `showDebugObservability` across immersive transitions:
+  // rendering already gates both sidebars with `!isImmersiveStage`, so exiting immersive
+  // fullscreen losslessly restores the workspace layout.
   const handleImmersiveChange = useCallback((immersive: boolean): void => {
     setIsImmersiveStage(immersive);
-    if (immersive) {
-      setShowSessions(false);
-      setShowDebugObservability(false);
-    }
   }, []);
 
   const handleLaunchStory = async (
