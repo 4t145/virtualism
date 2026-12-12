@@ -103,6 +103,41 @@ const VIRTUALISM_ENTRY_RELATIVE_PATHS = [
   ['scripts', 'start-web.mjs'],
 ] as const;
 
+export interface GrantedCommandInvocation {
+  readonly command: string;
+  readonly args: readonly string[];
+}
+
+/**
+ * Maps path-qualified binary invocations (such as managed `${dataDir}/runtime/.../bin/node` or
+ * Nix/Homebrew system `node` paths) onto exact commands granted by `nsh.json#capabilities.process.execute`.
+ * On POSIX, `env` execvp-replaces itself in-place with identical PID and argument vector.
+ */
+export function resolveGrantedCommandInvocation(
+  platformName: string,
+  command: string,
+  args: readonly string[],
+): GrantedCommandInvocation {
+  const hasPathSeparator = command.includes('/') || command.includes('\\');
+  if (!hasPathSeparator) {
+    return { command, args };
+  }
+  const normalizedPlatform = platformName.trim().toLowerCase();
+  if (normalizedPlatform === 'windows' || normalizedPlatform === 'win32') {
+    if (command.toLowerCase() === 'cmd.exe') {
+      return { command: 'cmd.exe', args };
+    }
+    return {
+      command: 'cmd.exe',
+      args: ['/d', '/c', command, ...args],
+    };
+  }
+  return {
+    command: 'env',
+    args: [command, ...args],
+  };
+}
+
 function getErrorCode(error: unknown): string | undefined {
   if (typeof error === 'object' && error !== null && 'code' in error) {
     const code = (error as { readonly code?: unknown }).code;
@@ -369,7 +404,8 @@ export function createDesktopHostAdapter(): LauncherHostAdapter {
       if (options?.timeoutMs !== undefined) {
         runOpts.timeoutMs = options.timeoutMs;
       }
-      const result = await process.run(command, [...args], runOpts);
+      const invocation = resolveGrantedCommandInvocation(os.platform(), command, args);
+      const result = await process.run(invocation.command, [...invocation.args], runOpts);
       return {
         code: result.code ?? null,
         signal: result.signal ?? null,
@@ -391,7 +427,8 @@ export function createDesktopHostAdapter(): LauncherHostAdapter {
       if (options?.timeoutMs !== undefined) {
         spawnOpts.timeoutMs = options.timeoutMs;
       }
-      const child = process.spawn(command, [...args], spawnOpts);
+      const invocation = resolveGrantedCommandInvocation(os.platform(), command, args);
+      const child = process.spawn(invocation.command, [...invocation.args], spawnOpts);
       return {
         pid: child.pid,
         onStdout(handler: (line: string) => void): void {

@@ -18,5 +18,65 @@
       "width": 640,
       "height": 480
     }
+  },
+  "capabilities": {
+    "fs": {
+      "read": ["/"],
+      "write": ["/"]
+    },
+    "process": {
+      "execute": [
+        "node",
+        "env",
+        "which",
+        "where",
+        "curl",
+        "curl.exe",
+        "tar",
+        "tar.exe",
+        "sha256sum",
+        "shasum",
+        "certutil",
+        "cmd.exe"
+      ],
+      "env": [
+        "VIRTUALISM_APP_ROOT",
+        "DSH_HOME",
+        "APPIMAGE",
+        "OWD",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "NO_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+        "no_proxy",
+        "NODE_USE_ENV_PROXY",
+        "DEEPSEEK_API_KEY",
+        "DEEPSEEK_ACCOUNT_API_KEY",
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "OPENROUTER_API_KEY",
+        "GROQ_API_KEY",
+        "XAI_API_KEY",
+        "MISTRAL_API_KEY",
+        "MOONSHOT_API_KEY",
+        "MINIMAX_API_KEY",
+        "DASHSCOPE_API_KEY"
+      ]
+    },
+    "network": {
+      "hosts": ["nodejs.org", "*.nodejs.org", "127.0.0.1", "localhost"]
+    },
+    "clipboard": true,
+    "application": true,
+    "homeDir": true,
+    "openUrl": {
+      "schemes": ["http", "https"]
+    },
+    "windows": true
   }
 }
