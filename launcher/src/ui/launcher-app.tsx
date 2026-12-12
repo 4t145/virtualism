@@ -7,6 +7,7 @@ import { createLauncherStore } from '../model/launcher-store';
 import type { ServiceState } from '../model/service-supervisor';
 import { LauncherHeader } from './header';
 import { HomePanel } from './home-panel';
+import { LogsPanel } from './logs-panel';
 import { SettingsPanel } from './settings-panel';
 
 export interface LauncherAppProps {
@@ -128,6 +129,9 @@ export function LauncherApp(props: LauncherAppProps) {
           </If>
           <If when={store.activeView() === 'settings'}>
             <SettingsPanel store={store} />
+          </If>
+          <If when={store.activeView() === 'logs'}>
+            <LogsPanel store={store} />
           </If>
         </View>
       </View>

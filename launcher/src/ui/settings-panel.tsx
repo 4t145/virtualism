@@ -1,10 +1,9 @@
 import { Scroll, Text, token, View } from 'nsh';
-import { Button, Collapsible, Input, Switch } from 'nsh/base';
+import { Button, Input, Switch } from 'nsh/base';
 import { t } from 'nsh/i18n';
 import { assertNever } from '../model/host-adapter';
 import type { FeedbackNotice, LauncherStore } from '../model/launcher-store';
 import type { NodeRuntimeState, ProvisionPhase } from '../model/node-runtime';
-import { type LogStream, MAX_LOG_LINES } from '../model/service-supervisor';
 import type { SettingsValidationErrorCode } from '../model/settings';
 
 export interface SettingsPanelProps {
@@ -47,17 +46,6 @@ function settingsNoticeText(notice: FeedbackNotice): string | null {
       return t('settings.savedNotice');
     case 'settings-reset':
       return t('settings.resetNotice');
-    default:
-      return null;
-  }
-}
-
-function logsNoticeText(notice: FeedbackNotice): string | null {
-  switch (notice.kind) {
-    case 'copied-logs':
-      return t('logs.copied');
-    case 'copy-failed':
-      return t('home.copyFailed');
     default:
       return null;
   }
@@ -129,19 +117,6 @@ function runtimeDetailText(state: NodeRuntimeState): string {
       return `[${state.code}] ${state.message}`;
     default:
       return assertNever(state);
-  }
-}
-
-function logStreamColor(stream: LogStream): string {
-  switch (stream) {
-    case 'stderr':
-      return token('status-danger');
-    case 'system':
-      return token('status-warning');
-    case 'stdout':
-      return token('terminal-fg');
-    default:
-      return assertNever(stream);
   }
 }
 
@@ -409,108 +384,6 @@ export function SettingsPanel(props: SettingsPanelProps) {
               <Text class="text-xs text-muted-foreground">{t('settings.appRootHint')}</Text>
             </View>
           </View>
-
-          {/* Section 3: Collapsible Diagnostics Logs (collapsed by default) */}
-          <Collapsible
-            open={props.store.diagnosticsOpen()}
-            reveal
-            class="rounded-xl border border-border bg-card px-4 py-3"
-            content={
-              <View class="mt-3 gap-2.5 border-t border-border pt-3">
-                <View class="flex-row items-center justify-between gap-2">
-                  <Text testID="logs-count" class="text-xs text-muted-foreground">
-                    {t('logs.count', {
-                      count: props.store.logs().length,
-                      max: MAX_LOG_LINES,
-                    })}
-                  </Text>
-
-                  <View class="flex-row items-center gap-1.5">
-                    <Button
-                      testID="btn-copy-logs"
-                      disabled={props.store.logs().length === 0}
-                      onPress={() => {
-                        void props.store.copyLogs();
-                      }}
-                      class="rounded-md border border-border-strong bg-surface-elevated px-2.5 py-1 hover:bg-accent disabled:opacity-45"
-                    >
-                      <Text class="text-xs font-medium text-foreground">{t('logs.copy')}</Text>
-                    </Button>
-
-                    <Button
-                      testID="btn-clear-logs"
-                      disabled={props.store.logs().length === 0}
-                      onPress={() => props.store.clearLogs()}
-                      class="rounded-md border border-border bg-surface-panel px-2.5 py-1 hover:bg-accent disabled:opacity-45"
-                    >
-                      <Text class="text-xs font-medium text-fg-secondary">{t('logs.clear')}</Text>
-                    </Button>
-                  </View>
-                </View>
-
-                <If when={props.store.lastScriptPath()}>
-                  {(scriptPath) => (
-                    <Text class="truncate font-mono text-xs text-muted-foreground">
-                      {t('logs.scriptPath', { path: scriptPath() })}
-                    </Text>
-                  )}
-                </If>
-
-                <If when={logsNoticeText(props.store.notice())}>
-                  {(noticeText) => <Text class="text-xs text-fg-secondary">{noticeText()}</Text>}
-                </If>
-
-                <View
-                  class="h-40 overflow-hidden rounded-lg border border-border"
-                  style={{ backgroundColor: token('terminal-bg') }}
-                >
-                  <Scroll testID="logs-scroll" class="flex-1">
-                    <View class="gap-1 p-3">
-                      <If
-                        when={props.store.logs().length > 0}
-                        else={
-                          <Text
-                            testID="logs-empty"
-                            class="font-mono text-xs"
-                            style={{ color: token('terminal-muted') }}
-                          >
-                            {t('logs.empty')}
-                          </Text>
-                        }
-                      >
-                        <View selectable class="gap-1">
-                          <Each of={props.store.logs()} key={(entry) => entry.id}>
-                            {(entry) => (
-                              <Text
-                                class="font-mono text-xs leading-5"
-                                style={{ color: logStreamColor(entry().stream) }}
-                              >
-                                {`[${entry().timestamp}] [${entry().stream}] ${entry().text}`}
-                              </Text>
-                            )}
-                          </Each>
-                        </View>
-                      </If>
-                    </View>
-                  </Scroll>
-                </View>
-              </View>
-            }
-          >
-            <Button
-              testID="btn-toggle-diagnostics"
-              expanded={props.store.diagnosticsOpen()}
-              onPress={() => props.store.setDiagnosticsOpen(!props.store.diagnosticsOpen())}
-              class="flex-row items-center justify-between"
-            >
-              <Text class="text-xs font-semibold text-fg-secondary">
-                {`${t('logs.title')}${props.store.logs().length > 0 ? ` (${props.store.logs().length})` : ''}`}
-              </Text>
-              <Text class="text-xs text-muted-foreground">
-                {props.store.diagnosticsOpen() ? '−' : '+'}
-              </Text>
-            </Button>
-          </Collapsible>
         </View>
       </Scroll>
 

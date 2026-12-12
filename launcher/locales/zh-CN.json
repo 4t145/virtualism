@@ -29,7 +29,7 @@
     "copiedUrl": "已复制",
     "copyFailed": "复制失败",
     "openFailed": "无法打开浏览器",
-    "viewDiagnostics": "查看诊断日志"
+    "viewLogs": "查看日志"
   },
   "provision": {
     "fetchingMetadata": "获取 Node.js 24 版本索引",
@@ -82,12 +82,12 @@
     "errorPublicUrlInvalid": "公网地址必须为有效的 http:// 或 https:// 链接"
   },
   "logs": {
-    "title": "诊断日志",
-    "count": "%{count} / %{max} 行",
+    "title": "运行日志",
     "scriptPath": "入口脚本：%{path}",
     "clear": "清空",
     "copy": "复制日志",
-    "copied": "已复制诊断日志",
+    "copiedShort": "已复制",
+    "copied": "已复制运行日志",
     "empty": "暂无运行日志"
   },
   "tray": {

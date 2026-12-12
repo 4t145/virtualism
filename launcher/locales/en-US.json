@@ -29,7 +29,7 @@
     "copiedUrl": "Copied",
     "copyFailed": "Copy failed",
     "openFailed": "Could not open browser",
-    "viewDiagnostics": "View Diagnostics"
+    "viewLogs": "View Logs"
   },
   "provision": {
     "fetchingMetadata": "Fetching Node.js 24 index",
@@ -82,12 +82,12 @@
     "errorPublicUrlInvalid": "Public URL must be a valid http:// or https:// address"
   },
   "logs": {
-    "title": "Diagnostics",
-    "count": "%{count} / %{max} lines",
+    "title": "Runtime Logs",
     "scriptPath": "Entry script: %{path}",
     "clear": "Clear",
     "copy": "Copy Logs",
-    "copied": "Diagnostics copied",
+    "copiedShort": "Copied",
+    "copied": "Runtime logs copied",
     "empty": "No logs yet"
   },
   "tray": {

@@ -22,11 +22,7 @@ import {
   validateSettingsDraft,
 } from './settings';
 
-export type LauncherView = 'home' | 'settings';
-
-export interface OpenSettingsOptions {
-  readonly expandDiagnostics?: boolean;
-}
+export type LauncherView = 'home' | 'settings' | 'logs';
 
 export type FeedbackNotice =
   | { readonly kind: 'none' }
@@ -39,10 +35,9 @@ export type FeedbackNotice =
 
 export interface LauncherStore {
   readonly activeView: () => LauncherView;
-  readonly openSettings: (options?: Readonly<OpenSettingsOptions>) => void;
-  readonly closeSettings: () => void;
-  readonly diagnosticsOpen: () => boolean;
-  readonly setDiagnosticsOpen: (open: boolean) => void;
+  readonly openSettings: () => void;
+  readonly openLogs: () => void;
+  readonly goHome: () => void;
   readonly activeLocale: () => LauncherLocale;
   readonly toggleLocale: () => Promise<void>;
   readonly settings: () => LauncherSettings;
@@ -73,7 +68,6 @@ export function createLauncherStore(hostAdapter: LauncherHostAdapter): LauncherS
   const defaultSettings = createDefaultSettings(hostAdapter.defaultAppRootDir(), initialLocale);
 
   const activeView = signal<LauncherView>('home');
-  const diagnosticsOpen = signal<boolean>(false);
   const activeLocale = signal<LauncherLocale>(initialLocale);
   const currentSettings = signal<LauncherSettings>(defaultSettings);
   const draft = signal<SettingsDraft>(settingsToDraft(defaultSettings));
@@ -115,14 +109,17 @@ export function createLauncherStore(hostAdapter: LauncherHostAdapter): LauncherS
     return { appRootDir: trimmed, changed: false };
   }
 
-  function openSettings(options?: Readonly<OpenSettingsOptions>): void {
-    if (options?.expandDiagnostics === true) {
-      diagnosticsOpen.set(true);
-    }
+  function openSettings(): void {
+    draftError.set(null);
+    draft.set(settingsToDraft(currentSettings()));
     activeView.set('settings');
   }
 
-  function closeSettings(): void {
+  function openLogs(): void {
+    activeView.set('logs');
+  }
+
+  function goHome(): void {
     draftError.set(null);
     draft.set(settingsToDraft(currentSettings()));
     activeView.set('home');
@@ -296,9 +293,8 @@ export function createLauncherStore(hostAdapter: LauncherHostAdapter): LauncherS
   return {
     activeView: () => activeView(),
     openSettings,
-    closeSettings,
-    diagnosticsOpen: () => diagnosticsOpen(),
-    setDiagnosticsOpen: (open) => diagnosticsOpen.set(open),
+    openLogs,
+    goHome,
     activeLocale: () => activeLocale(),
     toggleLocale,
     settings: () => currentSettings(),

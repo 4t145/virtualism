@@ -730,8 +730,8 @@ describe('packaged app-root discovery and self-healing', () => {
   });
 });
 
-describe('Launcher minimal Home and unified Settings UI flows', () => {
-  test('renders distraction-free Home when idle and navigates to unified bilingual Settings', async () => {
+describe('Launcher minimal Home, Settings, and dedicated Logs UI flows', () => {
+  test('renders distraction-free Home when idle and navigates to pure write-time Settings without logs', async () => {
     const app = await open('./App.tsx', {
       width: 520,
       height: 420,
@@ -754,32 +754,37 @@ describe('Launcher minimal Home and unified Settings UI flows', () => {
     expect(homeTexts).toContain('启动服务');
     expect(homeTexts).toContain('设置');
 
-    // Home strictly hides endpoint preview, workspace actions, Node runtime details, and tab bar.
+    // Fresh idle Home strictly hides endpoint preview, workspace actions, Node runtime details, and any log entry.
     expect(homeTexts.some((text) => text.includes('http://127.0.0.1:3180'))).toBe(false);
+    expect(homeTexts.some((text) => text.includes('日志'))).toBe(false);
     expect(homeTexts).not.toContain('打开工作台');
     expect(homeTexts).not.toContain('复制地址');
     expect(homeTexts.some((text) => text.includes('Node.js 24'))).toBe(false);
     expect(homeTexts).not.toContain('控制台');
     expect(homeTexts).not.toContain('启动配置');
-    expect(homeTexts).not.toContain('运行日志');
     expect(app.shows('id:running-endpoint-card')).toBe(false);
     expect(app.shows('id:btn-open-workspace')).toBe(false);
     expect(app.shows('id:btn-copy-url')).toBe(false);
+    expect(app.shows('id:btn-open-logs')).toBe(false);
 
-    // Navigate to Secondary Settings page (unified config + runtime + collapsed diagnostics).
+    // Navigate to Secondary Settings page (pure config + runtime; ZERO logs embedded).
     await app.press('id:btn-open-settings');
     await app.waitFor('text:监听与偏好');
-    expect(app.texts()).toContain('运行环境');
-    expect(app.texts()).toContain('系统运行时');
-    expect(app.texts()).toContain('诊断日志');
+    const zhSettingsTexts = app.texts();
+    expect(zhSettingsTexts).toContain('运行环境');
+    expect(zhSettingsTexts).toContain('系统运行时');
+    expect(zhSettingsTexts).toContain('保存设置');
+    expect(zhSettingsTexts.some((text) => text.includes('日志'))).toBe(false);
     expect(app.shows('id:logs-scroll')).toBe(false);
+    expect(app.shows('id:logs-panel')).toBe(false);
 
-    // Toggle locale inside Settings and verify persistence + dark mode + back navigation.
+    // Toggle locale inside Settings and verify persistence + dark mode + zero English Logs text + back navigation.
     await app.press('id:locale-toggle');
     await app.waitFor('text:Server & Preferences');
-    expect(app.texts()).toContain('Runtime Environment');
-    expect(app.texts()).toContain('System');
-    expect(app.texts()).toContain('Diagnostics');
+    const enSettingsTexts = app.texts();
+    expect(enSettingsTexts).toContain('Runtime Environment');
+    expect(enSettingsTexts).toContain('System');
+    expect(enSettingsTexts.some((text) => /\blogs?\b|diagnostics/i.test(text))).toBe(false);
 
     const storedAfterEnglish = app.storage()[SETTINGS_STORAGE_KEY];
     expect(storedAfterEnglish).toBeDefined();
@@ -792,14 +797,15 @@ describe('Launcher minimal Home and unified Settings UI flows', () => {
     await app.waitFor('text:Start Service');
     expect(app.texts()).toContain('Service stopped');
     expect(app.texts()).toContain('Settings');
+    expect(app.shows('id:btn-open-logs')).toBe(false);
   });
 
-  test('reveals service address only while running and hides it again after stop', async () => {
+  test('reveals address while running, opens dedicated Logs view on demand, and hides address after stop', async () => {
     const app = await open('./App.tsx', {
       width: 520,
       height: 420,
       platform: 'linux',
-      locale: 'en-US',
+      locale: 'zh-CN',
       host: {
         params: {
           testHarness: 'stub',
@@ -811,23 +817,27 @@ describe('Launcher minimal Home and unified Settings UI flows', () => {
       },
     });
 
-    await app.waitFor('text:Start Service');
+    await app.waitFor('text:启动服务');
     expect(app.shows('id:running-endpoint-card')).toBe(false);
     expect(app.shows('id:btn-open-workspace')).toBe(false);
     expect(app.shows('id:btn-copy-url')).toBe(false);
+    expect(app.shows('id:btn-open-logs')).toBe(false);
 
     await app.press('id:btn-toggle-service');
-    await app.waitFor('text:Starting service...');
+    await app.waitFor('text:正在启动服务...');
     expect(app.shows('id:running-endpoint-card')).toBe(false);
+    expect(app.shows('id:btn-open-logs')).toBe(true);
 
     const announcedUrl = 'http://127.0.0.1:3180/?token=live-token-99';
     await app.host.send('test.process.stdout', `WebApp listening at ${announcedUrl}`);
-    await app.waitFor('text:Service running');
+    await app.waitFor('text:服务运行中');
     await app.waitFor('id:running-endpoint-card');
     await app.waitFor(`text:${announcedUrl}`);
 
     expect(app.shows('id:btn-open-workspace')).toBe(true);
     expect(app.shows('id:btn-copy-url')).toBe(true);
+    expect(app.shows('id:btn-open-logs')).toBe(true);
+    expect(app.texts()).toContain('查看日志');
     expect(app.openedUrls()).toEqual([announcedUrl]);
 
     await app.press('id:btn-copy-url');
@@ -837,29 +847,51 @@ describe('Launcher minimal Home and unified Settings UI flows', () => {
     await app.press('id:btn-open-workspace');
     expect(app.openedUrls()).toEqual([announcedUrl, announcedUrl]);
 
-    // Inspect diagnostics inside Settings collapsible, then return home and stop.
-    await app.press('id:btn-open-settings');
-    await app.waitFor('id:btn-toggle-diagnostics');
-    expect(app.shows('id:logs-scroll')).toBe(false);
-
-    await app.press('id:btn-toggle-diagnostics');
+    // Open dedicated read-only Logs view directly from Home footer link.
+    await app.press('id:btn-open-logs');
+    await app.waitFor('id:logs-panel');
     await app.waitFor('id:logs-scroll');
-    expect(app.texts().some((line) => line.includes(announcedUrl))).toBe(true);
+    const logsTexts = app.texts();
+    expect(logsTexts).toContain('运行日志');
+    expect(logsTexts).toContain('复制日志');
+    expect(logsTexts).toContain('清空');
+    expect(logsTexts).not.toContain('保存设置');
+    expect(app.shows('id:btn-save-settings')).toBe(false);
+    expect(app.shows('id:logs-count')).toBe(true);
+    expect(logsTexts.some((line) => line.includes(announcedUrl))).toBe(true);
 
+    // Copy logs shows inline copied feedback & populates clipboard.
     await app.press('id:btn-copy-logs');
+    await app.waitFor('id:logs-notice-banner');
     expect(app.clipboard()).toContain(announcedUrl);
+    expect(app.texts()).toContain('已复制');
 
+    // Clear logs transitions to centered empty state and hides count pill.
     await app.press('id:btn-clear-logs');
     await app.waitFor('id:logs-empty');
+    expect(app.texts()).toContain('暂无运行日志');
+    expect(app.shows('id:logs-count')).toBe(false);
 
+    // Return to Home and stop service; stopping logs remain accessible via subtle footer link until cleared.
     await app.press('id:btn-back-home');
-    await app.waitFor('text:Stop Service');
+    await app.waitFor('text:停止服务');
     await app.press('id:btn-toggle-service');
-    await app.waitFor('text:Service stopped');
+    await app.waitFor('text:服务未启动');
     expect(app.shows('id:running-endpoint-card')).toBe(false);
     expect(app.shows('id:btn-open-workspace')).toBe(false);
     expect(app.shows('id:btn-copy-url')).toBe(false);
     expect(app.texts().some((text) => text.includes(announcedUrl))).toBe(false);
+    expect(app.shows('id:btn-open-logs')).toBe(true);
+
+    // Clearing logs while idle returns Home to pristine zero-log state.
+    await app.press('id:btn-open-logs');
+    await app.waitFor('id:logs-panel');
+    await app.press('id:btn-clear-logs');
+    await app.waitFor('id:logs-empty');
+    await app.press('id:btn-back-home');
+    await app.waitFor('text:启动服务');
+    expect(app.shows('id:btn-open-logs')).toBe(false);
+    expect(app.texts().some((text) => text.includes('日志'))).toBe(false);
   });
 
   test('edits and persists host, port, publicUrl, autoOpen, and nodeMode in unified Settings', async () => {
@@ -911,7 +943,7 @@ describe('Launcher minimal Home and unified Settings UI flows', () => {
     });
   });
 
-  test('jumps from Home error banner straight into Settings with Diagnostics expanded', async () => {
+  test('jumps from Home error banner straight into dedicated Logs view (not Settings)', async () => {
     const app = await open('./App.tsx', {
       width: 520,
       height: 420,
@@ -933,11 +965,21 @@ describe('Launcher minimal Home and unified Settings UI flows', () => {
     await app.press('id:btn-toggle-service');
     await app.waitFor('id:service-error-banner');
     expect(app.shows('id:btn-error-logs')).toBe(true);
+    // Avoid duplicate "查看日志" links when the error banner already provides direct access.
+    expect(app.shows('id:btn-open-logs')).toBe(false);
 
     await app.press('id:btn-error-logs');
+    await app.waitFor('id:logs-panel');
     await app.waitFor('id:logs-scroll');
-    expect(app.texts()).toContain('诊断日志 (1)');
+    expect(app.texts()).toContain('运行日志');
+    expect(app.texts()).not.toContain('监听与偏好');
+    expect(app.texts()).not.toContain('保存设置');
+    expect(app.shows('id:btn-save-settings')).toBe(false);
+    expect(app.shows('id:logs-count')).toBe(true);
     expect(app.texts().some((line) => line.includes('/broken/no-script'))).toBe(true);
+
+    await app.press('id:btn-back-home');
+    await app.waitFor('id:service-error-banner');
   });
 
   test('auto-heals stale broken appRootDir in Storage on packaged binary startup and launches cleanly', async () => {
