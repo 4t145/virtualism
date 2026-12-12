@@ -1,0 +1,560 @@
+import fs from 'fs/promises';
+import { Clipboard, host, openUrl, Storage } from 'nsh';
+import os from 'os';
+import path from 'path';
+import process from 'process';
+import { fileURLToPath } from 'url';
+
+export function assertNever(value: never): never {
+  throw new Error(`Unhandled discriminated union member: ${JSON.stringify(value)}`);
+}
+
+export class LauncherDomainError extends Error {
+  readonly code: string;
+
+  constructor(code: string, message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = 'LauncherDomainError';
+    this.code = code;
+  }
+}
+
+export interface CommandRunOptions {
+  readonly cwd?: string;
+  readonly timeoutMs?: number;
+}
+
+export interface CommandRunOutput {
+  readonly code: number | null;
+  readonly signal: string | null;
+  readonly stdout: string;
+  readonly stderr: string;
+}
+
+export interface ProcessSpawnOptions {
+  readonly cwd?: string;
+  readonly timeoutMs?: number;
+}
+
+export interface ProcessExitEvent {
+  readonly code: number | null;
+  readonly signal: string | null;
+  readonly error?: string;
+  readonly errorCode?: string;
+}
+
+export interface ProcessHandle {
+  readonly pid: number;
+  onStdout(handler: (line: string) => void): void;
+  onStderr(handler: (line: string) => void): void;
+  onExit(handler: (result: ProcessExitEvent) => void): void;
+  kill(): void;
+}
+
+export interface HttpTextResponse {
+  readonly ok: boolean;
+  readonly status: number;
+  readonly text: string;
+}
+
+export interface LauncherHostAdapter {
+  platform(): string;
+  arch(): string;
+  dataDir(): string | null;
+  homeDir(): string | null;
+  env(name: string): string | undefined;
+  defaultAppRootDir(): string;
+  pathJoin(...segments: readonly string[]): string;
+  pathDirname(filePath: string): string;
+  fileExists(filePath: string): Promise<boolean>;
+  mkdir(dirPath: string): Promise<void>;
+  unlink(filePath: string): Promise<void>;
+  readTextFile(filePath: string): Promise<string>;
+  writeTextFile(filePath: string, content: string): Promise<void>;
+  readdir(dirPath: string): Promise<readonly string[]>;
+  fetchText(url: string): Promise<HttpTextResponse>;
+  runCommand(
+    command: string,
+    args: readonly string[],
+    options?: Readonly<CommandRunOptions>,
+  ): Promise<CommandRunOutput>;
+  spawnProcess(
+    command: string,
+    args: readonly string[],
+    options?: Readonly<ProcessSpawnOptions>,
+  ): ProcessHandle;
+  openExternalUrl(url: string): Promise<boolean>;
+  copyToClipboard(text: string): Promise<boolean>;
+  storageGet(key: string): Promise<string | null>;
+  storageSet(key: string, value: string): Promise<void>;
+  storageRemove(key: string): Promise<void>;
+}
+
+function getErrorCode(error: unknown): string | undefined {
+  if (typeof error === 'object' && error !== null && 'code' in error) {
+    const code = (error as { readonly code?: unknown }).code;
+    return typeof code === 'string' ? code : undefined;
+  }
+  return undefined;
+}
+
+function detectRepoAppRootFromModuleUrl(): string {
+  try {
+    if (!import.meta.url.startsWith('file:')) {
+      return '';
+    }
+    const currentFile = fileURLToPath(import.meta.url);
+    // launcher/src/model/host-adapter.ts -> repo root is 4 levels up
+    return path.resolve(path.dirname(currentFile), '..', '..', '..');
+  } catch (error) {
+    console.debug('Could not infer app root from module URL', error);
+    return '';
+  }
+}
+
+export function createDesktopHostAdapter(): LauncherHostAdapter {
+  const inferredRoot = detectRepoAppRootFromModuleUrl();
+
+  return {
+    platform(): string {
+      return os.platform();
+    },
+    arch(): string {
+      return os.arch();
+    },
+    dataDir(): string | null {
+      return process.dataDir;
+    },
+    homeDir(): string | null {
+      try {
+        return os.homedir();
+      } catch (error) {
+        const code = getErrorCode(error);
+        if (code === 'ERR_FEATURE_UNAVAILABLE_ON_PLATFORM' || code === 'ERR_ACCESS_DENIED') {
+          return null;
+        }
+        return null;
+      }
+    },
+    env(name: string): string | undefined {
+      return process.env[name];
+    },
+    defaultAppRootDir(): string {
+      const fromEnv = process.env['VIRTUALISM_APP_ROOT'];
+      if (typeof fromEnv === 'string' && fromEnv.trim().length > 0) {
+        return fromEnv.trim();
+      }
+      return inferredRoot;
+    },
+    pathJoin(...segments: readonly string[]): string {
+      return path.join(...segments);
+    },
+    pathDirname(filePath: string): string {
+      return path.dirname(filePath);
+    },
+    async fileExists(filePath: string): Promise<boolean> {
+      try {
+        return await fs.exists(filePath);
+      } catch (error) {
+        const code = getErrorCode(error);
+        if (code === 'ENOENT' || code === 'ERR_ACCESS_DENIED') {
+          return false;
+        }
+        throw error;
+      }
+    },
+    async mkdir(dirPath: string): Promise<void> {
+      await fs.mkdir(dirPath, { recursive: true });
+    },
+    async unlink(filePath: string): Promise<void> {
+      try {
+        await fs.unlink(filePath);
+      } catch (error) {
+        if (getErrorCode(error) === 'ENOENT') {
+          return;
+        }
+        throw error;
+      }
+    },
+    async readTextFile(filePath: string): Promise<string> {
+      return await fs.readFile(filePath, 'utf8');
+    },
+    async writeTextFile(filePath: string, content: string): Promise<void> {
+      await fs.writeFile(filePath, content);
+    },
+    async readdir(dirPath: string): Promise<readonly string[]> {
+      try {
+        return await fs.readdir(dirPath);
+      } catch (error) {
+        if (getErrorCode(error) === 'ENOENT') {
+          return [];
+        }
+        throw error;
+      }
+    },
+    async fetchText(url: string): Promise<HttpTextResponse> {
+      const response = await fetch(url);
+      const text = await response.text();
+      return {
+        ok: response.ok,
+        status: response.status,
+        text,
+      };
+    },
+    async runCommand(
+      command: string,
+      args: readonly string[],
+      options?: Readonly<CommandRunOptions>,
+    ): Promise<CommandRunOutput> {
+      const runOpts: { cwd?: string; timeoutMs?: number } = {};
+      if (options?.cwd !== undefined) {
+        runOpts.cwd = options.cwd;
+      }
+      if (options?.timeoutMs !== undefined) {
+        runOpts.timeoutMs = options.timeoutMs;
+      }
+      const result = await process.run(command, [...args], runOpts);
+      return {
+        code: result.code ?? null,
+        signal: result.signal ?? null,
+        stdout: result.stdout,
+        stderr: result.stderr,
+      };
+    },
+    spawnProcess(
+      command: string,
+      args: readonly string[],
+      options?: Readonly<ProcessSpawnOptions>,
+    ): ProcessHandle {
+      const spawnOpts: { cwd?: string; timeoutMs?: number; lines: boolean } = {
+        lines: true,
+      };
+      if (options?.cwd !== undefined) {
+        spawnOpts.cwd = options.cwd;
+      }
+      if (options?.timeoutMs !== undefined) {
+        spawnOpts.timeoutMs = options.timeoutMs;
+      }
+      const child = process.spawn(command, [...args], spawnOpts);
+      return {
+        pid: child.pid,
+        onStdout(handler: (line: string) => void): void {
+          child.on('stdout', handler);
+        },
+        onStderr(handler: (line: string) => void): void {
+          child.on('stderr', handler);
+        },
+        onExit(handler: (result: ProcessExitEvent) => void): void {
+          child.on('exit', (raw) => {
+            const event: ProcessExitEvent = {
+              code: raw.code ?? null,
+              signal: raw.signal ?? null,
+              ...(raw.error ? { error: raw.error } : {}),
+              ...(raw.errorCode ? { errorCode: raw.errorCode } : {}),
+            };
+            handler(event);
+          });
+        },
+        kill(): void {
+          child.kill();
+        },
+      };
+    },
+    async openExternalUrl(url: string): Promise<boolean> {
+      const result = await openUrl(url);
+      return result.opened;
+    },
+    async copyToClipboard(text: string): Promise<boolean> {
+      const status = await Clipboard.writeText(text);
+      return status !== 'failed';
+    },
+    async storageGet(key: string): Promise<string | null> {
+      return await Storage.getItem(key);
+    },
+    async storageSet(key: string, value: string): Promise<void> {
+      await Storage.setItem(key, value);
+    },
+    async storageRemove(key: string): Promise<void> {
+      await Storage.removeItem(key);
+    },
+  };
+}
+
+export interface FakeProcessController {
+  readonly pid: number;
+  readonly command: string;
+  readonly args: readonly string[];
+  readonly cwd?: string;
+  killed: boolean;
+  emitStdout(line: string): void;
+  emitStderr(line: string): void;
+  emitExit(result: ProcessExitEvent): void;
+}
+
+export function createFakeProcessHandle(
+  pid: number,
+  command: string,
+  args: readonly string[],
+  cwd?: string,
+  onKill?: (controller: FakeProcessController) => void,
+): { readonly handle: ProcessHandle; readonly controller: FakeProcessController } {
+  const stdoutListeners: Array<(line: string) => void> = [];
+  const stderrListeners: Array<(line: string) => void> = [];
+  const exitListeners: Array<(result: ProcessExitEvent) => void> = [];
+  let exited: ProcessExitEvent | null = null;
+
+  const controller: FakeProcessController = {
+    pid,
+    command,
+    args: [...args],
+    ...(cwd !== undefined ? { cwd } : {}),
+    killed: false,
+    emitStdout(line: string): void {
+      for (const listener of stdoutListeners) {
+        listener(line);
+      }
+    },
+    emitStderr(line: string): void {
+      for (const listener of stderrListeners) {
+        listener(line);
+      }
+    },
+    emitExit(result: ProcessExitEvent): void {
+      if (exited !== null) {
+        return;
+      }
+      exited = result;
+      for (const listener of exitListeners) {
+        listener(result);
+      }
+    },
+  };
+
+  const handle: ProcessHandle = {
+    pid,
+    onStdout(handler: (line: string) => void): void {
+      stdoutListeners.push(handler);
+    },
+    onStderr(handler: (line: string) => void): void {
+      stderrListeners.push(handler);
+    },
+    onExit(handler: (result: ProcessExitEvent) => void): void {
+      if (exited !== null) {
+        handler(exited);
+        return;
+      }
+      exitListeners.push(handler);
+    },
+    kill(): void {
+      controller.killed = true;
+      if (onKill !== undefined) {
+        onKill(controller);
+      }
+    },
+  };
+
+  return { handle, controller };
+}
+
+function readStringParam(params: Readonly<Record<string, unknown>>, key: string, fallback: string): string {
+  const value = params[key];
+  return typeof value === 'string' ? value : fallback;
+}
+
+/**
+ * Deterministic stub adapter wired to NSH's real Storage, Clipboard, and openUrl,
+ * while driving child processes and filesystem probes from test `host.params` and `host.on`.
+ * Used exclusively during development headless `nsh test` runs.
+ */
+export function createTestBridgeHostAdapter(): LauncherHostAdapter {
+  const params = host.params;
+  const platformName = readStringParam(params, 'platform', 'linux');
+  const archName = readStringParam(params, 'arch', 'x86_64');
+  const dataDirPath = readStringParam(params, 'dataDir', '/virtualism-test-data');
+  const appRootPath = readStringParam(params, 'appRootDir', '/virtualism-test-app');
+  const nodeVersion =
+    typeof params['nodeVersion'] === 'string' ? params['nodeVersion'] : 'v24.12.0';
+  const nodeSource = readStringParam(params, 'nodeSource', 'system');
+  const entryScriptMode = readStringParam(params, 'entryScript', 'bundle');
+  const autoAnnounceUrl =
+    typeof params['autoAnnounceUrl'] === 'string' ? params['autoAnnounceUrl'] : null;
+
+  const files = new Map<string, string>();
+  const dirs = new Set<string>([dataDirPath, appRootPath]);
+
+  const joinPosix = (...segments: readonly string[]): string => {
+    const cleaned = segments
+      .filter((segment) => segment.length > 0)
+      .join('/')
+      .replace(/\/+/g, '/');
+    return cleaned.length > 0 ? cleaned : '/';
+  };
+
+  if (entryScriptMode === 'bundle') {
+    files.set(joinPosix(appRootPath, 'packages', 'bundle', 'bin', 'virtualism.mjs'), '#!/usr/bin/env node');
+  } else if (entryScriptMode === 'start-web') {
+    files.set(joinPosix(appRootPath, 'scripts', 'start-web.mjs'), '// start-web');
+  }
+
+  if (nodeSource === 'managed' && nodeVersion.length > 0) {
+    const dirName = `node-${nodeVersion}-linux-x64`;
+    const binPath = joinPosix(dataDirPath, 'runtime', dirName, 'bin', 'node');
+    files.set(binPath, 'binary');
+    files.set(
+      joinPosix(dataDirPath, 'runtime', 'current.json'),
+      JSON.stringify({ version: nodeVersion, dirName, binaryPath: binPath }),
+    );
+  }
+
+  let nextPid = 4100;
+  let activeProcess: FakeProcessController | null = null;
+
+  host.on('test.process.stdout', (payload) => {
+    if (typeof payload === 'string' && activeProcess !== null) {
+      activeProcess.emitStdout(payload);
+    }
+  });
+  host.on('test.process.stderr', (payload) => {
+    if (typeof payload === 'string' && activeProcess !== null) {
+      activeProcess.emitStderr(payload);
+    }
+  });
+  host.on('test.process.exit', (payload) => {
+    if (activeProcess === null) {
+      return;
+    }
+    const obj = typeof payload === 'object' && payload !== null ? (payload as Record<string, unknown>) : {};
+    const code = typeof obj['code'] === 'number' ? obj['code'] : null;
+    const signal = typeof obj['signal'] === 'string' ? obj['signal'] : null;
+    activeProcess.emitExit({ code, signal });
+    activeProcess = null;
+  });
+
+  return {
+    platform(): string {
+      return platformName;
+    },
+    arch(): string {
+      return archName;
+    },
+    dataDir(): string | null {
+      return dataDirPath;
+    },
+    homeDir(): string | null {
+      return '/virtualism-test-home';
+    },
+    env(): string | undefined {
+      return undefined;
+    },
+    defaultAppRootDir(): string {
+      return appRootPath;
+    },
+    pathJoin(...segments: readonly string[]): string {
+      return joinPosix(...segments);
+    },
+    pathDirname(filePath: string): string {
+      const idx = filePath.lastIndexOf('/');
+      return idx <= 0 ? '/' : filePath.slice(0, idx);
+    },
+    async fileExists(filePath: string): Promise<boolean> {
+      return files.has(filePath) || dirs.has(filePath);
+    },
+    async mkdir(dirPath: string): Promise<void> {
+      dirs.add(dirPath);
+    },
+    async unlink(filePath: string): Promise<void> {
+      files.delete(filePath);
+    },
+    async readTextFile(filePath: string): Promise<string> {
+      const content = files.get(filePath);
+      if (content === undefined) {
+        throw new LauncherDomainError('ENOENT', `File not found: ${filePath}`);
+      }
+      return content;
+    },
+    async writeTextFile(filePath: string, content: string): Promise<void> {
+      files.set(filePath, content);
+    },
+    async readdir(dirPath: string): Promise<readonly string[]> {
+      const prefix = dirPath.endsWith('/') ? dirPath : `${dirPath}/`;
+      const names = new Set<string>();
+      for (const filePath of files.keys()) {
+        if (filePath.startsWith(prefix)) {
+          const rest = filePath.slice(prefix.length);
+          const first = rest.split('/')[0];
+          if (first !== undefined && first.length > 0) {
+            names.add(first);
+          }
+        }
+      }
+      return [...names].sort();
+    },
+    async fetchText(url: string): Promise<HttpTextResponse> {
+      const response = await fetch(url);
+      const text = await response.text();
+      return {
+        ok: response.ok,
+        status: response.status,
+        text,
+      };
+    },
+    async runCommand(command: string, args: readonly string[]): Promise<CommandRunOutput> {
+      if (args[0] === '--version') {
+        if (nodeSource === 'none') {
+          throw new LauncherDomainError('ENOENT', `Command not found: ${command}`);
+        }
+        return { code: 0, signal: null, stdout: `${nodeVersion}\n`, stderr: '' };
+      }
+      if (command === 'which' && args[0] === 'node') {
+        return { code: 0, signal: null, stdout: '/usr/local/bin/node\n', stderr: '' };
+      }
+      return { code: 0, signal: null, stdout: '', stderr: '' };
+    },
+    spawnProcess(
+      command: string,
+      args: readonly string[],
+      options?: Readonly<ProcessSpawnOptions>,
+    ): ProcessHandle {
+      const pid = nextPid;
+      nextPid += 1;
+      const { handle, controller } = createFakeProcessHandle(
+        pid,
+        command,
+        args,
+        options?.cwd,
+        (proc) => {
+          proc.emitExit({ code: 0, signal: 'SIGTERM' });
+          if (activeProcess === proc) {
+            activeProcess = null;
+          }
+        },
+      );
+      activeProcess = controller;
+      if (autoAnnounceUrl !== null) {
+        queueMicrotask(() => {
+          if (!controller.killed) {
+            controller.emitStdout(`Virtualism WebApp ready at ${autoAnnounceUrl}`);
+          }
+        });
+      }
+      return handle;
+    },
+    async openExternalUrl(url: string): Promise<boolean> {
+      const result = await openUrl(url);
+      return result.opened;
+    },
+    async copyToClipboard(text: string): Promise<boolean> {
+      const status = await Clipboard.writeText(text);
+      return status !== 'failed';
+    },
+    async storageGet(key: string): Promise<string | null> {
+      return await Storage.getItem(key);
+    },
+    async storageSet(key: string, value: string): Promise<void> {
+      await Storage.setItem(key, value);
+    },
+    async storageRemove(key: string): Promise<void> {
+      await Storage.removeItem(key);
+    },
+  };
+}

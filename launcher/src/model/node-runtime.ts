@@ -1,0 +1,690 @@
+import { signal } from 'nsh';
+import {
+  LauncherDomainError,
+  type LauncherHostAdapter,
+  type ProcessExitEvent,
+} from './host-adapter';
+import type { NodeMode } from './settings';
+
+export const MIN_NODE_MAJOR = 24;
+export const NODE_DIST_BASE_URL = 'https://nodejs.org/dist';
+export const NODE_DIST_INDEX_URL = `${NODE_DIST_BASE_URL}/index.json`;
+const DOWNLOAD_TIMEOUT_MS = 10 * 60 * 1000;
+const EXTRACT_TIMEOUT_MS = 5 * 60 * 1000;
+const PROBE_TIMEOUT_MS = 10 * 1000;
+const CURRENT_MANIFEST_FILENAME = 'current.json';
+
+export interface NodeSemver {
+  readonly major: number;
+  readonly minor: number;
+  readonly patch: number;
+  readonly raw: string;
+}
+
+export type Sha256Tool = 'sha256sum' | 'shasum' | 'certutil';
+export type NodeArchiveExt = 'tar.gz' | 'zip';
+
+export interface NodeDistTarget {
+  readonly distPlatform: 'linux' | 'darwin' | 'win';
+  readonly distArch: 'x64' | 'arm64';
+  readonly targetSlug: string;
+  readonly indexFileKey: string;
+  readonly archiveExt: NodeArchiveExt;
+  readonly binaryRelativePath: 'bin/node' | 'node.exe';
+  readonly sha256Tool: Sha256Tool;
+}
+
+export interface NodeDistRelease {
+  readonly version: string;
+  readonly semver: NodeSemver;
+  readonly lts: string | false;
+}
+
+export type ProvisionPhase =
+  | 'fetching-metadata'
+  | 'downloading'
+  | 'verifying'
+  | 'extracting'
+  | 'verifying-binary';
+
+export type NodeRuntimeSource = 'managed' | 'system';
+
+export type NodeRuntimeState =
+  | { readonly kind: 'probing' }
+  | {
+      readonly kind: 'ready';
+      readonly source: NodeRuntimeSource;
+      readonly binaryPath: string;
+      readonly version: NodeSemver;
+    }
+  | {
+      readonly kind: 'missing';
+      readonly reason: 'not-found' | 'outdated';
+      readonly foundVersion?: string;
+    }
+  | {
+      readonly kind: 'installing';
+      readonly phase: ProvisionPhase;
+      readonly version?: string;
+    }
+  | { readonly kind: 'error'; readonly code: string; readonly message: string };
+
+interface ManagedRuntimeManifest {
+  readonly version: string;
+  readonly dirName: string;
+  readonly binaryPath: string;
+}
+
+export function parseNodeSemver(rawVersionOutput: string): NodeSemver | null {
+  const firstLine = rawVersionOutput.trim().split(/\r?\n/)[0]?.trim() ?? '';
+  const match = /^v?(\d+)\.(\d+)\.(\d+)(?:[-+][0-9A-Za-z.-]+)?$/.exec(firstLine);
+  if (match === null) {
+    return null;
+  }
+  const majorStr = match[1];
+  const minorStr = match[2];
+  const patchStr = match[3];
+  if (majorStr === undefined || minorStr === undefined || patchStr === undefined) {
+    return null;
+  }
+  const major = Number.parseInt(majorStr, 10);
+  const minor = Number.parseInt(minorStr, 10);
+  const patch = Number.parseInt(patchStr, 10);
+  if (!Number.isInteger(major) || !Number.isInteger(minor) || !Number.isInteger(patch)) {
+    return null;
+  }
+  const raw = firstLine.startsWith('v') ? firstLine : `v${firstLine}`;
+  return { major, minor, patch, raw };
+}
+
+export function isSupportedNodeVersion(semver: Readonly<NodeSemver>): boolean {
+  return semver.major >= MIN_NODE_MAJOR;
+}
+
+export function resolveNodeDistTarget(platform: string, arch: string): NodeDistTarget | null {
+  const normalizedPlatform = platform.trim().toLowerCase();
+  const normalizedArch = arch.trim().toLowerCase();
+
+  let distArch: 'x64' | 'arm64' | null = null;
+  if (normalizedArch === 'x86_64' || normalizedArch === 'x64') {
+    distArch = 'x64';
+  } else if (normalizedArch === 'aarch64' || normalizedArch === 'arm64') {
+    distArch = 'arm64';
+  }
+  if (distArch === null) {
+    return null;
+  }
+
+  if (normalizedPlatform === 'linux') {
+    return {
+      distPlatform: 'linux',
+      distArch,
+      targetSlug: `linux-${distArch}`,
+      indexFileKey: `linux-${distArch}`,
+      archiveExt: 'tar.gz',
+      binaryRelativePath: 'bin/node',
+      sha256Tool: 'sha256sum',
+    };
+  }
+
+  if (normalizedPlatform === 'macos' || normalizedPlatform === 'darwin') {
+    return {
+      distPlatform: 'darwin',
+      distArch,
+      targetSlug: `darwin-${distArch}`,
+      indexFileKey: `osx-${distArch}-tar`,
+      archiveExt: 'tar.gz',
+      binaryRelativePath: 'bin/node',
+      sha256Tool: 'shasum',
+    };
+  }
+
+  if (normalizedPlatform === 'windows' || normalizedPlatform === 'win32') {
+    return {
+      distPlatform: 'win',
+      distArch,
+      targetSlug: `win-${distArch}`,
+      indexFileKey: `win-${distArch}-zip`,
+      archiveExt: 'zip',
+      binaryRelativePath: 'node.exe',
+      sha256Tool: 'certutil',
+    };
+  }
+
+  return null;
+}
+
+export function formatNodeArchiveFilename(
+  versionRaw: string,
+  target: Readonly<NodeDistTarget>,
+): string {
+  const tag = versionRaw.startsWith('v') ? versionRaw : `v${versionRaw}`;
+  return `node-${tag}-${target.targetSlug}.${target.archiveExt}`;
+}
+
+export function formatNodeExtractedDirName(
+  versionRaw: string,
+  target: Readonly<NodeDistTarget>,
+): string {
+  const tag = versionRaw.startsWith('v') ? versionRaw : `v${versionRaw}`;
+  return `node-${tag}-${target.targetSlug}`;
+}
+
+function compareSemverDesc(a: Readonly<NodeSemver>, b: Readonly<NodeSemver>): number {
+  if (a.major !== b.major) return b.major - a.major;
+  if (a.minor !== b.minor) return b.minor - a.minor;
+  return b.patch - a.patch;
+}
+
+export function selectLatestNode24Release(
+  indexJson: unknown,
+  requiredFileKey?: string,
+): NodeDistRelease | null {
+  if (!Array.isArray(indexJson)) {
+    return null;
+  }
+
+  const candidates: NodeDistRelease[] = [];
+  for (const item of indexJson) {
+    if (typeof item !== 'object' || item === null || Array.isArray(item)) {
+      continue;
+    }
+    const record = item as Record<string, unknown>;
+    const rawVersion = record['version'];
+    if (typeof rawVersion !== 'string') {
+      continue;
+    }
+    const semver = parseNodeSemver(rawVersion);
+    if (semver === null || semver.major !== MIN_NODE_MAJOR) {
+      continue;
+    }
+    if (requiredFileKey !== undefined) {
+      const files = record['files'];
+      if (Array.isArray(files) && files.length > 0 && !files.includes(requiredFileKey)) {
+        continue;
+      }
+    }
+    const rawLts = record['lts'];
+    const lts: string | false = typeof rawLts === 'string' && rawLts.length > 0 ? rawLts : false;
+    candidates.push({
+      version: semver.raw,
+      semver,
+      lts,
+    });
+  }
+
+  if (candidates.length === 0) {
+    return null;
+  }
+  candidates.sort((left, right) => compareSemverDesc(left.semver, right.semver));
+  return candidates[0] ?? null;
+}
+
+export function extractExpectedSha256(shasumsText: string, archiveFilename: string): string | null {
+  const targetName = archiveFilename.trim();
+  if (targetName.length === 0) {
+    return null;
+  }
+  const lines = shasumsText.split(/\r?\n/);
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (line.length === 0) {
+      continue;
+    }
+    const match = /^([0-9a-fA-F]{64})\s+\*?(.+)$/.exec(line);
+    if (match === null) {
+      continue;
+    }
+    const hash = match[1];
+    const file = match[2]?.trim();
+    if (hash !== undefined && file === targetName) {
+      return hash.toLowerCase();
+    }
+  }
+  return null;
+}
+
+export function parseComputedSha256Output(tool: Sha256Tool, stdout: string): string | null {
+  const lines = stdout
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+
+  if (tool === 'certutil') {
+    for (const line of lines) {
+      const compact = line.replace(/\s+/g, '');
+      if (/^[0-9a-fA-F]{64}$/.test(compact)) {
+        return compact.toLowerCase();
+      }
+    }
+    return null;
+  }
+
+  const first = lines[0];
+  if (first === undefined) {
+    return null;
+  }
+  const match = /^([0-9a-fA-F]{64})\b/.exec(first);
+  return match !== null && match[1] !== undefined ? match[1].toLowerCase() : null;
+}
+
+function parseManifest(raw: string): ManagedRuntimeManifest | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    console.warn('Invalid managed Node manifest JSON', error);
+    return null;
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    return null;
+  }
+  const obj = parsed as Record<string, unknown>;
+  const version = obj['version'];
+  const dirName = obj['dirName'];
+  const binaryPath = obj['binaryPath'];
+  if (
+    typeof version !== 'string' ||
+    typeof dirName !== 'string' ||
+    typeof binaryPath !== 'string'
+  ) {
+    return null;
+  }
+  return { version, dirName, binaryPath };
+}
+
+function spawnCommandAndWait(
+  hostAdapter: LauncherHostAdapter,
+  command: string,
+  args: readonly string[],
+  options: Readonly<{ cwd?: string; timeoutMs?: number; onLog?: (line: string) => void }>,
+): Promise<ProcessExitEvent> {
+  return new Promise((resolve, reject) => {
+    let handle;
+    try {
+      const spawnOpts: { cwd?: string; timeoutMs?: number } = {};
+      if (options.cwd !== undefined) {
+        spawnOpts.cwd = options.cwd;
+      }
+      if (options.timeoutMs !== undefined) {
+        spawnOpts.timeoutMs = options.timeoutMs;
+      }
+      handle = hostAdapter.spawnProcess(command, args, spawnOpts);
+    } catch (error) {
+      reject(error);
+      return;
+    }
+
+    handle.onStdout((line) => {
+      if (options.onLog !== undefined && line.trim().length > 0) {
+        options.onLog(line);
+      }
+    });
+    handle.onStderr((line) => {
+      if (options.onLog !== undefined && line.trim().length > 0) {
+        options.onLog(line);
+      }
+    });
+    handle.onExit((exitEvent) => {
+      resolve(exitEvent);
+    });
+  });
+}
+
+async function probeNodeBinary(
+  hostAdapter: LauncherHostAdapter,
+  binaryPath: string,
+): Promise<NodeSemver | null> {
+  try {
+    const out = await hostAdapter.runCommand(binaryPath, ['--version'], {
+      timeoutMs: PROBE_TIMEOUT_MS,
+    });
+    if (out.code !== 0) {
+      return null;
+    }
+    return parseNodeSemver(out.stdout);
+  } catch (error) {
+    console.debug(`Node binary probe failed for ${binaryPath}`, error);
+    return null;
+  }
+}
+
+async function resolveSystemNodePath(hostAdapter: LauncherHostAdapter): Promise<string> {
+  const lookupCommand = hostAdapter.platform() === 'windows' ? 'where' : 'which';
+  try {
+    const out = await hostAdapter.runCommand(lookupCommand, ['node'], {
+      timeoutMs: PROBE_TIMEOUT_MS,
+    });
+    if (out.code === 0) {
+      const firstLine = out.stdout.trim().split(/\r?\n/)[0]?.trim();
+      if (firstLine !== undefined && firstLine.length > 0) {
+        return firstLine;
+      }
+    }
+  } catch (error) {
+    console.debug('Could not resolve absolute path of system node', error);
+  }
+  return 'node';
+}
+
+export interface NodeRuntimeManager {
+  readonly state: () => NodeRuntimeState;
+  probe(nodeMode: NodeMode): Promise<NodeRuntimeState>;
+  installManagedNode24(onLog?: (line: string) => void): Promise<NodeRuntimeState>;
+}
+
+export function createNodeRuntimeManager(hostAdapter: LauncherHostAdapter): NodeRuntimeManager {
+  const runtimeState = signal<NodeRuntimeState>({ kind: 'probing' });
+
+  async function findManagedNode(): Promise<{
+    readonly binaryPath: string;
+    readonly version: NodeSemver;
+  } | null> {
+    const dataDir = hostAdapter.dataDir();
+    if (dataDir === null) {
+      return null;
+    }
+    const target = resolveNodeDistTarget(hostAdapter.platform(), hostAdapter.arch());
+    if (target === null) {
+      return null;
+    }
+
+    const runtimeDir = hostAdapter.pathJoin(dataDir, 'runtime');
+    const manifestPath = hostAdapter.pathJoin(runtimeDir, CURRENT_MANIFEST_FILENAME);
+    if (await hostAdapter.fileExists(manifestPath)) {
+      const manifestRaw = await hostAdapter.readTextFile(manifestPath);
+      const manifest = parseManifest(manifestRaw);
+      if (manifest !== null && (await hostAdapter.fileExists(manifest.binaryPath))) {
+        const version = await probeNodeBinary(hostAdapter, manifest.binaryPath);
+        if (version !== null && isSupportedNodeVersion(version)) {
+          return { binaryPath: manifest.binaryPath, version };
+        }
+      }
+    }
+
+    const entries = await hostAdapter.readdir(runtimeDir);
+    const matchingDirs = entries
+      .filter((name) => name.startsWith('node-v24.') && name.endsWith(`-${target.targetSlug}`))
+      .sort()
+      .reverse();
+
+    for (const dirName of matchingDirs) {
+      const binaryPath = hostAdapter.pathJoin(
+        runtimeDir,
+        dirName,
+        ...target.binaryRelativePath.split('/'),
+      );
+      if (await hostAdapter.fileExists(binaryPath)) {
+        const version = await probeNodeBinary(hostAdapter, binaryPath);
+        if (version !== null && isSupportedNodeVersion(version)) {
+          return { binaryPath, version };
+        }
+      }
+    }
+    return null;
+  }
+
+  async function probe(nodeMode: NodeMode): Promise<NodeRuntimeState> {
+    runtimeState.set({ kind: 'probing' });
+
+    const managed = await findManagedNode();
+    if (managed !== null) {
+      const next: NodeRuntimeState = {
+        kind: 'ready',
+        source: 'managed',
+        binaryPath: managed.binaryPath,
+        version: managed.version,
+      };
+      runtimeState.set(next);
+      return next;
+    }
+
+    if (nodeMode === 'managed') {
+      const missing: NodeRuntimeState = { kind: 'missing', reason: 'not-found' };
+      runtimeState.set(missing);
+      return missing;
+    }
+
+    const systemVersion = await probeNodeBinary(hostAdapter, 'node');
+    if (systemVersion !== null) {
+      if (isSupportedNodeVersion(systemVersion)) {
+        const binaryPath = await resolveSystemNodePath(hostAdapter);
+        const ready: NodeRuntimeState = {
+          kind: 'ready',
+          source: 'system',
+          binaryPath,
+          version: systemVersion,
+        };
+        runtimeState.set(ready);
+        return ready;
+      }
+      const outdated: NodeRuntimeState = {
+        kind: 'missing',
+        reason: 'outdated',
+        foundVersion: systemVersion.raw,
+      };
+      runtimeState.set(outdated);
+      return outdated;
+    }
+
+    const notFound: NodeRuntimeState = { kind: 'missing', reason: 'not-found' };
+    runtimeState.set(notFound);
+    return notFound;
+  }
+
+  async function verifyArchiveChecksum(
+    target: Readonly<NodeDistTarget>,
+    archivePath: string,
+    expectedSha256: string,
+  ): Promise<void> {
+    let command: string;
+    let args: readonly string[];
+    if (target.sha256Tool === 'sha256sum') {
+      command = 'sha256sum';
+      args = [archivePath];
+    } else if (target.sha256Tool === 'shasum') {
+      command = 'shasum';
+      args = ['-a', '256', archivePath];
+    } else {
+      command = 'certutil';
+      args = ['-hashfile', archivePath, 'SHA256'];
+    }
+
+    const out = await hostAdapter.runCommand(command, args, { timeoutMs: 60_000 });
+    if (out.code !== 0) {
+      throw new LauncherDomainError(
+        'SHA256_TOOL_FAILED',
+        `${command} failed (${out.code ?? out.signal ?? 'unknown'}): ${out.stderr.trim()}`,
+      );
+    }
+    const actualSha256 = parseComputedSha256Output(target.sha256Tool, out.stdout);
+    if (actualSha256 === null || actualSha256 !== expectedSha256) {
+      throw new LauncherDomainError(
+        'SHA256_MISMATCH',
+        `SHA-256 verification failed: expected ${expectedSha256}, got ${actualSha256 ?? 'unparseable'}`,
+      );
+    }
+  }
+
+  async function installManagedNode24(onLog?: (line: string) => void): Promise<NodeRuntimeState> {
+    const log = (message: string): void => {
+      if (onLog !== undefined) {
+        onLog(message);
+      }
+    };
+
+    const dataDir = hostAdapter.dataDir();
+    if (dataDir === null) {
+      const err: NodeRuntimeState = {
+        kind: 'error',
+        code: 'NO_DATA_DIR',
+        message: 'App data directory is unavailable on this platform.',
+      };
+      runtimeState.set(err);
+      return err;
+    }
+
+    const platformName = hostAdapter.platform();
+    const archName = hostAdapter.arch();
+    const target = resolveNodeDistTarget(platformName, archName);
+    if (target === null) {
+      const err: NodeRuntimeState = {
+        kind: 'error',
+        code: 'UNSUPPORTED_PLATFORM',
+        message: `Unsupported platform or architecture: ${platformName}/${archName}`,
+      };
+      runtimeState.set(err);
+      return err;
+    }
+
+    const downloadsDir = hostAdapter.pathJoin(dataDir, 'downloads');
+    const runtimeDir = hostAdapter.pathJoin(dataDir, 'runtime');
+    let archivePath: string | null = null;
+
+    try {
+      await hostAdapter.mkdir(downloadsDir);
+      await hostAdapter.mkdir(runtimeDir);
+
+      runtimeState.set({ kind: 'installing', phase: 'fetching-metadata' });
+      log(`Fetching ${NODE_DIST_INDEX_URL}`);
+      const indexResponse = await hostAdapter.fetchText(NODE_DIST_INDEX_URL);
+      if (!indexResponse.ok) {
+        throw new LauncherDomainError(
+          'METADATA_FETCH_FAILED',
+          `Failed to fetch Node.js index.json (HTTP ${indexResponse.status})`,
+        );
+      }
+
+      const indexJson: unknown = JSON.parse(indexResponse.text);
+      const release = selectLatestNode24Release(indexJson, target.indexFileKey);
+      if (release === null) {
+        throw new LauncherDomainError(
+          'NO_NODE24_RELEASE',
+          `No official Node.js 24 release found for ${target.targetSlug}`,
+        );
+      }
+
+      const archiveFilename = formatNodeArchiveFilename(release.version, target);
+      const shasumsUrl = `${NODE_DIST_BASE_URL}/${release.version}/SHASUMS256.txt`;
+      log(`Fetching ${shasumsUrl}`);
+      const shasumsResponse = await hostAdapter.fetchText(shasumsUrl);
+      if (!shasumsResponse.ok) {
+        throw new LauncherDomainError(
+          'SHASUMS_FETCH_FAILED',
+          `Failed to fetch SHASUMS256.txt (HTTP ${shasumsResponse.status})`,
+        );
+      }
+
+      const expectedSha256 = extractExpectedSha256(shasumsResponse.text, archiveFilename);
+      if (expectedSha256 === null) {
+        throw new LauncherDomainError(
+          'SHA256_ENTRY_MISSING',
+          `SHASUMS256.txt did not contain an entry for ${archiveFilename}`,
+        );
+      }
+
+      archivePath = hostAdapter.pathJoin(downloadsDir, archiveFilename);
+      const archiveUrl = `${NODE_DIST_BASE_URL}/${release.version}/${archiveFilename}`;
+
+      runtimeState.set({ kind: 'installing', phase: 'downloading', version: release.version });
+      log(`Downloading ${archiveUrl}`);
+      // Stream archive directly to disk via OS curl to avoid NSH's 8 MiB fs.writeFile cap.
+      const curlCommand = platformName === 'windows' ? 'curl.exe' : 'curl';
+      const downloadExit = await spawnCommandAndWait(
+        hostAdapter,
+        curlCommand,
+        ['-fSL', '--retry', '3', '--connect-timeout', '20', '-o', archivePath, archiveUrl],
+        { cwd: downloadsDir, timeoutMs: DOWNLOAD_TIMEOUT_MS, onLog: log },
+      );
+      if (downloadExit.code !== 0) {
+        throw new LauncherDomainError(
+          'DOWNLOAD_FAILED',
+          `Download exited with ${downloadExit.code ?? downloadExit.signal ?? 'error'}${downloadExit.error ? `: ${downloadExit.error}` : ''}`,
+        );
+      }
+
+      runtimeState.set({ kind: 'installing', phase: 'verifying', version: release.version });
+      log(`Verifying SHA-256 for ${archiveFilename}`);
+      await verifyArchiveChecksum(target, archivePath, expectedSha256);
+
+      runtimeState.set({ kind: 'installing', phase: 'extracting', version: release.version });
+      log(`Extracting ${archiveFilename} into ${runtimeDir}`);
+      const tarCommand = platformName === 'windows' ? 'tar.exe' : 'tar';
+      const tarArgs =
+        target.archiveExt === 'zip'
+          ? ['-xf', archivePath, '-C', runtimeDir]
+          : ['-xzf', archivePath, '-C', runtimeDir];
+      const extractExit = await spawnCommandAndWait(hostAdapter, tarCommand, tarArgs, {
+        cwd: runtimeDir,
+        timeoutMs: EXTRACT_TIMEOUT_MS,
+        onLog: log,
+      });
+      if (extractExit.code !== 0) {
+        throw new LauncherDomainError(
+          'EXTRACT_FAILED',
+          `Archive extraction exited with ${extractExit.code ?? extractExit.signal ?? 'error'}`,
+        );
+      }
+
+      runtimeState.set({
+        kind: 'installing',
+        phase: 'verifying-binary',
+        version: release.version,
+      });
+      const extractedDirName = formatNodeExtractedDirName(release.version, target);
+      const binaryPath = hostAdapter.pathJoin(
+        runtimeDir,
+        extractedDirName,
+        ...target.binaryRelativePath.split('/'),
+      );
+      const verifiedVersion = await probeNodeBinary(hostAdapter, binaryPath);
+      if (verifiedVersion === null || !isSupportedNodeVersion(verifiedVersion)) {
+        throw new LauncherDomainError(
+          'BINARY_VERIFY_FAILED',
+          `Extracted Node binary at ${binaryPath} failed version check`,
+        );
+      }
+
+      const manifest: ManagedRuntimeManifest = {
+        version: verifiedVersion.raw,
+        dirName: extractedDirName,
+        binaryPath,
+      };
+      await hostAdapter.writeTextFile(
+        hostAdapter.pathJoin(runtimeDir, CURRENT_MANIFEST_FILENAME),
+        JSON.stringify(manifest, null, 2),
+      );
+
+      log(`Managed Node.js ${verifiedVersion.raw} ready at ${binaryPath}`);
+      const ready: NodeRuntimeState = {
+        kind: 'ready',
+        source: 'managed',
+        binaryPath,
+        version: verifiedVersion,
+      };
+      runtimeState.set(ready);
+      return ready;
+    } catch (error) {
+      const code = error instanceof LauncherDomainError ? error.code : 'NODE_INSTALL_FAILED';
+      const message = error instanceof Error ? error.message : String(error);
+      log(`Node.js 24 install error [${code}]: ${message}`);
+      const failed: NodeRuntimeState = { kind: 'error', code, message };
+      runtimeState.set(failed);
+      return failed;
+    } finally {
+      if (archivePath !== null) {
+        try {
+          await hostAdapter.unlink(archivePath);
+        } catch (cleanupError) {
+          log(`Could not remove temporary archive ${archivePath}: ${String(cleanupError)}`);
+        }
+      }
+    }
+  }
+
+  return {
+    state: () => runtimeState(),
+    probe,
+    installManagedNode24,
+  };
+}
