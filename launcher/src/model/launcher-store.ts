@@ -1,6 +1,7 @@
 import { locale as deviceLocale, signal } from 'nsh';
 import { setLocale } from 'nsh/i18n';
 import type { LauncherHostAdapter } from './host-adapter';
+import { createNetworkProber, type NetworkProbeState } from './network-probe';
 import { createNodeRuntimeManager, type NodeRuntimeState } from './node-runtime';
 import {
   createServiceSupervisor,
@@ -47,6 +48,8 @@ export interface LauncherStore {
   readonly saveDraft: () => Promise<boolean>;
   readonly resetSettings: () => Promise<void>;
   readonly runtimeState: () => NodeRuntimeState;
+  readonly networkProbeState: () => NetworkProbeState;
+  readonly probeNetwork: () => Promise<void>;
   readonly serviceState: () => ServiceState;
   readonly logs: () => readonly LogEntry[];
   readonly lastScriptPath: () => string | null;
@@ -75,7 +78,8 @@ export function createLauncherStore(hostAdapter: LauncherHostAdapter): LauncherS
   const notice = signal<FeedbackNotice>({ kind: 'none' });
 
   const runtimeManager = createNodeRuntimeManager(hostAdapter);
-  const supervisor = createServiceSupervisor(hostAdapter, runtimeManager);
+  const networkProber = createNetworkProber(hostAdapter);
+  const supervisor = createServiceSupervisor(hostAdapter, runtimeManager, networkProber);
 
   setLocale(initialLocale);
 
@@ -144,6 +148,7 @@ export function createLauncherStore(hostAdapter: LauncherHostAdapter): LauncherS
     activeLocale.set(loaded.locale);
     setLocale(loaded.locale);
     await runtimeManager.probe(loaded.nodeMode);
+    void probeNetwork();
   }
 
   async function toggleLocale(): Promise<void> {
@@ -203,9 +208,22 @@ export function createLauncherStore(hostAdapter: LauncherHostAdapter): LauncherS
     await runtimeManager.probe(currentSettings().nodeMode);
   }
 
+  async function probeNetwork(): Promise<void> {
+    await networkProber.probe();
+  }
+
   async function installManagedNode(): Promise<void> {
-    await runtimeManager.installManagedNode24((line) => {
-      supervisor.appendLog('system', line);
+    const settings = currentSettings();
+    const probeState =
+      settings.nodeMirror === 'auto' ? await networkProber.ensureReady() : networkProber.state();
+    await runtimeManager.installManagedNode24({
+      nodeMirror: settings.nodeMirror,
+      proxyMode: settings.proxyMode,
+      proxyUrl: settings.proxyUrl,
+      probeState,
+      onLog: (line) => {
+        supervisor.appendLog('system', line);
+      },
     });
   }
 
@@ -304,6 +322,8 @@ export function createLauncherStore(hostAdapter: LauncherHostAdapter): LauncherS
     saveDraft,
     resetSettings,
     runtimeState: () => runtimeManager.state(),
+    networkProbeState: () => networkProber.state(),
+    probeNetwork,
     serviceState: () => supervisor.state(),
     logs: () => supervisor.logs(),
     lastScriptPath: () => supervisor.lastScriptPath(),

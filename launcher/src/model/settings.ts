@@ -1,4 +1,13 @@
 import type { LauncherHostAdapter } from './host-adapter';
+import {
+  isNodeMirrorPreference,
+  isNpmRegistryPreference,
+  isProxyMode,
+  type NodeMirrorPreference,
+  type NpmRegistryPreference,
+  type ProxyMode,
+  parseProxyUrl,
+} from './network-probe';
 
 export const SETTINGS_STORAGE_KEY = 'virtualism.launcher.settings.v1';
 export const DEFAULT_HOST = '127.0.0.1';
@@ -17,6 +26,10 @@ export interface LauncherSettings {
   readonly publicUrl: string;
   readonly appRootDir: string;
   readonly locale: LauncherLocale;
+  readonly proxyMode: ProxyMode;
+  readonly proxyUrl: string;
+  readonly nodeMirror: NodeMirrorPreference;
+  readonly npmRegistry: NpmRegistryPreference;
 }
 
 export interface SettingsDraft {
@@ -27,9 +40,17 @@ export interface SettingsDraft {
   readonly publicUrl: string;
   readonly appRootDir: string;
   readonly locale: LauncherLocale;
+  readonly proxyMode: ProxyMode;
+  readonly proxyUrl: string;
+  readonly nodeMirror: NodeMirrorPreference;
+  readonly npmRegistry: NpmRegistryPreference;
 }
 
-export type SettingsValidationErrorCode = 'INVALID_HOST' | 'INVALID_PORT' | 'INVALID_PUBLIC_URL';
+export type SettingsValidationErrorCode =
+  | 'INVALID_HOST'
+  | 'INVALID_PORT'
+  | 'INVALID_PUBLIC_URL'
+  | 'INVALID_PROXY_URL';
 
 export type SettingsValidationResult =
   | { readonly ok: true; readonly settings: LauncherSettings }
@@ -51,6 +72,10 @@ export function createDefaultSettings(
     publicUrl: '',
     appRootDir: defaultAppRootDir,
     locale: initialLocale,
+    proxyMode: 'system',
+    proxyUrl: '',
+    nodeMirror: 'auto',
+    npmRegistry: 'auto',
   };
 }
 
@@ -63,6 +88,10 @@ export function settingsToDraft(settings: Readonly<LauncherSettings>): SettingsD
     publicUrl: settings.publicUrl,
     appRootDir: settings.appRootDir,
     locale: settings.locale,
+    proxyMode: settings.proxyMode,
+    proxyUrl: settings.proxyUrl,
+    nodeMirror: settings.nodeMirror,
+    npmRegistry: settings.npmRegistry,
   };
 }
 
@@ -104,6 +133,11 @@ export function validateSettingsDraft(draft: Readonly<SettingsDraft>): SettingsV
     return { ok: false, errorCode: 'INVALID_PUBLIC_URL' };
   }
 
+  const proxyUrl = draft.proxyUrl.trim();
+  if (draft.proxyMode === 'custom' && parseProxyUrl(proxyUrl) === null) {
+    return { ok: false, errorCode: 'INVALID_PROXY_URL' };
+  }
+
   return {
     ok: true,
     settings: {
@@ -114,6 +148,10 @@ export function validateSettingsDraft(draft: Readonly<SettingsDraft>): SettingsV
       publicUrl,
       appRootDir: draft.appRootDir.trim(),
       locale: draft.locale,
+      proxyMode: draft.proxyMode,
+      proxyUrl,
+      nodeMirror: draft.nodeMirror,
+      npmRegistry: draft.npmRegistry,
     },
   };
 }
@@ -177,6 +215,21 @@ export function parsePersistedSettings(
       ? parsed['locale']
       : defaults.locale;
 
+  const proxyUrl = typeof parsed['proxyUrl'] === 'string' ? parsed['proxyUrl'].trim() : '';
+  const rawProxyMode = isProxyMode(parsed['proxyMode']) ? parsed['proxyMode'] : defaults.proxyMode;
+  // A persisted custom proxy without a usable URL would silently route nowhere; fall back.
+  const proxyMode: ProxyMode =
+    rawProxyMode === 'custom' && parseProxyUrl(proxyUrl) === null
+      ? defaults.proxyMode
+      : rawProxyMode;
+
+  const nodeMirror = isNodeMirrorPreference(parsed['nodeMirror'])
+    ? parsed['nodeMirror']
+    : defaults.nodeMirror;
+  const npmRegistry = isNpmRegistryPreference(parsed['npmRegistry'])
+    ? parsed['npmRegistry']
+    : defaults.npmRegistry;
+
   return {
     host,
     port,
@@ -185,6 +238,10 @@ export function parsePersistedSettings(
     publicUrl,
     appRootDir,
     locale,
+    proxyMode,
+    proxyUrl,
+    nodeMirror,
+    npmRegistry,
   };
 }
 

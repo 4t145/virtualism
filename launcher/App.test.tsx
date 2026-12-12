@@ -4,6 +4,7 @@ import {
   createFakeProcessHandle,
   type FakeProcessController,
   findVirtualismRootFromSeeds,
+  type HttpProbeResult,
   type HttpTextResponse,
   LauncherDomainError,
   type LauncherHostAdapter,
@@ -12,6 +13,20 @@ import {
 } from './src/model/host-adapter';
 import { createLauncherStore } from './src/model/launcher-store';
 import {
+  buildChildNetworkEnv,
+  createNetworkProber,
+  DEFAULT_NO_PROXY,
+  type NetworkProbeState,
+  NODE_MIRRORS,
+  NPM_REGISTRIES,
+  parseProxyUrl,
+  resolveEffectiveNpmRegistryUrl,
+  resolveOrderedNodeMirrors,
+  runNetworkProbe,
+} from './src/model/network-probe';
+import {
+  buildCurlProxyArgs,
+  CURL_CUSTOM_PROXY_NO_PROXY,
   createNodeRuntimeManager,
   extractExpectedSha256,
   formatNodeArchiveFilename,
@@ -31,8 +46,16 @@ import {
   createDefaultSettings,
   parsePersistedSettings,
   SETTINGS_STORAGE_KEY,
+  type SettingsDraft,
   validateSettingsDraft,
 } from './src/model/settings';
+
+interface SpawnRecord {
+  readonly command: string;
+  readonly args: readonly string[];
+  readonly env: Readonly<Record<string, string>>;
+  readonly unsetEnv: readonly string[];
+}
 
 interface MemoryHostOptions {
   readonly platform?: string;
@@ -40,6 +63,9 @@ interface MemoryHostOptions {
   readonly dataDir?: string | null;
   readonly appRootDir?: string;
   readonly discoveredAppRootDir?: string;
+  readonly hostEnv?: Readonly<Record<string, string>>;
+  /** Probe URL -> HEAD result; unlisted URLs are unreachable. */
+  readonly probeResults?: Readonly<Record<string, HttpProbeResult>>;
   readonly initialFiles?: Readonly<Record<string, string>>;
   readonly initialStorage?: Readonly<Record<string, string>>;
   readonly httpResponses?: Readonly<Record<string, HttpTextResponse>>;
@@ -55,7 +81,8 @@ function createMemoryHostAdapter(options: MemoryHostOptions = {}): {
   readonly adapter: LauncherHostAdapter;
   readonly files: Map<string, string>;
   readonly unlinked: string[];
-  readonly spawned: Array<{ readonly command: string; readonly args: readonly string[] }>;
+  readonly spawned: SpawnRecord[];
+  readonly probedUrls: string[];
   readonly openedUrls: string[];
   readonly copiedTexts: string[];
   readonly storage: Map<string, string>;
@@ -75,7 +102,8 @@ function createMemoryHostAdapter(options: MemoryHostOptions = {}): {
     dirs.add(appRootDir);
   }
   const unlinked: string[] = [];
-  const spawned: Array<{ readonly command: string; readonly args: readonly string[] }> = [];
+  const spawned: SpawnRecord[] = [];
+  const probedUrls: string[] = [];
   const openedUrls: string[] = [];
   const copiedTexts: string[] = [];
   const storage = new Map<string, string>(Object.entries(options.initialStorage ?? {}));
@@ -92,7 +120,7 @@ function createMemoryHostAdapter(options: MemoryHostOptions = {}): {
     arch: () => archName,
     dataDir: () => dataDirPath,
     homeDir: () => '/mock/home',
-    env: () => undefined,
+    env: (name) => options.hostEnv?.[name],
     defaultAppRootDir: () => appRootDir,
     discoverAppRootDir: async () => discoveredAppRootDir,
     pathJoin: (...segments) => joinPosix(...segments),
@@ -139,6 +167,10 @@ function createMemoryHostAdapter(options: MemoryHostOptions = {}): {
       }
       return response;
     },
+    probeUrlHead: async (url) => {
+      probedUrls.push(url);
+      return options.probeResults?.[url] ?? { ok: false, status: 0, latencyMs: 4000 };
+    },
     runCommand: async (command, args) => {
       if (options.onRunCommand !== undefined) {
         return await options.onRunCommand(command, args);
@@ -146,14 +178,23 @@ function createMemoryHostAdapter(options: MemoryHostOptions = {}): {
       return { code: 1, signal: null, stdout: '', stderr: 'not stubbed' };
     },
     spawnProcess: (command, args, spawnOpts): ProcessHandle => {
-      spawned.push({ command, args: [...args] });
+      spawned.push({
+        command,
+        args: [...args],
+        env: { ...spawnOpts?.env },
+        unsetEnv: [...(spawnOpts?.unsetEnv ?? [])],
+      });
       const pid = nextPid;
       nextPid += 1;
       const { handle, controller } = createFakeProcessHandle(
-        pid,
-        command,
-        args,
-        spawnOpts?.cwd,
+        {
+          pid,
+          command,
+          args,
+          ...(spawnOpts?.cwd !== undefined ? { cwd: spawnOpts.cwd } : {}),
+          ...(spawnOpts?.env !== undefined ? { env: spawnOpts.env } : {}),
+          ...(spawnOpts?.unsetEnv !== undefined ? { unsetEnv: spawnOpts.unsetEnv } : {}),
+        },
         (proc) => {
           proc.emitExit({ code: 0, signal: 'SIGTERM' });
         },
@@ -180,7 +221,7 @@ function createMemoryHostAdapter(options: MemoryHostOptions = {}): {
     },
   };
 
-  return { adapter, files, unlinked, spawned, openedUrls, copiedTexts, storage };
+  return { adapter, files, unlinked, spawned, probedUrls, openedUrls, copiedTexts, storage };
 }
 
 describe('node-runtime pure helpers', () => {
@@ -330,6 +371,64 @@ describe('service-supervisor, settings, and host-adapter pure helpers', () => {
     });
   });
 
+  test('resolveGrantedCommandInvocation injects and unsets child env via env / cmd.exe wrappers', () => {
+    const envOptions = {
+      env: { NPM_CONFIG_REGISTRY: 'https://registry.npmmirror.com', NODE_USE_ENV_PROXY: '1' },
+      unsetEnv: ['HTTP_PROXY', 'https_proxy'],
+    };
+    expect(resolveGrantedCommandInvocation('linux', 'node', ['app.mjs'], envOptions)).toEqual({
+      command: 'env',
+      args: [
+        '-u',
+        'HTTP_PROXY',
+        '-u',
+        'https_proxy',
+        'NPM_CONFIG_REGISTRY=https://registry.npmmirror.com',
+        'NODE_USE_ENV_PROXY=1',
+        'node',
+        'app.mjs',
+      ],
+    });
+    expect(
+      resolveGrantedCommandInvocation('macos', '/opt/homebrew/bin/node', ['--version'], {
+        env: {},
+        unsetEnv: [],
+      }),
+    ).toEqual({ command: 'env', args: ['/opt/homebrew/bin/node', '--version'] });
+    expect(
+      resolveGrantedCommandInvocation('windows', 'C:\\node\\node.exe', ['app.mjs'], envOptions),
+    ).toEqual({
+      command: 'cmd.exe',
+      args: [
+        '/d',
+        '/c',
+        'set',
+        '"HTTP_PROXY="',
+        '&&',
+        'set',
+        '"https_proxy="',
+        '&&',
+        'set',
+        '"NPM_CONFIG_REGISTRY=https://registry.npmmirror.com"',
+        '&&',
+        'set',
+        '"NODE_USE_ENV_PROXY=1"',
+        '&&',
+        'C:\\node\\node.exe',
+        'app.mjs',
+      ],
+    });
+    expect(() =>
+      resolveGrantedCommandInvocation('linux', 'node', [], { env: { 'BAD-KEY': 'x' } }),
+    ).toThrow('Invalid environment variable name');
+    expect(() =>
+      resolveGrantedCommandInvocation('linux', 'node', [], { unsetEnv: ['A=B'] }),
+    ).toThrow('Invalid environment variable name');
+    expect(() =>
+      resolveGrantedCommandInvocation('windows', 'node', [], { env: { KEY: 'a"&calc' } }),
+    ).toThrow('cmd.exe cannot pass safely');
+  });
+
   test('extractAnnouncedEntryUrl parses DSH WebApp URLs and ignores unrelated lines', () => {
     expect(extractAnnouncedEntryUrl('http://127.0.0.1:3180/?token=abc123', '127.0.0.1', 3180)).toBe(
       'http://127.0.0.1:3180/?token=abc123',
@@ -404,41 +503,89 @@ describe('service-supervisor, settings, and host-adapter pure helpers', () => {
   });
 
   test('validateSettingsDraft and parsePersistedSettings enforce bounds', () => {
-    const invalidHost = validateSettingsDraft({
-      host: 'bad host',
+    const baseDraft: SettingsDraft = {
+      host: '127.0.0.1',
       portText: '3180',
       autoOpenBrowser: true,
       nodeMode: 'auto',
       publicUrl: '',
       appRootDir: '/app',
       locale: 'en-US',
-    });
+      proxyMode: 'system',
+      proxyUrl: '',
+      nodeMirror: 'auto',
+      npmRegistry: 'auto',
+    };
+    const invalidHost = validateSettingsDraft({ ...baseDraft, host: 'bad host' });
     expect(invalidHost).toEqual({ ok: false, errorCode: 'INVALID_HOST' });
 
-    const invalidPort = validateSettingsDraft({
-      host: '127.0.0.1',
-      portText: '70000',
-      autoOpenBrowser: true,
-      nodeMode: 'auto',
-      publicUrl: '',
-      appRootDir: '/app',
-      locale: 'en-US',
-    });
+    const invalidPort = validateSettingsDraft({ ...baseDraft, portText: '70000' });
     expect(invalidPort).toEqual({ ok: false, errorCode: 'INVALID_PORT' });
 
-    const invalidUrl = validateSettingsDraft({
-      host: '127.0.0.1',
-      portText: '3180',
-      autoOpenBrowser: true,
-      nodeMode: 'auto',
-      publicUrl: 'ftp://example.com',
-      appRootDir: '/app',
-      locale: 'en-US',
-    });
+    const invalidUrl = validateSettingsDraft({ ...baseDraft, publicUrl: 'ftp://example.com' });
     expect(invalidUrl).toEqual({ ok: false, errorCode: 'INVALID_PUBLIC_URL' });
+
+    expect(validateSettingsDraft({ ...baseDraft, proxyMode: 'custom', proxyUrl: '' })).toEqual({
+      ok: false,
+      errorCode: 'INVALID_PROXY_URL',
+    });
+    expect(
+      validateSettingsDraft({ ...baseDraft, proxyMode: 'custom', proxyUrl: 'ftp://proxy:21' }),
+    ).toEqual({ ok: false, errorCode: 'INVALID_PROXY_URL' });
+    const validProxy = validateSettingsDraft({
+      ...baseDraft,
+      proxyMode: 'custom',
+      proxyUrl: '  http://127.0.0.1:7890  ',
+      nodeMirror: 'tuna',
+      npmRegistry: 'npmmirror',
+    });
+    expect(validProxy.ok && validProxy.settings).toMatchObject({
+      proxyMode: 'custom',
+      proxyUrl: 'http://127.0.0.1:7890',
+      nodeMirror: 'tuna',
+      npmRegistry: 'npmmirror',
+    });
+    // Non-custom modes keep whatever was typed without validating it.
+    expect(validateSettingsDraft({ ...baseDraft, proxyUrl: 'not a url' }).ok).toBe(true);
 
     const defaults = createDefaultSettings('/default/app', 'zh-CN');
     expect(parsePersistedSettings('{not valid json', defaults)).toEqual(defaults);
+
+    // Settings persisted before network options existed load with network defaults.
+    const legacy = parsePersistedSettings(
+      JSON.stringify({ host: '0.0.0.0', port: 4000, appRootDir: '/legacy' }),
+      defaults,
+    );
+    expect(legacy).toMatchObject({
+      host: '0.0.0.0',
+      port: 4000,
+      proxyMode: 'system',
+      proxyUrl: '',
+      nodeMirror: 'auto',
+      npmRegistry: 'auto',
+    });
+    expect(
+      parsePersistedSettings(
+        JSON.stringify({ proxyMode: 'custom', proxyUrl: 'garbage', nodeMirror: 'bogus' }),
+        defaults,
+      ),
+    ).toMatchObject({ proxyMode: 'system', nodeMirror: 'auto' });
+    expect(
+      parsePersistedSettings(
+        JSON.stringify({
+          proxyMode: 'custom',
+          proxyUrl: 'socks5://127.0.0.1:1080',
+          nodeMirror: 'official',
+          npmRegistry: 'official',
+        }),
+        defaults,
+      ),
+    ).toMatchObject({
+      proxyMode: 'custom',
+      proxyUrl: 'socks5://127.0.0.1:1080',
+      nodeMirror: 'official',
+      npmRegistry: 'official',
+    });
   });
 });
 
@@ -552,7 +699,9 @@ describe('managed Node 24 installer and supervisor workflows', () => {
 
     expect(result.kind).toBe('error');
     if (result.kind === 'error') {
-      expect(result.code).toBe('SHA256_MISMATCH');
+      // Every mirror is attempted; the official mirror's checksum mismatch is reported.
+      expect(result.code).toBe('ALL_MIRRORS_FAILED');
+      expect(result.message).toContain('official: [SHA256_MISMATCH]');
     }
     expect(env.unlinked).toContain(expectedArchivePath);
   });
@@ -578,7 +727,11 @@ describe('managed Node 24 installer and supervisor workflows', () => {
     });
 
     const runtimeManager = createNodeRuntimeManager(env.adapter);
-    const supervisor = createServiceSupervisor(env.adapter, runtimeManager);
+    const supervisor = createServiceSupervisor(
+      env.adapter,
+      runtimeManager,
+      createNetworkProber(env.adapter),
+    );
     const settings = {
       ...createDefaultSettings('/mock/app', 'en-US'),
       autoOpenBrowser: false,
@@ -598,6 +751,542 @@ describe('managed Node 24 installer and supervisor workflows', () => {
     expect(spawnedProc).not.toBeNull();
     supervisor.stop();
     expect(supervisor.state()).toEqual({ kind: 'idle' });
+  });
+});
+
+const FAST_DOMESTIC_PROBES: Readonly<Record<string, HttpProbeResult>> = {
+  [NODE_MIRRORS.npmmirror.probeUrl]: { ok: true, status: 200, latencyMs: 46 },
+  [NODE_MIRRORS.tuna.probeUrl]: { ok: true, status: 200, latencyMs: 72 },
+  [NODE_MIRRORS.official.probeUrl]: { ok: true, status: 200, latencyMs: 240 },
+  [NPM_REGISTRIES.npmmirror.probeUrl]: { ok: true, status: 200, latencyMs: 52 },
+  [NPM_REGISTRIES.official.probeUrl]: { ok: true, status: 200, latencyMs: 310 },
+};
+
+function readyProbe(
+  overrides: Partial<Extract<NetworkProbeState, { kind: 'ready' }>> = {},
+): NetworkProbeState {
+  return {
+    kind: 'ready',
+    nodeMirrors: {
+      npmmirror: { ok: true, latencyMs: 46 },
+      tuna: { ok: true, latencyMs: 72 },
+      official: { ok: true, latencyMs: 240 },
+    },
+    npmRegistries: {
+      npmmirror: { ok: true, latencyMs: 52 },
+      official: { ok: true, latencyMs: 310 },
+    },
+    fastestNodeMirror: 'npmmirror',
+    fastestNpmRegistry: 'npmmirror',
+    detectedSystemProxy: null,
+    ...overrides,
+  };
+}
+
+describe('network probe, proxy routing, and registry selection', () => {
+  test('runNetworkProbe probes all endpoints concurrently and ranks reachable ones by RTT', async () => {
+    const env = createMemoryHostAdapter({
+      hostEnv: { https_proxy: 'http://10.0.0.2:3128' },
+      probeResults: {
+        ...FAST_DOMESTIC_PROBES,
+        [NODE_MIRRORS.npmmirror.probeUrl]: { ok: false, status: 0, latencyMs: 4000 },
+        [NPM_REGISTRIES.npmmirror.probeUrl]: { ok: false, status: 503, latencyMs: 20 },
+      },
+    });
+
+    const pending: Array<() => void> = [];
+    const gatedAdapter: LauncherHostAdapter = {
+      ...env.adapter,
+      probeUrlHead: (url, timeoutMs) =>
+        new Promise((resolve) => {
+          pending.push(() => {
+            void env.adapter.probeUrlHead(url, timeoutMs).then(resolve);
+          });
+        }),
+    };
+    const probePromise = runNetworkProbe(gatedAdapter, 1500);
+    await Promise.resolve();
+    // All five HEAD requests are in flight before any of them settles.
+    expect(pending).toHaveLength(5);
+    for (const release of pending) {
+      release();
+    }
+    const ready = await probePromise;
+
+    expect(ready).toEqual({
+      kind: 'ready',
+      nodeMirrors: {
+        npmmirror: { ok: false, latencyMs: null },
+        tuna: { ok: true, latencyMs: 72 },
+        official: { ok: true, latencyMs: 240 },
+      },
+      npmRegistries: {
+        npmmirror: { ok: false, latencyMs: null },
+        official: { ok: true, latencyMs: 310 },
+      },
+      fastestNodeMirror: 'tuna',
+      fastestNpmRegistry: 'official',
+      detectedSystemProxy: 'http://10.0.0.2:3128',
+    });
+    expect([...env.probedUrls].sort()).toEqual(
+      [
+        NODE_MIRRORS.npmmirror.probeUrl,
+        NODE_MIRRORS.tuna.probeUrl,
+        NODE_MIRRORS.official.probeUrl,
+        NPM_REGISTRIES.npmmirror.probeUrl,
+        NPM_REGISTRIES.official.probeUrl,
+      ].sort(),
+    );
+  });
+
+  test('resolveOrderedNodeMirrors and resolveEffectiveNpmRegistryUrl honor preference, RTT, and failover', () => {
+    const degraded = readyProbe({
+      nodeMirrors: {
+        npmmirror: { ok: false, latencyMs: null },
+        tuna: { ok: true, latencyMs: 300 },
+        official: { ok: true, latencyMs: 120 },
+      },
+      fastestNodeMirror: 'official',
+      fastestNpmRegistry: null,
+    });
+
+    expect(resolveOrderedNodeMirrors('auto', readyProbe())).toEqual([
+      'npmmirror',
+      'tuna',
+      'official',
+    ]);
+    expect(resolveOrderedNodeMirrors('auto', degraded)).toEqual(['official', 'tuna', 'npmmirror']);
+    expect(resolveOrderedNodeMirrors('auto', { kind: 'idle' })).toEqual([
+      'npmmirror',
+      'tuna',
+      'official',
+    ]);
+    expect(resolveOrderedNodeMirrors('tuna', degraded)).toEqual(['tuna', 'npmmirror', 'official']);
+    expect(resolveOrderedNodeMirrors('official', readyProbe())).toEqual([
+      'official',
+      'npmmirror',
+      'tuna',
+    ]);
+
+    expect(resolveEffectiveNpmRegistryUrl('auto', readyProbe())).toBe(
+      'https://registry.npmmirror.com',
+    );
+    expect(resolveEffectiveNpmRegistryUrl('auto', degraded)).toBe('https://registry.npmjs.org');
+    expect(resolveEffectiveNpmRegistryUrl('auto', { kind: 'probing' })).toBe(
+      'https://registry.npmjs.org',
+    );
+    expect(resolveEffectiveNpmRegistryUrl('npmmirror', { kind: 'idle' })).toBe(
+      'https://registry.npmmirror.com',
+    );
+    expect(resolveEffectiveNpmRegistryUrl('official', readyProbe())).toBe(
+      'https://registry.npmjs.org',
+    );
+  });
+
+  test('parseProxyUrl accepts http/https/socks5/socks5h proxies with a host only', () => {
+    expect(parseProxyUrl('http://127.0.0.1:7890')?.hostname).toBe('127.0.0.1');
+    expect(parseProxyUrl('  https://user:pass@proxy.corp:8443  ')?.hostname).toBe('proxy.corp');
+    expect(parseProxyUrl('socks5://127.0.0.1:1080')?.port).toBe('1080');
+    expect(parseProxyUrl('socks5h://gateway.lan:1080')?.hostname).toBe('gateway.lan');
+    expect(parseProxyUrl('')).toBeNull();
+    expect(parseProxyUrl('127.0.0.1:7890')).toBeNull();
+    expect(parseProxyUrl('ftp://127.0.0.1:21')).toBeNull();
+    expect(parseProxyUrl('http://127.0.0.1 :7890')).toBeNull();
+    expect(parseProxyUrl('http://')).toBeNull();
+  });
+
+  test('buildChildNetworkEnv routes system, custom, and direct proxy modes', () => {
+    const noProxyHost = createMemoryHostAdapter().adapter;
+    expect(
+      buildChildNetworkEnv(
+        { proxyMode: 'system', proxyUrl: '', npmRegistry: 'auto' },
+        readyProbe(),
+        noProxyHost,
+      ),
+    ).toEqual({ env: { NPM_CONFIG_REGISTRY: 'https://registry.npmmirror.com' }, unsetEnv: [] });
+
+    const systemProxyHost = createMemoryHostAdapter({
+      hostEnv: { HTTPS_PROXY: 'http://10.0.0.2:3128', NO_PROXY: 'corp.internal, localhost' },
+    }).adapter;
+    expect(
+      buildChildNetworkEnv(
+        { proxyMode: 'system', proxyUrl: '', npmRegistry: 'official' },
+        readyProbe(),
+        systemProxyHost,
+      ),
+    ).toEqual({
+      env: {
+        NPM_CONFIG_REGISTRY: 'https://registry.npmjs.org',
+        NODE_USE_ENV_PROXY: '1',
+        NO_PROXY: 'corp.internal,localhost,127.0.0.1,::1',
+      },
+      unsetEnv: [],
+    });
+
+    const lowercaseAllProxyHost = createMemoryHostAdapter({
+      hostEnv: { all_proxy: 'socks5://127.0.0.1:1080' },
+    }).adapter;
+    expect(
+      buildChildNetworkEnv(
+        { proxyMode: 'system', proxyUrl: '', npmRegistry: 'auto' },
+        { kind: 'idle' },
+        lowercaseAllProxyHost,
+      ).env,
+    ).toEqual({
+      NPM_CONFIG_REGISTRY: 'https://registry.npmjs.org',
+      NODE_USE_ENV_PROXY: '1',
+      NO_PROXY: '127.0.0.1,localhost,::1',
+    });
+
+    expect(
+      buildChildNetworkEnv(
+        { proxyMode: 'custom', proxyUrl: ' http://127.0.0.1:7890 ', npmRegistry: 'auto' },
+        readyProbe(),
+        systemProxyHost,
+      ),
+    ).toEqual({
+      env: {
+        NPM_CONFIG_REGISTRY: 'https://registry.npmmirror.com',
+        HTTP_PROXY: 'http://127.0.0.1:7890',
+        HTTPS_PROXY: 'http://127.0.0.1:7890',
+        NODE_USE_ENV_PROXY: '1',
+        // Existing entries come first; duplicates (`localhost`) are merged away.
+        NO_PROXY:
+          'corp.internal,localhost,127.0.0.1,::1,*.local,*.cn,api.deepseek.com,npmmirror.com,.npmmirror.com,mirrors.tuna.tsinghua.edu.cn',
+      },
+      unsetEnv: ['http_proxy', 'https_proxy', 'all_proxy', 'ALL_PROXY', 'no_proxy'],
+    });
+    expect(DEFAULT_NO_PROXY.split(',')).toEqual([
+      '127.0.0.1',
+      'localhost',
+      '::1',
+      '*.local',
+      '*.cn',
+      'api.deepseek.com',
+      'npmmirror.com',
+      '.npmmirror.com',
+      'mirrors.tuna.tsinghua.edu.cn',
+    ]);
+
+    expect(
+      buildChildNetworkEnv(
+        { proxyMode: 'direct', proxyUrl: 'http://127.0.0.1:7890', npmRegistry: 'npmmirror' },
+        { kind: 'idle' },
+        systemProxyHost,
+      ),
+    ).toEqual({
+      env: { NPM_CONFIG_REGISTRY: 'https://registry.npmmirror.com' },
+      unsetEnv: [
+        'HTTP_PROXY',
+        'HTTPS_PROXY',
+        'ALL_PROXY',
+        'http_proxy',
+        'https_proxy',
+        'all_proxy',
+        'NODE_USE_ENV_PROXY',
+      ],
+    });
+  });
+
+  test('buildCurlProxyArgs bypasses proxies for direct and keeps domestic mirrors direct for custom', () => {
+    expect(buildCurlProxyArgs('system', '')).toEqual([]);
+    expect(buildCurlProxyArgs('direct', 'http://127.0.0.1:7890')).toEqual(['--noproxy', '*']);
+    expect(buildCurlProxyArgs('custom', 'http://127.0.0.1:7890')).toEqual([
+      '--proxy',
+      'http://127.0.0.1:7890',
+      '--noproxy',
+      CURL_CUSTOM_PROXY_NO_PROXY,
+    ]);
+    expect(CURL_CUSTOM_PROXY_NO_PROXY).toBe(
+      '127.0.0.1,localhost,*.cn,npmmirror.com,*.npmmirror.com,mirrors.tuna.tsinghua.edu.cn',
+    );
+  });
+
+  test('createNetworkProber dedupes in-flight probes and caches the ready state', async () => {
+    const env = createMemoryHostAdapter({ probeResults: FAST_DOMESTIC_PROBES });
+    const prober = createNetworkProber(env.adapter);
+    expect(prober.state()).toEqual({ kind: 'idle' });
+
+    const first = prober.probe();
+    const second = prober.ensureReady();
+    expect(prober.state()).toEqual({ kind: 'probing' });
+    expect(second).toBe(first);
+    const ready = await first;
+    expect(ready.fastestNodeMirror).toBe('npmmirror');
+    expect(prober.state()).toEqual(ready);
+    expect(env.probedUrls).toHaveLength(5);
+
+    expect(await prober.ensureReady()).toBe(ready);
+    expect(env.probedUrls).toHaveLength(5);
+    await prober.probe();
+    expect(env.probedUrls).toHaveLength(10);
+  });
+});
+
+describe('managed Node 24 mirror ranking and failover', () => {
+  const version = 'v24.12.4';
+  const archiveFilename = 'node-v24.12.4-linux-x64.tar.gz';
+  const expectedHash = 'abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789';
+  const expectedBinPath = `/mock/data/runtime/node-${version}-linux-x64/bin/node`;
+  const expectedArchivePath = `/mock/data/downloads/${archiveFilename}`;
+
+  function mirrorResponses(baseUrls: readonly string[]): Record<string, HttpTextResponse> {
+    const responses: Record<string, HttpTextResponse> = {};
+    for (const baseUrl of baseUrls) {
+      responses[`${baseUrl}/index.json`] = {
+        ok: true,
+        status: 200,
+        text: JSON.stringify([{ version, lts: 'Krypton', files: ['linux-x64'] }]),
+      };
+      responses[`${baseUrl}/${version}/SHASUMS256.txt`] = {
+        ok: true,
+        status: 200,
+        text: `${expectedHash}  ${archiveFilename}\n`,
+      };
+    }
+    return responses;
+  }
+
+  function createInstallerHost(
+    options: Readonly<{
+      probeResults?: Readonly<Record<string, HttpProbeResult>>;
+      failingArchiveHosts: readonly string[];
+    }>,
+  ) {
+    const env = createMemoryHostAdapter({
+      ...(options.probeResults !== undefined ? { probeResults: options.probeResults } : {}),
+      httpResponses: mirrorResponses([
+        NODE_MIRRORS.npmmirror.baseUrl,
+        NODE_MIRRORS.tuna.baseUrl,
+        NODE_MIRRORS.official.baseUrl,
+      ]),
+      onRunCommand: async (command, args) => {
+        if (command === 'sha256sum' && args[0] === expectedArchivePath) {
+          return { code: 0, signal: null, stdout: `${expectedHash}  ${args[0]}\n`, stderr: '' };
+        }
+        if (command === expectedBinPath && args[0] === '--version') {
+          return { code: 0, signal: null, stdout: `${version}\n`, stderr: '' };
+        }
+        return { code: 1, signal: null, stdout: '', stderr: 'unexpected' };
+      },
+      onSpawnProcess: (command, args, controller) => {
+        if (command === 'curl') {
+          const archiveUrl = args[args.length - 1] ?? '';
+          if (options.failingArchiveHosts.some((host) => archiveUrl.includes(host))) {
+            queueMicrotask(() => controller.emitExit({ code: 22, signal: null }));
+            return;
+          }
+          env.files.set(expectedArchivePath, 'tarball-bytes');
+          queueMicrotask(() => controller.emitExit({ code: 0, signal: null }));
+        } else if (command === 'tar') {
+          env.files.set(expectedBinPath, 'elf-node-binary');
+          queueMicrotask(() => controller.emitExit({ code: 0, signal: null }));
+        }
+      },
+    });
+    return env;
+  }
+
+  test('auto mode probes, downloads from fastest mirror, and fails over when its download fails', async () => {
+    const env = createInstallerHost({
+      probeResults: {
+        ...FAST_DOMESTIC_PROBES,
+        [NODE_MIRRORS.tuna.probeUrl]: { ok: false, status: 0, latencyMs: 4000 },
+      },
+      failingArchiveHosts: ['npmmirror.com'],
+    });
+    const logs: string[] = [];
+    const manager = createNodeRuntimeManager(env.adapter);
+    const result = await manager.installManagedNode24({
+      nodeMirror: 'auto',
+      proxyMode: 'custom',
+      proxyUrl: 'http://127.0.0.1:7890',
+      onLog: (line) => logs.push(line),
+    });
+
+    expect(result).toMatchObject({ kind: 'ready', source: 'managed', binaryPath: expectedBinPath });
+    expect(env.probedUrls).toHaveLength(5);
+    expect(logs).toContain(
+      'Node.js mirror order (auto, proxy custom): npmmirror -> official -> tuna',
+    );
+    expect(logs.some((line) => line.startsWith('Mirror npmmirror failed [DOWNLOAD_FAILED]'))).toBe(
+      true,
+    );
+
+    const curlCalls = env.spawned.filter((entry) => entry.command === 'curl');
+    expect(curlCalls.map((entry) => entry.args[entry.args.length - 1])).toEqual([
+      `${NODE_MIRRORS.npmmirror.baseUrl}/${version}/${archiveFilename}`,
+      `${NODE_MIRRORS.official.baseUrl}/${version}/${archiveFilename}`,
+    ]);
+    expect(curlCalls[0]?.args).toEqual([
+      '-fSL',
+      '--retry',
+      '3',
+      '--connect-timeout',
+      '20',
+      '--proxy',
+      'http://127.0.0.1:7890',
+      '--noproxy',
+      CURL_CUSTOM_PROXY_NO_PROXY,
+      '-o',
+      expectedArchivePath,
+      `${NODE_MIRRORS.npmmirror.baseUrl}/${version}/${archiveFilename}`,
+    ]);
+    expect(env.spawned.map((entry) => entry.command)).toEqual(['curl', 'curl', 'tar']);
+    expect(env.unlinked).toContain(expectedArchivePath);
+  });
+
+  test('explicit mirror skips probing, goes first, and direct mode disables curl proxies', async () => {
+    const env = createInstallerHost({ failingArchiveHosts: [] });
+    const manager = createNodeRuntimeManager(env.adapter);
+    const result = await manager.installManagedNode24({
+      nodeMirror: 'tuna',
+      proxyMode: 'direct',
+    });
+
+    expect(result.kind).toBe('ready');
+    expect(env.probedUrls).toEqual([]);
+    const curlCall = env.spawned.find((entry) => entry.command === 'curl');
+    expect(curlCall?.args).toContain('--noproxy');
+    expect(curlCall?.args).toContain('*');
+    expect(curlCall?.args[curlCall.args.length - 1]).toBe(
+      `${NODE_MIRRORS.tuna.baseUrl}/${version}/${archiveFilename}`,
+    );
+  });
+
+  test('reports ALL_MIRRORS_FAILED with every mirror failure when no mirror can serve Node 24', async () => {
+    const env = createInstallerHost({
+      failingArchiveHosts: ['npmmirror.com', 'tsinghua.edu.cn', 'nodejs.org'],
+    });
+    const manager = createNodeRuntimeManager(env.adapter);
+    const result = await manager.installManagedNode24({
+      nodeMirror: 'official',
+      probeState: readyProbe(),
+    });
+
+    expect(result.kind).toBe('error');
+    if (result.kind === 'error') {
+      expect(result.code).toBe('ALL_MIRRORS_FAILED');
+      expect(result.message).toContain('official: [DOWNLOAD_FAILED]');
+      expect(result.message).toContain('npmmirror: [DOWNLOAD_FAILED]');
+      expect(result.message).toContain('tuna: [DOWNLOAD_FAILED]');
+    }
+    expect(env.spawned.map((entry) => entry.command)).toEqual(['curl', 'curl', 'curl']);
+    expect(env.probedUrls).toEqual([]);
+  });
+});
+
+describe('service start network environment injection', () => {
+  const workspaceRoot = '/mock/app';
+  const entryScript = `${workspaceRoot}/packages/bundle/bin/virtualism.mjs`;
+
+  function createStartHost(
+    options: Readonly<{
+      hostEnv?: Readonly<Record<string, string>>;
+      storedSettings?: Readonly<Record<string, unknown>>;
+    }>,
+  ) {
+    return createMemoryHostAdapter({
+      probeResults: FAST_DOMESTIC_PROBES,
+      ...(options.hostEnv !== undefined ? { hostEnv: options.hostEnv } : {}),
+      initialFiles: { [entryScript]: '#!/usr/bin/env node' },
+      initialStorage: {
+        [SETTINGS_STORAGE_KEY]: JSON.stringify({
+          ...createDefaultSettings(workspaceRoot, 'en-US'),
+          autoOpenBrowser: false,
+          ...options.storedSettings,
+        }),
+      },
+      onRunCommand: async (command, args) => {
+        if (command === 'node' && args[0] === '--version') {
+          return { code: 0, signal: null, stdout: 'v24.12.0\n', stderr: '' };
+        }
+        if (command === 'which') {
+          return { code: 0, signal: null, stdout: '/usr/bin/node\n', stderr: '' };
+        }
+        return { code: 1, signal: null, stdout: '', stderr: '' };
+      },
+    });
+  }
+
+  test('custom proxy injects NODE_USE_ENV_PROXY, NO_PROXY bypass, and probed npm registry', async () => {
+    const env = createStartHost({
+      hostEnv: { http_proxy: 'http://stale:1' },
+      storedSettings: { proxyMode: 'custom', proxyUrl: 'http://127.0.0.1:7890' },
+    });
+    const store = createLauncherStore(env.adapter);
+    await store.initialize();
+    await store.startService();
+
+    expect(store.serviceState().kind).toBe('starting');
+    expect(store.networkProbeState().kind).toBe('ready');
+    expect(env.spawned[0]?.command).toBe('/usr/bin/node');
+    expect(env.spawned[0]?.env).toEqual({
+      NPM_CONFIG_REGISTRY: 'https://registry.npmmirror.com',
+      HTTP_PROXY: 'http://127.0.0.1:7890',
+      HTTPS_PROXY: 'http://127.0.0.1:7890',
+      NODE_USE_ENV_PROXY: '1',
+      NO_PROXY: DEFAULT_NO_PROXY,
+    });
+    expect(env.spawned[0]?.unsetEnv).toEqual([
+      'http_proxy',
+      'https_proxy',
+      'all_proxy',
+      'ALL_PROXY',
+      'no_proxy',
+    ]);
+    expect(
+      store
+        .logs()
+        .some(
+          (entry) =>
+            entry.text ===
+            'Network: proxy mode custom, NODE_USE_ENV_PROXY=1, NPM_CONFIG_REGISTRY=https://registry.npmmirror.com',
+        ),
+    ).toBe(true);
+    store.stopService();
+    store.dispose();
+  });
+
+  test('direct mode unsets inherited proxies and explicit registry needs no probe', async () => {
+    const env = createStartHost({
+      hostEnv: { HTTPS_PROXY: 'http://10.0.0.2:3128' },
+      storedSettings: { proxyMode: 'direct', npmRegistry: 'official' },
+    });
+    const store = createLauncherStore(env.adapter);
+    await store.initialize();
+    await store.startService();
+
+    expect(env.spawned[0]?.env).toEqual({ NPM_CONFIG_REGISTRY: 'https://registry.npmjs.org' });
+    expect(env.spawned[0]?.unsetEnv).toEqual([
+      'HTTP_PROXY',
+      'HTTPS_PROXY',
+      'ALL_PROXY',
+      'http_proxy',
+      'https_proxy',
+      'all_proxy',
+      'NODE_USE_ENV_PROXY',
+    ]);
+    store.stopService();
+    store.dispose();
+  });
+
+  test('system mode with a detected proxy enables Node env proxy while keeping loopback direct', async () => {
+    const env = createStartHost({ hostEnv: { HTTP_PROXY: 'http://10.0.0.2:3128' } });
+    const store = createLauncherStore(env.adapter);
+    await store.initialize();
+    await store.startService();
+
+    expect(env.spawned[0]?.env).toEqual({
+      NPM_CONFIG_REGISTRY: 'https://registry.npmmirror.com',
+      NODE_USE_ENV_PROXY: '1',
+      NO_PROXY: '127.0.0.1,localhost,::1',
+    });
+    expect(env.spawned[0]?.unsetEnv).toEqual([]);
+    const probe = store.networkProbeState();
+    expect(probe.kind === 'ready' && probe.detectedSystemProxy).toBe('http://10.0.0.2:3128');
+    store.stopService();
+    store.dispose();
   });
 });
 
@@ -1062,5 +1751,115 @@ describe('Launcher minimal Home, Settings, and dedicated Logs UI flows', () => {
     expect(mainWin.state()?.visible).toBe(true);
     expect(app.texts()).toContain('服务运行中');
     expect(app.texts()).toContain(announcedUrl);
+  });
+});
+
+describe('Settings network & mirrors section', () => {
+  test('shows probed mirror latencies, validates custom proxy, persists choices, and leaves Home untouched', async () => {
+    const app = await open('./App.tsx', {
+      width: 520,
+      height: 420,
+      platform: 'linux',
+      locale: 'zh-CN',
+      host: {
+        params: {
+          testHarness: 'stub',
+          nodeSource: 'system',
+          nodeVersion: 'v24.12.0',
+          appRootDir: '/virtualism-test-app',
+        },
+      },
+    });
+
+    await app.waitFor('text:启动服务');
+    const homeTextsBefore = app.texts();
+
+    await app.press('id:btn-open-settings');
+    await app.waitFor('text:网络与国内加速');
+    await app.waitFor('text:npmmirror · 46ms');
+    const settingsTexts = app.texts();
+    expect(settingsTexts).toContain('清华 TUNA · 72ms');
+    expect(settingsTexts).toContain('官方 · 240ms');
+    expect(settingsTexts).toContain('npmmirror · 52ms');
+    expect(settingsTexts).toContain('官方 · 310ms');
+    expect(settingsTexts).toContain('自动优选');
+    expect(settingsTexts).toContain('推荐源：npmmirror (46 ms) · 系统代理：未检测');
+    expect(app.shows('id:input-proxy-url')).toBe(false);
+
+    await app.press('id:btn-probe-network');
+    await app.waitFor('text:推荐源：npmmirror (46 ms) · 系统代理：未检测');
+
+    // Custom proxy requires a valid proxy URL before saving.
+    await app.press('id:proxy-custom');
+    await app.waitFor('id:input-proxy-url');
+    expect(app.texts()).toContain('自动启用 Node 24 环境变量代理，并对本地地址与国内域名直连绕行');
+    await app.press('id:btn-save-settings');
+    await app.waitFor('id:config-error-banner');
+    expect(app.texts()).toContain(
+      '代理地址必须为有效的 http://、https://、socks5:// 或 socks5h:// 链接',
+    );
+    expect(app.storage()[SETTINGS_STORAGE_KEY]).toBeUndefined();
+
+    await app.type('id:input-proxy-url', 'http://127.0.0.1:7890');
+    await app.press('id:node-mirror-tuna');
+    await app.press('id:npm-registry-official');
+    await app.press('id:btn-save-settings');
+    await app.waitFor('id:config-notice-banner');
+    expect(JSON.parse(app.storage()[SETTINGS_STORAGE_KEY] ?? '{}')).toMatchObject({
+      proxyMode: 'custom',
+      proxyUrl: 'http://127.0.0.1:7890',
+      nodeMirror: 'tuna',
+      npmRegistry: 'official',
+    });
+
+    await app.press('id:proxy-direct');
+    expect(app.shows('id:input-proxy-url')).toBe(false);
+
+    // Home stays byte-for-byte the same distraction-free view.
+    await app.press('id:btn-back-home');
+    await app.waitFor('text:启动服务');
+    expect(app.texts()).toEqual(homeTextsBefore);
+    expect(app.texts().some((text) => /网络|代理|镜像|npmmirror|ms\b/.test(text))).toBe(false);
+  });
+
+  test('ranks around unreachable mirrors and injects the probed registry into the launched host', async () => {
+    const app = await open('./App.tsx', {
+      width: 520,
+      height: 420,
+      platform: 'linux',
+      locale: 'en-US',
+      host: {
+        params: {
+          testHarness: 'stub',
+          nodeSource: 'system',
+          nodeVersion: 'v24.12.0',
+          appRootDir: '/virtualism-test-app',
+          probeLatenciesJson: JSON.stringify({ npmmirror: null, 'npm-npmmirror': null }),
+        },
+      },
+    });
+
+    await app.waitFor('id:btn-open-settings');
+    await app.press('id:btn-open-settings');
+    await app.waitFor('text:Network & Mirrors');
+    await app.waitFor('text:Fastest: TUNA (72 ms) · System proxy: none');
+    expect(app.texts()).toContain('npmmirror · unreachable');
+    expect(app.texts()).toContain('TUNA · 72ms');
+    expect(app.texts()).toContain('Official · 310ms');
+
+    await app.press('id:btn-back-home');
+    await app.press('id:btn-toggle-service');
+    await app.waitFor('id:btn-open-logs');
+    await app.press('id:btn-open-logs');
+    await app.waitFor('id:logs-panel');
+    expect(
+      app
+        .texts()
+        .some((line) =>
+          line.includes(
+            'Network: proxy mode system, NODE_USE_ENV_PROXY=unset, NPM_CONFIG_REGISTRY=https://registry.npmjs.org',
+          ),
+        ),
+    ).toBe(true);
   });
 });

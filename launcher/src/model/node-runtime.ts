@@ -1,18 +1,45 @@
 import { signal } from 'nsh';
 import {
+  assertNever,
   LauncherDomainError,
   type LauncherHostAdapter,
   type ProcessExitEvent,
 } from './host-adapter';
+import {
+  type NetworkProbeState,
+  NODE_MIRRORS,
+  type NodeMirror,
+  type NodeMirrorPreference,
+  type ProxyMode,
+  parseProxyUrl,
+  resolveOrderedNodeMirrors,
+  runNetworkProbe,
+} from './network-probe';
 import type { NodeMode } from './settings';
 
 export const MIN_NODE_MAJOR = 24;
-export const NODE_DIST_BASE_URL = 'https://nodejs.org/dist';
-export const NODE_DIST_INDEX_URL = `${NODE_DIST_BASE_URL}/index.json`;
 const DOWNLOAD_TIMEOUT_MS = 10 * 60 * 1000;
 const EXTRACT_TIMEOUT_MS = 5 * 60 * 1000;
 const PROBE_TIMEOUT_MS = 10 * 1000;
 const CURRENT_MANIFEST_FILENAME = 'current.json';
+/** Hosts curl reaches directly under a custom proxy so domestic mirrors keep full local speed. */
+export const CURL_CUSTOM_PROXY_NO_PROXY =
+  '127.0.0.1,localhost,*.cn,npmmirror.com,*.npmmirror.com,mirrors.tuna.tsinghua.edu.cn';
+
+/**
+ * Failures attributable to the mirror itself (unreachable, lagging, or serving inconsistent
+ * bytes). These trigger failover to the next ranked mirror; every other failure (local tools,
+ * extraction, binary verification) aborts the install immediately.
+ */
+const MIRROR_SCOPED_FAILURE_CODES: ReadonlySet<string> = new Set([
+  'METADATA_FETCH_FAILED',
+  'METADATA_INVALID',
+  'NO_NODE24_RELEASE',
+  'SHASUMS_FETCH_FAILED',
+  'SHA256_ENTRY_MISSING',
+  'DOWNLOAD_FAILED',
+  'SHA256_MISMATCH',
+]);
 
 export interface NodeSemver {
   readonly major: number;
@@ -367,10 +394,60 @@ async function resolveSystemNodePath(hostAdapter: LauncherHostAdapter): Promise<
   return 'node';
 }
 
+export interface NodeInstallOptions {
+  readonly onLog?: (line: string) => void;
+  readonly nodeMirror?: NodeMirrorPreference;
+  readonly proxyMode?: ProxyMode;
+  readonly proxyUrl?: string;
+  /** Reused when `ready`; with `nodeMirror: 'auto'` any other state triggers a fresh probe. */
+  readonly probeState?: NetworkProbeState;
+}
+
+/**
+ * curl reads `http(s)_proxy` from its environment on its own (the `system` mode), so only the
+ * explicit modes need flags: `direct` bypasses every proxy, `custom` proxies all hosts except
+ * loopback and domestic mirrors.
+ */
+export function buildCurlProxyArgs(proxyMode: ProxyMode, proxyUrl: string): readonly string[] {
+  switch (proxyMode) {
+    case 'system':
+      return [];
+    case 'direct':
+      return ['--noproxy', '*'];
+    case 'custom': {
+      const trimmed = proxyUrl.trim();
+      return parseProxyUrl(trimmed) === null
+        ? []
+        : ['--proxy', trimmed, '--noproxy', CURL_CUSTOM_PROXY_NO_PROXY];
+    }
+    default:
+      return assertNever(proxyMode);
+  }
+}
+
+function isMirrorScopedFailure(error: unknown): error is LauncherDomainError {
+  return error instanceof LauncherDomainError && MIRROR_SCOPED_FAILURE_CODES.has(error.code);
+}
+
+interface DownloadContext {
+  readonly target: NodeDistTarget;
+  readonly downloadsDir: string;
+  readonly curlProxyArgs: readonly string[];
+  /** Every archive path written, so the installer can remove partial downloads from any mirror. */
+  readonly downloadedArchives: Set<string>;
+  readonly log: (line: string) => void;
+}
+
+interface VerifiedArchive {
+  readonly release: NodeDistRelease;
+  readonly archiveFilename: string;
+  readonly archivePath: string;
+}
+
 export interface NodeRuntimeManager {
   readonly state: () => NodeRuntimeState;
   probe(nodeMode: NodeMode): Promise<NodeRuntimeState>;
-  installManagedNode24(onLog?: (line: string) => void): Promise<NodeRuntimeState>;
+  installManagedNode24(options?: Readonly<NodeInstallOptions>): Promise<NodeRuntimeState>;
 }
 
 export function createNodeRuntimeManager(hostAdapter: LauncherHostAdapter): NodeRuntimeManager {
@@ -506,11 +583,114 @@ export function createNodeRuntimeManager(hostAdapter: LauncherHostAdapter): Node
     }
   }
 
-  async function installManagedNode24(onLog?: (line: string) => void): Promise<NodeRuntimeState> {
+  async function fetchMirrorText(url: string, failureCode: string, label: string): Promise<string> {
+    let response: Awaited<ReturnType<LauncherHostAdapter['fetchText']>>;
+    try {
+      response = await hostAdapter.fetchText(url);
+    } catch (error) {
+      throw new LauncherDomainError(failureCode, `Failed to fetch ${label}: ${String(error)}`, {
+        cause: error,
+      });
+    }
+    if (!response.ok) {
+      throw new LauncherDomainError(
+        failureCode,
+        `Failed to fetch ${label} (HTTP ${response.status})`,
+      );
+    }
+    return response.text;
+  }
+
+  /**
+   * Resolves the latest Node 24 release on one mirror, streams its archive to disk, and verifies it
+   * against that mirror's SHASUMS256.txt.
+   * @throws {LauncherDomainError} a mirror-scoped code (see `MIRROR_SCOPED_FAILURE_CODES`) when the
+   *   mirror is unusable, or a local code (`SHA256_TOOL_FAILED`, spawn errors) otherwise.
+   */
+  async function downloadVerifiedArchive(
+    mirror: Readonly<NodeMirror>,
+    ctx: Readonly<DownloadContext>,
+  ): Promise<VerifiedArchive> {
+    const { target, log } = ctx;
+    runtimeState.set({ kind: 'installing', phase: 'fetching-metadata' });
+    const indexUrl = `${mirror.baseUrl}/index.json`;
+    log(`Fetching ${indexUrl}`);
+    const indexText = await fetchMirrorText(
+      indexUrl,
+      'METADATA_FETCH_FAILED',
+      'Node.js index.json',
+    );
+
+    let indexJson: unknown;
+    try {
+      indexJson = JSON.parse(indexText);
+    } catch (error) {
+      throw new LauncherDomainError('METADATA_INVALID', `Invalid index.json from ${indexUrl}`, {
+        cause: error,
+      });
+    }
+    const release = selectLatestNode24Release(indexJson, target.indexFileKey);
+    if (release === null) {
+      throw new LauncherDomainError(
+        'NO_NODE24_RELEASE',
+        `No Node.js 24 release found for ${target.targetSlug} on ${mirror.id}`,
+      );
+    }
+
+    const archiveFilename = formatNodeArchiveFilename(release.version, target);
+    const shasumsUrl = `${mirror.baseUrl}/${release.version}/SHASUMS256.txt`;
+    log(`Fetching ${shasumsUrl}`);
+    const shasumsText = await fetchMirrorText(shasumsUrl, 'SHASUMS_FETCH_FAILED', 'SHASUMS256.txt');
+    const expectedSha256 = extractExpectedSha256(shasumsText, archiveFilename);
+    if (expectedSha256 === null) {
+      throw new LauncherDomainError(
+        'SHA256_ENTRY_MISSING',
+        `SHASUMS256.txt did not contain an entry for ${archiveFilename}`,
+      );
+    }
+
+    const archivePath = hostAdapter.pathJoin(ctx.downloadsDir, archiveFilename);
+    const archiveUrl = `${mirror.baseUrl}/${release.version}/${archiveFilename}`;
+    ctx.downloadedArchives.add(archivePath);
+
+    runtimeState.set({ kind: 'installing', phase: 'downloading', version: release.version });
+    log(`Downloading ${archiveUrl}`);
+    // Stream archive directly to disk via OS curl to avoid NSH's 8 MiB fs.writeFile cap.
+    const curlCommand = hostAdapter.platform() === 'windows' ? 'curl.exe' : 'curl';
+    const downloadExit = await spawnCommandAndWait(
+      hostAdapter,
+      curlCommand,
+      [
+        '-fSL',
+        '--retry',
+        '3',
+        '--connect-timeout',
+        '20',
+        ...ctx.curlProxyArgs,
+        '-o',
+        archivePath,
+        archiveUrl,
+      ],
+      { cwd: ctx.downloadsDir, timeoutMs: DOWNLOAD_TIMEOUT_MS, onLog: log },
+    );
+    if (downloadExit.code !== 0) {
+      throw new LauncherDomainError(
+        'DOWNLOAD_FAILED',
+        `Download exited with ${downloadExit.code ?? downloadExit.signal ?? 'error'}${downloadExit.error ? `: ${downloadExit.error}` : ''}`,
+      );
+    }
+
+    runtimeState.set({ kind: 'installing', phase: 'verifying', version: release.version });
+    log(`Verifying SHA-256 for ${archiveFilename}`);
+    await verifyArchiveChecksum(target, archivePath, expectedSha256);
+    return { release, archiveFilename, archivePath };
+  }
+
+  async function installManagedNode24(
+    options: Readonly<NodeInstallOptions> = {},
+  ): Promise<NodeRuntimeState> {
     const log = (message: string): void => {
-      if (onLog !== undefined) {
-        onLog(message);
-      }
+      options.onLog?.(message);
     };
 
     const dataDir = hostAdapter.dataDir();
@@ -539,73 +719,51 @@ export function createNodeRuntimeManager(hostAdapter: LauncherHostAdapter): Node
 
     const downloadsDir = hostAdapter.pathJoin(dataDir, 'downloads');
     const runtimeDir = hostAdapter.pathJoin(dataDir, 'runtime');
-    let archivePath: string | null = null;
+    const downloadedArchives = new Set<string>();
+    const nodeMirror = options.nodeMirror ?? 'auto';
+    const proxyMode = options.proxyMode ?? 'system';
 
     try {
       await hostAdapter.mkdir(downloadsDir);
       await hostAdapter.mkdir(runtimeDir);
-
       runtimeState.set({ kind: 'installing', phase: 'fetching-metadata' });
-      log(`Fetching ${NODE_DIST_INDEX_URL}`);
-      const indexResponse = await hostAdapter.fetchText(NODE_DIST_INDEX_URL);
-      if (!indexResponse.ok) {
+
+      let probeState: NetworkProbeState = options.probeState ?? { kind: 'idle' };
+      if (nodeMirror === 'auto' && probeState.kind !== 'ready') {
+        log('Probing Node.js mirror latency...');
+        probeState = await runNetworkProbe(hostAdapter);
+      }
+      const mirrorOrder = resolveOrderedNodeMirrors(nodeMirror, probeState);
+      log(`Node.js mirror order (${nodeMirror}, proxy ${proxyMode}): ${mirrorOrder.join(' -> ')}`);
+
+      const ctx: DownloadContext = {
+        target,
+        downloadsDir,
+        curlProxyArgs: buildCurlProxyArgs(proxyMode, options.proxyUrl ?? ''),
+        downloadedArchives,
+        log,
+      };
+      const mirrorFailures: string[] = [];
+      let verified: VerifiedArchive | null = null;
+      for (const mirrorId of mirrorOrder) {
+        try {
+          verified = await downloadVerifiedArchive(NODE_MIRRORS[mirrorId], ctx);
+          break;
+        } catch (error) {
+          if (!isMirrorScopedFailure(error)) {
+            throw error;
+          }
+          mirrorFailures.push(`${mirrorId}: [${error.code}] ${error.message}`);
+          log(`Mirror ${mirrorId} failed [${error.code}]: ${error.message}; failing over`);
+        }
+      }
+      if (verified === null) {
         throw new LauncherDomainError(
-          'METADATA_FETCH_FAILED',
-          `Failed to fetch Node.js index.json (HTTP ${indexResponse.status})`,
+          'ALL_MIRRORS_FAILED',
+          `All Node.js mirrors failed: ${mirrorFailures.join('; ')}`,
         );
       }
-
-      const indexJson: unknown = JSON.parse(indexResponse.text);
-      const release = selectLatestNode24Release(indexJson, target.indexFileKey);
-      if (release === null) {
-        throw new LauncherDomainError(
-          'NO_NODE24_RELEASE',
-          `No official Node.js 24 release found for ${target.targetSlug}`,
-        );
-      }
-
-      const archiveFilename = formatNodeArchiveFilename(release.version, target);
-      const shasumsUrl = `${NODE_DIST_BASE_URL}/${release.version}/SHASUMS256.txt`;
-      log(`Fetching ${shasumsUrl}`);
-      const shasumsResponse = await hostAdapter.fetchText(shasumsUrl);
-      if (!shasumsResponse.ok) {
-        throw new LauncherDomainError(
-          'SHASUMS_FETCH_FAILED',
-          `Failed to fetch SHASUMS256.txt (HTTP ${shasumsResponse.status})`,
-        );
-      }
-
-      const expectedSha256 = extractExpectedSha256(shasumsResponse.text, archiveFilename);
-      if (expectedSha256 === null) {
-        throw new LauncherDomainError(
-          'SHA256_ENTRY_MISSING',
-          `SHASUMS256.txt did not contain an entry for ${archiveFilename}`,
-        );
-      }
-
-      archivePath = hostAdapter.pathJoin(downloadsDir, archiveFilename);
-      const archiveUrl = `${NODE_DIST_BASE_URL}/${release.version}/${archiveFilename}`;
-
-      runtimeState.set({ kind: 'installing', phase: 'downloading', version: release.version });
-      log(`Downloading ${archiveUrl}`);
-      // Stream archive directly to disk via OS curl to avoid NSH's 8 MiB fs.writeFile cap.
-      const curlCommand = platformName === 'windows' ? 'curl.exe' : 'curl';
-      const downloadExit = await spawnCommandAndWait(
-        hostAdapter,
-        curlCommand,
-        ['-fSL', '--retry', '3', '--connect-timeout', '20', '-o', archivePath, archiveUrl],
-        { cwd: downloadsDir, timeoutMs: DOWNLOAD_TIMEOUT_MS, onLog: log },
-      );
-      if (downloadExit.code !== 0) {
-        throw new LauncherDomainError(
-          'DOWNLOAD_FAILED',
-          `Download exited with ${downloadExit.code ?? downloadExit.signal ?? 'error'}${downloadExit.error ? `: ${downloadExit.error}` : ''}`,
-        );
-      }
-
-      runtimeState.set({ kind: 'installing', phase: 'verifying', version: release.version });
-      log(`Verifying SHA-256 for ${archiveFilename}`);
-      await verifyArchiveChecksum(target, archivePath, expectedSha256);
+      const { release, archiveFilename, archivePath } = verified;
 
       runtimeState.set({ kind: 'installing', phase: 'extracting', version: release.version });
       log(`Extracting ${archiveFilename} into ${runtimeDir}`);
@@ -672,7 +830,7 @@ export function createNodeRuntimeManager(hostAdapter: LauncherHostAdapter): Node
       runtimeState.set(failed);
       return failed;
     } finally {
-      if (archivePath !== null) {
+      for (const archivePath of downloadedArchives) {
         try {
           await hostAdapter.unlink(archivePath);
         } catch (cleanupError) {

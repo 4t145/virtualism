@@ -19,7 +19,17 @@ export class LauncherDomainError extends Error {
   }
 }
 
-export interface CommandRunOptions {
+/**
+ * Per-child environment overrides. NSH `process.run` / `process.spawn` take no `env`, so these are
+ * applied by the invocation wrapper (`env` on POSIX, `cmd.exe` on Windows); see
+ * {@link resolveGrantedCommandInvocation}.
+ */
+export interface ChildEnvOverrides {
+  readonly env?: Readonly<Record<string, string>>;
+  readonly unsetEnv?: readonly string[];
+}
+
+export interface CommandRunOptions extends ChildEnvOverrides {
   readonly cwd?: string;
   readonly timeoutMs?: number;
 }
@@ -31,7 +41,7 @@ export interface CommandRunOutput {
   readonly stderr: string;
 }
 
-export interface ProcessSpawnOptions {
+export interface ProcessSpawnOptions extends ChildEnvOverrides {
   readonly cwd?: string;
   readonly timeoutMs?: number;
 }
@@ -57,6 +67,15 @@ export interface HttpTextResponse {
   readonly text: string;
 }
 
+/** Outcome of an HTTP HEAD probe; network failures and timeouts report `status: 0`. */
+export interface HttpProbeResult {
+  readonly ok: boolean;
+  readonly status: number;
+  readonly latencyMs: number;
+}
+
+export const DEFAULT_HTTP_PROBE_TIMEOUT_MS = 4000;
+
 export interface LauncherHostAdapter {
   platform(): string;
   arch(): string;
@@ -74,6 +93,8 @@ export interface LauncherHostAdapter {
   writeTextFile(filePath: string, content: string): Promise<void>;
   readdir(dirPath: string): Promise<readonly string[]>;
   fetchText(url: string): Promise<HttpTextResponse>;
+  /** Never rejects: unreachable endpoints and timeouts resolve with `ok: false, status: 0`. */
+  probeUrlHead(url: string, timeoutMs?: number): Promise<HttpProbeResult>;
   runCommand(
     command: string,
     args: readonly string[],
@@ -108,33 +129,77 @@ export interface GrantedCommandInvocation {
   readonly args: readonly string[];
 }
 
+const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+// Characters cmd.exe would interpret inside `set "KEY=VALUE"` despite the quotes.
+const WINDOWS_UNSAFE_ENV_VALUE_RE = /["%\r\n]/;
+
+function assertValidEnvKey(key: string): void {
+  if (!ENV_KEY_RE.test(key)) {
+    throw new LauncherDomainError('INVALID_ENV_KEY', `Invalid environment variable name "${key}"`);
+  }
+}
+
 /**
  * Maps path-qualified binary invocations (such as managed `${dataDir}/runtime/.../bin/node` or
- * Nix/Homebrew system `node` paths) onto exact commands granted by `nsh.json#capabilities.process.execute`.
- * On POSIX, `env` execvp-replaces itself in-place with identical PID and argument vector.
+ * Nix/Homebrew system `node` paths) and per-child environment overrides onto exact commands granted
+ * by `nsh.json#capabilities.process.execute`.
+ * On POSIX, `env [-u KEY]... [KEY=VALUE]... command` execvp-replaces itself in-place with identical
+ * PID and argument vector and no shell parsing. On Windows, a `cmd.exe /d /c` chain of
+ * `set "KEY=VALUE" &&` prefixes applies the overrides.
+ * @throws {LauncherDomainError} `INVALID_ENV_KEY` for names outside `[A-Za-z_][A-Za-z0-9_]*`;
+ *   `INVALID_ENV_VALUE` for Windows values containing `"`, `%` or line breaks.
  */
 export function resolveGrantedCommandInvocation(
   platformName: string,
   command: string,
   args: readonly string[],
+  envOptions?: Readonly<ChildEnvOverrides>,
 ): GrantedCommandInvocation {
+  const envEntries = Object.entries(envOptions?.env ?? {});
+  const unsetKeys = envOptions?.unsetEnv ?? [];
+  for (const key of [...unsetKeys, ...envEntries.map(([key]) => key)]) {
+    assertValidEnvKey(key);
+  }
+  const hasEnvOverrides = envEntries.length > 0 || unsetKeys.length > 0;
   const hasPathSeparator = command.includes('/') || command.includes('\\');
-  if (!hasPathSeparator) {
+  if (!hasPathSeparator && !hasEnvOverrides) {
     return { command, args };
   }
+
   const normalizedPlatform = platformName.trim().toLowerCase();
   if (normalizedPlatform === 'windows' || normalizedPlatform === 'win32') {
-    if (command.toLowerCase() === 'cmd.exe') {
+    if (!hasEnvOverrides && command.toLowerCase() === 'cmd.exe') {
       return { command: 'cmd.exe', args };
+    }
+    const setPrefix: string[] = [];
+    for (const key of unsetKeys) {
+      setPrefix.push('set', `"${key}="`, '&&');
+    }
+    for (const [key, value] of envEntries) {
+      if (WINDOWS_UNSAFE_ENV_VALUE_RE.test(value)) {
+        throw new LauncherDomainError(
+          'INVALID_ENV_VALUE',
+          `Environment value for ${key} contains characters cmd.exe cannot pass safely`,
+        );
+      }
+      setPrefix.push('set', `"${key}=${value}"`, '&&');
     }
     return {
       command: 'cmd.exe',
-      args: ['/d', '/c', command, ...args],
+      args: ['/d', '/c', ...setPrefix, command, ...args],
     };
+  }
+
+  const envArgs: string[] = [];
+  for (const key of unsetKeys) {
+    envArgs.push('-u', key);
+  }
+  for (const [key, value] of envEntries) {
+    envArgs.push(`${key}=${value}`);
   }
   return {
     command: 'env',
-    args: [command, ...args],
+    args: [...envArgs, command, ...args],
   };
 }
 
@@ -403,6 +468,26 @@ export function createDesktopHostAdapter(): LauncherHostAdapter {
         text,
       };
     },
+    async probeUrlHead(url: string, timeoutMs?: number): Promise<HttpProbeResult> {
+      const start = Date.now();
+      const controller = new AbortController();
+      const timer = setTimeout(() => {
+        controller.abort();
+      }, timeoutMs ?? DEFAULT_HTTP_PROBE_TIMEOUT_MS);
+      try {
+        const response = await fetch(url, { method: 'HEAD', signal: controller.signal });
+        return {
+          ok: response.ok,
+          status: response.status,
+          latencyMs: Math.max(1, Date.now() - start),
+        };
+      } catch (error) {
+        console.debug(`HEAD probe failed for ${url}`, error);
+        return { ok: false, status: 0, latencyMs: Math.max(1, Date.now() - start) };
+      } finally {
+        clearTimeout(timer);
+      }
+    },
     async runCommand(
       command: string,
       args: readonly string[],
@@ -415,7 +500,7 @@ export function createDesktopHostAdapter(): LauncherHostAdapter {
       if (options?.timeoutMs !== undefined) {
         runOpts.timeoutMs = options.timeoutMs;
       }
-      const invocation = resolveGrantedCommandInvocation(os.platform(), command, args);
+      const invocation = resolveGrantedCommandInvocation(os.platform(), command, args, options);
       const result = await process.run(invocation.command, [...invocation.args], runOpts);
       return {
         code: result.code ?? null,
@@ -438,7 +523,7 @@ export function createDesktopHostAdapter(): LauncherHostAdapter {
       if (options?.timeoutMs !== undefined) {
         spawnOpts.timeoutMs = options.timeoutMs;
       }
-      const invocation = resolveGrantedCommandInvocation(os.platform(), command, args);
+      const invocation = resolveGrantedCommandInvocation(os.platform(), command, args, options);
       const child = process.spawn(invocation.command, [...invocation.args], spawnOpts);
       return {
         pid: child.pid,
@@ -486,11 +571,20 @@ export function createDesktopHostAdapter(): LauncherHostAdapter {
   return adapter;
 }
 
+export interface FakeProcessSpec extends ChildEnvOverrides {
+  readonly pid: number;
+  readonly command: string;
+  readonly args: readonly string[];
+  readonly cwd?: string;
+}
+
 export interface FakeProcessController {
   readonly pid: number;
   readonly command: string;
   readonly args: readonly string[];
   readonly cwd?: string;
+  readonly env: Readonly<Record<string, string>>;
+  readonly unsetEnv: readonly string[];
   killed: boolean;
   emitStdout(line: string): void;
   emitStderr(line: string): void;
@@ -498,12 +592,10 @@ export interface FakeProcessController {
 }
 
 export function createFakeProcessHandle(
-  pid: number,
-  command: string,
-  args: readonly string[],
-  cwd?: string,
+  spec: Readonly<FakeProcessSpec>,
   onKill?: (controller: FakeProcessController) => void,
 ): { readonly handle: ProcessHandle; readonly controller: FakeProcessController } {
+  const { pid } = spec;
   const stdoutListeners: Array<(line: string) => void> = [];
   const stderrListeners: Array<(line: string) => void> = [];
   const exitListeners: Array<(result: ProcessExitEvent) => void> = [];
@@ -511,9 +603,11 @@ export function createFakeProcessHandle(
 
   const controller: FakeProcessController = {
     pid,
-    command,
-    args: [...args],
-    ...(cwd !== undefined ? { cwd } : {}),
+    command: spec.command,
+    args: [...spec.args],
+    ...(spec.cwd !== undefined ? { cwd: spec.cwd } : {}),
+    env: { ...spec.env },
+    unsetEnv: [...(spec.unsetEnv ?? [])],
     killed: false,
     emitStdout(line: string): void {
       for (const listener of stdoutListeners) {
@@ -571,6 +665,46 @@ function readStringParam(
   return typeof value === 'string' ? value : fallback;
 }
 
+/** Probe endpoint keys accepted by `host.params['probeLatenciesJson']`; `null` marks unreachable. */
+type TestProbeKey = 'npmmirror' | 'tuna' | 'official' | 'npm-npmmirror' | 'npm-official';
+
+const DEFAULT_TEST_PROBE_LATENCIES: Readonly<Record<TestProbeKey, number | null>> = {
+  npmmirror: 46,
+  tuna: 72,
+  official: 240,
+  'npm-npmmirror': 52,
+  'npm-official': 310,
+};
+
+function parseTestProbeLatencies(raw: unknown): Readonly<Record<TestProbeKey, number | null>> {
+  if (typeof raw !== 'string') {
+    return DEFAULT_TEST_PROBE_LATENCIES;
+  }
+  const parsed: unknown = JSON.parse(raw);
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new LauncherDomainError('INVALID_TEST_PARAM', 'probeLatenciesJson must be a JSON object');
+  }
+  const overrides = parsed as Record<string, unknown>;
+  const result = { ...DEFAULT_TEST_PROBE_LATENCIES };
+  for (const key of Object.keys(result) as TestProbeKey[]) {
+    const value = overrides[key];
+    if (value === null || typeof value === 'number') {
+      result[key] = value;
+    }
+  }
+  return result;
+}
+
+function testProbeKeyForUrl(url: string): TestProbeKey | null {
+  const hostname = URL.parse(url)?.hostname ?? '';
+  if (hostname === 'registry.npmmirror.com') return 'npm-npmmirror';
+  if (hostname === 'registry.npmjs.org') return 'npm-official';
+  if (hostname === 'npmmirror.com' || hostname.endsWith('.npmmirror.com')) return 'npmmirror';
+  if (hostname.endsWith('tsinghua.edu.cn')) return 'tuna';
+  if (hostname === 'nodejs.org' || hostname.endsWith('.nodejs.org')) return 'official';
+  return null;
+}
+
 /**
  * Deterministic stub adapter wired to NSH's real Storage, Clipboard, and openUrl,
  * while driving child processes and filesystem probes from test `host.params` and `host.on`.
@@ -589,6 +723,7 @@ export function createTestBridgeHostAdapter(): LauncherHostAdapter {
   const entryScriptMode = readStringParam(params, 'entryScript', 'bundle');
   const autoAnnounceUrl =
     typeof params['autoAnnounceUrl'] === 'string' ? params['autoAnnounceUrl'] : null;
+  const probeLatencies = parseTestProbeLatencies(params['probeLatenciesJson']);
 
   const effectiveAppRoot = discoveredAppRootPath.length > 0 ? discoveredAppRootPath : appRootPath;
   const files = new Map<string, string>();
@@ -721,6 +856,13 @@ export function createTestBridgeHostAdapter(): LauncherHostAdapter {
         text,
       };
     },
+    async probeUrlHead(url: string): Promise<HttpProbeResult> {
+      const key = testProbeKeyForUrl(url);
+      const latencyMs = key !== null ? probeLatencies[key] : null;
+      return latencyMs !== null
+        ? { ok: true, status: 200, latencyMs }
+        : { ok: false, status: 0, latencyMs: DEFAULT_HTTP_PROBE_TIMEOUT_MS };
+    },
     async runCommand(command: string, args: readonly string[]): Promise<CommandRunOutput> {
       if (args[0] === '--version') {
         if (nodeSource === 'none') {
@@ -741,10 +883,14 @@ export function createTestBridgeHostAdapter(): LauncherHostAdapter {
       const pid = nextPid;
       nextPid += 1;
       const { handle, controller } = createFakeProcessHandle(
-        pid,
-        command,
-        args,
-        options?.cwd,
+        {
+          pid,
+          command,
+          args,
+          ...(options?.cwd !== undefined ? { cwd: options.cwd } : {}),
+          ...(options?.env !== undefined ? { env: options.env } : {}),
+          ...(options?.unsetEnv !== undefined ? { unsetEnv: options.unsetEnv } : {}),
+        },
         (proc) => {
           proc.emitExit({ code: 0, signal: 'SIGTERM' });
           if (activeProcess === proc) {

@@ -3,11 +3,143 @@ import { Button, Input, Switch } from 'nsh/base';
 import { t } from 'nsh/i18n';
 import { assertNever } from '../model/host-adapter';
 import type { FeedbackNotice, LauncherStore } from '../model/launcher-store';
+import type {
+  ConcreteNodeMirrorId,
+  ConcreteNpmRegistryId,
+  EndpointProbeSample,
+  NetworkProbeState,
+  NodeMirrorPreference,
+  NpmRegistryPreference,
+  ProxyMode,
+} from '../model/network-probe';
 import type { NodeRuntimeState, ProvisionPhase } from '../model/node-runtime';
 import type { SettingsValidationErrorCode } from '../model/settings';
 
 export interface SettingsPanelProps {
   readonly store: LauncherStore;
+}
+
+const PROXY_MODE_OPTIONS: readonly ProxyMode[] = ['system', 'custom', 'direct'];
+const NODE_MIRROR_OPTIONS: readonly NodeMirrorPreference[] = [
+  'auto',
+  'npmmirror',
+  'tuna',
+  'official',
+];
+const NPM_REGISTRY_OPTIONS: readonly NpmRegistryPreference[] = ['auto', 'npmmirror', 'official'];
+
+function proxyModeLabel(mode: ProxyMode): string {
+  switch (mode) {
+    case 'system':
+      return t('settings.proxySystem');
+    case 'custom':
+      return t('settings.proxyCustom');
+    case 'direct':
+      return t('settings.proxyDirect');
+    default:
+      return assertNever(mode);
+  }
+}
+
+function mirrorName(id: ConcreteNodeMirrorId | ConcreteNpmRegistryId): string {
+  switch (id) {
+    case 'npmmirror':
+      return t('settings.mirrorNpmmirror');
+    case 'tuna':
+      return t('settings.mirrorTuna');
+    case 'official':
+      return t('settings.mirrorOfficial');
+    default:
+      return assertNever(id);
+  }
+}
+
+function mirrorOptionLabel(name: string, sample: EndpointProbeSample | null): string {
+  if (sample === null) {
+    return name;
+  }
+  return sample.ok && sample.latencyMs !== null
+    ? t('settings.mirrorLatency', { name, latency: String(sample.latencyMs) })
+    : t('settings.mirrorUnreachable', { name });
+}
+
+function nodeMirrorOptionLabel(option: NodeMirrorPreference, probe: NetworkProbeState): string {
+  if (option === 'auto') {
+    return t('settings.mirrorAuto');
+  }
+  return mirrorOptionLabel(
+    mirrorName(option),
+    probe.kind === 'ready' ? probe.nodeMirrors[option] : null,
+  );
+}
+
+function npmRegistryOptionLabel(option: NpmRegistryPreference, probe: NetworkProbeState): string {
+  if (option === 'auto') {
+    return t('settings.mirrorAuto');
+  }
+  return mirrorOptionLabel(
+    mirrorName(option),
+    probe.kind === 'ready' ? probe.npmRegistries[option] : null,
+  );
+}
+
+function probeSummaryText(probe: NetworkProbeState): string {
+  switch (probe.kind) {
+    case 'idle':
+      return t('settings.probeSummaryIdle');
+    case 'probing':
+      return t('settings.probeSummaryProbing');
+    case 'ready': {
+      const proxy =
+        probe.detectedSystemProxy !== null
+          ? t('settings.systemProxyDetected')
+          : t('settings.systemProxyNone');
+      const fastest = probe.fastestNodeMirror;
+      const latency = fastest !== null ? probe.nodeMirrors[fastest].latencyMs : null;
+      if (fastest === null || latency === null) {
+        return t('settings.probeSummaryNoMirror', { proxy });
+      }
+      return t('settings.probeSummaryReady', {
+        mirror: mirrorName(fastest),
+        latency: String(latency),
+        proxy,
+      });
+    }
+    default:
+      return assertNever(probe);
+  }
+}
+
+interface OptionPillProps {
+  readonly testID: string;
+  readonly selected: boolean;
+  readonly label: string;
+  readonly onPress: () => void;
+}
+
+function OptionPill(props: OptionPillProps) {
+  return (
+    <Button
+      testID={props.testID}
+      selected={props.selected}
+      onPress={props.onPress}
+      class={
+        props.selected
+          ? 'items-center rounded-lg border border-primary bg-primary px-2.5 py-1'
+          : 'items-center rounded-lg border border-border-strong bg-surface-panel px-2.5 py-1 hover:bg-accent'
+      }
+    >
+      <Text
+        class={
+          props.selected
+            ? 'text-xs font-semibold text-primary-foreground'
+            : 'text-xs font-medium text-foreground'
+        }
+      >
+        {props.label}
+      </Text>
+    </Button>
+  );
 }
 
 function formatProvisionPhase(phase: ProvisionPhase, version?: string): string {
@@ -35,6 +167,8 @@ function formatValidationError(code: SettingsValidationErrorCode): string {
       return t('settings.errorPortInvalid');
     case 'INVALID_PUBLIC_URL':
       return t('settings.errorPublicUrlInvalid');
+    case 'INVALID_PROXY_URL':
+      return t('settings.errorProxyUrlInvalid');
     default:
       return assertNever(code);
   }
@@ -143,6 +277,7 @@ export function SettingsPanel(props: SettingsPanelProps) {
     return state.kind === 'ready' ? state.binaryPath : null;
   };
   const isChinese = () => props.store.activeLocale() === 'zh-CN';
+  const networkProbe = () => props.store.networkProbeState();
 
   return (
     <View class="flex-1">
@@ -255,7 +390,99 @@ export function SettingsPanel(props: SettingsPanelProps) {
             </View>
           </View>
 
-          {/* Section 2: Node.js 24 Runtime & Application Directory (Unified Scope) */}
+          {/* Section 2: Network Proxy & Domestic Mirrors */}
+          <View class="gap-3.5 rounded-xl border border-border bg-card p-4">
+            <View class="gap-1">
+              <View class="flex-row items-center justify-between gap-2">
+                <Text class="text-xs font-semibold text-muted-foreground">
+                  {t('settings.sectionMirrors')}
+                </Text>
+                <Button
+                  testID="btn-probe-network"
+                  disabled={networkProbe().kind === 'probing'}
+                  onPress={() => {
+                    void props.store.probeNetwork();
+                  }}
+                  class="rounded-md border border-border bg-surface-panel px-2.5 py-1 hover:bg-accent disabled:opacity-45"
+                >
+                  <Text class="text-xs font-medium text-fg-secondary">
+                    {t('settings.probeNetwork')}
+                  </Text>
+                </Button>
+              </View>
+              <Text testID="network-probe-summary" class="text-xs text-muted-foreground">
+                {probeSummaryText(networkProbe())}
+              </Text>
+            </View>
+
+            <View class="gap-1.5">
+              <Text class="text-xs font-medium text-fg-secondary">
+                {t('settings.proxyModeLabel')}
+              </Text>
+              <View class="flex-row flex-wrap gap-2">
+                <Each of={PROXY_MODE_OPTIONS} key={(mode) => mode}>
+                  {(mode) => (
+                    <OptionPill
+                      testID={`proxy-${mode()}`}
+                      selected={props.store.draft().proxyMode === mode()}
+                      label={proxyModeLabel(mode())}
+                      onPress={() => props.store.updateDraft({ proxyMode: mode() })}
+                    />
+                  )}
+                </Each>
+              </View>
+              <If when={props.store.draft().proxyMode === 'custom'}>
+                <View class="gap-1">
+                  <Input
+                    testID="input-proxy-url"
+                    value={props.store.draft().proxyUrl}
+                    placeholder={t('settings.proxyUrlPlaceholder')}
+                    onChange={({ value }) => props.store.updateDraft({ proxyUrl: value })}
+                    class="rounded-lg border border-input bg-surface-elevated px-3 py-1.5 font-mono text-xs text-foreground"
+                  />
+                  <Text class="text-xs text-muted-foreground">{t('settings.proxyCustomHint')}</Text>
+                </View>
+              </If>
+            </View>
+
+            <View class="gap-1.5">
+              <Text class="text-xs font-medium text-fg-secondary">
+                {t('settings.nodeMirrorLabel')}
+              </Text>
+              <View class="flex-row flex-wrap gap-2">
+                <Each of={NODE_MIRROR_OPTIONS} key={(option) => option}>
+                  {(option) => (
+                    <OptionPill
+                      testID={`node-mirror-${option()}`}
+                      selected={props.store.draft().nodeMirror === option()}
+                      label={nodeMirrorOptionLabel(option(), networkProbe())}
+                      onPress={() => props.store.updateDraft({ nodeMirror: option() })}
+                    />
+                  )}
+                </Each>
+              </View>
+            </View>
+
+            <View class="gap-1.5">
+              <Text class="text-xs font-medium text-fg-secondary">
+                {t('settings.npmRegistryLabel')}
+              </Text>
+              <View class="flex-row flex-wrap gap-2">
+                <Each of={NPM_REGISTRY_OPTIONS} key={(option) => option}>
+                  {(option) => (
+                    <OptionPill
+                      testID={`npm-registry-${option()}`}
+                      selected={props.store.draft().npmRegistry === option()}
+                      label={npmRegistryOptionLabel(option(), networkProbe())}
+                      onPress={() => props.store.updateDraft({ npmRegistry: option() })}
+                    />
+                  )}
+                </Each>
+              </View>
+            </View>
+          </View>
+
+          {/* Section 3: Node.js 24 Runtime & Application Directory (Unified Scope) */}
           <View class="gap-3.5 rounded-xl border border-border bg-card p-4">
             <View class="flex-row items-center justify-between gap-2">
               <Text class="text-xs font-semibold text-muted-foreground">

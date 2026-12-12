@@ -1,9 +1,12 @@
 import { signal } from 'nsh';
 import type { LauncherHostAdapter, ProcessHandle } from './host-adapter';
+import { buildChildNetworkEnv, type NetworkProber, type NetworkProbeState } from './network-probe';
 import type { NodeRuntimeManager, ProvisionPhase } from './node-runtime';
 import { type LauncherSettings, parsePublicUrl } from './settings';
 
 export const MAX_LOG_LINES = 300;
+/** Upper bound a service start waits for a first network probe before falling back to defaults. */
+export const START_PROBE_TIMEOUT_MS = 2500;
 
 export type LogStream = 'stdout' | 'stderr' | 'system';
 
@@ -202,6 +205,7 @@ export interface ServiceSupervisor {
 export function createServiceSupervisor(
   hostAdapter: LauncherHostAdapter,
   runtimeManager: NodeRuntimeManager,
+  networkProber: NetworkProber,
 ): ServiceSupervisor {
   const serviceState = signal<ServiceState>({ kind: 'idle' });
   const logEntries = signal<readonly LogEntry[]>([]);
@@ -237,6 +241,14 @@ export function createServiceSupervisor(
     return logEntries()
       .map((entry) => `[${entry.timestamp}] [${entry.stream}] ${entry.text}`)
       .join('\n');
+  }
+
+  /** Waits (bounded) for a measured probe only when an `auto` preference actually needs one. */
+  async function probeStateFor(needsMeasurement: boolean): Promise<NetworkProbeState> {
+    if (!needsMeasurement) {
+      return networkProber.state();
+    }
+    return await networkProber.ensureReady(START_PROBE_TIMEOUT_MS);
   }
 
   async function start(settings: Readonly<LauncherSettings>): Promise<void> {
@@ -284,16 +296,26 @@ export function createServiceSupervisor(
         phase: 'fetching-metadata',
         detail: 'Node.js 24',
       });
-      runtime = await runtimeManager.installManagedNode24((line) => {
-        appendLog('system', line);
-        const currentRuntime = runtimeManager.state();
-        if (generation === runGeneration && currentRuntime.kind === 'installing') {
-          serviceState.set({
-            kind: 'provisioning-node',
-            phase: currentRuntime.phase,
-            detail: currentRuntime.version ?? 'Node.js 24',
-          });
-        }
+      const mirrorProbeState = await probeStateFor(settings.nodeMirror === 'auto');
+      if (generation !== runGeneration) {
+        return;
+      }
+      runtime = await runtimeManager.installManagedNode24({
+        nodeMirror: settings.nodeMirror,
+        proxyMode: settings.proxyMode,
+        proxyUrl: settings.proxyUrl,
+        probeState: mirrorProbeState,
+        onLog: (line) => {
+          appendLog('system', line);
+          const currentRuntime = runtimeManager.state();
+          if (generation === runGeneration && currentRuntime.kind === 'installing') {
+            serviceState.set({
+              kind: 'provisioning-node',
+              phase: currentRuntime.phase,
+              detail: currentRuntime.version ?? 'Node.js 24',
+            });
+          }
+        },
       });
       if (generation !== runGeneration) {
         return;
@@ -309,12 +331,26 @@ export function createServiceSupervisor(
       }
     }
 
+    const registryProbeState = await probeStateFor(settings.npmRegistry === 'auto');
+    if (generation !== runGeneration) {
+      return;
+    }
+    const networkEnv = buildChildNetworkEnv(settings, registryProbeState, hostAdapter);
+    appendLog(
+      'system',
+      `Network: proxy mode ${settings.proxyMode}, NODE_USE_ENV_PROXY=${networkEnv.env['NODE_USE_ENV_PROXY'] ?? 'unset'}, NPM_CONFIG_REGISTRY=${networkEnv.env['NPM_CONFIG_REGISTRY'] ?? 'unset'}`,
+    );
+
     const launchArgs = buildLaunchArgs(scriptPath, settings);
     appendLog('system', `Launching ${runtime.binaryPath} ${launchArgs.join(' ')}`);
 
     let child: ProcessHandle;
     try {
-      child = hostAdapter.spawnProcess(runtime.binaryPath, launchArgs, { cwd: appRoot });
+      child = hostAdapter.spawnProcess(runtime.binaryPath, launchArgs, {
+        cwd: appRoot,
+        env: networkEnv.env,
+        unsetEnv: networkEnv.unsetEnv,
+      });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       appendLog('stderr', `Failed to spawn Virtualism host: ${message}`);
