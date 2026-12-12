@@ -22,7 +22,7 @@ import {
   type SessionId,
   type TurnEffectsPayload,
 } from '@virtualism/shared';
-import { Bug, Cpu, MessageSquareText, PanelLeft, Play, Plus, RefreshCw } from 'lucide-react';
+import { Bug, MessageSquareText, PanelLeft, Play, Plus, RefreshCw } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { z } from 'zod';
 import { CharacterAvatarBadge } from '../entities/character-card.ts';
@@ -36,6 +36,7 @@ import { createSendTurnController } from '../features/send-turn.ts';
 import { isStudioAgentSessionSummary } from '../features/studio-agent.ts';
 import { formatFluentAttribute, formatFluentMessage } from '../shared/i18n.ts';
 import type {
+  SelectedModelRoute,
   StoryActionOutcome,
   StoryLocalActionInput,
   StoryRenderActions,
@@ -63,6 +64,13 @@ import { ChatComposerWidget } from '../widgets/chat-composer.tsx';
 import { ChatConversationStream } from '../widgets/chat-thread.tsx';
 import { collectCatalogTags } from '../widgets/prompt-lanes-board.tsx';
 import { StoryStageWidget } from '../widgets/story-stage.tsx';
+import {
+  type ChatModelCatalogSnapshot,
+  ChatModelToolbar,
+  findCatalogModel,
+  resolveActiveModelSelection,
+  resolveEffortForModel,
+} from './chat/ui/chat-model-toolbar.tsx';
 
 interface PlayableStoryCardEntry {
   readonly layer: PromptLayerDef;
@@ -118,15 +126,7 @@ function buildPlayableStoryCards(
 
 const a2uiSurfacesMapSchema = z.record(z.string(), a2uiSurfaceSnapshotSchema);
 
-interface ChatModelCatalogSnapshot {
-  readonly defaultProvider: string;
-  readonly defaultModel: string;
-  readonly groups: ReadonlyArray<{
-    readonly id: string;
-    readonly name: string;
-    readonly models: ReadonlyArray<{ readonly id: string; readonly name: string }>;
-  }>;
-}
+const LAUNCHER_MODEL_TARGET_KEY = '__launcher__' as const;
 
 function parseA2UISurfaces(raw: unknown): Readonly<Record<string, A2UISurfaceSnapshot>> {
   const parsed = a2uiSurfacesMapSchema.safeParse(raw);
@@ -182,8 +182,13 @@ export function ChatPage() {
   const [selectedTag, setSelectedTag] = useState<string | null>(null);
   const [selectedOpenings, setSelectedOpenings] = useState<Readonly<Record<string, string>>>({});
   const [modelCatalog, setModelCatalog] = useState<ChatModelCatalogSnapshot | null>(null);
+  const [optimisticModels, setOptimisticModels] = useState<
+    Readonly<Record<string, SelectedModelRoute>>
+  >({});
+  const [switchingModel, setSwitchingModel] = useState(false);
   const [showSessions, setShowSessions] = useState(true);
   const [showDebugObservability, setShowDebugObservability] = useState(false);
+  const [isImmersiveStage, setIsImmersiveStage] = useState(false);
   const [isStreaming, setIsStreaming] = useState(false);
   const [streamError, setStreamError] = useState<string | null>(null);
   const [a2uiSurfaces, setA2UISurfaces] = useState<Readonly<Record<string, A2UISurfaceSnapshot>>>(
@@ -192,8 +197,16 @@ export function ChatPage() {
 
   const activeSessionIdRef = useRef(activeSessionId);
   activeSessionIdRef.current = activeSessionId;
+  const optimisticModelsRef = useRef(optimisticModels);
+  optimisticModelsRef.current = optimisticModels;
+  const modelCatalogRef = useRef(modelCatalog);
+  modelCatalogRef.current = modelCatalog;
   const userChoseLauncherRef = useRef(false);
   const lastAutoCollapsedSessionKeyRef = useRef<string | null>(null);
+  const prevTimelineModelRef = useRef<{
+    readonly sessionId: SessionId | undefined;
+    readonly route: SelectedModelRoute | undefined;
+  }>({ sessionId: undefined, route: undefined });
 
   const turnStore = useMemo(() => createTurnStreamStore(), []);
   const worldStateStore = useMemo(() => createWorldStateDiffStore(), []);
@@ -293,13 +306,36 @@ export function ChatPage() {
       ]);
 
       if (modelsRes?.ok) {
+        const defaultEffort = modelsRes.value.default.reasoningEffort;
         setModelCatalog({
           defaultProvider: modelsRes.value.default.provider,
           defaultModel: modelsRes.value.default.model,
+          ...(defaultEffort !== undefined && defaultEffort.length > 0
+            ? { defaultReasoningEffort: defaultEffort }
+            : {}),
           groups: modelsRes.value.groups.map((g) => ({
             id: g.id,
             name: g.name,
-            models: g.models.map((m) => ({ id: m.id, name: m.name })),
+            models: g.models.map((m) => ({
+              id: m.id,
+              name: m.name,
+              ...(m.reasoning !== undefined
+                ? {
+                    reasoning: {
+                      efforts: m.reasoning.efforts.map((effort) => ({
+                        id: effort.id,
+                        name: effort.name,
+                        ...(effort.description !== undefined
+                          ? { description: effort.description }
+                          : {}),
+                      })),
+                      ...(m.reasoning.defaultEffort !== undefined
+                        ? { defaultEffort: m.reasoning.defaultEffort }
+                        : {}),
+                    },
+                  }
+                : {}),
+            })),
           })),
         });
       }
@@ -709,34 +745,200 @@ export function ChatPage() {
     };
   }, [activeSessionId, remote, turnStore, worldStateStore, branchStore, liveSession]);
 
-  const hasRoutableModels = useMemo(() => {
-    if (modelCatalog === null) {
-      return false;
+  // Clear any per-session optimistic override once a newer authoritative `model/selection`
+  // or `request/header` route settles for the same active session.
+  useEffect(() => {
+    const prev = prevTimelineModelRef.current;
+    if (
+      activeSessionId !== undefined &&
+      prev.sessionId === activeSessionId &&
+      timeline.selectedModel !== undefined &&
+      timeline.selectedModel !== prev.route
+    ) {
+      setOptimisticModels((current) => {
+        if (!Object.hasOwn(current, activeSessionId)) {
+          return current;
+        }
+        const next = { ...current };
+        delete next[activeSessionId];
+        return next;
+      });
     }
-    return modelCatalog.groups.some((group) => group.models.length > 0);
-  }, [modelCatalog]);
+    prevTimelineModelRef.current = {
+      sessionId: activeSessionId,
+      route: timeline.selectedModel,
+    };
+  }, [activeSessionId, timeline.selectedModel]);
 
-  const activeModelLabel = useMemo(() => {
+  const selectionTargetKey = activeSessionId ?? LAUNCHER_MODEL_TARGET_KEY;
+  const optimisticModelForTarget = optimisticModels[selectionTargetKey];
+  const sessionModelForTarget = activeSessionId !== undefined ? timeline.selectedModel : undefined;
+
+  const activeModelSelection = useMemo<SelectedModelRoute | null>(() => {
     if (modelCatalog === null) {
       return null;
     }
-    const findLabel = (providerId: string, modelId: string): string | undefined => {
-      const group = modelCatalog.groups.find((g) => g.id === providerId);
-      const model = group?.models.find((m) => m.id === modelId);
-      return model?.name;
-    };
-    if (timeline.selectedModel !== undefined) {
-      const matched = findLabel(timeline.selectedModel.provider, timeline.selectedModel.model);
-      if (matched !== undefined) {
-        return matched;
+    return resolveActiveModelSelection(
+      modelCatalog,
+      optimisticModelForTarget,
+      sessionModelForTarget,
+    );
+  }, [modelCatalog, optimisticModelForTarget, sessionModelForTarget]);
+
+  const activeModelLabel = useMemo(() => {
+    if (modelCatalog === null || activeModelSelection === null) {
+      return null;
+    }
+    return (
+      findCatalogModel(modelCatalog, activeModelSelection.provider, activeModelSelection.model)
+        ?.model.name ?? null
+    );
+  }, [modelCatalog, activeModelSelection]);
+
+  const commitModelSelection = useCallback(
+    async (nextSelection: Readonly<SelectedModelRoute>): Promise<void> => {
+      const targetSessionId = activeSessionIdRef.current;
+      const targetKey = targetSessionId ?? LAUNCHER_MODEL_TARGET_KEY;
+      const prevOptimistic = optimisticModelsRef.current[targetKey];
+      const prevCatalog = modelCatalogRef.current;
+
+      setOptimisticModels((prev) => ({ ...prev, [targetKey]: nextSelection }));
+      setModelCatalog((prev) => {
+        if (prev === null) {
+          return null;
+        }
+        const { defaultReasoningEffort: _prevEffort, ...rest } = prev;
+        return {
+          ...rest,
+          defaultProvider: nextSelection.provider,
+          defaultModel: nextSelection.model,
+          ...(nextSelection.reasoningEffort !== undefined
+            ? { defaultReasoningEffort: nextSelection.reasoningEffort }
+            : {}),
+        };
+      });
+
+      const revertOptimistic = (): void => {
+        setOptimisticModels((prev) => {
+          const next = { ...prev };
+          if (prevOptimistic !== undefined) {
+            next[targetKey] = prevOptimistic;
+          } else {
+            delete next[targetKey];
+          }
+          return next;
+        });
+        if (prevCatalog !== null) {
+          setModelCatalog((current) => {
+            if (current === null) {
+              return null;
+            }
+            const { defaultReasoningEffort: _currEffort, ...rest } = current;
+            return {
+              ...rest,
+              defaultProvider: prevCatalog.defaultProvider,
+              defaultModel: prevCatalog.defaultModel,
+              ...(prevCatalog.defaultReasoningEffort !== undefined
+                ? { defaultReasoningEffort: prevCatalog.defaultReasoningEffort }
+                : {}),
+            };
+          });
+        }
+      };
+
+      setSwitchingModel(true);
+      try {
+        if (targetSessionId !== undefined) {
+          const sessionNs: unknown = Reflect.get(remote, 'session');
+          const hasSelectModel =
+            typeof sessionNs === 'object' &&
+            sessionNs !== null &&
+            typeof Reflect.get(sessionNs, 'selectModel') === 'function';
+
+          const result = hasSelectModel
+            ? await remote.session.selectModel({
+                sessionId: targetSessionId,
+                provider: nextSelection.provider,
+                model: nextSelection.model,
+                ...(nextSelection.reasoningEffort !== undefined
+                  ? { reasoningEffort: nextSelection.reasoningEffort }
+                  : {}),
+              })
+            : await rpc.call('models/setDefault', {
+                provider: nextSelection.provider,
+                model: nextSelection.model,
+                ...(nextSelection.reasoningEffort !== undefined
+                  ? { reasoningEffort: nextSelection.reasoningEffort }
+                  : {}),
+              });
+
+          if (!result.ok) {
+            revertOptimistic();
+          }
+        } else {
+          const result = await rpc.call('models/setDefault', {
+            provider: nextSelection.provider,
+            model: nextSelection.model,
+            ...(nextSelection.reasoningEffort !== undefined
+              ? { reasoningEffort: nextSelection.reasoningEffort }
+              : {}),
+          });
+          if (!result.ok) {
+            revertOptimistic();
+          }
+        }
+      } catch {
+        revertOptimistic();
+      } finally {
+        setSwitchingModel(false);
       }
+    },
+    [remote, rpc],
+  );
+
+  const handleSelectModel = useCallback(
+    (provider: string, model: string): void => {
+      if (modelCatalog === null) {
+        return;
+      }
+      const targetModel = findCatalogModel(modelCatalog, provider, model)?.model;
+      const nextEffort = resolveEffortForModel(targetModel, activeModelSelection?.reasoningEffort);
+      void commitModelSelection({
+        provider,
+        model,
+        ...(nextEffort !== undefined ? { reasoningEffort: nextEffort } : {}),
+      });
+    },
+    [modelCatalog, activeModelSelection?.reasoningEffort, commitModelSelection],
+  );
+
+  const handleSelectThinkingEffort = useCallback(
+    (effortId: string): void => {
+      if (modelCatalog === null || activeModelSelection === null) {
+        return;
+      }
+      const targetModel = findCatalogModel(
+        modelCatalog,
+        activeModelSelection.provider,
+        activeModelSelection.model,
+      )?.model;
+      const nextEffort = resolveEffortForModel(targetModel, effortId);
+      void commitModelSelection({
+        provider: activeModelSelection.provider,
+        model: activeModelSelection.model,
+        ...(nextEffort !== undefined ? { reasoningEffort: nextEffort } : {}),
+      });
+    },
+    [modelCatalog, activeModelSelection, commitModelSelection],
+  );
+
+  const handleImmersiveChange = useCallback((immersive: boolean): void => {
+    setIsImmersiveStage(immersive);
+    if (immersive) {
+      setShowSessions(false);
+      setShowDebugObservability(false);
     }
-    const defaultMatched = findLabel(modelCatalog.defaultProvider, modelCatalog.defaultModel);
-    if (defaultMatched !== undefined) {
-      return defaultMatched;
-    }
-    return modelCatalog.groups[0]?.models[0]?.name ?? null;
-  }, [timeline.selectedModel, modelCatalog]);
+  }, []);
 
   const handleLaunchStory = async (
     entry: Readonly<PlayableStoryCardEntry>,
@@ -777,13 +979,26 @@ export function ChatPage() {
     }
   };
 
+  const modelToolbar = (
+    <ChatModelToolbar
+      catalog={modelCatalog}
+      activeSelection={activeModelSelection}
+      disabled={switchingModel}
+      onSelectModel={handleSelectModel}
+      onSelectEffort={handleSelectThinkingEffort}
+      onOpenModelSettings={() => openSettings('models')}
+    />
+  );
+
   const storyLauncherContent = (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-surface-canvas">
-      <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border-subtle px-4">
+      <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border-subtle px-3">
         <div className="flex items-center gap-2">
           <Button
             variant={showSessions ? 'secondary' : 'ghost'}
             size="icon"
+            className="h-8 w-8"
+            data-toggle-chat-sessions="true"
             aria-pressed={showSessions}
             aria-label={formatFluentAttribute(l10n, 'chat-page-toggle-sessions', 'aria-label')}
             title={formatFluentAttribute(l10n, 'chat-page-toggle-sessions', 'title')}
@@ -793,22 +1008,7 @@ export function ChatPage() {
           </Button>
         </div>
 
-        <div className="flex items-center gap-2">
-          {hasRoutableModels && activeModelLabel !== null && (
-            <Badge
-              variant="muted"
-              className="hidden max-w-44 truncate font-normal text-fg-muted sm:inline-flex"
-            >
-              {activeModelLabel}
-            </Badge>
-          )}
-          {modelCatalog !== null && !hasRoutableModels && (
-            <Button variant="outline" size="sm" onClick={() => openSettings('models')}>
-              <Cpu className="h-3.5 w-3.5 text-accent-primary" aria-hidden="true" />
-              <span>{formatFluentMessage(l10n, 'chat-page-configure-models')}</span>
-            </Button>
-          )}
-        </div>
+        <div className="flex items-center gap-2">{modelToolbar}</div>
       </header>
 
       <div className="min-h-0 flex-1 overflow-y-auto">
@@ -1027,6 +1227,7 @@ export function ChatPage() {
       <StoryStageWidget
         data={storyData}
         actions={storyActions}
+        onImmersiveChange={handleImmersiveChange}
         {...(timeline.activeToolNames !== undefined
           ? { activeToolCount: timeline.activeToolNames.length }
           : {})}
@@ -1049,53 +1250,42 @@ export function ChatPage() {
             />
           ),
         }}
+        leadingControls={
+          <Button
+            variant={showSessions ? 'secondary' : 'ghost'}
+            size="icon"
+            className="h-8 w-8 shrink-0"
+            data-toggle-chat-sessions="true"
+            aria-pressed={showSessions}
+            aria-label={formatFluentAttribute(l10n, 'chat-page-toggle-sessions', 'aria-label')}
+            title={formatFluentAttribute(l10n, 'chat-page-toggle-sessions', 'title')}
+            onClick={() => setShowSessions((prev) => !prev)}
+          >
+            <PanelLeft className="h-4 w-4" aria-hidden="true" />
+          </Button>
+        }
+        modelControls={modelToolbar}
         shellControls={
-          <div className="flex items-center gap-1.5">
-            {hasRoutableModels && activeModelLabel !== null && (
-              <Badge
-                variant="muted"
-                className="hidden max-w-44 truncate font-normal text-fg-muted sm:inline-flex"
-              >
-                {activeModelLabel}
-              </Badge>
+          <Button
+            variant={showDebugObservability ? 'secondary' : 'ghost'}
+            size="icon"
+            className="h-8 w-8 shrink-0"
+            data-toggle-debug-observability="true"
+            aria-pressed={showDebugObservability}
+            aria-label={formatFluentAttribute(
+              l10n,
+              'chat-page-toggle-debug-observability',
+              'aria-label',
             )}
-            {modelCatalog !== null && !hasRoutableModels && (
-              <Button variant="outline" size="sm" onClick={() => openSettings('models')}>
-                <Cpu className="h-3.5 w-3.5 text-accent-primary" aria-hidden="true" />
-                <span>{formatFluentMessage(l10n, 'chat-page-configure-models')}</span>
-              </Button>
-            )}
-
-            <Button
-              variant={showSessions ? 'secondary' : 'ghost'}
-              size="icon"
-              aria-pressed={showSessions}
-              aria-label={formatFluentAttribute(l10n, 'chat-page-toggle-sessions', 'aria-label')}
-              title={formatFluentAttribute(l10n, 'chat-page-toggle-sessions', 'title')}
-              onClick={() => setShowSessions((prev) => !prev)}
-            >
-              <PanelLeft className="h-4 w-4" aria-hidden="true" />
-            </Button>
-            <Button
-              variant={showDebugObservability ? 'secondary' : 'ghost'}
-              size="icon"
-              data-toggle-debug-observability="true"
-              aria-pressed={showDebugObservability}
-              aria-label={formatFluentAttribute(
-                l10n,
-                'chat-page-toggle-debug-observability',
-                'aria-label',
-              )}
-              title={formatFluentAttribute(l10n, 'chat-page-toggle-debug-observability', 'title')}
-              onClick={() => setShowDebugObservability((prev) => !prev)}
-            >
-              <Bug className="h-4 w-4" aria-hidden="true" />
-            </Button>
-          </div>
+            title={formatFluentAttribute(l10n, 'chat-page-toggle-debug-observability', 'title')}
+            onClick={() => setShowDebugObservability((prev) => !prev)}
+          >
+            <Bug className="h-4 w-4" aria-hidden="true" />
+          </Button>
         }
       />
 
-      {showDebugObservability && (
+      {!isImmersiveStage && showDebugObservability && (
         <DebugObservabilityPanel
           {...(activeSessionId !== undefined ? { sessionId: activeSessionId } : {})}
           mode={timeline.mode}
@@ -1114,7 +1304,7 @@ export function ChatPage() {
 
   return (
     <div className="flex h-full min-h-0 w-full overflow-hidden bg-surface-canvas text-fg-primary">
-      {showSessions && (
+      {!isImmersiveStage && showSessions && (
         <aside className="flex h-full w-64 shrink-0 flex-col border-r border-border-subtle bg-surface-panel">
           <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border-subtle px-3">
             <h2 className="text-sm font-semibold text-fg-primary">

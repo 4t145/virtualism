@@ -1,8 +1,8 @@
 import { useLocalization } from '@fluent/react';
-import { Flame, LayoutGrid, MessageSquareText, Settings } from 'lucide-react';
+import { LayoutGrid, MessageSquareText, Settings } from 'lucide-react';
 import { formatFluentAttribute, formatFluentMessage } from '../shared/i18n.ts';
 import type { TavernMainPanelId } from '../shared/slots.ts';
-import { Button, cn, Separator, useTavernShell } from '../shared/ui.ts';
+import { BrandMark, Button, cn, Separator, useTavernShell } from '../shared/ui.ts';
 
 interface NavDestination {
   readonly id: TavernMainPanelId;
@@ -28,21 +28,20 @@ export function NavRail({ className }: NavRailProps) {
     <nav
       aria-label={formatFluentAttribute(l10n, 'nav-rail-aria', 'aria-label')}
       className={cn(
-        'flex h-full w-16 shrink-0 flex-col items-center justify-between border-r border-border-subtle bg-surface-panel py-3',
+        'flex h-full w-16 shrink-0 flex-col items-center justify-between border-r border-border-subtle bg-surface-panel pb-3',
         className,
       )}
     >
-      <div className="flex flex-col items-center gap-2">
+      <div className="flex w-full flex-col items-center">
         <div
           title={formatFluentMessage(l10n, 'app-brand-name')}
-          className="mb-1 flex h-10 w-10 items-center justify-center rounded-xl bg-accent-primary text-accent-foreground shadow-sm"
+          data-nav-rail-brand="true"
+          className="flex h-12 w-full shrink-0 items-center justify-center border-b border-border-subtle"
         >
-          <Flame className="h-5 w-5" aria-hidden="true" />
+          <BrandMark className="h-8 w-8 drop-shadow-xs" />
         </div>
 
-        <Separator className="my-1 w-8" />
-
-        <div className="flex flex-col items-center gap-1.5">
+        <div className="flex flex-col items-center gap-1.5 pt-3">
           {WORKSPACE_NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = activePanel === item.id;

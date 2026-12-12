@@ -760,4 +760,144 @@ describe('widgets/story-stage DefaultStoryRenderer stage & hud modes', () => {
       themeCtrl.dispose();
     }
   });
+
+  it('renders leadingControls on far left of header, collapses fallback narrative pane in immersive fullscreen, uses retracted pull-tab, and exits via Escape', () => {
+    const i18nCtrl = createTavernI18nService({ initialLocale: 'en-US' });
+    const disposeHud = i18nCtrl.service.registerResources({
+      namespace: 'entities.sandbox-hud',
+      resources: { 'en-US': sandboxHudEnUs, 'zh-CN': sandboxHudZhCn },
+    });
+    const disposeStage = i18nCtrl.service.registerResources({
+      namespace: 'widgets.story-stage',
+      resources: { 'en-US': storyStageEnUs, 'zh-CN': storyStageZhCn },
+    });
+    const themeCtrl = createTavernThemeService({ initialPreference: 'dark' });
+    const a2ui = createTavernA2UIService();
+    const storyUI = createTavernStoryUIService(DefaultStoryRenderer);
+    const liveSession = createTavernLiveSessionBridge();
+    const immersiveEvents: boolean[] = [];
+
+    const shellValue: TavernShellContextValue = {
+      theme: themeCtrl.service,
+      i18n: i18nCtrl.service,
+      a2ui,
+      storyUI,
+      liveSession,
+      rpc: createTavernRpcClient({
+        call: async () => ({
+          ok: false,
+          error: { code: 'UNUSED', message: 'unused', details: {} },
+        }),
+      }),
+      remote: {} as TavernShellContextValue['remote'],
+      activePanel: 'chat',
+      previousWorkspacePanel: 'chat',
+      activeSettingsSection: 'appearance',
+      setActivePanel: () => undefined,
+      openSettings: () => undefined,
+      setSettingsSection: () => undefined,
+      exitSettings: () => undefined,
+      activeSessionId: undefined,
+      setActiveSessionId: () => undefined,
+      renderSlot: () => null,
+      SessionProvider: ({ children }) => <>{children}</>,
+    };
+
+    const incompleteStageSurface: SandboxUiSurfaceDef = {
+      title: 'WIP Stage HUD',
+      mode: 'stage',
+      html: '<main id="wip-stage">Canvas without turns bridge</main>',
+    };
+
+    try {
+      const { container, unmount } = render(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <TavernShellProvider value={shellValue}>
+            <StoryStageWidget
+              data={createStageData(incompleteStageSurface, 'sess-immersive-1')}
+              actions={createStubActions()}
+              onImmersiveChange={(active) => {
+                immersiveEvents.push(active);
+              }}
+              leadingControls={
+                <button type="button" data-toggle-chat-sessions="true">
+                  Sessions
+                </button>
+              }
+              modelControls={<div data-test-model-controls="true">Model Bar</div>}
+              parts={{
+                conversationStream: <div data-test-stream="true">Fallback Stream</div>,
+                composer: <div data-test-composer="true">Fallback Composer</div>,
+              }}
+            />
+          </TavernShellProvider>
+        </LocalizationProvider>,
+      );
+
+      // 1. leadingControls sits inside the far-left header cluster immediately before <h2>
+      const header = container.querySelector('header');
+      expect(header).not.toBeNull();
+      const leftCluster = header?.firstElementChild;
+      const sessionsToggle = leftCluster?.querySelector('[data-toggle-chat-sessions="true"]');
+      const titleEl = leftCluster?.querySelector('h2');
+      expect(sessionsToggle).not.toBeNull();
+      expect(titleEl).not.toBeNull();
+      if (sessionsToggle instanceof Element && titleEl instanceof Element) {
+        expect(
+          Boolean(
+            sessionsToggle.compareDocumentPosition(titleEl) & Node.DOCUMENT_POSITION_FOLLOWING,
+          ),
+        ).toBe(true);
+      }
+      expect(header?.querySelector('[data-test-model-controls="true"]')).not.toBeNull();
+
+      // 2. Right-hand fallback dialogue column is visible before immersive mode
+      expect(container.querySelector('[data-stage-fallback-narrative-pane="true"]')).not.toBeNull();
+
+      // 3. Enter Immersive Fullscreen -> notifies parent, collapses fallback right pane, renders retracted pull-tab
+      const enterImmersiveBtn = header?.querySelector('[data-toggle-immersive-stage="true"]');
+      expect(enterImmersiveBtn).not.toBeNull();
+      if (enterImmersiveBtn instanceof HTMLElement) {
+        fireEvent.click(enterImmersiveBtn);
+      }
+
+      expect(immersiveEvents.at(-1)).toBe(true);
+      expect(container.querySelector('[data-stage-fallback-narrative-pane="true"]')).toBeNull();
+      expect(container.querySelector('[data-restore-stage-fallback-chat="true"]')).toBeNull();
+
+      const floatingBar = container.querySelector('[data-immersive-floating-bar="true"]');
+      expect(floatingBar).not.toBeNull();
+      expect(floatingBar?.className).toContain('-translate-y-[calc(100%-6px)]');
+      const pullTab = floatingBar?.querySelector('[data-immersive-pull-tab="true"]');
+      expect(pullTab).not.toBeNull();
+      expect(pullTab?.getAttribute('aria-expanded')).toBe('false');
+
+      // Clicking pull-tab pins the drawer open for touch devices
+      if (pullTab instanceof HTMLElement) {
+        fireEvent.click(pullTab);
+      }
+      expect(pullTab?.getAttribute('aria-expanded')).toBe('true');
+      expect(floatingBar?.className).toContain('translate-y-0');
+
+      // 4. Pressing Escape exits immersive fullscreen and restores header + fallback dialogue column
+      fireEvent.keyDown(window, { key: 'Escape' });
+      expect(immersiveEvents.at(-1)).toBe(false);
+      expect(container.querySelector('header')).not.toBeNull();
+      expect(container.querySelector('[data-stage-fallback-narrative-pane="true"]')).not.toBeNull();
+
+      // Unmount while immersive resets parent callback to false cleanly
+      const reEnterBtn = container.querySelector('[data-toggle-immersive-stage="true"]');
+      if (reEnterBtn instanceof HTMLElement) {
+        fireEvent.click(reEnterBtn);
+      }
+      expect(immersiveEvents.at(-1)).toBe(true);
+      unmount();
+      expect(immersiveEvents.at(-1)).toBe(false);
+    } finally {
+      disposeStage();
+      disposeHud();
+      i18nCtrl.dispose();
+      themeCtrl.dispose();
+    }
+  });
 });

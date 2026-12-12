@@ -420,6 +420,8 @@ export interface DefaultStoryRendererProps extends StoryRendererProps {
   readonly onToggleStageClassic?: () => void;
   /** When true, mounts `'stage'` `<SandboxUiFrame>` 100% edge-to-edge without an inner title bar. */
   readonly hideStageChrome?: boolean;
+  /** When true, immersive fullscreen mode collapses any fallback right dialogue pane & restore pill. */
+  readonly immersiveStage?: boolean;
 }
 
 /**
@@ -439,6 +441,7 @@ export function DefaultStoryRenderer({
   stageClassicOverride,
   onToggleStageClassic,
   hideStageChrome = false,
+  immersiveStage = false,
 }: DefaultStoryRendererProps) {
   const { l10n } = useLocalization();
 
@@ -595,7 +598,7 @@ export function DefaultStoryRenderer({
       />
     );
 
-    if (stageHasNarrativeBridge || dismissedStageFallbackChat) {
+    if (immersiveStage || stageHasNarrativeBridge || dismissedStageFallbackChat) {
       return (
         <div
           data-default-story-renderer="true"
@@ -613,7 +616,7 @@ export function DefaultStoryRenderer({
 
           {stageFrame}
 
-          {!stageHasNarrativeBridge && dismissedStageFallbackChat && (
+          {!immersiveStage && !stageHasNarrativeBridge && dismissedStageFallbackChat && (
             <Button
               type="button"
               variant="secondary"

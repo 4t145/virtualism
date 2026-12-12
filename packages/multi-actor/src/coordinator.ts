@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Context } from '@deepseek-ai/cordis';
-import type { Agent, AgentRegistry } from '@deepseek-ai/dsh-agent';
+import { type Agent, type AgentRegistry, installModelSelection } from '@deepseek-ai/dsh-agent';
 import type AgentDefaultModelConfig from '@deepseek-ai/dsh-agent-default-model';
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
 import { extractTextContent } from '@deepseek-ai/dsh-llm/message';
@@ -469,6 +469,15 @@ export class VirtualismRoomCoordinator {
       const resumed = await this.deps.agents.resume({
         resumeSessionId: roomSessionId,
         ...(agentOptions !== undefined ? { agentOptions } : {}),
+        setup: (agentCtx) => {
+          if (
+            typeof agentCtx === 'object' &&
+            agentCtx !== null &&
+            typeof Reflect.get(agentCtx, 'on') === 'function'
+          ) {
+            installModelSelection(agentCtx);
+          }
+        },
         signal,
       });
       return { agent: resumed.agent, session: resumed.agent.session };

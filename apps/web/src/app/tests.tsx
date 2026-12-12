@@ -628,8 +628,12 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
     expect(slotCore.entries('tavern.overlay.modal')).toHaveLength(1);
     expect(slotCore.spec('tavern.message.bubble.addon')).toBeDefined();
     expect(slotCore.spec('tavern.sidebar.right')).toBeDefined();
+    const mountedFavicon = document.head.querySelector('link[data-vt-brand-favicon="true"]');
+    expect(mountedFavicon).not.toBeNull();
+    expect(mountedFavicon?.getAttribute('href')).toContain('data:image/png;base64,');
 
     await shellFork.dispose();
+    expect(document.head.querySelector('link[data-vt-brand-favicon="true"]')).toBeNull();
     expect(rootCtx.get('tavernTheme')).toBeUndefined();
     expect(rootCtx.get('tavernI18n')).toBeUndefined();
     expect(rootCtx.get('tavernA2UI')).toBeUndefined();
@@ -1235,8 +1239,14 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       );
 
       try {
-        // 1. NavRail holds strictly the 2 pure spaces (Theater & Studio) + bottom Settings entry.
+        // 1. NavRail holds strictly the 2 pure spaces (Theater & Studio) + bottom Settings entry,
+        // and its brand header matches the exact 48px (`h-12 border-b`) sidebar header horizon.
         const nav = screen.getByRole('navigation', { name: 'Primary navigation' });
+        const navBrand = nav.querySelector('[data-nav-rail-brand="true"]');
+        expect(navBrand).not.toBeNull();
+        expect(navBrand?.className).toContain('h-12');
+        expect(navBrand?.className).toContain('border-b');
+        expect(nav.querySelector('[data-vt-brand-mark="tactile"]')).not.toBeNull();
         const navButtons = within(nav).getAllByRole('button');
         expect(navButtons.map((btn) => btn.getAttribute('aria-label'))).toEqual([
           'Theater',
@@ -1248,11 +1258,14 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         expect(within(nav).queryByRole('button', { name: /color scheme/i })).toBeNull();
         expect(within(nav).queryByRole('button', { name: /interface language/i })).toBeNull();
 
-        // 2. ChatPage header has no model combobox dropdown or settings gear icon.
+        // 2. ChatPage header hosts live model selector + calm disabled thinking effort pill for non-reasoning models.
         await waitFor(() => {
-          expect(screen.getByText('DeepSeek Chat')).toBeTruthy();
+          const modelSelect = view.container.querySelector('[data-chat-model-select="true"]');
+          expect(modelSelect).not.toBeNull();
+          expect(modelSelect?.textContent).toContain('DeepSeek Chat');
+          const thinkingPill = view.container.querySelector('[data-chat-thinking-select="true"]');
+          expect(thinkingPill?.getAttribute('data-thinking-configurable')).toBe('false');
         });
-        expect(screen.queryByRole('combobox')).toBeNull();
 
         // 2b. Legacy 'library' navigation normalizes smoothly to 'canvas' (IDE Studio).
         navStore.setActivePanel('library');
@@ -1948,14 +1961,27 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         expect(storyStageEl.querySelector('[data-toggle-world-sheet="true"]')).toBeNull();
       }
 
-      // 2. DebugObservabilityPanel owns runtime context + KV Cache waterline & triggerHits telemetry
+      // 2. DebugObservabilityPanel owns runtime context + compact 2-level KV Cache waterline & triggerHits telemetry
       const debugEl = container.querySelector('[data-debug-observability="true"]');
       expect(debugEl).not.toBeNull();
       await waitFor(() => {
+        expect(screen.getByText('0 Tools (Pure Conversation)')).toBeTruthy();
+        expect(debugEl?.querySelector('[data-cache-turn-toggle="1-1"]')).not.toBeNull();
+      });
+      // Level 2 details are collapsed by default; Level 1 shows trigger count pill
+      expect(debugEl?.querySelector('[data-cache-turn-details="1-1"]')).toBeNull();
+      expect(
+        debugEl?.querySelector('[data-cache-turn-trigger-pill="true"]')?.textContent,
+      ).toContain('1 trig');
+      const turnToggleBtn = debugEl?.querySelector('[data-cache-turn-toggle="1-1"]');
+      if (turnToggleBtn instanceof HTMLElement) {
+        fireEvent.click(turnToggleBtn);
+      }
+      await waitFor(() => {
+        expect(debugEl?.querySelector('[data-cache-turn-details="1-1"]')).not.toBeNull();
         expect(screen.getByText('Lore: mem-cocoa')).toBeTruthy();
         expect(screen.getByText('builtin:bm25')).toBeTruthy();
         expect(screen.getByText('Tail Budget 120 / 1,600 tok')).toBeTruthy();
-        expect(screen.getByText('0 Tools (Pure Conversation)')).toBeTruthy();
       });
       expect(container.querySelectorAll('[data-cache-diagnostics="true"]')).toHaveLength(1);
 
@@ -6377,6 +6403,400 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       i18nCtrl.dispose();
       themeCtrl.dispose();
       clearPersistedWorkspace();
+    }
+  });
+
+  it('supports anytime live Model + Thinking Effort switching (launcher & active session), left-side Sessions toggle, and full left/right sidebar collapse on immersive fullscreen', async () => {
+    const i18nCtrl = createTavernI18nService({ initialLocale: 'en-US' });
+    const disposeSlices = registerBuiltInSliceI18nResources(i18nCtrl.service);
+    const themeCtrl = createTavernThemeService({ initialPreference: 'dark' });
+    const a2ui = createTavernA2UIService();
+    const storyUI = createTavernStoryUIService(DefaultStoryRenderer);
+    const liveSession = createTavernLiveSessionBridge();
+    const sessionId = SessionId('sess-ux-live-1');
+
+    const setDefaultCalls: Array<Record<string, unknown>> = [];
+    const selectModelCalls: Array<Record<string, unknown>> = [];
+
+    const rpc = createTavernRpcClient({
+      async call(_channel, endpoint, payload) {
+        if (endpoint === 'layers/list') {
+          return { ok: true, value: { layers: [] } };
+        }
+        if (endpoint === 'assets/list') {
+          return {
+            ok: true,
+            value: { packages: [], layers: [], pendingCodeTrust: [] },
+          };
+        }
+        if (endpoint === 'models/setDefault') {
+          const parsed = VIRTUALISM_RPC_SCHEMAS['models/setDefault'].request.parse(payload);
+          setDefaultCalls.push(parsed as unknown as Record<string, unknown>);
+          return { ok: true, value: parsed };
+        }
+        if (endpoint === 'diagnostics/turnCache') {
+          return { ok: true, value: { sessionId, diagnostics: [] } };
+        }
+        if (endpoint === 'branches/listSiblings') {
+          return { ok: true, value: { siblings: [] } };
+        }
+        return { ok: false, error: { code: 'UNKNOWN', message: endpoint, details: {} } };
+      },
+    });
+
+    const remote = {
+      session: {
+        list: async () => ({
+          ok: true,
+          value: {
+            items: [],
+            hasMore: false,
+          },
+        }),
+        follow: () => ({
+          async *[Symbol.asyncIterator]() {
+            yield {
+              type: 'snapshot',
+              records: [
+                {
+                  seq: 0,
+                  event: {
+                    type: PLUGIN_RECORD_TYPES.scenarioLock,
+                    data: {
+                      schemaVersion: 1,
+                      scenarioId: 'stage-ux-demo',
+                      mode: 'dm',
+                      compiledTier0: 'System prompt.',
+                      initialWorldState: {},
+                      characterSnapshots: {},
+                      hasStateTracking: false,
+                      activeToolNames: [],
+                      sandboxUiSnapshot: {
+                        title: 'WIP Stage Canvas',
+                        mode: 'stage',
+                        html: '<main id="wip-ux">Stage without turns bridge</main>',
+                      },
+                    },
+                  },
+                },
+                {
+                  seq: 1,
+                  event: {
+                    type: 'model/selection',
+                    data: {
+                      provider: 'deepseek',
+                      model: 'deepseek-reasoner',
+                      reasoningEffort: 'medium',
+                    },
+                  },
+                },
+              ],
+            };
+          },
+        }),
+        selectModel: async (req: Record<string, unknown>) => {
+          selectModelCalls.push(req);
+          return {
+            ok: true,
+            value: {
+              selected: {
+                provider: req['provider'],
+                model: req['model'],
+                ...(req['reasoningEffort'] !== undefined
+                  ? { reasoningEffort: req['reasoningEffort'] }
+                  : {}),
+              },
+            },
+          };
+        },
+        prompt: async () => ({ ok: true, value: { accepted: true } }),
+        cancel: async () => ({ ok: true, value: { cancelled: true } }),
+      },
+      models: {
+        catalog: async () => ({
+          ok: true,
+          value: {
+            default: { provider: 'deepseek', model: 'deepseek-chat' },
+            routableProviders: ['deepseek', 'openai'],
+            groups: [
+              {
+                id: 'deepseek',
+                name: 'DeepSeek',
+                models: [
+                  { id: 'deepseek-chat', name: 'DeepSeek Chat' },
+                  {
+                    id: 'deepseek-reasoner',
+                    name: 'DeepSeek Reasoner',
+                    reasoning: {
+                      defaultEffort: 'medium',
+                      efforts: [
+                        { id: 'low', name: 'Low' },
+                        { id: 'medium', name: 'Medium' },
+                        { id: 'high', name: 'High' },
+                      ],
+                    },
+                  },
+                ],
+              },
+              {
+                id: 'openai',
+                name: 'OpenAI',
+                models: [
+                  {
+                    id: 'o3',
+                    name: 'OpenAI o3',
+                    reasoning: {
+                      defaultEffort: 'medium',
+                      efforts: [
+                        { id: 'medium', name: 'Medium' },
+                        { id: 'high', name: 'High' },
+                      ],
+                    },
+                  },
+                ],
+              },
+            ],
+            failures: [],
+          },
+        }),
+      },
+    } as unknown as TavernShellContextValue['remote'];
+
+    const makeShell = (activeSid: SessionId | undefined): TavernShellContextValue => ({
+      theme: themeCtrl.service,
+      i18n: i18nCtrl.service,
+      a2ui,
+      storyUI,
+      liveSession,
+      rpc,
+      remote,
+      activePanel: 'chat',
+      previousWorkspacePanel: 'chat',
+      activeSettingsSection: 'appearance',
+      setActivePanel: () => undefined,
+      openSettings: () => undefined,
+      setSettingsSection: () => undefined,
+      exitSettings: () => undefined,
+      activeSessionId: activeSid,
+      setActiveSessionId: () => undefined,
+      renderSlot: () => null,
+      SessionProvider: ({ children }) => <>{children}</>,
+    });
+
+    try {
+      // 1. Story Launcher (`activeSessionId === undefined`): live Model + Thinking Effort switch calls `models/setDefault`
+      const launcherView = render(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <TavernShellProvider value={makeShell(undefined)}>
+            <ChatPage />
+          </TavernShellProvider>
+        </LocalizationProvider>,
+      );
+
+      await waitFor(() => {
+        const trigger = launcherView.container.querySelector('[data-chat-model-select="true"]');
+        expect(trigger?.textContent).toContain('DeepSeek Chat');
+      });
+      expect(
+        launcherView.container
+          .querySelector('[data-chat-thinking-select="true"]')
+          ?.getAttribute('data-thinking-configurable'),
+      ).toBe('false');
+      expect(
+        launcherView.container.querySelector('header [data-toggle-chat-sessions="true"]'),
+      ).not.toBeNull();
+
+      // Open model dropdown and choose DeepSeek Reasoner (reasoning model -> enables thinking selector with defaultEffort 'medium')
+      const launcherModelTrigger = launcherView.container.querySelector(
+        '[data-chat-model-select="true"]',
+      );
+      if (launcherModelTrigger instanceof HTMLElement) {
+        fireEvent.keyDown(launcherModelTrigger, { key: 'ArrowDown' });
+      }
+      const reasonerOption = await screen.findByRole('option', { name: 'DeepSeek Reasoner' });
+      fireEvent.click(reasonerOption);
+
+      await waitFor(() => {
+        expect(setDefaultCalls).toHaveLength(1);
+      });
+      expect(setDefaultCalls[0]).toEqual({
+        provider: 'deepseek',
+        model: 'deepseek-reasoner',
+        reasoningEffort: 'medium',
+      });
+      expect(
+        launcherView.container
+          .querySelector('[data-chat-thinking-select="true"]')
+          ?.getAttribute('data-thinking-configurable'),
+      ).toBe('true');
+
+      // Switch thinking effort from Medium -> High on launcher
+      const launcherThinkingTrigger = launcherView.container.querySelector(
+        '[data-chat-thinking-select="true"]',
+      );
+      if (launcherThinkingTrigger instanceof HTMLElement) {
+        fireEvent.keyDown(launcherThinkingTrigger, { key: 'ArrowDown' });
+      }
+      const highEffortOption = await screen.findByRole('option', { name: 'High' });
+      fireEvent.click(highEffortOption);
+
+      await waitFor(() => {
+        expect(setDefaultCalls).toHaveLength(2);
+      });
+      expect(setDefaultCalls[1]).toEqual({
+        provider: 'deepseek',
+        model: 'deepseek-reasoner',
+        reasoningEffort: 'high',
+      });
+
+      launcherView.unmount();
+
+      // 2. Active Session: left-side Sessions toggle, live `remote.session.selectModel`, and immersive sidebar collapse
+      const activeView = render(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <TavernShellProvider value={makeShell(sessionId)}>
+            <ChatPage />
+          </TavernShellProvider>
+        </LocalizationProvider>,
+      );
+
+      await waitFor(() => {
+        expect(
+          activeView.container.querySelector('[data-chat-model-select="true"]')?.textContent,
+        ).toContain('DeepSeek Reasoner');
+        expect(
+          activeView.container.querySelector('[data-chat-thinking-select="true"]')?.textContent,
+        ).toContain('Medium');
+      });
+
+      // Left sidebar toggle resides in the far-left `leadingControls` cluster of StoryStageWidget's header
+      const stageHeader = activeView.container.querySelector('[data-story-stage="true"] > header');
+      expect(stageHeader).not.toBeNull();
+      const leftCluster = stageHeader?.firstElementChild;
+      expect(leftCluster?.querySelector('[data-toggle-chat-sessions="true"]')).not.toBeNull();
+
+      // Switch thinking effort to High -> calls `remote.session.selectModel` with sessionId + reasoningEffort
+      const activeThinkingTrigger = activeView.container.querySelector(
+        '[data-chat-thinking-select="true"]',
+      );
+      if (activeThinkingTrigger instanceof HTMLElement) {
+        fireEvent.keyDown(activeThinkingTrigger, { key: 'ArrowDown' });
+      }
+      fireEvent.click(await screen.findByRole('option', { name: 'High' }));
+
+      await waitFor(() => {
+        expect(selectModelCalls).toHaveLength(1);
+      });
+      expect(selectModelCalls[0]).toEqual({
+        sessionId,
+        provider: 'deepseek',
+        model: 'deepseek-reasoner',
+        reasoningEffort: 'high',
+      });
+
+      // Switch model to OpenAI o3 -> retains 'high' effort supported by o3
+      const activeModelTrigger = activeView.container.querySelector(
+        '[data-chat-model-select="true"]',
+      );
+      if (activeModelTrigger instanceof HTMLElement) {
+        fireEvent.keyDown(activeModelTrigger, { key: 'ArrowDown' });
+      }
+      fireEvent.click(await screen.findByRole('option', { name: 'OpenAI o3' }));
+
+      await waitFor(() => {
+        expect(selectModelCalls).toHaveLength(2);
+      });
+      expect(selectModelCalls[1]).toEqual({
+        sessionId,
+        provider: 'openai',
+        model: 'o3',
+        reasoningEffort: 'high',
+      });
+
+      // Switch back to non-reasoning DeepSeek Chat -> omits reasoningEffort cleanly and disables thinking pill
+      const activeModelTrigger2 = activeView.container.querySelector(
+        '[data-chat-model-select="true"]',
+      );
+      if (activeModelTrigger2 instanceof HTMLElement) {
+        fireEvent.keyDown(activeModelTrigger2, { key: 'ArrowDown' });
+      }
+      fireEvent.click(await screen.findByRole('option', { name: 'DeepSeek Chat' }));
+
+      await waitFor(() => {
+        expect(selectModelCalls).toHaveLength(3);
+      });
+      expect(selectModelCalls[2]).toEqual({
+        sessionId,
+        provider: 'deepseek',
+        model: 'deepseek-chat',
+      });
+      expect(
+        activeView.container
+          .querySelector('[data-chat-thinking-select="true"]')
+          ?.getAttribute('data-thinking-configurable'),
+      ).toBe('false');
+
+      // 3. Open BOTH left Sessions `<aside>` AND right `DebugObservabilityPanel` alongside the right fallback dialogue pane,
+      // then enter Immersive Fullscreen -> ALL 3 sidebars collapse and ceiling pull-tab mounts without occluding the stage!
+      const toggleSessions = activeView.container.querySelector(
+        '[data-toggle-chat-sessions="true"]',
+      );
+      const toggleDebug = activeView.container.querySelector(
+        '[data-toggle-debug-observability="true"]',
+      );
+      if (toggleSessions instanceof HTMLElement) {
+        fireEvent.click(toggleSessions);
+      }
+      if (toggleDebug instanceof HTMLElement) {
+        fireEvent.click(toggleDebug);
+      }
+
+      await waitFor(() => {
+        expect(
+          activeView.container.querySelector('[data-debug-observability="true"]'),
+        ).not.toBeNull();
+        expect(
+          activeView.container.querySelector('[data-stage-fallback-narrative-pane="true"]'),
+        ).not.toBeNull();
+        // Left Sessions `<aside>` (distinct from Debug `<aside>`) is open
+        expect(
+          activeView.container.querySelectorAll('aside:not([data-debug-observability="true"])'),
+        ).toHaveLength(1);
+      });
+
+      const enterImmersiveBtn = activeView.container.querySelector(
+        '[data-toggle-immersive-stage="true"]',
+      );
+      expect(enterImmersiveBtn).not.toBeNull();
+      if (enterImmersiveBtn instanceof HTMLElement) {
+        fireEvent.click(enterImmersiveBtn);
+      }
+
+      await waitFor(() => {
+        expect(activeView.container.querySelector('[data-debug-observability="true"]')).toBeNull();
+        expect(
+          activeView.container.querySelector('[data-stage-fallback-narrative-pane="true"]'),
+        ).toBeNull();
+        expect(activeView.container.querySelector('aside')).toBeNull();
+        expect(
+          activeView.container.querySelector('[data-immersive-pull-tab="true"]'),
+        ).not.toBeNull();
+      });
+
+      // Pressing Escape exits immersive fullscreen cleanly
+      fireEvent.keyDown(window, { key: 'Escape' });
+      await waitFor(() => {
+        expect(
+          activeView.container.querySelector('[data-story-stage="true"] > header'),
+        ).not.toBeNull();
+        expect(activeView.container.querySelector('[data-immersive-pull-tab="true"]')).toBeNull();
+      });
+
+      activeView.unmount();
+    } finally {
+      disposeSlices();
+      i18nCtrl.dispose();
+      themeCtrl.dispose();
     }
   });
 });

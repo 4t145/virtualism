@@ -43,3 +43,6 @@ story-stage-sidebar-expand-btn = 展开自定义面板
     .title = 展开左侧自定义面板
 story-stage-immersive-enter-btn = 沉浸全屏
 story-stage-immersive-exit-btn = 退出沉浸
+story-stage-immersive-pull-tab =
+    .aria-label = 展开或收起沉浸模式顶部控制条（按 Esc 退出沉浸）
+    .title = 悬停或点击展开控制条（Esc 退出沉浸）

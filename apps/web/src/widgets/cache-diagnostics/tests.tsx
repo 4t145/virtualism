@@ -1,8 +1,8 @@
 // @vitest-environment happy-dom
 import { LocalizationProvider } from '@fluent/react';
-import { render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { SessionId, type TurnCacheDiagnostic } from '@virtualism/shared';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { createTavernI18nService } from '../../shared/i18n.ts';
 import { createTavernRpcClient } from '../../shared/rpc-client.ts';
 import diagEnUs from './i18n/en-US.ftl';
@@ -12,6 +12,10 @@ import {
   createCacheDiagnosticsStore,
 } from './model/diagnostics-store.ts';
 import { CacheWaterlineChart } from './ui/waterline-chart.tsx';
+
+afterEach(() => {
+  cleanup();
+});
 
 describe('widgets/cache-diagnostics', () => {
   const sampleDiagnostics: readonly TurnCacheDiagnostic[] = [
@@ -185,7 +189,7 @@ describe('widgets/cache-diagnostics', () => {
     i18n.dispose();
   });
 
-  it('renders missAttribution badges, hit rates, and activated lore/rule chips via Fluent', () => {
+  it('renders compact 2-level turn rows collapsed by default and expands missAttribution + activated lore/rule chips on toggle', () => {
     const i18n = createTavernI18nService({ initialLocale: 'en-US' });
     i18n.service.registerResources({
       namespace: 'widgets.cache-diagnostics',
@@ -194,21 +198,52 @@ describe('widgets/cache-diagnostics', () => {
 
     const summary = computeCacheWaterlineSummary(sampleDiagnostics);
 
-    render(
+    const { container } = render(
       <LocalizationProvider l10n={i18n.service.getSnapshot().l10n}>
         <CacheWaterlineChart summary={summary} />
       </LocalizationProvider>,
     );
 
+    // Level 1 compact rows show hit rate, inline waterline bar, and trigger count pills; Level 2 is collapsed by default
     expect(screen.getByText('48%')).toBeTruthy();
+    expect(container.querySelectorAll('[data-waterline-bar="true"]')).toHaveLength(2);
+    expect(container.querySelectorAll('[data-cache-turn-trigger-pill="true"]')).toHaveLength(2);
+    expect(container.querySelector('[data-cache-turn-details="1-1"]')).toBeNull();
+    expect(container.querySelector('[data-cache-turn-details="2-1"]')).toBeNull();
+    expect(screen.queryByText('Cold Start')).toBeNull();
+    expect(screen.queryByText('Rule: low-sanity')).toBeNull();
+
+    // Expand turn 1 and turn 2 Level 2 drawers
+    const toggle1 = container.querySelector('[data-cache-turn-toggle="1-1"]');
+    const toggle2 = container.querySelector('[data-cache-turn-toggle="2-1"]');
+    expect(toggle1?.getAttribute('aria-expanded')).toBe('false');
+    expect(toggle2?.getAttribute('aria-expanded')).toBe('false');
+    if (toggle1 instanceof HTMLElement) {
+      fireEvent.click(toggle1);
+    }
+    if (toggle2 instanceof HTMLElement) {
+      fireEvent.click(toggle2);
+    }
+
+    expect(toggle1?.getAttribute('aria-expanded')).toBe('true');
+    expect(toggle2?.getAttribute('aria-expanded')).toBe('true');
+    expect(container.querySelector('[data-cache-turn-details="1-1"]')).not.toBeNull();
+    expect(container.querySelector('[data-cache-turn-details="2-1"]')).not.toBeNull();
     expect(screen.getByText('Cold Start')).toBeTruthy();
     expect(screen.getByText('Normal Incremental')).toBeTruthy();
     expect(screen.getByText('Rule: low-sanity')).toBeTruthy();
 
+    // Clicking again collapses cleanly
+    if (toggle1 instanceof HTMLElement) {
+      fireEvent.click(toggle1);
+    }
+    expect(toggle1?.getAttribute('aria-expanded')).toBe('false');
+    expect(container.querySelector('[data-cache-turn-details="1-1"]')).toBeNull();
+
     i18n.dispose();
   });
 
-  it('renders Phase 5 per-turn triggerHits telemetry, RRF scores, matchedBy badges, budget bar, and droppedByBudgetIds', () => {
+  it('renders compact Level 1 trigger summary pill with dropped indicator and reveals Phase 5 triggerHits telemetry on Level 2 expand', () => {
     const i18n = createTavernI18nService({ initialLocale: 'en-US' });
     i18n.service.registerResources({
       namespace: 'widgets.cache-diagnostics',
@@ -250,12 +285,28 @@ describe('widgets/cache-diagnostics', () => {
     expect(summary.totalDroppedTriggers).toBe(1);
     expect(summary.overallHitRatePct).toBe(75);
 
-    render(
+    const { container } = render(
       <LocalizationProvider l10n={i18n.service.getSnapshot().l10n}>
         <CacheWaterlineChart summary={summary} compact />
       </LocalizationProvider>,
     );
 
+    // Collapsed by default: Level 1 pill surfaces trigger count + dropped badge; details hidden
+    const triggerPill = container.querySelector('[data-cache-turn-trigger-pill="true"]');
+    expect(triggerPill?.textContent).toContain('1 trig');
+    expect(container.querySelector('[data-cache-turn-dropped-indicator="true"]')?.textContent).toBe(
+      '(-1)',
+    );
+    expect(container.querySelector('[data-cache-turn-details="1-1"]')).toBeNull();
+
+    // Expand Level 2 to reveal full Phase 5 trigger telemetry
+    const toggleBtn = container.querySelector('[data-cache-turn-toggle="1-1"]');
+    expect(toggleBtn).not.toBeNull();
+    if (toggleBtn instanceof HTMLElement) {
+      fireEvent.click(toggleBtn);
+    }
+
+    expect(container.querySelector('[data-cache-turn-details="1-1"]')).not.toBeNull();
     expect(screen.getByText('Lore: mem-rain-bus')).toBeTruthy();
     expect(screen.getByText('Pinned')).toBeTruthy();
     expect(screen.getByText('anchor')).toBeTruthy();

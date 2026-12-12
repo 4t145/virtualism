@@ -51,3 +51,6 @@ story-stage-sidebar-expand-btn = Show Sidebar UI
     .title = Expand custom sidebar panel
 story-stage-immersive-enter-btn = Immersive Fullscreen
 story-stage-immersive-exit-btn = Exit Immersive
+story-stage-immersive-pull-tab =
+    .aria-label = Toggle immersive top control bar (Press Esc to exit)
+    .title = Hover or click to show controls (Esc to exit)

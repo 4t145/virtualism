@@ -1,11 +1,12 @@
 import { Context } from '@deepseek-ai/cordis';
-import type { Agent, AgentHandle, AgentRegistry } from '@deepseek-ai/dsh-agent';
+import type { Agent, AgentHandle, AgentRegistry, ModelSelection } from '@deepseek-ai/dsh-agent';
 import {
   type ContentBlock,
   createAssistantMessage,
   createSystemMessage,
   createToolResultMessage,
   createUserMessage,
+  ReasoningEffortId,
   type ToolCallId,
   type UserMessage,
 } from '@deepseek-ai/dsh-llm';
@@ -433,6 +434,12 @@ describe('VirtualismRoomCoordinator integration', () => {
 
     const sessionsById = new Map<SessionId, { session: Session; log: SessionEvent[] }>();
     const agentsById = new Map<SessionId, Agent>();
+    const resumeCalls: Array<{
+      readonly resumeSessionId: SessionId;
+      readonly hasSetup: boolean;
+      readonly setupInstalledListener: boolean;
+    }> = [];
+    const observedActivationOptions: Array<Record<string, unknown> | undefined> = [];
     const detachers: Array<() => void> = [];
     const actorTurnCounts = new Map<CharacterId, number>();
     const observedEphemeralByActor = new Map<CharacterId, string[]>();
@@ -440,18 +447,20 @@ describe('VirtualismRoomCoordinator integration', () => {
     function makeAgentStub(
       session: Session,
       onFollowup?: (msg: UserMessage) => Promise<void>,
+      initialModel?: Readonly<ModelSelection>,
     ): Agent {
       let currentIdle: Promise<void> = Promise.resolve();
       let currentStatus: 'idle' | 'running' = 'idle';
+      let currentModel: Readonly<ModelSelection> | undefined = initialModel;
 
       const agent: Agent = {
         id: session.id,
         options: {},
         session,
         model: {
-          current: () => undefined,
-          select: () => {
-            // no-op
+          current: () => currentModel,
+          select: (next) => {
+            currentModel = next;
           },
         },
         inbox: {
@@ -650,13 +659,31 @@ describe('VirtualismRoomCoordinator integration', () => {
       get: (id: SessionId) => agentsById.get(id),
       resume: async ({
         resumeSessionId,
+        setup,
       }: {
         readonly resumeSessionId: SessionId;
+        readonly setup?: (agentCtx: Context) => void | Promise<void>;
       }): Promise<AgentHandle> => {
         const holder = sessionsById.get(resumeSessionId);
         if (holder === undefined) {
           throw new Error(`Session ${resumeSessionId} not found`);
         }
+        let setupInstalledListener = false;
+        if (setup !== undefined) {
+          const scopeCtx = new Context();
+          const originalOn = scopeCtx.on.bind(scopeCtx);
+          scopeCtx.on = ((...args: Parameters<typeof scopeCtx.on>) => {
+            setupInstalledListener = true;
+            return originalOn(...args);
+          }) as typeof scopeCtx.on;
+          await setup(scopeCtx);
+          await scopeCtx.fiber.dispose();
+        }
+        resumeCalls.push({
+          resumeSessionId,
+          hasSetup: setup !== undefined,
+          setupInstalledListener,
+        });
         const existing = agentsById.get(resumeSessionId);
         if (existing !== undefined) {
           return {
@@ -666,12 +693,23 @@ describe('VirtualismRoomCoordinator integration', () => {
             },
           };
         }
+        // Replay durable `model/selection` events into resumed agent's model accessor.
+        let replayedModel: Readonly<ModelSelection> | undefined;
+        for (const evt of holder.log) {
+          if (evt.type === 'model/selection') {
+            replayedModel = evt.data;
+          }
+        }
         const childLock = ctx.virtualismPrompts.scenarioStateOf(holder.session);
         const charIds = Object.keys(childLock?.characterSnapshots ?? {});
         const charId = parseCharacterId(charIds[0] ?? 'elena');
-        const resumedAgent = makeAgentStub(holder.session, async (msg) => {
-          await executeSimulatedChildTurn(charId, resumedAgent, msg);
-        });
+        const resumedAgent = makeAgentStub(
+          holder.session,
+          async (msg) => {
+            await executeSimulatedChildTurn(charId, resumedAgent, msg);
+          },
+          replayedModel,
+        );
         agentsById.set(resumeSessionId, resumedAgent);
         return {
           agent: resumedAgent,
@@ -686,6 +724,9 @@ describe('VirtualismRoomCoordinator integration', () => {
       startActivation: async (
         spec: SubagentActivationSpec & { readonly childId: SessionId },
       ): Promise<SubagentActivation> => {
+        observedActivationOptions.push(
+          spec.agentOptions as unknown as Record<string, unknown> | undefined,
+        );
         const childId = spec.childId;
         const holder = makeInMemorySession(childId);
         sessionsById.set(childId, holder);
@@ -769,6 +810,9 @@ describe('VirtualismRoomCoordinator integration', () => {
       roomHandle,
       worldStateHandle,
       sessionsById,
+      agentsById,
+      resumeCalls,
+      observedActivationOptions,
       observedEphemeralByActor,
       elenaId,
       marcusId,
@@ -1072,6 +1116,47 @@ describe('VirtualismRoomCoordinator integration', () => {
       expect(childLock.layerOrder).toEqual([parseLayerId('council-layer')]);
     } finally {
       await ctx.fiber.dispose();
+    }
+  });
+
+  it('installs model selection on cold-resumed parent room agents and propagates selected model + reasoningEffort to child actors', async () => {
+    const harness = await createMultiActorHarness(() => ({
+      text: '<speech char="elena">Ready on the resumed route.</speech>',
+    }));
+
+    try {
+      // Simulate cold resume: evict live parent room agent after persisting a durable `model/selection` event.
+      harness.agentsById.delete(harness.roomSessionId);
+      harness.roomSession.append('model/selection', {
+        provider: 'deepseek',
+        model: 'deepseek-reasoner',
+        reasoningEffort: ReasoningEffortId('high'),
+      });
+
+      const res = await harness.coordinator.sendRoomTurn(
+        {
+          sessionId: harness.roomSessionId,
+          prompt: '@elena Check the tower pendulum.',
+        },
+        new AbortController().signal,
+      );
+
+      expect(res.roomTurn).toBe(1);
+      const parentResume = harness.resumeCalls.find(
+        (entry) => entry.resumeSessionId === harness.roomSessionId,
+      );
+      expect(parentResume).toEqual({
+        resumeSessionId: harness.roomSessionId,
+        hasSetup: true,
+        setupInstalledListener: true,
+      });
+      expect(harness.observedActivationOptions[0]).toEqual({
+        provider: 'deepseek',
+        model: 'deepseek-reasoner',
+        reasoningEffort: 'high',
+      });
+    } finally {
+      harness.cleanup();
     }
   });
 });

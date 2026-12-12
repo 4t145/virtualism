@@ -1,7 +1,7 @@
 import { useLocalization } from '@fluent/react';
 import { BookOpen, LayoutTemplate, Maximize2, Minimize2 } from 'lucide-react';
-import { type ReactNode, useEffect, useState } from 'react';
-import { formatFluentMessage } from '../shared/i18n.ts';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { formatFluentAttribute, formatFluentMessage } from '../shared/i18n.ts';
 import {
   DEFAULT_STORY_RENDERER_ID,
   type StoryRenderActions,
@@ -21,8 +21,14 @@ export interface StoryStageWidgetProps {
   readonly actions: Readonly<StoryRenderActions>;
   readonly parts: Readonly<Omit<StoryStageParts, 'extensionsSlot'>>;
   readonly activeToolCount?: number;
-  /** Host workspace controls (model badge, Sessions sidebar toggle, Debug Observability toggle). */
+  /** Far-left header controls rendered immediately before the stage title (e.g. Sessions drawer toggle). */
+  readonly leadingControls?: ReactNode;
+  /** Top-bar model & thinking effort controls rendered immediately ahead of view switching buttons. */
+  readonly modelControls?: ReactNode;
+  /** Far-right host workspace controls (e.g. Debug Observability toggle). */
   readonly shellControls?: ReactNode;
+  /** Invoked whenever immersive fullscreen stage state changes (and reset to `false` on unmount). */
+  readonly onImmersiveChange?: (immersive: boolean) => void;
   readonly className?: string;
 }
 
@@ -39,7 +45,10 @@ export function StoryStageWidget({
   data,
   actions,
   parts,
+  leadingControls,
+  modelControls,
   shellControls,
+  onImmersiveChange,
   className,
 }: StoryStageWidgetProps) {
   const { l10n } = useLocalization();
@@ -54,6 +63,10 @@ export function StoryStageWidget({
 
   const [viewModeOverride, setViewModeOverride] = useState<StageViewModeOverride>('auto');
   const [immersiveStage, setImmersiveStage] = useState(false);
+  const [immersiveDrawerPinned, setImmersiveDrawerPinned] = useState(false);
+
+  const onImmersiveChangeRef = useRef(onImmersiveChange);
+  onImmersiveChangeRef.current = onImmersiveChange;
 
   useEffect(() => {
     setViewModeOverride('auto');
@@ -69,6 +82,33 @@ export function StoryStageWidget({
     pluginResolved.isCustomOverride && (!hasProjectSandboxUi || viewModeOverride === 'plugin');
   const isImmersiveStageActive =
     immersiveStage && isStageSandboxUi && viewModeOverride === 'auto' && !usePluginRenderer;
+
+  useEffect(() => {
+    setImmersiveDrawerPinned(false);
+    onImmersiveChangeRef.current?.(isImmersiveStageActive);
+  }, [isImmersiveStageActive]);
+
+  useEffect(() => {
+    return () => {
+      onImmersiveChangeRef.current?.(false);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isImmersiveStageActive) {
+      return;
+    }
+    const handleKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setImmersiveStage(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isImmersiveStageActive]);
   const activeRendererId = usePluginRenderer ? pluginResolved.id : DEFAULT_STORY_RENDERER_ID;
   const PluginRenderer = pluginResolved.component;
   const pluginLabel = pluginResolved.label ?? pluginResolved.id;
@@ -101,37 +141,54 @@ export function StoryStageWidget({
       {isImmersiveStageActive ? (
         <div
           data-immersive-floating-bar="true"
-          className="absolute top-2.5 right-3 z-20 flex items-center gap-1.5 rounded-full border border-border-subtle bg-surface-panel/85 px-2.5 py-1 shadow-sm backdrop-blur-xs"
+          className={cn(
+            'absolute top-0 right-6 z-20 flex flex-col items-center transition-transform duration-150',
+            immersiveDrawerPinned
+              ? 'translate-y-0'
+              : '-translate-y-[calc(100%-6px)] hover:translate-y-0 focus-within:translate-y-0',
+          )}
         >
-          <Button
+          <div className="flex items-center gap-1 rounded-b-xl border-x border-b border-border-subtle bg-surface-panel/95 px-2 py-1 shadow-md backdrop-blur-xs">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-6 rounded-full px-2 text-[11px]"
+              data-exit-immersive-stage="true"
+              onClick={() => setImmersiveStage(false)}
+            >
+              <Minimize2 className="h-3 w-3" aria-hidden="true" />
+              <span>{formatFluentMessage(l10n, 'story-stage-immersive-exit-btn')}</span>
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-6 rounded-full px-2 text-[11px]"
+              data-toggle-stage-classic="true"
+              onClick={() => {
+                setViewModeOverride('classic');
+                setImmersiveStage(false);
+              }}
+            >
+              <BookOpen className="h-3 w-3" aria-hidden="true" />
+              <span>{formatFluentMessage(l10n, 'story-stage-switch-classic-btn')}</span>
+            </Button>
+          </div>
+          <button
             type="button"
-            variant="ghost"
-            size="sm"
-            className="h-6 rounded-full px-2 text-[11px]"
-            data-exit-immersive-stage="true"
-            onClick={() => setImmersiveStage(false)}
-          >
-            <Minimize2 className="h-3 w-3" aria-hidden="true" />
-            <span>{formatFluentMessage(l10n, 'story-stage-immersive-exit-btn')}</span>
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            className="h-6 rounded-full px-2 text-[11px]"
-            data-toggle-stage-classic="true"
-            onClick={() => {
-              setViewModeOverride('classic');
-              setImmersiveStage(false);
-            }}
-          >
-            <BookOpen className="h-3 w-3" aria-hidden="true" />
-            <span>{formatFluentMessage(l10n, 'story-stage-switch-classic-btn')}</span>
-          </Button>
+            data-immersive-pull-tab="true"
+            aria-expanded={immersiveDrawerPinned}
+            aria-label={formatFluentAttribute(l10n, 'story-stage-immersive-pull-tab', 'aria-label')}
+            title={formatFluentAttribute(l10n, 'story-stage-immersive-pull-tab', 'title')}
+            onClick={() => setImmersiveDrawerPinned((prev) => !prev)}
+            className="flex h-1.5 w-12 items-center justify-center rounded-b-full border-x border-b border-border-subtle/70 bg-surface-panel/80 transition-colors hover:bg-accent-primary/40 cursor-pointer"
+          />
         </div>
       ) : (
-        <header className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-surface-panel px-4 py-2">
+        <header className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-surface-panel px-3 py-1.5">
           <div className="flex min-w-0 flex-wrap items-center gap-2">
+            {leadingControls}
             <h2 className="truncate text-sm font-semibold text-fg-primary">{stageTitle}</h2>
             {(data.mode === 'multi-agent' || data.conversation.dramaXmlEnabled) && (
               <Badge variant="muted">
@@ -170,12 +227,13 @@ export function StoryStageWidget({
               )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {modelControls}
             {hasProjectSandboxUi && viewModeOverride !== 'auto' && (
               <Button
                 variant="secondary"
                 size="sm"
-                className="h-7 px-2 text-xs"
+                className="h-8 px-2.5 text-xs"
                 data-return-custom-stage="true"
                 onClick={() => setViewModeOverride('auto')}
               >
@@ -194,7 +252,7 @@ export function StoryStageWidget({
               <Button
                 variant="outline"
                 size="sm"
-                className="h-7 px-2 text-xs"
+                className="h-8 px-2.5 text-xs"
                 data-toggle-immersive-stage="true"
                 onClick={() => setImmersiveStage(true)}
               >
@@ -206,7 +264,7 @@ export function StoryStageWidget({
               <Button
                 variant="outline"
                 size="sm"
-                className="h-7 px-2 text-xs"
+                className="h-8 px-2.5 text-xs"
                 data-toggle-stage-classic="true"
                 onClick={() => setViewModeOverride('classic')}
               >
@@ -220,7 +278,7 @@ export function StoryStageWidget({
                 <Button
                   variant="outline"
                   size="sm"
-                  className="h-7 px-2 text-xs"
+                  className="h-8 px-2.5 text-xs"
                   data-toggle-plugin-renderer="true"
                   onClick={() => setViewModeOverride('plugin')}
                 >
@@ -248,6 +306,7 @@ export function StoryStageWidget({
             parts={fullParts}
             stageClassicOverride={viewModeOverride === 'classic'}
             hideStageChrome={true}
+            immersiveStage={isImmersiveStageActive}
             onToggleStageClassic={() => {
               setViewModeOverride((prev) => (prev === 'classic' ? 'auto' : 'classic'));
             }}

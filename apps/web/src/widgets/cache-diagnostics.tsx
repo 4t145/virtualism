@@ -53,7 +53,8 @@ export function CacheDiagnosticsWidget({
     <section
       data-cache-diagnostics="true"
       className={cn(
-        'flex flex-col gap-3 rounded-xl border border-border-subtle bg-surface-panel p-3.5',
+        'flex flex-col rounded-xl border border-border-subtle bg-surface-panel',
+        compact ? 'gap-2.5 p-2.5' : 'gap-3 p-3.5',
         className,
       )}
     >
@@ -168,11 +169,11 @@ export function DebugObservabilityPanel({
         )}
       </div>
 
-      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
+      <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto p-2.5">
         {sessionId !== undefined && (
           <section
             data-debug-runtime-card="true"
-            className="space-y-2.5 rounded-xl border border-border-subtle bg-surface-canvas p-3 text-xs"
+            className="space-y-2 rounded-xl border border-border-subtle bg-surface-canvas p-2.5 text-xs"
           >
             <div className="flex items-center gap-1.5 font-semibold text-fg-primary">
               <Cpu className="h-3.5 w-3.5 text-lane-ledger" aria-hidden="true" />
