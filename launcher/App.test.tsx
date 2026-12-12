@@ -758,7 +758,7 @@ describe('Launcher minimal Home, Settings, and dedicated Logs UI flows', () => {
     expect(homeTexts.some((text) => text.includes('http://127.0.0.1:3180'))).toBe(false);
     expect(homeTexts.some((text) => text.includes('日志'))).toBe(false);
     expect(homeTexts).not.toContain('打开工作台');
-    expect(homeTexts).not.toContain('复制地址');
+    expect(homeTexts).not.toContain('复制');
     expect(homeTexts.some((text) => text.includes('Node.js 24'))).toBe(false);
     expect(homeTexts).not.toContain('控制台');
     expect(homeTexts).not.toContain('启动配置');

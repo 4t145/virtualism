@@ -277,69 +277,66 @@ export function HomePanel(props: HomePanelProps) {
             </Button>
           }
         >
-          <View class="w-full max-w-md items-center gap-2">
-            <View
-              testID="running-endpoint-card"
-              class="w-full gap-2.5 rounded-xl border border-border bg-card p-3.5"
-            >
-              <View class="flex-row items-center justify-between gap-2">
-                <Text class="text-xs font-medium text-muted-foreground">
-                  {t('home.endpointLabel')}
-                </Text>
-                <If when={resolveInlineNotice(props.store.notice())}>
-                  {(feedback) => (
-                    <Text
-                      testID="home-notice-banner"
-                      class="text-xs font-medium"
-                      style={{ color: feedback().color }}
-                    >
-                      {feedback().text}
-                    </Text>
-                  )}
-                </If>
-              </View>
+          <View
+            testID="running-endpoint-card"
+            class="w-full max-w-md gap-3 rounded-xl border border-border bg-card p-4"
+          >
+            <View class="flex-row items-center justify-between gap-2">
+              <Text class="text-xs font-medium text-muted-foreground">
+                {t('home.endpointLabel')}
+              </Text>
+              <If when={resolveInlineNotice(props.store.notice())}>
+                {(feedback) => (
+                  <Text
+                    testID="home-notice-banner"
+                    class="text-xs font-medium"
+                    style={{ color: feedback().color }}
+                  >
+                    {feedback().text}
+                  </Text>
+                )}
+              </If>
+            </View>
 
-              <View
-                selectable
-                class="overflow-hidden rounded-lg border border-border bg-surface-panel px-3 py-1.5"
-              >
+            <View class="flex-row items-center gap-2 rounded-lg border border-border bg-surface-panel py-1 pl-3 pr-1">
+              <View selectable class="flex-1 overflow-hidden">
                 <Text testID="endpoint-url" class="truncate font-mono text-xs text-foreground">
                   {runningEntryUrl()}
                 </Text>
               </View>
 
-              <View class="flex-row items-center gap-2">
-                <Button
-                  testID="btn-open-workspace"
-                  onPress={() => {
-                    void props.store.openWorkspace();
-                  }}
-                  class="flex-1 items-center justify-center rounded-lg bg-primary px-4 py-2 active:bg-primary/90"
-                >
-                  <Text class="text-sm font-semibold text-primary-foreground">
-                    {t('home.openWorkspace')}
-                  </Text>
-                </Button>
-
-                <Button
-                  testID="btn-copy-url"
-                  onPress={() => {
-                    void props.store.copyEntryUrl();
-                  }}
-                  class="items-center justify-center rounded-lg border border-border-strong bg-surface-elevated px-3.5 py-2 hover:bg-accent"
-                >
-                  <Text class="text-sm font-medium text-foreground">{t('home.copyUrl')}</Text>
-                </Button>
-              </View>
+              <Button
+                testID="btn-copy-url"
+                onPress={() => {
+                  void props.store.copyEntryUrl();
+                }}
+                class="items-center justify-center rounded-md border border-border bg-surface-elevated px-2.5 py-1 hover:bg-accent"
+              >
+                <Text class="text-xs font-medium text-foreground">{t('home.copyUrl')}</Text>
+              </Button>
             </View>
 
-            <Button
-              testID="btn-toggle-service"
-              onPress={() => props.store.stopService()}
-              class="rounded-lg border border-border px-4 py-1 hover:bg-accent"
-            >
-              <Text class="text-xs font-medium text-destructive">{t('home.stopService')}</Text>
-            </Button>
+            <View class="flex-row items-center gap-2.5">
+              <Button
+                testID="btn-open-workspace"
+                onPress={() => {
+                  void props.store.openWorkspace();
+                }}
+                class="flex-1 items-center justify-center rounded-lg bg-primary px-4 py-2.5 active:bg-primary/90"
+              >
+                <Text class="text-sm font-semibold text-primary-foreground">
+                  {t('home.openWorkspace')}
+                </Text>
+              </Button>
+
+              <Button
+                testID="btn-toggle-service"
+                onPress={() => props.store.stopService()}
+                class="items-center justify-center rounded-lg border border-border-strong bg-surface-elevated px-4 py-2.5 hover:bg-accent"
+              >
+                <Text class="text-sm font-medium text-foreground">{t('home.stopService')}</Text>
+              </Button>
+            </View>
           </View>
         </If>
       </View>

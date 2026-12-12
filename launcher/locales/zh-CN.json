@@ -25,7 +25,7 @@
     "cancelProvision": "取消",
     "stopService": "停止服务",
     "openWorkspace": "打开工作台",
-    "copyUrl": "复制地址",
+    "copyUrl": "复制",
     "copiedUrl": "已复制",
     "copyFailed": "复制失败",
     "openFailed": "无法打开浏览器",

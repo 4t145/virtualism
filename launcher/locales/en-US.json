@@ -25,7 +25,7 @@
     "cancelProvision": "Cancel",
     "stopService": "Stop Service",
     "openWorkspace": "Open Workspace",
-    "copyUrl": "Copy Address",
+    "copyUrl": "Copy",
     "copiedUrl": "Copied",
     "copyFailed": "Copy failed",
     "openFailed": "Could not open browser",
