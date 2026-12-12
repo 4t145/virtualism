@@ -422,9 +422,9 @@ export function PluginMarketWorkspace({
     !marketAvailable && activeTab === 'discover' ? 'installed' : activeTab;
 
   return (
-    <div className={cn('space-y-4', className)}>
+    <div className={cn('min-w-0 space-y-4', className)}>
       {errorMessage !== null && (
-        <div className="rounded-lg border border-status-danger/40 bg-status-danger/10 px-3.5 py-2.5 text-xs font-medium text-status-danger">
+        <div className="rounded-lg border border-status-danger/40 bg-status-danger/10 px-3.5 py-2.5 text-xs font-medium break-words text-status-danger">
           {formatFluentMessage(l10n, 'market-error-banner', { message: errorMessage })}
         </div>
       )}
@@ -463,6 +463,7 @@ export function PluginMarketWorkspace({
             <Button
               variant="secondary"
               size="sm"
+              className="shrink-0 whitespace-nowrap"
               disabled={loading}
               onClick={() => {
                 void loadAll();
@@ -487,7 +488,7 @@ export function PluginMarketWorkspace({
               {bundles.map((bundle) => (
                 <Card key={bundle.name}>
                   <CardHeader className="flex-row items-center justify-between gap-4">
-                    <div className="min-w-0 space-y-1">
+                    <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <CardTitle className="truncate">{bundle.name}</CardTitle>
                         {bundle.version !== undefined && (
@@ -550,8 +551,9 @@ export function PluginMarketWorkspace({
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-3">
-                <div className="flex gap-2">
+                <div className="flex min-w-0 items-center gap-2">
                   <Input
+                    className="min-w-0 flex-1"
                     value={newIndexUrl}
                     onChange={(event) => setNewIndexUrl(event.target.value)}
                     placeholder={formatFluentAttribute(l10n, 'market-source-input', 'placeholder')}
@@ -559,6 +561,7 @@ export function PluginMarketWorkspace({
                   />
                   <Button
                     variant="secondary"
+                    className="h-9 shrink-0 whitespace-nowrap"
                     disabled={busyKey !== null || newIndexUrl.trim().length === 0}
                     onClick={() => {
                       void handleAddIndex();
@@ -575,24 +578,30 @@ export function PluginMarketWorkspace({
                   </p>
                 ) : (
                   <div className="flex flex-wrap gap-1.5">
-                    {indexes.map((idx) => (
-                      <Button
-                        key={idx.url}
-                        variant={selectedIndexUrl === idx.url ? 'default' : 'outline'}
-                        size="sm"
-                        onClick={() => setSelectedIndexUrl(idx.url)}
-                      >
-                        {resolveLocalizedValue(idx.title, activeLocale) ?? idx.url}
-                      </Button>
-                    ))}
+                    {indexes.map((idx) => {
+                      const label = resolveLocalizedValue(idx.title, activeLocale) ?? idx.url;
+                      return (
+                        <Button
+                          key={idx.url}
+                          variant={selectedIndexUrl === idx.url ? 'default' : 'outline'}
+                          size="sm"
+                          title={idx.url}
+                          className="max-w-[20rem] truncate sm:max-w-[28rem]"
+                          onClick={() => setSelectedIndexUrl(idx.url)}
+                        >
+                          <span className="min-w-0 truncate">{label}</span>
+                        </Button>
+                      );
+                    })}
                   </div>
                 )}
               </CardContent>
             </Card>
 
             {selectedIndexUrl.length > 0 && (
-              <div className="flex gap-2">
+              <div className="flex min-w-0 items-center gap-2">
                 <Input
+                  className="min-w-0 flex-1"
                   value={searchQuery}
                   onChange={(event) => setSearchQuery(event.target.value)}
                   placeholder={formatFluentAttribute(l10n, 'market-search-input', 'placeholder')}
@@ -600,6 +609,7 @@ export function PluginMarketWorkspace({
                 />
                 <Button
                   variant="default"
+                  className="h-9 shrink-0 whitespace-nowrap"
                   disabled={loading}
                   onClick={() => {
                     void runSearch(selectedIndexUrl, searchQuery);
@@ -622,10 +632,10 @@ export function PluginMarketWorkspace({
                   const description = resolveLocalizedValue(entry.description, activeLocale);
                   const status = entry.installation.status;
                   return (
-                    <Card key={entry.name} className="flex flex-col justify-between">
+                    <Card key={entry.name} className="flex min-w-0 flex-col justify-between">
                       <CardHeader>
                         <div className="flex items-start justify-between gap-2">
-                          <CardTitle>{title}</CardTitle>
+                          <CardTitle className="min-w-0 truncate">{title}</CardTitle>
                           {status === 'installed' && (
                             <Badge variant="success">
                               {formatFluentMessage(l10n, 'market-status-installed')}
@@ -642,7 +652,7 @@ export function PluginMarketWorkspace({
                             </Badge>
                           )}
                         </div>
-                        <CardDescription>
+                        <CardDescription className="truncate">
                           {entry.name}
                           {entry.defaultVersion !== undefined ? ` · v${entry.defaultVersion}` : ''}
                         </CardDescription>
@@ -656,6 +666,7 @@ export function PluginMarketWorkspace({
                         <Button
                           variant="default"
                           size="sm"
+                          className="shrink-0 whitespace-nowrap"
                           disabled={
                             busyKey !== null || status === 'installed' || status === 'provided'
                           }
@@ -684,8 +695,9 @@ export function PluginMarketWorkspace({
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-3">
-              <div className="flex gap-2">
+              <div className="flex min-w-0 items-center gap-2">
                 <Input
+                  className="min-w-0 flex-1"
                   value={newStaticFeedUrl}
                   onChange={(event) => setNewStaticFeedUrl(event.target.value)}
                   placeholder={formatFluentAttribute(l10n, 'market-static-input', 'placeholder')}
@@ -693,6 +705,7 @@ export function PluginMarketWorkspace({
                 />
                 <Button
                   variant="secondary"
+                  className="h-9 shrink-0 whitespace-nowrap"
                   disabled={staticFeedLoading || newStaticFeedUrl.trim().length === 0}
                   onClick={() => {
                     void handleAddStaticFeed();
@@ -710,17 +723,20 @@ export function PluginMarketWorkspace({
               ) : (
                 <div className="flex flex-wrap gap-1.5">
                   {staticFeedUrls.map((url) => (
-                    <div key={url} className="inline-flex items-center gap-1">
+                    <div key={url} className="inline-flex min-w-0 max-w-full items-center gap-1">
                       <Button
                         variant={selectedStaticFeedUrl === url ? 'default' : 'outline'}
                         size="sm"
+                        title={url}
+                        className="max-w-[20rem] truncate sm:max-w-[28rem]"
                         onClick={() => setSelectedStaticFeedUrl(url)}
                       >
-                        {url}
+                        <span className="min-w-0 truncate">{url}</span>
                       </Button>
                       <Button
                         variant="ghost"
                         size="icon"
+                        className="shrink-0"
                         aria-label={formatFluentAttribute(
                           l10n,
                           'market-static-remove-feed',
@@ -762,15 +778,15 @@ export function PluginMarketWorkspace({
                   {activeStaticFeed.bundles.map((item) => {
                     const isImportingThis = busyKey === item.id;
                     return (
-                      <Card key={item.id} className="flex flex-col justify-between">
+                      <Card key={item.id} className="flex min-w-0 flex-col justify-between">
                         <CardHeader>
                           <div className="flex items-start justify-between gap-2">
-                            <CardTitle>{item.name}</CardTitle>
+                            <CardTitle className="min-w-0 truncate">{item.name}</CardTitle>
                             <Badge variant={item.kind === 'code-plugin' ? 'warning' : 'accent'}>
                               {formatFluentMessage(l10n, staticKindLabelKey(item.kind))}
                             </Badge>
                           </div>
-                          <CardDescription>
+                          <CardDescription className="truncate">
                             {item.version}
                             {item.author !== undefined
                               ? ` · ${formatFluentMessage(l10n, 'market-static-author', { author: item.author })}`
@@ -786,6 +802,7 @@ export function PluginMarketWorkspace({
                           <Button
                             variant="default"
                             size="sm"
+                            className="shrink-0 whitespace-nowrap"
                             disabled={busyKey !== null}
                             onClick={() => {
                               void handleImportStaticBundle(item);

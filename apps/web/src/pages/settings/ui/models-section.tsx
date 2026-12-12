@@ -222,25 +222,30 @@ export function ModelsSection({
     }
   };
 
+  const defaultModelLabel =
+    modelCatalog !== null
+      ? formatFluentMessage(l10n, 'settings-default-model', {
+          provider: modelCatalog.defaultProvider,
+          model: modelCatalog.defaultModel,
+        })
+      : null;
+
   return (
-    <div className="space-y-5">
+    <div className="min-w-0 space-y-5">
       {/* 1. Active Model Catalog & Default Route Selector */}
       <Card>
         <CardHeader>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="space-y-1">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="min-w-0 flex-1 space-y-1">
               <div className="flex items-center gap-2">
-                <Cpu className="h-4 w-4 text-accent-primary" aria-hidden="true" />
+                <Cpu className="h-4 w-4 shrink-0 text-accent-primary" aria-hidden="true" />
                 <CardTitle>{formatFluentMessage(l10n, 'settings-section-models')}</CardTitle>
               </div>
               <CardDescription>{formatFluentMessage(l10n, 'settings-models-desc')}</CardDescription>
             </div>
-            {modelCatalog !== null && (
-              <Badge variant="accent">
-                {formatFluentMessage(l10n, 'settings-default-model', {
-                  provider: modelCatalog.defaultProvider,
-                  model: modelCatalog.defaultModel,
-                })}
+            {defaultModelLabel !== null && (
+              <Badge variant="accent" className="max-w-full truncate" title={defaultModelLabel}>
+                {defaultModelLabel}
               </Badge>
             )}
           </div>
@@ -255,11 +260,13 @@ export function ModelsSection({
               {modelCatalog.groups.map((group) => (
                 <div
                   key={group.id}
-                  className="rounded-lg border border-border-subtle bg-surface-canvas p-3"
+                  className="min-w-0 rounded-lg border border-border-subtle bg-surface-canvas p-3"
                 >
                   <div className="mb-2 flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-fg-primary">{group.name}</span>
-                    <span className="font-mono text-xs text-fg-muted">{group.id}</span>
+                    <span className="min-w-0 truncate text-xs font-semibold text-fg-primary">
+                      {group.name}
+                    </span>
+                    <span className="shrink-0 font-mono text-xs text-fg-muted">{group.id}</span>
                   </div>
                   <div className="flex flex-wrap gap-1.5">
                     {group.models.map((model) => {
@@ -276,14 +283,14 @@ export function ModelsSection({
                             void onSelectDefaultModel(group.id, model.id);
                           }}
                           className={cn(
-                            'inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs transition-colors cursor-pointer disabled:cursor-default',
+                            'inline-flex max-w-full items-center gap-1 rounded-md border px-2.5 py-1 text-xs transition-colors cursor-pointer disabled:cursor-default',
                             isDefault
                               ? 'border-accent-primary bg-accent-primary/15 font-semibold text-accent-primary'
                               : 'border-border-subtle bg-surface-panel text-fg-secondary hover:border-accent-primary/60 hover:text-fg-primary',
                           )}
                         >
                           {isDefault && <Check className="h-3 w-3 shrink-0" aria-hidden="true" />}
-                          <span>{model.name}</span>
+                          <span className="truncate">{model.name}</span>
                         </button>
                       );
                     })}
@@ -313,10 +320,10 @@ export function ModelsSection({
       {/* 2. DeepSeek Account OAuth Connection */}
       <Card>
         <CardHeader>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="space-y-1">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="min-w-0 flex-1 space-y-1">
               <div className="flex items-center gap-2">
-                <UserCheck className="h-4 w-4 text-accent-primary" aria-hidden="true" />
+                <UserCheck className="h-4 w-4 shrink-0 text-accent-primary" aria-hidden="true" />
                 <CardTitle>{formatFluentMessage(l10n, 'settings-section-account')}</CardTitle>
               </div>
               <CardDescription>
@@ -340,6 +347,7 @@ export function ModelsSection({
             <Button
               variant="outline"
               size="sm"
+              className="shrink-0 whitespace-nowrap"
               disabled={busy}
               onClick={() => {
                 void onSignOut();
@@ -352,6 +360,7 @@ export function ModelsSection({
             <Button
               variant="default"
               size="sm"
+              className="shrink-0 whitespace-nowrap"
               disabled={busy}
               onClick={() => {
                 void onSignIn();
@@ -363,7 +372,7 @@ export function ModelsSection({
           )}
 
           {accountState?.usageUrl !== undefined && (
-            <Button variant="ghost" size="sm" asChild>
+            <Button variant="ghost" size="sm" className="shrink-0 whitespace-nowrap" asChild>
               <a href={accountState.usageUrl} target="_blank" rel="noopener noreferrer">
                 <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>{formatFluentMessage(l10n, 'settings-account-usage')}</span>
@@ -378,7 +387,7 @@ export function ModelsSection({
         <CardHeader>
           <div className="space-y-1">
             <div className="flex items-center gap-2">
-              <Globe className="h-4 w-4 text-accent-primary" aria-hidden="true" />
+              <Globe className="h-4 w-4 shrink-0 text-accent-primary" aria-hidden="true" />
               <CardTitle>
                 {formatFluentMessage(l10n, 'settings-providers-title', {
                   activeCount: activeProviderCount,
@@ -428,12 +437,14 @@ export function ModelsSection({
                       row.active ? 'border-accent-primary/40' : 'border-border-subtle',
                     )}
                   >
-                    <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5">
-                      <div className="flex min-w-0 flex-wrap items-center gap-2">
-                        <span className="text-sm font-medium text-fg-primary">
+                    <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
+                      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                        <span className="truncate text-sm font-medium text-fg-primary">
                           {row.displayName}
                         </span>
-                        <span className="font-mono text-xs text-fg-muted">{row.provider}</span>
+                        <span className="truncate font-mono text-xs text-fg-muted">
+                          {row.provider}
+                        </span>
                         <Badge variant={row.active ? 'success' : 'muted'}>
                           {formatFluentMessage(
                             l10n,
@@ -457,6 +468,7 @@ export function ModelsSection({
                       <Button
                         variant={expanded ? 'secondary' : 'outline'}
                         size="sm"
+                        className="shrink-0 whitespace-nowrap"
                         onClick={() => toggleExpandProvider(row)}
                       >
                         {expanded ? (
@@ -474,11 +486,18 @@ export function ModelsSection({
                     </div>
 
                     {expanded && (
-                      <div className="space-y-3 border-t border-border-subtle bg-surface-panel/60 p-3.5">
-                        {row.error !== undefined && <Badge variant="danger">{row.error}</Badge>}
+                      <div className="space-y-3.5 border-t border-border-subtle bg-surface-panel/60 p-3.5">
+                        {row.error !== undefined && (
+                          <Badge
+                            variant="danger"
+                            className="max-w-full whitespace-normal break-words"
+                          >
+                            {row.error}
+                          </Badge>
+                        )}
 
-                        <div className="grid gap-3 md:grid-cols-2">
-                          <div className="space-y-1">
+                        <div className="grid gap-3.5 sm:grid-cols-2">
+                          <div className="flex min-w-0 flex-col justify-end gap-1.5">
                             <div className="text-xs font-medium text-fg-secondary">
                               {formatFluentMessage(l10n, 'settings-provider-cred-ref-label')}
                             </div>
@@ -502,13 +521,16 @@ export function ModelsSection({
                             />
                           </div>
 
-                          <div className="space-y-1">
-                            <div className="flex items-center justify-between text-xs font-medium text-fg-secondary">
-                              <span>
+                          <div className="flex min-w-0 flex-col justify-end gap-1.5">
+                            <div className="flex min-w-0 items-center justify-between gap-2 text-xs font-medium text-fg-secondary">
+                              <span className="truncate">
                                 {formatFluentMessage(l10n, 'settings-provider-secret-label')}
                               </span>
                               {row.credentialInfo?.masked !== undefined && (
-                                <span className="font-mono text-fg-muted">
+                                <span
+                                  className="max-w-[9rem] shrink-0 truncate font-mono text-[11px] text-fg-muted"
+                                  title={row.credentialInfo.masked}
+                                >
                                   {row.credentialInfo.masked}
                                 </span>
                               )}
@@ -533,10 +555,8 @@ export function ModelsSection({
                               )}
                             />
                           </div>
-                        </div>
 
-                        <div className="grid gap-3 md:grid-cols-2">
-                          <div className="space-y-1">
+                          <div className="flex min-w-0 flex-col justify-end gap-1.5">
                             <div className="text-xs font-medium text-fg-secondary">
                               {formatFluentMessage(l10n, 'settings-provider-baseurl-label')}
                             </div>
@@ -563,7 +583,7 @@ export function ModelsSection({
                             />
                           </div>
 
-                          <div className="space-y-1">
+                          <div className="flex min-w-0 flex-col justify-end gap-1.5">
                             <div className="text-xs font-medium text-fg-secondary">
                               {formatFluentMessage(l10n, 'settings-provider-models-label')}
                             </div>
@@ -635,6 +655,7 @@ export function ModelsSection({
                               <Button
                                 variant="ghost"
                                 size="sm"
+                                className="shrink-0 whitespace-nowrap"
                                 onClick={() =>
                                   updateProviderDraft(row.provider, row, {
                                     modelIdsText: discovered.map((m) => m.id).join(', '),
@@ -674,6 +695,7 @@ export function ModelsSection({
                             <Button
                               variant="default"
                               size="sm"
+                              className="shrink-0 whitespace-nowrap"
                               disabled={busy || settingsReadOnly}
                               onClick={() => {
                                 void handleSaveProvider(row);
@@ -684,6 +706,7 @@ export function ModelsSection({
                             <Button
                               variant="outline"
                               size="sm"
+                              className="shrink-0 whitespace-nowrap"
                               disabled={busy}
                               onClick={() => {
                                 void handleDiscoverProvider(row);
@@ -698,6 +721,7 @@ export function ModelsSection({
                             <Button
                               variant="ghost"
                               size="sm"
+                              className="shrink-0 whitespace-nowrap"
                               disabled={busy || settingsReadOnly}
                               onClick={() => {
                                 void onDisableProviderRoute(row);
@@ -746,7 +770,7 @@ export function ModelsSection({
         <CardHeader>
           <div className="space-y-1">
             <div className="flex items-center gap-2">
-              <Plus className="h-4 w-4 text-accent-primary" aria-hidden="true" />
+              <Plus className="h-4 w-4 shrink-0 text-accent-primary" aria-hidden="true" />
               <CardTitle>{formatFluentMessage(l10n, 'settings-custom-title')}</CardTitle>
             </div>
             <CardDescription>
@@ -754,9 +778,9 @@ export function ModelsSection({
             </CardDescription>
           </div>
         </CardHeader>
-        <CardContent className="space-y-3">
-          <div className="grid gap-3 md:grid-cols-3">
-            <div className="space-y-1">
+        <CardContent className="space-y-3.5">
+          <div className="grid gap-3.5 sm:grid-cols-2">
+            <div className="flex min-w-0 flex-col justify-end gap-1.5">
               <div className="text-xs font-medium text-fg-secondary">
                 {formatFluentMessage(l10n, 'settings-custom-id-label')}
               </div>
@@ -768,7 +792,7 @@ export function ModelsSection({
               />
             </div>
 
-            <div className="space-y-1">
+            <div className="flex min-w-0 flex-col justify-end gap-1.5">
               <div className="text-xs font-medium text-fg-secondary">
                 {formatFluentMessage(l10n, 'settings-custom-name-label')}
               </div>
@@ -784,7 +808,7 @@ export function ModelsSection({
               />
             </div>
 
-            <div className="space-y-1">
+            <div className="flex min-w-0 flex-col justify-end gap-1.5">
               <div className="text-xs font-medium text-fg-secondary">
                 {formatFluentMessage(l10n, 'settings-custom-protocol-label')}
               </div>
@@ -810,10 +834,8 @@ export function ModelsSection({
                 </SelectContent>
               </Select>
             </div>
-          </div>
 
-          <div className="grid gap-3 md:grid-cols-3">
-            <div className="space-y-1">
+            <div className="flex min-w-0 flex-col justify-end gap-1.5">
               <div className="text-xs font-medium text-fg-secondary">
                 {formatFluentMessage(l10n, 'settings-custom-baseurl-label')}
               </div>
@@ -833,7 +855,7 @@ export function ModelsSection({
               />
             </div>
 
-            <div className="space-y-1">
+            <div className="flex min-w-0 flex-col justify-end gap-1.5">
               <div className="text-xs font-medium text-fg-secondary">
                 {formatFluentMessage(l10n, 'settings-provider-cred-ref-label')}
               </div>
@@ -853,7 +875,7 @@ export function ModelsSection({
               />
             </div>
 
-            <div className="space-y-1">
+            <div className="flex min-w-0 flex-col justify-end gap-1.5">
               <div className="text-xs font-medium text-fg-secondary">
                 {formatFluentMessage(l10n, 'settings-provider-secret-label')}
               </div>
@@ -875,7 +897,7 @@ export function ModelsSection({
             </div>
           </div>
 
-          <div className="space-y-1">
+          <div className="flex min-w-0 flex-col gap-1.5">
             <div className="text-xs font-medium text-fg-secondary">
               {formatFluentMessage(l10n, 'settings-custom-models-label')}
             </div>
@@ -915,6 +937,7 @@ export function ModelsSection({
             <Button
               variant="default"
               size="sm"
+              className="shrink-0 whitespace-nowrap"
               disabled={
                 busy ||
                 settingsReadOnly ||
@@ -932,6 +955,7 @@ export function ModelsSection({
             <Button
               variant="outline"
               size="sm"
+              className="shrink-0 whitespace-nowrap"
               disabled={busy || customBaseUrl.trim().length === 0}
               onClick={() => {
                 void handleDiscoverCustom();

@@ -613,10 +613,10 @@ export function SettingsPage() {
         onExitSettings={exitSettings}
       />
 
-      <section className="min-h-0 flex-1 overflow-y-auto bg-surface-canvas">
-        <div className="mx-auto flex w-full max-w-4xl flex-col gap-6 px-6 py-6 md:px-8 md:py-8">
-          <header className="flex flex-wrap items-start justify-between gap-4 border-b border-border-subtle pb-4">
-            <div className="space-y-1">
+      <section className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-surface-canvas">
+        <div className="mx-auto flex w-full min-w-0 max-w-4xl flex-col gap-6 px-6 py-6 md:px-8 md:py-8">
+          <header className="flex items-start justify-between gap-4 border-b border-border-subtle pb-4">
+            <div className="min-w-0 flex-1 space-y-1">
               <h1 className="text-xl font-semibold tracking-tight text-fg-primary">
                 {formatFluentMessage(l10n, activeMeta?.labelId ?? 'settings-title')}
               </h1>
@@ -629,6 +629,7 @@ export function SettingsPage() {
               <Button
                 variant="secondary"
                 size="sm"
+                className="shrink-0 whitespace-nowrap"
                 disabled={loading}
                 onClick={() => {
                   void loadSettingsState();
@@ -644,13 +645,13 @@ export function SettingsPage() {
           </header>
 
           {errorMessage !== null && (
-            <div className="rounded-lg border border-status-danger/40 bg-status-danger/10 px-3.5 py-2.5 text-xs font-medium text-status-danger">
+            <div className="rounded-lg border border-status-danger/40 bg-status-danger/10 px-3.5 py-2.5 text-xs font-medium break-words text-status-danger">
               {formatFluentMessage(l10n, 'settings-error-banner', { message: errorMessage })}
             </div>
           )}
 
           {statusNotice !== null && (
-            <div className="rounded-lg border border-status-success/40 bg-status-success/10 px-3.5 py-2.5 text-xs font-medium text-status-success">
+            <div className="rounded-lg border border-status-success/40 bg-status-success/10 px-3.5 py-2.5 text-xs font-medium break-words text-status-success">
               {formatFluentMessage(l10n, 'settings-notice-saved', { target: statusNotice })}
             </div>
           )}

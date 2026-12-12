@@ -19,7 +19,7 @@ export function Input({ className, type = 'text', ref, ...props }: InputProps) {
       ref={ref}
       type={type}
       className={cn(
-        'flex h-9 w-full rounded-lg border border-border-strong bg-surface-canvas px-3 py-1.5 text-sm text-fg-primary placeholder:text-fg-muted transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50',
+        'flex h-9 w-full min-w-0 rounded-lg border border-border-strong bg-surface-canvas px-3 py-1.5 text-sm text-fg-primary placeholder:text-fg-muted transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50',
         className,
       )}
       {...props}
@@ -45,7 +45,7 @@ export function Textarea({ className, ref, ...props }: TextareaProps) {
 }
 
 export const badgeVariants = cva(
-  'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs font-medium transition-colors',
+  'inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-xs font-medium whitespace-nowrap transition-colors',
   {
     variants: {
       variant: {

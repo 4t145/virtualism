@@ -53,11 +53,11 @@ export function CredentialsSection({
   };
 
   return (
-    <div className="space-y-5">
+    <div className="min-w-0 space-y-5">
       <Card>
         <CardHeader>
           <div className="flex items-center gap-2">
-            <KeyRound className="h-4 w-4 text-accent-primary" aria-hidden="true" />
+            <KeyRound className="h-4 w-4 shrink-0 text-accent-primary" aria-hidden="true" />
             <CardTitle>{formatFluentMessage(l10n, 'settings-section-credentials')}</CardTitle>
           </div>
           <CardDescription>
@@ -69,16 +69,16 @@ export function CredentialsSection({
             <table className="w-full border-collapse text-left text-xs">
               <thead>
                 <tr className="border-b border-border-subtle bg-surface-panel/70 text-fg-secondary">
-                  <th className="px-3.5 py-2.5 font-medium">
+                  <th className="whitespace-nowrap px-3.5 py-2.5 font-medium">
                     {formatFluentMessage(l10n, 'settings-credentials-col-ref')}
                   </th>
-                  <th className="px-3.5 py-2.5 font-medium">
+                  <th className="w-24 whitespace-nowrap px-3 py-2.5 font-medium">
                     {formatFluentMessage(l10n, 'settings-credentials-col-status')}
                   </th>
-                  <th className="px-3.5 py-2.5 font-medium">
+                  <th className="whitespace-nowrap px-3.5 py-2.5 font-medium">
                     {formatFluentMessage(l10n, 'settings-credentials-col-preview')}
                   </th>
-                  <th className="px-3.5 py-2.5 text-right font-medium">
+                  <th className="whitespace-nowrap px-3.5 py-2.5 text-right font-medium">
                     {formatFluentMessage(l10n, 'settings-credentials-col-actions')}
                   </th>
                 </tr>
@@ -89,10 +89,10 @@ export function CredentialsSection({
                   const configured = info?.configured === true;
                   return (
                     <tr key={refName} className="transition-colors hover:bg-surface-panel/40">
-                      <td className="px-3.5 py-2.5 font-mono font-medium text-fg-primary">
+                      <td className="whitespace-nowrap px-3.5 py-2.5 font-mono text-xs font-medium text-fg-primary">
                         {refName}
                       </td>
-                      <td className="px-3.5 py-2.5">
+                      <td className="w-24 whitespace-nowrap px-3 py-2.5">
                         <Badge variant={configured ? 'success' : 'muted'}>
                           {formatFluentMessage(
                             l10n,
@@ -102,14 +102,18 @@ export function CredentialsSection({
                           )}
                         </Badge>
                       </td>
-                      <td className="px-3.5 py-2.5 font-mono text-fg-muted">
+                      <td
+                        className="max-w-[9rem] truncate px-3.5 py-2.5 font-mono text-xs text-fg-muted sm:max-w-[14rem] md:max-w-[18rem]"
+                        {...(info?.masked !== undefined ? { title: info.masked } : {})}
+                      >
                         {info?.masked ?? '—'}
                       </td>
-                      <td className="px-3.5 py-2.5 text-right">
-                        <div className="inline-flex items-center gap-1">
+                      <td className="whitespace-nowrap px-3.5 py-2.5 text-right">
+                        <div className="inline-flex shrink-0 items-center justify-end gap-1">
                           <Button
                             variant="ghost"
                             size="sm"
+                            className="h-7 shrink-0 px-2.5 text-xs whitespace-nowrap"
                             onClick={() => setCredRefInput(refName)}
                           >
                             {formatFluentMessage(l10n, 'settings-credentials-fill-action')}
@@ -118,6 +122,7 @@ export function CredentialsSection({
                             <Button
                               variant="ghost"
                               size="sm"
+                              className="h-7 shrink-0 px-2.5 text-xs whitespace-nowrap"
                               disabled={busy}
                               onClick={() => {
                                 void onUnsetCredential(refName);
@@ -135,11 +140,11 @@ export function CredentialsSection({
             </table>
           </div>
 
-          <div className="space-y-2 rounded-lg border border-border-subtle bg-surface-canvas p-3.5">
+          <div className="space-y-2.5 rounded-lg border border-border-subtle bg-surface-canvas p-3.5">
             <div className="text-xs font-semibold text-fg-primary">
               {formatFluentMessage(l10n, 'settings-credentials-write-title')}
             </div>
-            <div className="grid gap-2 sm:grid-cols-[1fr_1.5fr_auto]">
+            <div className="grid items-center gap-2.5 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.5fr)_auto]">
               <Input
                 value={credRefInput}
                 onChange={(event) => setCredRefInput(event.target.value)}
@@ -171,6 +176,7 @@ export function CredentialsSection({
               />
               <Button
                 variant="default"
+                className="h-9 shrink-0 whitespace-nowrap"
                 disabled={
                   busy || !isValidCredentialRef(credRefInput) || credValInput.trim().length === 0
                 }
@@ -187,10 +193,13 @@ export function CredentialsSection({
 
       {settingsDesc !== null && (
         <Card>
-          <CardHeader>
+          <CardHeader className="pb-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <SlidersHorizontal className="h-4 w-4 text-accent-primary" aria-hidden="true" />
+              <div className="flex min-w-0 items-center gap-2">
+                <SlidersHorizontal
+                  className="h-4 w-4 shrink-0 text-accent-primary"
+                  aria-hidden="true"
+                />
                 <CardTitle>
                   {formatFluentMessage(l10n, 'settings-section-namespaces', {
                     count: settingsDesc.namespaces.length,
@@ -206,10 +215,19 @@ export function CredentialsSection({
                 )}
               </Badge>
             </div>
-            <CardDescription>
-              {settingsDesc.namespaces.map((ns) => ns.ns).join(' · ')}
-            </CardDescription>
           </CardHeader>
+          <CardContent className="pt-0">
+            <div className="flex flex-wrap gap-1.5">
+              {settingsDesc.namespaces.map((ns) => (
+                <span
+                  key={ns.ns}
+                  className="inline-flex items-center rounded-md border border-border-subtle bg-surface-canvas px-2 py-0.5 font-mono text-[11px] text-fg-secondary"
+                >
+                  {ns.ns}
+                </span>
+              ))}
+            </div>
+          </CardContent>
         </Card>
       )}
     </div>
