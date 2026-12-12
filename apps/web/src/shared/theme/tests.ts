@@ -2,8 +2,10 @@ import { parseThemeId } from '@virtualism/shared';
 import { describe, expect, it } from 'vitest';
 import {
   createTavernThemeService,
+  DEFAULT_THEME_ID,
   type DshThemeBridge,
   OBSIDIAN_THEME_ID,
+  OSCILLOSCOPE_THEME_ID,
   PARCHMENT_THEME_ID,
   type ThemePresetDefinition,
   type ThemeSemanticTokens,
@@ -105,25 +107,58 @@ function createFakeDshTheme(initialPref: 'light' | 'dark' | 'system' = 'dark') {
 }
 
 describe('shared/theme', () => {
-  it('switches themes and light/dark preferences orthogonally while syncing ctx.theme', () => {
+  it('defaults to oscilloscope, lists all built-in themes in order, and switches themes and light/dark preferences orthogonally while syncing ctx.theme', () => {
     const fakeDsh = createFakeDshTheme('dark');
+    const storageMap = new Map<string, string>([['virtualism.theme.preset', 'obsidian']]);
+    const storage: Pick<Storage, 'getItem' | 'setItem'> = {
+      getItem: (key) => storageMap.get(key) ?? null,
+      setItem: (key, value) => {
+        storageMap.set(key, value);
+      },
+    };
     const controller = createTavernThemeService({
-      initialThemeId: OBSIDIAN_THEME_ID,
       dshTheme: fakeDsh.bridge,
+      storage,
     });
 
-    expect(controller.service.getSnapshot().activeThemeId).toBe(OBSIDIAN_THEME_ID);
+    expect(DEFAULT_THEME_ID).toBe(OSCILLOSCOPE_THEME_ID);
+    expect(controller.service.getSnapshot().activeThemeId).toBe(OSCILLOSCOPE_THEME_ID);
+    expect(controller.service.getSnapshot().presets.map((p) => p.id)).toEqual([
+      OSCILLOSCOPE_THEME_ID,
+      OBSIDIAN_THEME_ID,
+      PARCHMENT_THEME_ID,
+    ]);
     expect(controller.service.getSnapshot().preference).toBe('dark');
     expect(controller.service.getSnapshot().resolvedScheme).toBe('dark');
     expect(fakeDsh.overrideCalls).toHaveLength(1);
     expect(fakeDsh.overrideCalls[0]?.source).toBe(VIRTUALISM_THEME_OVERRIDE_SOURCE);
+    expect(fakeDsh.overrideCalls[0]?.tokens['--dsw-alias-bg-base']).toEqual({
+      light: 'var(--vt-oscilloscope-light-surface-canvas)',
+      dark: 'var(--vt-oscilloscope-dark-surface-canvas)',
+    });
+
+    controller.service.setTheme(OBSIDIAN_THEME_ID);
+    expect(controller.service.getSnapshot().activeThemeId).toBe(OBSIDIAN_THEME_ID);
+    expect(fakeDsh.overrideCalls).toHaveLength(2);
+    expect(fakeDsh.overrideCalls[1]?.tokens['--dsw-alias-bg-base']).toEqual({
+      light: 'var(--vt-obsidian-light-surface-canvas)',
+      dark: 'var(--vt-obsidian-dark-surface-canvas)',
+    });
 
     controller.service.setTheme(PARCHMENT_THEME_ID);
     expect(controller.service.getSnapshot().activeThemeId).toBe(PARCHMENT_THEME_ID);
-    expect(fakeDsh.overrideCalls).toHaveLength(2);
-    expect(fakeDsh.overrideCalls[1]?.tokens['--dsw-alias-bg-base']).toEqual({
+    expect(fakeDsh.overrideCalls).toHaveLength(3);
+    expect(fakeDsh.overrideCalls[2]?.tokens['--dsw-alias-bg-base']).toEqual({
       light: 'var(--vt-parchment-light-surface-canvas)',
       dark: 'var(--vt-parchment-dark-surface-canvas)',
+    });
+
+    controller.service.setTheme(OSCILLOSCOPE_THEME_ID);
+    expect(controller.service.getSnapshot().activeThemeId).toBe(OSCILLOSCOPE_THEME_ID);
+    expect(fakeDsh.overrideCalls).toHaveLength(4);
+    expect(fakeDsh.overrideCalls[3]?.tokens['--dsw-alias-bg-base']).toEqual({
+      light: 'var(--vt-oscilloscope-light-surface-canvas)',
+      dark: 'var(--vt-oscilloscope-dark-surface-canvas)',
     });
 
     controller.service.setColorSchemePreference('light');
@@ -137,7 +172,7 @@ describe('shared/theme', () => {
     expect(fakeDsh.setThemeCalls).toEqual(['light']);
 
     controller.dispose();
-    expect(fakeDsh.getOverrideDisposedCount()).toBeGreaterThanOrEqual(2);
+    expect(fakeDsh.getOverrideDisposedCount()).toBeGreaterThanOrEqual(4);
   });
 
   it('registers dynamic plugin theme presets and safely resets active theme on disposal', () => {
@@ -166,9 +201,10 @@ describe('shared/theme', () => {
     controller.service.setTheme(cyberId);
     expect(controller.service.getSnapshot().activeThemeId).toBe(cyberId);
 
-    // Unmounting the theme plugin falls back to obsidian cleanly.
+    // Unmounting the theme plugin falls back to DEFAULT_THEME_ID (oscilloscope) cleanly.
     disposePreset();
-    expect(controller.service.getSnapshot().activeThemeId).toBe(OBSIDIAN_THEME_ID);
+    expect(controller.service.getSnapshot().activeThemeId).toBe(DEFAULT_THEME_ID);
+    expect(controller.service.getSnapshot().activeThemeId).toBe(OSCILLOSCOPE_THEME_ID);
     expect(controller.service.getSnapshot().presets.map((p) => p.id)).not.toContain(cyberId);
 
     controller.dispose();

@@ -1,7 +1,7 @@
 import { type JsonObject, jsonObjectSchema, type NarrativeSegment } from '@virtualism/shared';
 import { z } from 'zod';
 import type { NarrativeTurnStatus } from '../../../shared/story-ui.ts';
-import { OBSIDIAN_THEME_ID, THEME_SEMANTIC_TOKEN_CSS_VARS } from '../../../shared/theme.ts';
+import { DEFAULT_THEME_ID, THEME_SEMANTIC_TOKEN_CSS_VARS } from '../../../shared/theme.ts';
 import type { SandboxActorView } from './cas-hydration.ts';
 
 export const SANDBOX_HUD_SURFACE_ID = 'sandbox-ui' as const;
@@ -195,7 +195,7 @@ export function readHostThemeSnapshot(doc?: Document): SandboxThemeSnapshot | un
     return undefined;
   }
 
-  const themeId = root.getAttribute('data-vt-theme')?.trim() || OBSIDIAN_THEME_ID;
+  const themeId = root.getAttribute('data-vt-theme')?.trim() || DEFAULT_THEME_ID;
   const scheme: 'light' | 'dark' =
     root.getAttribute('data-vt-scheme') === 'light' ? 'light' : 'dark';
   const computed =

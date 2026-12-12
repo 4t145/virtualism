@@ -24,6 +24,7 @@ common-status-running = Streaming
 common-status-error = Error
 common-status-empty = Nothing here yet
 
+theme-preset-oscilloscope = Oscilloscope
 theme-preset-obsidian = Obsidian
 theme-preset-parchment = Parchment
 

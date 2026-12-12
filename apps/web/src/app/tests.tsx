@@ -57,8 +57,10 @@ import { createTavernStoryUIService, DEFAULT_STORY_RENDERER_ID } from '../shared
 import { createTavernStudioService } from '../shared/studio-extensions.ts';
 import {
   createTavernThemeService,
+  DEFAULT_THEME_ID,
   type DshThemeBridge,
   OBSIDIAN_THEME_ID,
+  OSCILLOSCOPE_THEME_ID,
   PARCHMENT_THEME_ID,
   type ThemePresetDefinition,
 } from '../shared/theme.ts';
@@ -165,13 +167,17 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
 
   it('syncs data-vt-theme & data-vt-scheme on documentElement and body and handles dynamic theme disposal', () => {
     const controller = createTavernThemeService({
-      initialThemeId: OBSIDIAN_THEME_ID,
+      initialThemeId: OSCILLOSCOPE_THEME_ID,
       initialPreference: 'dark',
       targetDocument: document,
     });
 
-    expect(document.documentElement.getAttribute('data-vt-theme')).toBe('obsidian');
+    expect(document.documentElement.getAttribute('data-vt-theme')).toBe('oscilloscope');
     expect(document.documentElement.getAttribute('data-vt-scheme')).toBe('dark');
+    expect(document.body.getAttribute('data-vt-theme')).toBe('oscilloscope');
+
+    controller.service.setTheme(OBSIDIAN_THEME_ID);
+    expect(document.documentElement.getAttribute('data-vt-theme')).toBe('obsidian');
     expect(document.body.getAttribute('data-vt-theme')).toBe('obsidian');
 
     controller.service.setTheme(PARCHMENT_THEME_ID);
@@ -195,7 +201,8 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       expect(document.documentElement.style.getPropertyValue('--vt-radius-base')).toBe('0.75rem');
 
       disposePreset();
-      expect(document.documentElement.getAttribute('data-vt-theme')).toBe('obsidian');
+      expect(document.documentElement.getAttribute('data-vt-theme')).toBe(DEFAULT_THEME_ID);
+      expect(document.documentElement.getAttribute('data-vt-theme')).toBe('oscilloscope');
       expect(document.documentElement.style.getPropertyValue('--vt-radius-base')).toBe('');
     }
 

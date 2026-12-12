@@ -86,7 +86,9 @@ export {
 export {
   type ColorSchemePreference,
   createTavernThemeService,
+  DEFAULT_THEME_ID,
   OBSIDIAN_THEME_ID,
+  OSCILLOSCOPE_THEME_ID,
   PARCHMENT_THEME_ID,
   type ResolvedColorScheme,
   type TavernThemeController,

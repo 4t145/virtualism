@@ -42,10 +42,13 @@ export interface ThemePresetDefinition {
   };
 }
 
+export const OSCILLOSCOPE_THEME_ID: ThemeId = parseThemeId('oscilloscope');
 export const OBSIDIAN_THEME_ID: ThemeId = parseThemeId('obsidian');
 export const PARCHMENT_THEME_ID: ThemeId = parseThemeId('parchment');
+export const DEFAULT_THEME_ID: ThemeId = OSCILLOSCOPE_THEME_ID;
 
 export const BUILT_IN_THEME_IDS: ReadonlySet<ThemeId> = new Set([
+  OSCILLOSCOPE_THEME_ID,
   OBSIDIAN_THEME_ID,
   PARCHMENT_THEME_ID,
 ]);
@@ -100,7 +103,7 @@ export const DSW_ALIAS_TOKEN_BRIDGE: Readonly<Record<string, keyof ThemeSemantic
 };
 
 function buildBuiltInTokens(
-  themeKey: 'obsidian' | 'parchment',
+  themeKey: 'oscilloscope' | 'obsidian' | 'parchment',
   scheme: ResolvedColorScheme,
 ): ThemeSemanticTokens {
   const ref = (suffix: string): string => `var(--vt-${themeKey}-${scheme}-${suffix})`;
@@ -130,6 +133,16 @@ function buildBuiltInTokens(
   };
 }
 
+export const OSCILLOSCOPE_PRESET: ThemePresetDefinition = {
+  id: OSCILLOSCOPE_THEME_ID,
+  labelMessageId: 'theme-preset-oscilloscope',
+  radiusBase: '0.5rem',
+  schemes: {
+    light: buildBuiltInTokens('oscilloscope', 'light'),
+    dark: buildBuiltInTokens('oscilloscope', 'dark'),
+  },
+};
+
 export const OBSIDIAN_PRESET: ThemePresetDefinition = {
   id: OBSIDIAN_THEME_ID,
   labelMessageId: 'theme-preset-obsidian',
@@ -151,6 +164,7 @@ export const PARCHMENT_PRESET: ThemePresetDefinition = {
 };
 
 export const DEFAULT_THEME_PRESETS: readonly ThemePresetDefinition[] = [
+  OSCILLOSCOPE_PRESET,
   OBSIDIAN_PRESET,
   PARCHMENT_PRESET,
 ];

@@ -5,9 +5,9 @@ import { createObservableStore } from './store.ts';
 import {
   BUILT_IN_THEME_IDS,
   type ColorSchemePreference,
+  DEFAULT_THEME_ID,
   DEFAULT_THEME_PRESETS,
   DSW_ALIAS_TOKEN_BRIDGE,
-  OBSIDIAN_THEME_ID,
   type ResolvedColorScheme,
   THEME_SEMANTIC_TOKEN_CSS_VARS,
   THEME_SEMANTIC_TOKEN_ENTRIES,
@@ -17,10 +17,13 @@ import {
 export {
   BUILT_IN_THEME_IDS,
   type ColorSchemePreference,
+  DEFAULT_THEME_ID,
   DEFAULT_THEME_PRESETS,
   DSW_ALIAS_TOKEN_BRIDGE,
   OBSIDIAN_PRESET,
   OBSIDIAN_THEME_ID,
+  OSCILLOSCOPE_PRESET,
+  OSCILLOSCOPE_THEME_ID,
   PARCHMENT_PRESET,
   PARCHMENT_THEME_ID,
   type ResolvedColorScheme,
@@ -31,7 +34,7 @@ export {
 } from './theme/registry.ts';
 
 export const VIRTUALISM_THEME_OVERRIDE_SOURCE = 'virtualism-theme' as const;
-const THEME_STORAGE_KEY = 'virtualism.theme.preset';
+const THEME_STORAGE_KEY = 'virtualism.theme.preset.v2';
 const SCHEME_STORAGE_KEY = 'virtualism.theme.scheme';
 
 export interface TavernThemeSnapshot {
@@ -139,7 +142,7 @@ export function createTavernThemeService(
     } catch {
       // Storage access can be blocked in restricted browser contexts; fall back to default preset.
     }
-    return OBSIDIAN_THEME_ID;
+    return DEFAULT_THEME_ID;
   };
 
   const readInitialPreference = (): ColorSchemePreference => {
@@ -380,7 +383,7 @@ export function createTavernThemeService(
         }
         const latest = store.getSnapshot();
         const nextActiveId =
-          latest.activeThemeId === frozenPreset.id ? OBSIDIAN_THEME_ID : latest.activeThemeId;
+          latest.activeThemeId === frozenPreset.id ? DEFAULT_THEME_ID : latest.activeThemeId;
         publish({
           ...latest,
           activeThemeId: nextActiveId,

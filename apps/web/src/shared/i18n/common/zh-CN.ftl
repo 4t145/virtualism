@@ -24,6 +24,7 @@ common-status-running = 生成中
 common-status-error = 出错
 common-status-empty = 暂无内容
 
+theme-preset-oscilloscope = 示波器
 theme-preset-obsidian = 黑曜石
 theme-preset-parchment = 羊皮纸
 

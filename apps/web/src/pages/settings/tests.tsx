@@ -17,7 +17,12 @@ import { createTavernI18nService } from '../../shared/i18n.ts';
 import { createTavernLiveSessionBridge } from '../../shared/live-session.ts';
 import { createTavernRpcClient } from '../../shared/rpc-client.ts';
 import type { TavernSettingsSectionId } from '../../shared/slots.ts';
-import { createTavernThemeService, OBSIDIAN_PRESET } from '../../shared/theme.ts';
+import {
+  createTavernThemeService,
+  DEFAULT_THEME_ID,
+  OBSIDIAN_PRESET,
+  OSCILLOSCOPE_THEME_ID,
+} from '../../shared/theme.ts';
 import { Badge, type TavernShellContextValue, TavernShellProvider } from '../../shared/ui.ts';
 import { SettingsPage } from '../settings.tsx';
 import settingsEnUs from './i18n/en-US.ftl';
@@ -1103,16 +1108,20 @@ describe('pages/settings layout, styling invariants, and Fluent parity', () => {
       expect(container.querySelector('[data-theme-live-preview="true"]')).toBeNull();
       expect(picker.querySelectorAll('[data-theme-option]')).toHaveLength(0);
       expect(document.querySelector('[data-theme-combobox-popover="true"]')).toBeNull();
-      expect(within(picker).getByText('14')).toBeTruthy();
+      expect(within(picker).getByText('15')).toBeTruthy();
 
       const trigger = picker.querySelector('[data-theme-combobox-trigger="true"]');
       expect(trigger instanceof HTMLButtonElement).toBe(true);
       if (!(trigger instanceof HTMLButtonElement)) {
         return;
       }
+      expect(shell.theme.getSnapshot().activeThemeId).toBe(DEFAULT_THEME_ID);
+      expect(shell.theme.getSnapshot().activeThemeId).toBe(OSCILLOSCOPE_THEME_ID);
+      expect(trigger.textContent).toContain('示波器');
+      expect(trigger.textContent).toContain('oscilloscope');
       expect(trigger.getAttribute('aria-expanded')).toBe('false');
 
-      // Open popover in document.body -> all 14 options rendered inside floating listbox
+      // Open popover in document.body -> all 15 options rendered inside floating listbox
       fireEvent.click(trigger);
       expect(trigger.getAttribute('aria-expanded')).toBe('true');
 
@@ -1121,7 +1130,7 @@ describe('pages/settings layout, styling invariants, and Fluent parity', () => {
       if (!(popover instanceof HTMLElement)) {
         return;
       }
-      expect(popover.querySelectorAll('[data-theme-option]')).toHaveLength(14);
+      expect(popover.querySelectorAll('[data-theme-option]')).toHaveLength(15);
       // Inline card still contains 0 theme options because popover is portaled to document.body
       expect(picker.querySelectorAll('[data-theme-option]')).toHaveLength(0);
 
