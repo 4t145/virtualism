@@ -239,12 +239,12 @@ export function AppearanceControls({ className }: AppearanceControlsProps) {
   };
 
   return (
-    <div className={cn('space-y-5', className)}>
+    <div className={cn('min-w-0 space-y-5', className)}>
       {/* 1. Theme Presets Selection Cards */}
       <Card>
         <CardHeader>
           <div className="flex items-center gap-2">
-            <Palette className="h-4 w-4 text-accent-primary" aria-hidden="true" />
+            <Palette className="h-4 w-4 shrink-0 text-accent-primary" aria-hidden="true" />
             <CardTitle>{formatFluentMessage(l10n, 'prefs-theme-label')}</CardTitle>
           </div>
           <CardDescription>{formatFluentMessage(l10n, 'prefs-theme-subtitle')}</CardDescription>
@@ -253,7 +253,7 @@ export function AppearanceControls({ className }: AppearanceControlsProps) {
           <div
             role="radiogroup"
             aria-label={formatFluentMessage(l10n, 'prefs-theme-label')}
-            className="grid gap-3.5 sm:grid-cols-2"
+            className="grid items-stretch gap-3.5 sm:grid-cols-2"
           >
             {themeSnap.presets.map((preset) => {
               const active = themeSnap.activeThemeId === preset.id;
@@ -261,7 +261,7 @@ export function AppearanceControls({ className }: AppearanceControlsProps) {
                 <label
                   key={preset.id}
                   className={cn(
-                    'group relative flex flex-col gap-3 rounded-xl border p-3 text-left transition-all cursor-pointer has-[:focus-visible]:outline-none has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring',
+                    'group relative flex h-full min-w-0 flex-col gap-3 rounded-xl border p-3 text-left transition-all cursor-pointer has-[:focus-visible]:outline-none has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring',
                     active
                       ? 'border-accent-primary bg-accent-primary/10 ring-1 ring-accent-primary/35 shadow-sm'
                       : 'border-border-subtle bg-surface-canvas hover:border-border-strong hover:bg-surface-elevated/60',
@@ -276,8 +276,8 @@ export function AppearanceControls({ className }: AppearanceControlsProps) {
                     className="sr-only"
                   />
                   <ThemeMiniPreview preset={preset} scheme={themeSnap.resolvedScheme} />
-                  <div className="flex items-start justify-between gap-2 px-0.5">
-                    <div className="min-w-0 space-y-0.5">
+                  <div className="flex min-w-0 flex-1 items-start justify-between gap-2 px-0.5">
+                    <div className="min-w-0 flex-1 space-y-0.5">
                       <div className="truncate text-sm font-semibold text-fg-primary">
                         {formatFluentMessage(l10n, preset.labelMessageId)}
                       </div>
@@ -298,7 +298,7 @@ export function AppearanceControls({ className }: AppearanceControlsProps) {
       <Card>
         <CardHeader>
           <div className="flex items-center gap-2">
-            <Sun className="h-4 w-4 text-accent-primary" aria-hidden="true" />
+            <Sun className="h-4 w-4 shrink-0 text-accent-primary" aria-hidden="true" />
             <CardTitle>{formatFluentMessage(l10n, 'prefs-scheme-label')}</CardTitle>
           </div>
           <CardDescription>{formatFluentMessage(l10n, 'prefs-scheme-subtitle')}</CardDescription>
@@ -307,7 +307,7 @@ export function AppearanceControls({ className }: AppearanceControlsProps) {
           <div
             role="radiogroup"
             aria-label={formatFluentMessage(l10n, 'prefs-scheme-label')}
-            className="grid gap-3 sm:grid-cols-3"
+            className="grid items-stretch gap-3 sm:grid-cols-3"
           >
             {schemeOptions.map((option) => {
               const Icon = option.icon;
@@ -316,7 +316,7 @@ export function AppearanceControls({ className }: AppearanceControlsProps) {
                 <label
                   key={option.value}
                   className={cn(
-                    'relative flex flex-col gap-3 rounded-xl border p-3 text-left transition-all cursor-pointer has-[:focus-visible]:outline-none has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring',
+                    'relative flex h-full min-w-0 flex-col gap-3 rounded-xl border p-3 text-left transition-all cursor-pointer has-[:focus-visible]:outline-none has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring',
                     active
                       ? 'border-accent-primary bg-accent-primary/10 ring-1 ring-accent-primary/35 shadow-sm'
                       : 'border-border-subtle bg-surface-canvas hover:border-border-strong hover:bg-surface-elevated/60',
@@ -335,8 +335,8 @@ export function AppearanceControls({ className }: AppearanceControlsProps) {
                     activePreset={activePreset}
                     mode={option.value}
                   />
-                  <div className="flex items-start justify-between gap-2 px-0.5">
-                    <div className="min-w-0 space-y-0.5">
+                  <div className="flex min-w-0 flex-1 items-start justify-between gap-2 px-0.5">
+                    <div className="min-w-0 flex-1 space-y-0.5">
                       <div className="flex items-center gap-1.5 text-sm font-semibold text-fg-primary">
                         <Icon
                           className={cn(
@@ -366,7 +366,7 @@ export function AppearanceControls({ className }: AppearanceControlsProps) {
       <Card>
         <CardHeader>
           <div className="flex items-center gap-2">
-            <Globe className="h-4 w-4 text-accent-primary" aria-hidden="true" />
+            <Globe className="h-4 w-4 shrink-0 text-accent-primary" aria-hidden="true" />
             <CardTitle>{formatFluentMessage(l10n, 'prefs-locale-label')}</CardTitle>
           </div>
           <CardDescription>{formatFluentMessage(l10n, 'prefs-locale-subtitle')}</CardDescription>
@@ -375,7 +375,7 @@ export function AppearanceControls({ className }: AppearanceControlsProps) {
           <div
             role="radiogroup"
             aria-label={formatFluentMessage(l10n, 'prefs-locale-label')}
-            className="grid gap-3 sm:grid-cols-2"
+            className="grid items-stretch gap-3 sm:grid-cols-2"
           >
             {allLocales.map((localeCode) => {
               const active = isLocaleActive(localeCode);
@@ -396,7 +396,7 @@ export function AppearanceControls({ className }: AppearanceControlsProps) {
                 <label
                   key={localeCode}
                   className={cn(
-                    'relative flex items-start justify-between gap-3 rounded-xl border p-3.5 text-left transition-all cursor-pointer has-[:focus-visible]:outline-none has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring',
+                    'relative flex h-full min-w-0 items-start justify-between gap-3 rounded-xl border p-3.5 text-left transition-all cursor-pointer has-[:focus-visible]:outline-none has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring',
                     active
                       ? 'border-accent-primary bg-accent-primary/10 ring-1 ring-accent-primary/35 shadow-sm'
                       : 'border-border-subtle bg-surface-canvas hover:border-border-strong hover:bg-surface-elevated/60',
@@ -410,7 +410,7 @@ export function AppearanceControls({ className }: AppearanceControlsProps) {
                     onChange={() => i18nService.setLocale(localeCode)}
                     className="sr-only"
                   />
-                  <div className="min-w-0 space-y-1">
+                  <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-sm font-semibold text-fg-primary">{title}</span>
                       <Badge variant={active ? 'accent' : 'muted'} className="font-mono">

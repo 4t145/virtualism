@@ -78,11 +78,11 @@ export function PluginsSection() {
 
   const importFeedback =
     importState.kind === 'rejected' ? (
-      <Badge variant="danger">
+      <Badge variant="danger" className="max-w-full whitespace-normal break-words">
         {formatFluentMessage(l10n, 'market-error-banner', { message: importState.message })}
       </Badge>
     ) : importState.kind === 'imported' && lastImportedItemName !== null ? (
-      <Badge variant="success">
+      <Badge variant="success" className="max-w-full whitespace-normal break-words">
         {(importState.layerCount !== undefined && importState.layerCount > 0) ||
         importState.counts.worlds + importState.counts.characters + importState.counts.scenarios ===
           0
@@ -100,11 +100,11 @@ export function PluginsSection() {
     ) : null;
 
   return (
-    <div className="space-y-5">
+    <div className="min-w-0 space-y-5">
       <Card>
         <CardHeader>
           <div className="flex items-center gap-2">
-            <Upload className="h-4 w-4 text-accent-primary" aria-hidden="true" />
+            <Upload className="h-4 w-4 shrink-0 text-accent-primary" aria-hidden="true" />
             <CardTitle>{formatFluentMessage(l10n, 'settings-plugins-upload-title')}</CardTitle>
           </div>
           <CardDescription>
@@ -116,7 +116,7 @@ export function PluginsSection() {
 
           {pendingTrusts.length > 0 && (
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-status-warning/40 bg-surface-canvas px-3.5 py-2.5">
-              <div className="flex items-center gap-2 text-xs text-status-warning">
+              <div className="flex min-w-0 flex-1 items-center gap-2 text-xs text-status-warning">
                 <ShieldAlert className="h-4 w-4 shrink-0" aria-hidden="true" />
                 <span>
                   {formatFluentMessage(l10n, 'settings-plugins-pending-trust-banner', {
@@ -127,6 +127,7 @@ export function PluginsSection() {
               <Button
                 variant="outline"
                 size="sm"
+                className="shrink-0 whitespace-nowrap"
                 onClick={() => {
                   const first = pendingTrusts[0];
                   if (first !== undefined) {
