@@ -653,7 +653,11 @@ describe('VirtualismStudioAgent, scoped Studio tools, and multimodal hydration',
       expect(assembledStudioPrompt).toContain('window.Virtualism.cancelTurn');
       expect(assembledStudioPrompt).toContain('window.Virtualism.regenerateTurn');
       expect(assembledStudioPrompt).toContain('window.Virtualism.onState');
-      expect(assembledStudioPrompt).toContain('var(--vt-surface-canvas)');
+      expect(assembledStudioPrompt).toContain('visually isolated from the host workspace theme');
+      expect(assembledStudioPrompt).toContain(':root { color-scheme: dark }');
+      expect(assembledStudioPrompt).toContain('font: inherit');
+      expect(assembledStudioPrompt).toContain('var(--vt-host-surface-canvas)');
+      expect(assembledStudioPrompt).toContain('data-vt-theme-sync="host"');
       expect(assembledStudioPrompt).not.toContain('STORY_PREFIX');
 
       // Story agent/created mounts virtualism:tier0 (not virtualism:studio-architect)

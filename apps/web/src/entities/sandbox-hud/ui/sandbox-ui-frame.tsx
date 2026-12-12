@@ -62,8 +62,9 @@ export interface SandboxUiFrameProps {
  *
  * Supports collapsible top `'hud'` strips, full-height `'sidebar'` split panels, and
  * full-viewport `'stage'` custom frontends, parent-side authenticated CAS asset hydration
- * (`cas://sha256/...` -> `data:` URIs), and live host `--vt-*` theme token syncing without
- * reloading `srcDoc`.
+ * (`cas://sha256/...` -> `data:` URIs), and non-invasive `--vt-host-*` host theme syncing
+ * (with explicit `data-vt-theme-sync="host"` opt-in for `--vt-*` & `color-scheme` mirroring)
+ * without reloading `srcDoc`.
  */
 export function SandboxUiFrame({
   surface,

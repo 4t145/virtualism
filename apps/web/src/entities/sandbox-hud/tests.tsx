@@ -42,6 +42,11 @@ function makeTextResponse(body: string, contentType: string, status = 200): Resp
   });
 }
 
+function extractHostThemeStyleBlock(srcDoc: string): string {
+  const match = /<style id="vt-host-theme-vars">([\s\S]*?)<\/style>/.exec(srcDoc);
+  return match?.[1] ?? '';
+}
+
 describe('entities/sandbox-hud', () => {
   it('composes srcDoc with window.Virtualism bridge, theme CSS vars, and strictly validates inbound postMessage payloads with Zod', () => {
     const snippetDoc = composeSandboxSrcDoc('<div id="hp">10</div>');
@@ -62,19 +67,92 @@ describe('entities/sandbox-hud', () => {
       scheme: 'light',
       tokens: {
         '--vt-surface-canvas': 'oklch(0.97 0.01 80)',
+        '--vt-surface-panel': 'oklch(0.94 0.018 80)',
         '--vt-fg-primary': 'oklch(0.2 0.02 60)',
+        '--vt-host-existing': '1px',
+        '--custom-gap': '8px',
         'not-a-css-var': 'ignored',
         '--vt-bad-injection': 'red;}</style><script>alert(1)</script>',
       },
     };
+    // Strict style isolation by default: exposes only non-colliding --vt-host-* vars & data-vt-host-* attrs
     const themedDoc = composeSandboxSrcDoc('<main>Stage</main>', { theme: themeSnapshot });
+    const themedStyleCss = extractHostThemeStyleBlock(themedDoc);
     expect(themedDoc).toContain('<style id="vt-host-theme-vars">');
-    expect(themedDoc).toContain('color-scheme:light');
-    expect(themedDoc).toContain('--vt-surface-canvas:oklch(0.97 0.01 80)');
-    expect(themedDoc).toContain('--vt-fg-primary:oklch(0.2 0.02 60)');
-    expect(themedDoc).toContain('data-vt-scheme="light"');
+    expect(themedStyleCss).toContain('--vt-host-surface-canvas:oklch(0.97 0.01 80)');
+    expect(themedStyleCss).toContain('--vt-host-surface-panel:oklch(0.94 0.018 80)');
+    expect(themedStyleCss).toContain('--vt-host-fg-primary:oklch(0.2 0.02 60)');
+    expect(themedStyleCss).toContain('--vt-host-existing:1px');
+    expect(themedStyleCss).toContain('--vt-host-custom-gap:8px');
+    expect(themedStyleCss).not.toContain('color-scheme:');
+    expect(themedStyleCss).not.toContain('--vt-surface-canvas:');
+    expect(themedStyleCss).not.toContain('--vt-surface-panel:');
+    expect(themedStyleCss).not.toContain('--vt-fg-primary:');
+    expect(themedDoc).toContain('data-vt-host-scheme="light"');
+    expect(themedDoc).toContain('r.dataset.vtHostScheme="light"');
+    expect(themedDoc).toContain('r.dataset.vtHostTheme=tid');
+    expect(themedDoc).not.toContain('color-scheme:light');
+    expect(themedDoc).not.toContain('color-scheme:dark');
+    expect(themedDoc).not.toContain('--vt-surface-canvas:');
+    expect(themedDoc).not.toContain('--vt-surface-panel:');
+    expect(themedDoc).not.toContain('--vt-fg-primary:');
+    expect(themedDoc).not.toContain('data-vt-scheme=');
+    expect(themedDoc).not.toContain('r.dataset.vtScheme');
+    expect(themedDoc).not.toContain('r.dataset.vtTheme=');
+    expect(themedDoc).not.toContain('style.colorScheme');
+    expect(themedDoc).not.toContain('style.setProperty');
     expect(themedDoc).not.toContain('not-a-css-var');
     expect(themedDoc).not.toContain('alert(1)');
+
+    // Non-<html> elements declaring data-vt-theme-sync="host" do not opt the document in
+    const nestedAttrDoc = composeSandboxSrcDoc(
+      '<div data-vt-theme-sync="host">Isolated card</div>',
+      { theme: themeSnapshot },
+    );
+    const nestedAttrStyleCss = extractHostThemeStyleBlock(nestedAttrDoc);
+    expect(nestedAttrStyleCss).not.toContain('color-scheme:');
+    expect(nestedAttrStyleCss).not.toContain('--vt-surface-canvas:');
+
+    // Explicit opt-in via composeSandboxSrcDoc option on body fragment
+    const optedInFragmentDoc = composeSandboxSrcDoc('<main>Utility</main>', {
+      theme: themeSnapshot,
+      inheritHostTheme: true,
+    });
+    expect(optedInFragmentDoc).toContain('data-vt-theme-sync="host"');
+    expect(optedInFragmentDoc).toContain('data-vt-host-scheme="light"');
+    expect(optedInFragmentDoc).toContain('data-vt-scheme="light"');
+    expect(optedInFragmentDoc).toContain('color-scheme:light');
+    expect(optedInFragmentDoc).toContain('--vt-host-surface-canvas:oklch(0.97 0.01 80)');
+    expect(optedInFragmentDoc).toContain('--vt-surface-canvas:oklch(0.97 0.01 80)');
+    expect(optedInFragmentDoc).toContain('r.dataset.vtScheme="light"');
+    expect(optedInFragmentDoc).toContain('r.dataset.vtTheme=tid');
+
+    // Explicit opt-in via <html data-vt-theme-sync="host"> (case-insensitive, single or double quotes)
+    const optedInHtmlDoc = composeSandboxSrcDoc(
+      "<!doctype html><HTML lang='en' DATA-VT-THEME-SYNC='HOST'><head><title>Tool</title></head><body>OK</body></html>",
+      { theme: themeSnapshot },
+    );
+    expect(optedInHtmlDoc).toContain('color-scheme:light');
+    expect(optedInHtmlDoc).toContain('--vt-host-surface-canvas:oklch(0.97 0.01 80)');
+    expect(optedInHtmlDoc).toContain('--vt-surface-canvas:oklch(0.97 0.01 80)');
+    expect(optedInHtmlDoc).toContain('r.dataset.vtScheme="light"');
+    expect(optedInHtmlDoc).toContain('r.dataset.vtTheme=tid');
+
+    // Explicit opt-in via option on existing <html> without attribute marks r.dataset.vtThemeSync="host"
+    const optedInExistingShell = composeSandboxSrcDoc(
+      '<!doctype html><html><head><title>Tool</title></head><body>OK</body></html>',
+      { theme: themeSnapshot, inheritHostTheme: true },
+    );
+    expect(optedInExistingShell).toContain('r.dataset.vtThemeSync="host"');
+    expect(optedInExistingShell).toContain('color-scheme:light');
+    expect(optedInExistingShell).toContain('--vt-surface-canvas:oklch(0.97 0.01 80)');
+
+    // Opt-in without an initial theme still marks vtThemeSync for future live virtualism:state updates
+    const optedInDeferredTheme = composeSandboxSrcDoc(
+      '<!doctype html><html><body>OK</body></html>',
+      { inheritHostTheme: true },
+    );
+    expect(optedInDeferredTheme).toContain('r.dataset.vtThemeSync="host"');
 
     expect(
       parseSandboxInboundMessage({
@@ -169,58 +247,74 @@ describe('entities/sandbox-hud', () => {
     ).toBeUndefined();
   });
 
-  it('executes injected window.Virtualism bridge script for turns, live theme syncing, and resolveAsset caching', async () => {
+  it('executes injected window.Virtualism bridge script with default style isolation, opt-in stylesheet theme syncing (never inline root.style), and resolveAsset caching', async () => {
     const doc = composeSandboxSrcDoc('<div id="root"></div>');
     const scriptMatch = /<script>([\s\S]*?)<\/script>/.exec(doc);
     expect(scriptMatch?.[1]).toBeDefined();
     const bridgeCode = scriptMatch?.[1] ?? '';
 
-    const postedToParent: unknown[] = [];
-    const messageListeners: Array<(event: { data: unknown }) => void> = [];
-    const keydownListeners: Array<(event: { key?: string; defaultPrevented?: boolean }) => void> =
-      [];
-    const styleProps = new Map<string, string>();
-    const rootEl = {
-      dataset: {} as Record<string, string>,
-      style: {
-        colorScheme: '',
-        setProperty(k: string, v: string) {
-          styleProps.set(k, v);
+    const createBridgeHarness = (opts?: { readonly syncHost?: boolean }) => {
+      const postedToParent: unknown[] = [];
+      const messageListeners: Array<(event: { data: unknown }) => void> = [];
+      const keydownListeners: Array<(event: { key?: string; defaultPrevented?: boolean }) => void> =
+        [];
+      const sandboxDoc = document.implementation.createHTMLDocument('sandbox');
+      const authorStyle = sandboxDoc.createElement('style');
+      authorStyle.id = 'author-styles';
+      authorStyle.textContent =
+        '.card{background:var(--vt-surface-panel, rgba(24, 18, 40, 0.96));}';
+      sandboxDoc.head.appendChild(authorStyle);
+
+      if (opts?.syncHost === true) {
+        sandboxDoc.documentElement.setAttribute('data-vt-theme-sync', 'host');
+      }
+
+      const inlineStyleSetPropertySpy = vi.spyOn(sandboxDoc.documentElement.style, 'setProperty');
+
+      const fakeWin: {
+        Virtualism?: {
+          onState: (cb: (s: Record<string, unknown>) => void) => () => void;
+          cancelTurn: () => void;
+          regenerateTurn: (turnNum: unknown) => void;
+          resolveAsset: (uri: unknown) => Promise<unknown>;
+        };
+        addEventListener: (name: string, fn: (event: Record<string, unknown>) => void) => void;
+        parent: { postMessage: (payload: unknown, targetOrigin: string) => void };
+      } = {
+        addEventListener(name, fn) {
+          if (name === 'message') {
+            messageListeners.push(fn as (event: { data: unknown }) => void);
+          } else if (name === 'keydown') {
+            keydownListeners.push(
+              fn as (event: { key?: string; defaultPrevented?: boolean }) => void,
+            );
+          }
         },
-      },
-    };
-    const fakeWin: {
-      Virtualism?: {
-        onState: (cb: (s: Record<string, unknown>) => void) => () => void;
-        cancelTurn: () => void;
-        regenerateTurn: (turnNum: unknown) => void;
-        resolveAsset: (uri: unknown) => Promise<unknown>;
+        parent: {
+          postMessage(payload) {
+            postedToParent.push(payload);
+          },
+        },
       };
-      addEventListener: (name: string, fn: (event: Record<string, unknown>) => void) => void;
-      parent: { postMessage: (payload: unknown, targetOrigin: string) => void };
-    } = {
-      addEventListener(name, fn) {
-        if (name === 'message') {
-          messageListeners.push(fn as (event: { data: unknown }) => void);
-        } else if (name === 'keydown') {
-          keydownListeners.push(
-            fn as (event: { key?: string; defaultPrevented?: boolean }) => void,
-          );
-        }
-      },
-      parent: {
-        postMessage(payload) {
-          postedToParent.push(payload);
-        },
-      },
+
+      new Function('window', 'document', bridgeCode)(fakeWin, sandboxDoc);
+      expect(fakeWin.Virtualism).toBeDefined();
+
+      return {
+        sandboxDoc,
+        authorStyle,
+        inlineStyleSetPropertySpy,
+        fakeWin,
+        postedToParent,
+        messageListeners,
+        keydownListeners,
+      };
     };
-    const fakeDoc = { documentElement: rootEl };
 
-    new Function('window', 'document', bridgeCode)(fakeWin, fakeDoc);
-    expect(fakeWin.Virtualism).toBeDefined();
-
+    // 1. Default isolated custom UI: light host theme NEVER leaks color-scheme or --vt-* onto :root or root.style
+    const isolated = createBridgeHarness();
     const receivedStates: Array<Record<string, unknown>> = [];
-    fakeWin.Virtualism?.onState((state) => {
+    isolated.fakeWin.Virtualism?.onState((state) => {
       receivedStates.push(state);
     });
 
@@ -235,8 +329,7 @@ describe('entities/sandbox-hud', () => {
       },
     ];
 
-    // Deliver host state with turns, streaming flag, title, and theme tokens
-    for (const listener of messageListeners) {
+    for (const listener of isolated.messageListeners) {
       listener({
         data: {
           type: 'virtualism:state',
@@ -247,9 +340,13 @@ describe('entities/sandbox-hud', () => {
           isStreaming: true,
           worldTitle: 'Iron Gate',
           theme: {
-            themeId: 'obsidian',
-            scheme: 'dark',
-            tokens: { '--vt-surface-canvas': 'oklch(0.15 0.01 260)' },
+            themeId: 'parchment',
+            scheme: 'light',
+            tokens: {
+              '--vt-surface-canvas': 'oklch(0.97 0.01 80)',
+              '--vt-surface-panel': 'oklch(0.94 0.018 80)',
+              '--vt-bad-injection': 'red;}</style><script>alert(1)</script>',
+            },
           },
         },
       });
@@ -263,29 +360,99 @@ describe('entities/sandbox-hud', () => {
       isStreaming: true,
       worldTitle: 'Iron Gate',
       theme: {
-        themeId: 'obsidian',
-        scheme: 'dark',
+        themeId: 'parchment',
+        scheme: 'light',
       },
     });
-    expect(rootEl.dataset['vtScheme']).toBe('dark');
-    expect(rootEl.dataset['vtTheme']).toBe('obsidian');
-    expect(styleProps.get('--vt-surface-canvas')).toBe('oklch(0.15 0.01 260)');
+    expect(isolated.sandboxDoc.documentElement.dataset['vtHostScheme']).toBe('light');
+    expect(isolated.sandboxDoc.documentElement.dataset['vtHostTheme']).toBe('parchment');
+    expect(isolated.sandboxDoc.documentElement.dataset['vtScheme']).toBeUndefined();
+    expect(isolated.sandboxDoc.documentElement.dataset['vtTheme']).toBeUndefined();
+    expect(isolated.sandboxDoc.documentElement.style.colorScheme).toBe('');
+    expect(isolated.inlineStyleSetPropertySpy).not.toHaveBeenCalled();
+
+    const isolatedStyleEl = isolated.sandboxDoc.getElementById('vt-host-theme-vars');
+    expect(isolatedStyleEl).not.toBeNull();
+    // Injected stylesheet sits BEFORE author styles so author :root rules always retain cascade priority
+    expect(isolated.sandboxDoc.head.firstChild).toBe(isolatedStyleEl);
+    expect(isolatedStyleEl?.textContent).toContain('--vt-host-surface-canvas:oklch(0.97 0.01 80)');
+    expect(isolatedStyleEl?.textContent).toContain('--vt-host-surface-panel:oklch(0.94 0.018 80)');
+    expect(isolatedStyleEl?.textContent).not.toContain('color-scheme:');
+    expect(isolatedStyleEl?.textContent).not.toContain('--vt-surface-canvas:');
+    expect(isolatedStyleEl?.textContent).not.toContain('--vt-surface-panel:');
+    expect(isolatedStyleEl?.textContent).not.toContain('alert(1)');
+
+    // 2. Opt-in host theme sync (`data-vt-theme-sync="host"`): live theme switches update #vt-host-theme-vars, never inline root.style
+    const synced = createBridgeHarness({ syncHost: true });
+    for (const listener of synced.messageListeners) {
+      listener({
+        data: {
+          type: 'virtualism:state',
+          publicWorldState: {},
+          turn: 1,
+          actors: {},
+          theme: {
+            themeId: 'parchment',
+            scheme: 'light',
+            tokens: { '--vt-surface-canvas': 'oklch(0.97 0.01 80)' },
+          },
+        },
+      });
+    }
+    const syncedStyleEl = synced.sandboxDoc.getElementById('vt-host-theme-vars');
+    expect(syncedStyleEl).not.toBeNull();
+    expect(synced.sandboxDoc.head.firstChild).toBe(syncedStyleEl);
+    expect(synced.sandboxDoc.documentElement.dataset['vtHostScheme']).toBe('light');
+    expect(synced.sandboxDoc.documentElement.dataset['vtHostTheme']).toBe('parchment');
+    expect(synced.sandboxDoc.documentElement.dataset['vtScheme']).toBe('light');
+    expect(synced.sandboxDoc.documentElement.dataset['vtTheme']).toBe('parchment');
+    expect(syncedStyleEl?.textContent).toContain('color-scheme:light');
+    expect(syncedStyleEl?.textContent).toContain('--vt-host-surface-canvas:oklch(0.97 0.01 80)');
+    expect(syncedStyleEl?.textContent).toContain('--vt-surface-canvas:oklch(0.97 0.01 80)');
+    expect(synced.sandboxDoc.documentElement.style.colorScheme).toBe('');
+    expect(synced.inlineStyleSetPropertySpy).not.toHaveBeenCalled();
+
+    // Live switch to dark theme updates #vt-host-theme-vars in-place with zero inline style mutations
+    for (const listener of synced.messageListeners) {
+      listener({
+        data: {
+          type: 'virtualism:state',
+          publicWorldState: {},
+          turn: 2,
+          actors: {},
+          theme: {
+            themeId: 'obsidian',
+            scheme: 'dark',
+            tokens: { '--vt-surface-canvas': 'oklch(0.15 0.01 260)' },
+          },
+        },
+      });
+    }
+    expect(synced.sandboxDoc.documentElement.dataset['vtHostScheme']).toBe('dark');
+    expect(synced.sandboxDoc.documentElement.dataset['vtHostTheme']).toBe('obsidian');
+    expect(synced.sandboxDoc.documentElement.dataset['vtScheme']).toBe('dark');
+    expect(synced.sandboxDoc.documentElement.dataset['vtTheme']).toBe('obsidian');
+    expect(syncedStyleEl?.textContent).toContain('color-scheme:dark');
+    expect(syncedStyleEl?.textContent).toContain('--vt-host-surface-canvas:oklch(0.15 0.01 260)');
+    expect(syncedStyleEl?.textContent).toContain('--vt-surface-canvas:oklch(0.15 0.01 260)');
+    expect(synced.sandboxDoc.documentElement.style.colorScheme).toBe('');
+    expect(synced.inlineStyleSetPropertySpy).not.toHaveBeenCalled();
 
     // Non-CAS URIs resolve immediately without posting to parent
-    expect(await fakeWin.Virtualism?.resolveAsset('https://example.com/a.png')).toBe(
+    expect(await isolated.fakeWin.Virtualism?.resolveAsset('https://example.com/a.png')).toBe(
       'https://example.com/a.png',
     );
-    expect(postedToParent).toHaveLength(0);
+    expect(isolated.postedToParent).toHaveLength(0);
 
     // CAS URI posts virtualism:resolve-cas and resolves when virtualism:cas-resolved arrives
     const casUri = `cas://sha256/${SHA_A}`;
-    const resolvePromise = fakeWin.Virtualism?.resolveAsset(casUri);
-    expect(postedToParent).toHaveLength(1);
-    const reqMsg = postedToParent[0] as { type: string; requestId: string; uri: string };
+    const resolvePromise = isolated.fakeWin.Virtualism?.resolveAsset(casUri);
+    expect(isolated.postedToParent).toHaveLength(1);
+    const reqMsg = isolated.postedToParent[0] as { type: string; requestId: string; uri: string };
     expect(reqMsg.type).toBe('virtualism:resolve-cas');
     expect(reqMsg.uri).toBe(casUri);
 
-    for (const listener of messageListeners) {
+    for (const listener of isolated.messageListeners) {
       listener({
         data: {
           type: 'virtualism:cas-resolved',
@@ -298,14 +465,16 @@ describe('entities/sandbox-hud', () => {
     expect(await resolvePromise).toBe('data:image/png;base64,QUJD');
 
     // Second call hits in-iframe cache with zero extra postMessage calls
-    expect(await fakeWin.Virtualism?.resolveAsset(casUri)).toBe('data:image/png;base64,QUJD');
-    expect(postedToParent).toHaveLength(1);
+    expect(await isolated.fakeWin.Virtualism?.resolveAsset(casUri)).toBe(
+      'data:image/png;base64,QUJD',
+    );
+    expect(isolated.postedToParent).toHaveLength(1);
 
     // Null resolvedUrl resolves cleanly to empty string and is NOT cached
     const missingUri = `cas://sha256/${SHA_B}`;
-    const missingPromise = fakeWin.Virtualism?.resolveAsset(missingUri);
-    const req2 = postedToParent[1] as { requestId: string };
-    for (const listener of messageListeners) {
+    const missingPromise = isolated.fakeWin.Virtualism?.resolveAsset(missingUri);
+    const req2 = isolated.postedToParent[1] as { requestId: string };
+    for (const listener of isolated.messageListeners) {
       listener({
         data: {
           type: 'virtualism:cas-resolved',
@@ -318,29 +487,31 @@ describe('entities/sandbox-hud', () => {
     expect(await missingPromise).toBe('');
 
     // cancelTurn and regenerateTurn bridge helpers post validated messages and ignore invalid turns
-    const postedBeforeControls = postedToParent.length;
-    fakeWin.Virtualism?.cancelTurn();
-    fakeWin.Virtualism?.regenerateTurn(3);
-    fakeWin.Virtualism?.regenerateTurn(4.9);
-    fakeWin.Virtualism?.regenerateTurn(0);
-    fakeWin.Virtualism?.regenerateTurn(-1);
-    fakeWin.Virtualism?.regenerateTurn('not-a-number');
+    const postedBeforeControls = isolated.postedToParent.length;
+    isolated.fakeWin.Virtualism?.cancelTurn();
+    isolated.fakeWin.Virtualism?.regenerateTurn(3);
+    isolated.fakeWin.Virtualism?.regenerateTurn(4.9);
+    isolated.fakeWin.Virtualism?.regenerateTurn(0);
+    isolated.fakeWin.Virtualism?.regenerateTurn(-1);
+    isolated.fakeWin.Virtualism?.regenerateTurn('not-a-number');
 
-    expect(postedToParent.slice(postedBeforeControls)).toEqual([
+    expect(isolated.postedToParent.slice(postedBeforeControls)).toEqual([
       { type: 'virtualism:cancel-turn' },
       { type: 'virtualism:regenerate-turn', turn: 3 },
       { type: 'virtualism:regenerate-turn', turn: 4 },
     ]);
 
     // Escape keydown inside iframe posts `virtualism:escape` unless already defaultPrevented
-    const postedBeforeKeys = postedToParent.length;
-    expect(keydownListeners.length).toBeGreaterThan(0);
-    for (const listener of keydownListeners) {
+    const postedBeforeKeys = isolated.postedToParent.length;
+    expect(isolated.keydownListeners.length).toBeGreaterThan(0);
+    for (const listener of isolated.keydownListeners) {
       listener({ key: 'Enter', defaultPrevented: false });
       listener({ key: 'Escape', defaultPrevented: true });
       listener({ key: 'Escape', defaultPrevented: false });
     }
-    expect(postedToParent.slice(postedBeforeKeys)).toEqual([{ type: 'virtualism:escape' }]);
+    expect(isolated.postedToParent.slice(postedBeforeKeys)).toEqual([
+      { type: 'virtualism:escape' },
+    ]);
   });
 
   it('extracts, fetches with same-origin credentials, caches, and substitutes CAS URIs in HTML and actors', async () => {
@@ -679,12 +850,19 @@ describe('entities/sandbox-hud', () => {
       const expectedBgDataUri = `data:image/svg+xml;base64,${btoa('<svg/>')}`;
       const expectedAvatarDataUri = `data:image/png;base64,${btoa('AVATAR')}`;
 
-      // Wait for parent-side CAS hydration into srcDoc
+      // Wait for parent-side CAS hydration into srcDoc (style-isolated by default: --vt-host-* only, no color-scheme or --vt-* bleed)
       await waitFor(() => {
         const srcDoc = iframe?.getAttribute('srcdoc') ?? '';
+        const hostStyleCss = extractHostThemeStyleBlock(srcDoc);
         expect(srcDoc).toContain(expectedBgDataUri);
         expect(srcDoc).toContain('<style id="vt-host-theme-vars">');
-        expect(srcDoc).toContain('color-scheme:light');
+        expect(hostStyleCss).toContain('--vt-host-surface-canvas:oklch(0.96 0.01 80)');
+        expect(hostStyleCss).not.toContain('color-scheme:');
+        expect(hostStyleCss).not.toContain('--vt-surface-canvas:');
+        expect(srcDoc).toContain('data-vt-host-scheme="light"');
+        expect(srcDoc).not.toContain('color-scheme:light');
+        expect(srcDoc).not.toContain('--vt-surface-canvas:');
+        expect(srcDoc).not.toContain('data-vt-scheme=');
       });
 
       const srcDocBeforeThemeSwitch = iframe?.getAttribute('srcdoc') ?? '';
@@ -842,8 +1020,36 @@ describe('entities/sandbox-hud', () => {
       const iframe = container.querySelector('iframe');
       expect(iframe).not.toBeNull();
       const initialSrcDoc = iframe?.getAttribute('srcdoc') ?? '';
-      expect(initialSrcDoc).toContain('--vt-surface-canvas:oklch(0.16 0.01 260)');
-      expect(initialSrcDoc).toContain('color-scheme:dark');
+      const initialHostStyleCss = extractHostThemeStyleBlock(initialSrcDoc);
+      expect(initialHostStyleCss).toContain('--vt-host-surface-canvas:oklch(0.16 0.01 260)');
+      expect(initialHostStyleCss).not.toContain('--vt-surface-canvas:');
+      expect(initialHostStyleCss).not.toContain('color-scheme:');
+      expect(initialSrcDoc).toContain('data-vt-host-scheme="dark"');
+      expect(initialSrcDoc).not.toContain('--vt-surface-canvas:');
+      expect(initialSrcDoc).not.toContain('color-scheme:dark');
+
+      // An explicit <html data-vt-theme-sync="host"> surface inside SandboxUiFrame opts into live --vt-* + color-scheme mirroring
+      const optInView = render(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <SandboxUiFrame
+            surface={{
+              title: 'Host-Synced Utility HUD',
+              html: '<!doctype html><html data-vt-theme-sync="host"><head><title>Sync</title></head><body>Utility</body></html>',
+            }}
+            publicWorldState={{}}
+            turn={0}
+            actors={{}}
+            onLocalAction={vi.fn()}
+            onSendPrompt={vi.fn()}
+          />
+        </LocalizationProvider>,
+      );
+      const optInSrcDoc = optInView.container.querySelector('iframe')?.getAttribute('srcdoc') ?? '';
+      const optInHostStyleCss = extractHostThemeStyleBlock(optInSrcDoc);
+      expect(optInHostStyleCss).toContain('color-scheme:dark');
+      expect(optInHostStyleCss).toContain('--vt-host-surface-canvas:oklch(0.16 0.01 260)');
+      expect(optInHostStyleCss).toContain('--vt-surface-canvas:oklch(0.16 0.01 260)');
+      optInView.unmount();
 
       const fakeIframeWindow = { postMessage: vi.fn() } as unknown as Window;
       if (iframe !== null) {

@@ -1350,7 +1350,7 @@ export function createStudioTools(deps: Readonly<StudioToolsDeps>): StudioToolsB
       html: {
         type: 'string',
         description:
-          'Complete self-contained HTML/CSS/JS document or body fragment using window.Virtualism and --vt-* CSS tokens.',
+          'Complete self-contained HTML/CSS/JS document or body fragment using window.Virtualism. Isolated from host theme by default: define a self-contained :root palette, explicit color-scheme, and explicit button/input/textarea/select styles (host tokens are exposed non-invasively as --vt-host-*; add data-vt-theme-sync="host" on <html> ONLY to opt into live --vt-* & color-scheme inheritance).',
       },
       clear: {
         type: 'boolean',
