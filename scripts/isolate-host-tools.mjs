@@ -4,8 +4,15 @@ import path from 'node:path';
 /**
  * Core DSH tool-infrastructure packages required for Virtualism's own
  * `commit_turn_effects` and `resolve_mechanic` tools to execute.
+ *
+ * Kept in lockstep with `ALLOWED_HOST_TOOL_INFRA_PACKAGES` in
+ * `packages/state-mechanics/src/host-isolation.ts` (verified by
+ * `tests/workspace-gates.test.ts`): this launcher script pre-filters host
+ * entries before boot as a fast pre-import optimization when using
+ * `scripts/start-web.mjs`, while `@virtualism/state-mechanics` enforces the
+ * same isolation in memory for pure `dsh virtualism` boots.
  */
-const ALLOWED_TOOL_INFRA_PACKAGES = new Set([
+export const ALLOWED_HOST_TOOL_INFRA_PACKAGES = new Set([
   '@deepseek-ai/dsh-tools',
   '@deepseek-ai/dsh-tool-registry-native',
   '@deepseek-ai/dsh-tool-call-timeout-policy',
@@ -21,7 +28,7 @@ const ALLOWED_TOOL_INFRA_PACKAGES = new Set([
  * @returns {boolean}
  */
 export function isIsolatedHostToolPluginName(packageName) {
-  if (typeof packageName !== 'string' || ALLOWED_TOOL_INFRA_PACKAGES.has(packageName)) {
+  if (typeof packageName !== 'string' || ALLOWED_HOST_TOOL_INFRA_PACKAGES.has(packageName)) {
     return false;
   }
   return (

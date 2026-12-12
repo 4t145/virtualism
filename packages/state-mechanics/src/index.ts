@@ -9,6 +9,7 @@ import z from '@deepseek-ai/schemastery';
 import '@virtualism/prompt-composer';
 import { DomainError } from '@virtualism/shared';
 import { VirtualismBranchOrchestrator } from './branches.ts';
+import { mountRuntimeHostIsolation } from './host-isolation.ts';
 import { VirtualismMechanicsRegistry } from './mechanics.ts';
 import {
   createVirtualismWorldStateProjection,
@@ -31,6 +32,19 @@ export {
   SESSION_CATALOG_META_MIGRATION_VERSION,
   VirtualismBranchOrchestrator,
 } from './branches.ts';
+export {
+  ALLOWED_HOST_TOOL_INFRA_PACKAGES,
+  type IsolateEntryOptions,
+  isIsolatedHostToolPluginName,
+  isolateLoaderEntryInMemory,
+  type LoaderEntryLike,
+  type LoaderEntryOptionsLike,
+  type LoaderFiberLike,
+  type LoaderLike,
+  mountRuntimeHostIsolation,
+  shouldIsolateHostLoaderEntry,
+  VIRTUALISM_ISOLATED_HOST_ENTRY_IDS,
+} from './host-isolation.ts';
 export {
   createSeededDiceRoller,
   DICE_CHECK_MECHANIC_ID,
@@ -198,6 +212,8 @@ export class VirtualismStateService extends Service {
   }
 
   protected async [Service.init](): Promise<void> {
+    this.ctx.effect(() => mountRuntimeHostIsolation(this.ctx));
+
     const worldStateHandle = await this.ctx.sessionProjections.register(
       createVirtualismWorldStateProjection(),
     );

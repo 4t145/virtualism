@@ -6,9 +6,15 @@ import { pathToFileURL } from 'node:url';
 import vm from 'node:vm';
 import postcss from 'postcss';
 import { describe, expect, it } from 'vitest';
+import {
+  ALLOWED_HOST_TOOL_INFRA_PACKAGES as RUNTIME_ALLOWED_HOST_TOOL_INFRA_PACKAGES,
+  isIsolatedHostToolPluginName as runtimeIsIsolatedHostToolPluginName,
+  VIRTUALISM_ISOLATED_HOST_ENTRY_IDS,
+} from '../packages/state-mechanics/src/index.ts';
 import { buildClientBundle, scopeCompiledCss } from '../scripts/build-client-bundle.mjs';
 import {
   isIsolatedHostToolPluginName,
+  ALLOWED_HOST_TOOL_INFRA_PACKAGES as SCRIPT_ALLOWED_HOST_TOOL_INFRA_PACKAGES,
   writeHostIsolationOverlay,
 } from '../scripts/isolate-host-tools.mjs';
 import {
@@ -584,6 +590,34 @@ describe('Phase 1–4 full host & web profile (profiles/virtualism)', () => {
       'ui-sidebar',
     ]) {
       expect(disabledIds.has(requiredDisabled)).toBe(true);
+    }
+
+    // Every disabled entry in profiles/virtualism/cordis.patch.yml must be mirrored in runtime isolation
+    const missingRuntimeIds = [...disabledIds].filter(
+      (id) => !VIRTUALISM_ISOLATED_HOST_ENTRY_IDS.has(id),
+    );
+    expect(missingRuntimeIds).toEqual([]);
+
+    // Launcher pre-boot script and runtime host-isolation classifier must remain in lockstep
+    expect([...SCRIPT_ALLOWED_HOST_TOOL_INFRA_PACKAGES].sort()).toEqual(
+      [...RUNTIME_ALLOWED_HOST_TOOL_INFRA_PACKAGES].sort(),
+    );
+    for (const samplePkg of [
+      '@deepseek-ai/dsh-tools',
+      '@deepseek-ai/dsh-tool-registry-native',
+      '@deepseek-ai/dsh-tool-call-timeout-policy',
+      '@deepseek-ai/dsh-tool-subagent/model-selection-settings',
+      '@deepseek-ai/dsh-mcp-client',
+      '@deepseek-ai/dsh-cua-mcp',
+      '@deepseek-ai/dsh-tool-bash',
+      '@deepseek-ai/dsh-experimental-tool-worktree',
+      '@deepseek-ai/dsh-agent-preset',
+      '@deepseek-ai/dsh-llm-pi-ai',
+      '@virtualism/state-mechanics',
+    ]) {
+      expect(isIsolatedHostToolPluginName(samplePkg)).toBe(
+        runtimeIsIsolatedHostToolPluginName(samplePkg),
+      );
     }
 
     // Phase 2 static toolOrder lock for KV cache stability
