@@ -1,7 +1,6 @@
 import type { LlmDiscoveredModel } from '@deepseek-ai/dsh-api-remotes/client';
 import { useLocalization } from '@fluent/react';
 import {
-  Check,
   ChevronDown,
   ChevronUp,
   Cpu,
@@ -15,7 +14,7 @@ import {
   UserCheck,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
-import { formatFluentAttribute, formatFluentMessage } from '../../../shared/i18n.ts';
+import { formatFluentMessage } from '../../../shared/i18n.ts';
 import {
   Badge,
   Button,
@@ -25,7 +24,6 @@ import {
   CardHeader,
   CardTitle,
   cn,
-  Input,
   Select,
   SelectContent,
   SelectItem,
@@ -33,46 +31,18 @@ import {
   SelectValue,
 } from '../../../shared/ui.ts';
 import {
-  type CustomWireProtocol,
-  defaultProtocolForProvider,
-  deriveDefaultCredentialRef,
-  isCustomWireProtocol,
-  isValidCustomRouteId,
+  isEnabledProviderRow,
   type ProviderDirectoryRow,
-  parseModelIdList,
-  SUPPORTED_CUSTOM_PROTOCOLS,
+  resolveEffortForModel,
 } from '../model/provider-directory.ts';
 import type { ProviderEditorDraft, SettingsModelsProps } from '../model/settings-types.ts';
+import {
+  AddProviderDialog,
+  createProviderEditorDraft,
+  ProviderRouteEditorFields,
+} from './add-provider-dialog.tsx';
 
-const FEATURED_VISIBLE_FLOOR = 12;
-
-function protocolLabelMessageId(protocol: CustomWireProtocol): string {
-  switch (protocol) {
-    case 'google-generative-ai':
-      return 'settings-custom-protocol-google';
-    case 'openai-completions':
-      return 'settings-custom-protocol-openai-completions';
-    case 'openai-responses':
-      return 'settings-custom-protocol-openai-responses';
-    case 'anthropic-messages':
-      return 'settings-custom-protocol-anthropic';
-  }
-}
-
-function createDraftFromRow(row: ProviderDirectoryRow): ProviderEditorDraft {
-  const existingApi = row.profile.api;
-  const api: CustomWireProtocol =
-    existingApi !== undefined && isCustomWireProtocol(existingApi)
-      ? existingApi
-      : defaultProtocolForProvider(row.provider);
-  return {
-    credentialRef: row.credentialRef,
-    secretValue: '',
-    baseURL: row.profile.baseURL ?? '',
-    modelIdsText: row.profile.modelIds.join(', '),
-    api,
-  };
-}
+const NO_EFFORT_SENTINEL = '__none__';
 
 export function ModelsSection({
   busy,
@@ -91,8 +61,7 @@ export function ModelsSection({
 }: SettingsModelsProps) {
   const { l10n } = useLocalization();
 
-  const [providerSearch, setProviderSearch] = useState('');
-  const [showAllProviders, setShowAllProviders] = useState(false);
+  const [addDialogOpen, setAddDialogOpen] = useState(false);
   const [expandedProviderId, setExpandedProviderId] = useState<string | null>(null);
   const [providerDrafts, setProviderDrafts] = useState<
     Readonly<Record<string, ProviderEditorDraft>>
@@ -101,42 +70,112 @@ export function ModelsSection({
     Readonly<Record<string, readonly LlmDiscoveredModel[]>>
   >({});
 
-  const [customRouteId, setCustomRouteId] = useState('');
-  const [customDisplayName, setCustomDisplayName] = useState('');
-  const [customProtocol, setCustomProtocol] = useState<CustomWireProtocol>('openai-completions');
-  const [customBaseUrl, setCustomBaseUrl] = useState('');
-  const [customCredRef, setCustomCredRef] = useState('');
-  const [customSecret, setCustomSecret] = useState('');
-  const [customModelsText, setCustomModelsText] = useState('');
-  const [customDiscovered, setCustomDiscovered] = useState<readonly LlmDiscoveredModel[]>([]);
-
-  const activeProviderCount = useMemo(
-    () => directoryRows.filter((row) => row.active).length,
+  const enabledRows = useMemo(
+    () => directoryRows.filter((row) => isEnabledProviderRow(row)),
+    [directoryRows],
+  );
+  const dormantRows = useMemo(
+    () => directoryRows.filter((row) => !isEnabledProviderRow(row)),
     [directoryRows],
   );
 
-  const filteredProviderRows = useMemo(() => {
-    const query = providerSearch.trim().toLowerCase();
-    if (query.length > 0) {
-      return directoryRows.filter(
-        (row) =>
-          row.provider.toLowerCase().includes(query) ||
-          row.displayName.toLowerCase().includes(query) ||
-          row.credentialRef.toLowerCase().includes(query) ||
-          row.settingsNs.toLowerCase().includes(query),
-      );
+  const routableGroups = useMemo(
+    () => (modelCatalog?.groups ?? []).filter((group) => group.models.length > 0),
+    [modelCatalog],
+  );
+
+  const selectedGroup = useMemo(() => {
+    if (routableGroups.length === 0) {
+      return undefined;
     }
-    if (showAllProviders) {
-      return directoryRows;
-    }
-    return directoryRows.filter(
-      (row, idx) =>
-        row.active ||
-        row.configuredInSettings ||
-        row.featuredRank < 999 ||
-        idx < FEATURED_VISIBLE_FLOOR,
+    return (
+      routableGroups.find((group) => group.id === modelCatalog?.defaultProvider) ??
+      routableGroups[0]
     );
-  }, [directoryRows, providerSearch, showAllProviders]);
+  }, [routableGroups, modelCatalog?.defaultProvider]);
+
+  const selectedModel = useMemo(() => {
+    if (selectedGroup === undefined) {
+      return undefined;
+    }
+    return (
+      selectedGroup.models.find((model) => model.id === modelCatalog?.defaultModel) ??
+      selectedGroup.models[0]
+    );
+  }, [selectedGroup, modelCatalog?.defaultModel]);
+
+  const resolvedEffort = resolveEffortForModel(
+    selectedModel?.reasoning,
+    modelCatalog?.defaultReasoningEffort,
+  );
+  const activeEffortOption =
+    resolvedEffort !== undefined
+      ? selectedModel?.reasoning?.efforts.find((effort) => effort.id === resolvedEffort)
+      : undefined;
+
+  const defaultModelLabel = useMemo(() => {
+    if (
+      modelCatalog === null ||
+      modelCatalog.defaultProvider.length === 0 ||
+      modelCatalog.defaultModel.length === 0
+    ) {
+      return null;
+    }
+    const exactGroup = modelCatalog.groups.find(
+      (group) => group.id === modelCatalog.defaultProvider,
+    );
+    const exactModel = exactGroup?.models.find((model) => model.id === modelCatalog.defaultModel);
+    const badgeEffortId =
+      exactModel !== undefined
+        ? resolveEffortForModel(exactModel.reasoning, modelCatalog.defaultReasoningEffort)
+        : modelCatalog.defaultReasoningEffort;
+    const badgeEffortLabel =
+      badgeEffortId !== undefined
+        ? (exactModel?.reasoning?.efforts.find((effort) => effort.id === badgeEffortId)?.name ??
+          badgeEffortId)
+        : undefined;
+
+    if (badgeEffortLabel !== undefined) {
+      return formatFluentMessage(l10n, 'settings-default-model-with-effort', {
+        provider: modelCatalog.defaultProvider,
+        model: modelCatalog.defaultModel,
+        effort: badgeEffortLabel,
+      });
+    }
+    return formatFluentMessage(l10n, 'settings-default-model', {
+      provider: modelCatalog.defaultProvider,
+      model: modelCatalog.defaultModel,
+    });
+  }, [l10n, modelCatalog]);
+
+  const handleProviderChange = (nextProviderId: string): void => {
+    const targetGroup = routableGroups.find((group) => group.id === nextProviderId);
+    const firstModel = targetGroup?.models[0];
+    if (targetGroup === undefined || firstModel === undefined) {
+      return;
+    }
+    const nextEffort = resolveEffortForModel(firstModel.reasoning, resolvedEffort);
+    void onSelectDefaultModel(targetGroup.id, firstModel.id, nextEffort);
+  };
+
+  const handleModelChange = (nextModelId: string): void => {
+    if (selectedGroup === undefined) {
+      return;
+    }
+    const targetModel = selectedGroup.models.find((model) => model.id === nextModelId);
+    if (targetModel === undefined) {
+      return;
+    }
+    const nextEffort = resolveEffortForModel(targetModel.reasoning, resolvedEffort);
+    void onSelectDefaultModel(selectedGroup.id, targetModel.id, nextEffort);
+  };
+
+  const handleEffortChange = (nextEffortId: string): void => {
+    if (selectedGroup === undefined || selectedModel === undefined) {
+      return;
+    }
+    void onSelectDefaultModel(selectedGroup.id, selectedModel.id, nextEffortId);
+  };
 
   const toggleExpandProvider = (row: ProviderDirectoryRow): void => {
     if (expandedProviderId === row.provider) {
@@ -146,7 +185,7 @@ export function ModelsSection({
     setExpandedProviderId(row.provider);
     setProviderDrafts((prev) => ({
       ...prev,
-      [row.provider]: prev[row.provider] ?? createDraftFromRow(row),
+      [row.provider]: prev[row.provider] ?? createProviderEditorDraft(row),
     }));
   };
 
@@ -156,7 +195,7 @@ export function ModelsSection({
     patch: Partial<ProviderEditorDraft>,
   ): void => {
     setProviderDrafts((prev) => {
-      const current = prev[providerId] ?? createDraftFromRow(fallbackRow);
+      const current = prev[providerId] ?? createProviderEditorDraft(fallbackRow);
       return {
         ...prev,
         [providerId]: {
@@ -168,7 +207,7 @@ export function ModelsSection({
   };
 
   const handleSaveProvider = async (row: ProviderDirectoryRow): Promise<void> => {
-    const draft = providerDrafts[row.provider] ?? createDraftFromRow(row);
+    const draft = providerDrafts[row.provider] ?? createProviderEditorDraft(row);
     const saved = await onSaveProviderRoute(row, draft);
     if (saved && draft.secretValue.trim().length > 0) {
       updateProviderDraft(row.provider, row, { secretValue: '' });
@@ -176,63 +215,19 @@ export function ModelsSection({
   };
 
   const handleDiscoverProvider = async (row: ProviderDirectoryRow): Promise<void> => {
-    const draft = providerDrafts[row.provider] ?? createDraftFromRow(row);
+    const draft = providerDrafts[row.provider] ?? createProviderEditorDraft(row);
     const models = await onDiscoverProviderModels(row, draft);
     if (models !== null) {
       setDiscoveredByProvider((prev) => ({ ...prev, [row.provider]: models }));
     }
   };
 
-  const handleDiscoverCustom = async (): Promise<void> => {
-    const trimmedBaseUrl = customBaseUrl.trim();
-    if (trimmedBaseUrl.length === 0) {
-      return;
-    }
-    const models = await onDiscoverCustomGateway(
-      customProtocol,
-      trimmedBaseUrl,
-      customSecret.trim(),
-    );
-    if (models !== null) {
-      setCustomDiscovered(models);
-      if (customModelsText.trim().length === 0 && models.length > 0) {
-        setCustomModelsText(models.map((m) => m.id).join(', '));
-      }
-    }
-  };
-
-  const handleAddCustom = async (): Promise<void> => {
-    const saved = await onAddCustomGateway({
-      routeId: customRouteId,
-      displayName: customDisplayName,
-      protocol: customProtocol,
-      baseUrl: customBaseUrl,
-      credentialRef: customCredRef,
-      secretValue: customSecret,
-      modelsText: customModelsText,
-    });
-    if (saved) {
-      setCustomRouteId('');
-      setCustomDisplayName('');
-      setCustomBaseUrl('');
-      setCustomCredRef('');
-      setCustomSecret('');
-      setCustomModelsText('');
-      setCustomDiscovered([]);
-    }
-  };
-
-  const defaultModelLabel =
-    modelCatalog !== null
-      ? formatFluentMessage(l10n, 'settings-default-model', {
-          provider: modelCatalog.defaultProvider,
-          model: modelCatalog.defaultModel,
-        })
-      : null;
+  const modelEfforts = selectedModel?.reasoning?.efforts ?? [];
+  const hasConfigurableEfforts = modelEfforts.length > 0 && resolvedEffort !== undefined;
 
   return (
     <div className="min-w-0 space-y-5">
-      {/* 1. Active Model Catalog & Default Route Selector */}
+      {/* 1. Default Model Route 3-Tier Cascade (Provider / Model / Effort) */}
       <Card>
         <CardHeader>
           <div className="flex flex-wrap items-start justify-between gap-3">
@@ -251,52 +246,116 @@ export function ModelsSection({
           </div>
         </CardHeader>
         <CardContent className="space-y-3">
-          {modelCatalog === null || modelCatalog.groups.length === 0 ? (
+          {selectedGroup === undefined || selectedModel === undefined ? (
             <p className="rounded-lg border border-border-subtle bg-surface-canvas px-4 py-3 text-xs text-fg-muted">
               {formatFluentMessage(l10n, 'settings-models-empty')}
             </p>
           ) : (
-            <div className="grid gap-3 md:grid-cols-2">
-              {modelCatalog.groups.map((group) => (
-                <div
-                  key={group.id}
-                  className="min-w-0 rounded-lg border border-border-subtle bg-surface-canvas p-3"
+            <div data-default-model-cascade="true" className="grid gap-3.5 sm:grid-cols-3">
+              {/* Tier 1: Provider */}
+              <div className="flex min-w-0 flex-col justify-end gap-1.5">
+                <div className="text-xs font-medium text-fg-secondary">
+                  {formatFluentMessage(l10n, 'settings-default-route-provider-label')}
+                </div>
+                <Select
+                  value={selectedGroup.id}
+                  disabled={busy}
+                  onValueChange={handleProviderChange}
                 >
-                  <div className="mb-2 flex items-center justify-between gap-2">
-                    <span className="min-w-0 truncate text-xs font-semibold text-fg-primary">
-                      {group.name}
-                    </span>
-                    <span className="shrink-0 font-mono text-xs text-fg-muted">{group.id}</span>
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {group.models.map((model) => {
-                      const isDefault =
-                        modelCatalog.defaultProvider === group.id &&
-                        modelCatalog.defaultModel === model.id;
+                  <SelectTrigger
+                    data-default-route-provider="true"
+                    aria-label={formatFluentMessage(l10n, 'settings-default-route-provider-label')}
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {routableGroups.map((group) => {
+                      const label =
+                        group.name !== group.id ? `${group.name} (${group.id})` : group.name;
                       return (
-                        <button
-                          key={`${group.id}:${model.id}`}
-                          type="button"
-                          disabled={busy || isDefault}
-                          title={formatFluentMessage(l10n, 'settings-model-set-default')}
-                          onClick={() => {
-                            void onSelectDefaultModel(group.id, model.id);
-                          }}
-                          className={cn(
-                            'inline-flex max-w-full items-center gap-1 rounded-md border px-2.5 py-1 text-xs transition-colors cursor-pointer disabled:cursor-default',
-                            isDefault
-                              ? 'border-accent-primary bg-accent-primary/15 font-semibold text-accent-primary'
-                              : 'border-border-subtle bg-surface-panel text-fg-secondary hover:border-accent-primary/60 hover:text-fg-primary',
-                          )}
-                        >
-                          {isDefault && <Check className="h-3 w-3 shrink-0" aria-hidden="true" />}
-                          <span className="truncate">{model.name}</span>
-                        </button>
+                        <SelectItem key={group.id} value={group.id}>
+                          {label}
+                        </SelectItem>
                       );
                     })}
-                  </div>
+                  </SelectContent>
+                </Select>
+              </div>
+
+              {/* Tier 2: Model */}
+              <div className="flex min-w-0 flex-col justify-end gap-1.5">
+                <div className="text-xs font-medium text-fg-secondary">
+                  {formatFluentMessage(l10n, 'settings-default-route-model-label')}
                 </div>
-              ))}
+                <Select value={selectedModel.id} disabled={busy} onValueChange={handleModelChange}>
+                  <SelectTrigger
+                    data-default-route-model="true"
+                    aria-label={formatFluentMessage(l10n, 'settings-default-route-model-label')}
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {selectedGroup.models.map((model) => (
+                      <SelectItem
+                        key={model.id}
+                        value={model.id}
+                        title={model.name !== model.id ? `${model.name} (${model.id})` : model.name}
+                      >
+                        {model.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              {/* Tier 3: Effort */}
+              <div className="flex min-w-0 flex-col justify-end gap-1.5">
+                <div className="text-xs font-medium text-fg-secondary">
+                  {formatFluentMessage(l10n, 'settings-default-route-effort-label')}
+                </div>
+                {hasConfigurableEfforts ? (
+                  <Select value={resolvedEffort} disabled={busy} onValueChange={handleEffortChange}>
+                    <SelectTrigger
+                      data-default-route-effort="true"
+                      data-effort-configurable="true"
+                      aria-label={formatFluentMessage(l10n, 'settings-default-route-effort-label')}
+                      {...(activeEffortOption?.description !== undefined
+                        ? { title: activeEffortOption.description }
+                        : {})}
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {modelEfforts.map((effort) => (
+                        <SelectItem
+                          key={effort.id}
+                          value={effort.id}
+                          {...(effort.description !== undefined
+                            ? { title: effort.description }
+                            : {})}
+                        >
+                          {effort.name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                ) : (
+                  <Select disabled value={NO_EFFORT_SENTINEL}>
+                    <SelectTrigger
+                      data-default-route-effort="true"
+                      data-effort-configurable="false"
+                      aria-label={formatFluentMessage(l10n, 'settings-default-route-effort-label')}
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value={NO_EFFORT_SENTINEL}>
+                        {formatFluentMessage(l10n, 'settings-default-route-effort-none')}
+                      </SelectItem>
+                    </SelectContent>
+                  </Select>
+                )}
+              </div>
             </div>
           )}
 
@@ -382,56 +441,64 @@ export function ModelsSection({
         </CardContent>
       </Card>
 
-      {/* 3. Unified DSH Multi-Provider Ecosystem Directory */}
-      <Card>
+      {/* 3. Enabled Providers Only (Dormant providers & Custom Gateways live inside AddProviderDialog) */}
+      <Card data-enabled-providers-card="true">
         <CardHeader>
-          <div className="space-y-1">
-            <div className="flex items-center gap-2">
-              <Globe className="h-4 w-4 shrink-0 text-accent-primary" aria-hidden="true" />
-              <CardTitle>
-                {formatFluentMessage(l10n, 'settings-providers-title', {
-                  activeCount: activeProviderCount,
-                  totalCount: directoryRows.length,
-                })}
-              </CardTitle>
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="min-w-0 flex-1 space-y-1">
+              <div className="flex items-center gap-2">
+                <Globe className="h-4 w-4 shrink-0 text-accent-primary" aria-hidden="true" />
+                <CardTitle>
+                  {formatFluentMessage(l10n, 'settings-enabled-providers-title', {
+                    count: enabledRows.length,
+                  })}
+                </CardTitle>
+              </div>
+              <CardDescription>
+                {formatFluentMessage(l10n, 'settings-enabled-providers-subtitle')}
+              </CardDescription>
             </div>
-            <CardDescription>
-              {formatFluentMessage(l10n, 'settings-providers-subtitle')}
-            </CardDescription>
+
+            <Button
+              variant="default"
+              size="sm"
+              data-open-add-provider="true"
+              className="shrink-0 whitespace-nowrap"
+              onClick={() => setAddDialogOpen(true)}
+            >
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{formatFluentMessage(l10n, 'settings-add-provider-action')}</span>
+            </Button>
           </div>
         </CardHeader>
-        <CardContent className="space-y-4">
-          <Input
-            value={providerSearch}
-            onChange={(event) => setProviderSearch(event.target.value)}
-            placeholder={formatFluentAttribute(
-              l10n,
-              'settings-providers-search-input',
-              'placeholder',
-            )}
-            aria-label={formatFluentAttribute(
-              l10n,
-              'settings-providers-search-input',
-              'aria-label',
-            )}
-          />
-
-          {filteredProviderRows.length === 0 ? (
-            <p className="rounded-lg border border-border-subtle bg-surface-canvas px-4 py-5 text-center text-xs text-fg-muted">
-              {formatFluentMessage(l10n, 'settings-providers-empty-search')}
-            </p>
+        <CardContent className="space-y-3">
+          {enabledRows.length === 0 ? (
+            <div className="flex flex-col items-center gap-3 rounded-lg border border-border-subtle bg-surface-canvas px-4 py-6 text-center">
+              <p className="max-w-md text-xs text-fg-muted">
+                {formatFluentMessage(l10n, 'settings-enabled-providers-empty')}
+              </p>
+              <Button
+                variant="outline"
+                size="sm"
+                className="shrink-0 whitespace-nowrap"
+                onClick={() => setAddDialogOpen(true)}
+              >
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{formatFluentMessage(l10n, 'settings-add-provider-action')}</span>
+              </Button>
+            </div>
           ) : (
             <div className="space-y-2">
-              {filteredProviderRows.map((row) => {
+              {enabledRows.map((row) => {
                 const expanded = expandedProviderId === row.provider;
-                const draft = providerDrafts[row.provider] ?? createDraftFromRow(row);
+                const draft = providerDrafts[row.provider] ?? createProviderEditorDraft(row);
                 const discovered = discoveredByProvider[row.provider] ?? [];
                 const credConfigured = row.credentialInfo?.configured === true;
-                const catalogGroup = modelCatalog?.groups.find((g) => g.id === row.provider);
 
                 return (
                   <div
                     key={row.provider}
+                    data-enabled-provider-row={row.provider}
                     className={cn(
                       'rounded-lg border bg-surface-canvas transition-colors',
                       row.active ? 'border-accent-primary/40' : 'border-border-subtle',
@@ -450,9 +517,7 @@ export function ModelsSection({
                             l10n,
                             row.active
                               ? 'settings-provider-badge-active'
-                              : row.configuredInSettings
-                                ? 'settings-provider-badge-configured'
-                                : 'settings-provider-badge-dormant',
+                              : 'settings-provider-badge-configured',
                           )}
                         </Badge>
                         {row.declared && (
@@ -487,208 +552,12 @@ export function ModelsSection({
 
                     {expanded && (
                       <div className="space-y-3.5 border-t border-border-subtle bg-surface-panel/60 p-3.5">
-                        {row.error !== undefined && (
-                          <Badge
-                            variant="danger"
-                            className="max-w-full whitespace-normal break-words"
-                          >
-                            {row.error}
-                          </Badge>
-                        )}
-
-                        <div className="grid gap-3.5 sm:grid-cols-2">
-                          <div className="flex min-w-0 flex-col justify-end gap-1.5">
-                            <div className="text-xs font-medium text-fg-secondary">
-                              {formatFluentMessage(l10n, 'settings-provider-cred-ref-label')}
-                            </div>
-                            <Input
-                              value={draft.credentialRef}
-                              onChange={(event) =>
-                                updateProviderDraft(row.provider, row, {
-                                  credentialRef: event.target.value,
-                                })
-                              }
-                              placeholder={formatFluentAttribute(
-                                l10n,
-                                'settings-provider-cred-ref-input',
-                                'placeholder',
-                              )}
-                              aria-label={formatFluentAttribute(
-                                l10n,
-                                'settings-provider-cred-ref-input',
-                                'aria-label',
-                              )}
-                            />
-                          </div>
-
-                          <div className="flex min-w-0 flex-col justify-end gap-1.5">
-                            <div className="flex min-w-0 items-center justify-between gap-2 text-xs font-medium text-fg-secondary">
-                              <span className="truncate">
-                                {formatFluentMessage(l10n, 'settings-provider-secret-label')}
-                              </span>
-                              {row.credentialInfo?.masked !== undefined && (
-                                <span
-                                  className="max-w-[9rem] shrink-0 truncate font-mono text-[11px] text-fg-muted"
-                                  title={row.credentialInfo.masked}
-                                >
-                                  {row.credentialInfo.masked}
-                                </span>
-                              )}
-                            </div>
-                            <Input
-                              type="password"
-                              value={draft.secretValue}
-                              onChange={(event) =>
-                                updateProviderDraft(row.provider, row, {
-                                  secretValue: event.target.value,
-                                })
-                              }
-                              placeholder={formatFluentAttribute(
-                                l10n,
-                                'settings-provider-secret-input',
-                                'placeholder',
-                              )}
-                              aria-label={formatFluentAttribute(
-                                l10n,
-                                'settings-provider-secret-input',
-                                'aria-label',
-                              )}
-                            />
-                          </div>
-
-                          <div className="flex min-w-0 flex-col justify-end gap-1.5">
-                            <div className="text-xs font-medium text-fg-secondary">
-                              {formatFluentMessage(l10n, 'settings-provider-baseurl-label')}
-                            </div>
-                            <Input
-                              value={draft.baseURL}
-                              onChange={(event) =>
-                                updateProviderDraft(row.provider, row, {
-                                  baseURL: event.target.value,
-                                })
-                              }
-                              placeholder={
-                                row.defaultBaseURL ??
-                                formatFluentAttribute(
-                                  l10n,
-                                  'settings-provider-baseurl-input',
-                                  'placeholder',
-                                )
-                              }
-                              aria-label={formatFluentAttribute(
-                                l10n,
-                                'settings-provider-baseurl-input',
-                                'aria-label',
-                              )}
-                            />
-                          </div>
-
-                          <div className="flex min-w-0 flex-col justify-end gap-1.5">
-                            <div className="text-xs font-medium text-fg-secondary">
-                              {formatFluentMessage(l10n, 'settings-provider-models-label')}
-                            </div>
-                            <Input
-                              value={draft.modelIdsText}
-                              onChange={(event) =>
-                                updateProviderDraft(row.provider, row, {
-                                  modelIdsText: event.target.value,
-                                })
-                              }
-                              placeholder={formatFluentAttribute(
-                                l10n,
-                                'settings-provider-models-input',
-                                'placeholder',
-                              )}
-                              aria-label={formatFluentAttribute(
-                                l10n,
-                                'settings-provider-models-input',
-                                'aria-label',
-                              )}
-                            />
-                          </div>
-                        </div>
-
-                        {catalogGroup !== undefined && catalogGroup.models.length > 0 && (
-                          <div className="space-y-1.5 rounded-lg border border-border-subtle bg-surface-canvas p-2.5">
-                            <div className="text-xs font-medium text-fg-secondary">
-                              {formatFluentMessage(l10n, 'settings-provider-active-models-label')}
-                            </div>
-                            <div className="flex flex-wrap gap-1.5">
-                              {catalogGroup.models.map((model) => {
-                                const isDefault =
-                                  modelCatalog?.defaultProvider === row.provider &&
-                                  modelCatalog?.defaultModel === model.id;
-                                return (
-                                  <button
-                                    key={model.id}
-                                    type="button"
-                                    disabled={busy || isDefault}
-                                    onClick={() => {
-                                      void onSelectDefaultModel(row.provider, model.id);
-                                    }}
-                                    className={cn(
-                                      'inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs transition-colors cursor-pointer disabled:cursor-default',
-                                      isDefault
-                                        ? 'border-accent-primary bg-accent-primary/15 font-semibold text-accent-primary'
-                                        : 'border-border-subtle bg-surface-panel text-fg-secondary hover:border-accent-primary hover:text-fg-primary',
-                                    )}
-                                  >
-                                    {isDefault && (
-                                      <Check className="h-3 w-3 shrink-0" aria-hidden="true" />
-                                    )}
-                                    <span>{model.name}</span>
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          </div>
-                        )}
-
-                        {discovered.length > 0 && (
-                          <div className="space-y-2 rounded-lg border border-border-subtle bg-surface-canvas p-2.5">
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <span className="text-xs text-fg-secondary">
-                                {formatFluentMessage(l10n, 'settings-provider-discovered-count', {
-                                  count: discovered.length,
-                                })}
-                              </span>
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                className="shrink-0 whitespace-nowrap"
-                                onClick={() =>
-                                  updateProviderDraft(row.provider, row, {
-                                    modelIdsText: discovered.map((m) => m.id).join(', '),
-                                  })
-                                }
-                              >
-                                {formatFluentMessage(
-                                  l10n,
-                                  'settings-provider-apply-all-discovered',
-                                )}
-                              </Button>
-                            </div>
-                            <div className="flex flex-wrap gap-1">
-                              {discovered.map((model) => (
-                                <button
-                                  key={model.id}
-                                  type="button"
-                                  onClick={() => {
-                                    const currentIds = parseModelIdList(draft.modelIdsText);
-                                    if (!currentIds.includes(model.id)) {
-                                      updateProviderDraft(row.provider, row, {
-                                        modelIdsText: [...currentIds, model.id].join(', '),
-                                      });
-                                    }
-                                  }}
-                                  className="rounded border border-border-subtle bg-surface-panel px-2 py-0.5 font-mono text-xs text-fg-secondary hover:border-accent-primary hover:text-accent-primary cursor-pointer"
-                                >
-                                  {model.id}
-                                </button>
-                              ))}
-                            </div>
-                          </div>
-                        )}
+                        <ProviderRouteEditorFields
+                          row={row}
+                          draft={draft}
+                          discovered={discovered}
+                          onUpdateDraft={(patch) => updateProviderDraft(row.provider, row, patch)}
+                        />
 
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="flex flex-wrap items-center gap-2">
@@ -717,25 +586,20 @@ export function ModelsSection({
                             </Button>
                           </div>
 
-                          {(row.active || row.configuredInSettings) && (
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              className="shrink-0 whitespace-nowrap"
-                              disabled={busy || settingsReadOnly}
-                              onClick={() => {
-                                void onDisableProviderRoute(row);
-                              }}
-                            >
-                              <Trash2
-                                className="h-3.5 w-3.5 text-status-danger"
-                                aria-hidden="true"
-                              />
-                              <span>
-                                {formatFluentMessage(l10n, 'settings-provider-disable-route')}
-                              </span>
-                            </Button>
-                          )}
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="shrink-0 whitespace-nowrap"
+                            disabled={busy || settingsReadOnly}
+                            onClick={() => {
+                              void onDisableProviderRoute(row);
+                            }}
+                          >
+                            <Trash2 className="h-3.5 w-3.5 text-status-danger" aria-hidden="true" />
+                            <span>
+                              {formatFluentMessage(l10n, 'settings-provider-disable-route')}
+                            </span>
+                          </Button>
                         </div>
                       </div>
                     )}
@@ -744,229 +608,20 @@ export function ModelsSection({
               })}
             </div>
           )}
-
-          {providerSearch.trim().length === 0 && directoryRows.length > FEATURED_VISIBLE_FLOOR && (
-            <div className="flex justify-center">
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => setShowAllProviders((prev) => !prev)}
-              >
-                {formatFluentMessage(
-                  l10n,
-                  showAllProviders
-                    ? 'settings-providers-show-featured'
-                    : 'settings-providers-show-all',
-                  { count: directoryRows.length },
-                )}
-              </Button>
-            </div>
-          )}
         </CardContent>
       </Card>
 
-      {/* 4. Add Custom Compatible Gateway */}
-      <Card>
-        <CardHeader>
-          <div className="space-y-1">
-            <div className="flex items-center gap-2">
-              <Plus className="h-4 w-4 shrink-0 text-accent-primary" aria-hidden="true" />
-              <CardTitle>{formatFluentMessage(l10n, 'settings-custom-title')}</CardTitle>
-            </div>
-            <CardDescription>
-              {formatFluentMessage(l10n, 'settings-custom-subtitle')}
-            </CardDescription>
-          </div>
-        </CardHeader>
-        <CardContent className="space-y-3.5">
-          <div className="grid gap-3.5 sm:grid-cols-2">
-            <div className="flex min-w-0 flex-col justify-end gap-1.5">
-              <div className="text-xs font-medium text-fg-secondary">
-                {formatFluentMessage(l10n, 'settings-custom-id-label')}
-              </div>
-              <Input
-                value={customRouteId}
-                onChange={(event) => setCustomRouteId(event.target.value)}
-                placeholder={formatFluentAttribute(l10n, 'settings-custom-id-input', 'placeholder')}
-                aria-label={formatFluentAttribute(l10n, 'settings-custom-id-input', 'aria-label')}
-              />
-            </div>
-
-            <div className="flex min-w-0 flex-col justify-end gap-1.5">
-              <div className="text-xs font-medium text-fg-secondary">
-                {formatFluentMessage(l10n, 'settings-custom-name-label')}
-              </div>
-              <Input
-                value={customDisplayName}
-                onChange={(event) => setCustomDisplayName(event.target.value)}
-                placeholder={formatFluentAttribute(
-                  l10n,
-                  'settings-custom-name-input',
-                  'placeholder',
-                )}
-                aria-label={formatFluentAttribute(l10n, 'settings-custom-name-input', 'aria-label')}
-              />
-            </div>
-
-            <div className="flex min-w-0 flex-col justify-end gap-1.5">
-              <div className="text-xs font-medium text-fg-secondary">
-                {formatFluentMessage(l10n, 'settings-custom-protocol-label')}
-              </div>
-              <Select
-                value={customProtocol}
-                onValueChange={(val) => {
-                  if (isCustomWireProtocol(val)) {
-                    setCustomProtocol(val);
-                  }
-                }}
-              >
-                <SelectTrigger
-                  aria-label={formatFluentMessage(l10n, 'settings-custom-protocol-label')}
-                >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {SUPPORTED_CUSTOM_PROTOCOLS.map((proto) => (
-                    <SelectItem key={proto} value={proto}>
-                      {formatFluentMessage(l10n, protocolLabelMessageId(proto))}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-
-            <div className="flex min-w-0 flex-col justify-end gap-1.5">
-              <div className="text-xs font-medium text-fg-secondary">
-                {formatFluentMessage(l10n, 'settings-custom-baseurl-label')}
-              </div>
-              <Input
-                value={customBaseUrl}
-                onChange={(event) => setCustomBaseUrl(event.target.value)}
-                placeholder={formatFluentAttribute(
-                  l10n,
-                  'settings-custom-baseurl-input',
-                  'placeholder',
-                )}
-                aria-label={formatFluentAttribute(
-                  l10n,
-                  'settings-custom-baseurl-input',
-                  'aria-label',
-                )}
-              />
-            </div>
-
-            <div className="flex min-w-0 flex-col justify-end gap-1.5">
-              <div className="text-xs font-medium text-fg-secondary">
-                {formatFluentMessage(l10n, 'settings-provider-cred-ref-label')}
-              </div>
-              <Input
-                value={customCredRef}
-                onChange={(event) => setCustomCredRef(event.target.value)}
-                placeholder={
-                  customRouteId.trim().length > 0
-                    ? deriveDefaultCredentialRef(customRouteId)
-                    : formatFluentAttribute(l10n, 'settings-provider-cred-ref-input', 'placeholder')
-                }
-                aria-label={formatFluentAttribute(
-                  l10n,
-                  'settings-provider-cred-ref-input',
-                  'aria-label',
-                )}
-              />
-            </div>
-
-            <div className="flex min-w-0 flex-col justify-end gap-1.5">
-              <div className="text-xs font-medium text-fg-secondary">
-                {formatFluentMessage(l10n, 'settings-provider-secret-label')}
-              </div>
-              <Input
-                type="password"
-                value={customSecret}
-                onChange={(event) => setCustomSecret(event.target.value)}
-                placeholder={formatFluentAttribute(
-                  l10n,
-                  'settings-provider-secret-input',
-                  'placeholder',
-                )}
-                aria-label={formatFluentAttribute(
-                  l10n,
-                  'settings-provider-secret-input',
-                  'aria-label',
-                )}
-              />
-            </div>
-          </div>
-
-          <div className="flex min-w-0 flex-col gap-1.5">
-            <div className="text-xs font-medium text-fg-secondary">
-              {formatFluentMessage(l10n, 'settings-custom-models-label')}
-            </div>
-            <Input
-              value={customModelsText}
-              onChange={(event) => setCustomModelsText(event.target.value)}
-              placeholder={formatFluentAttribute(
-                l10n,
-                'settings-custom-models-input',
-                'placeholder',
-              )}
-              aria-label={formatFluentAttribute(l10n, 'settings-custom-models-input', 'aria-label')}
-            />
-          </div>
-
-          {customDiscovered.length > 0 && (
-            <div className="flex flex-wrap gap-1.5 rounded-lg border border-border-subtle bg-surface-canvas p-2.5">
-              {customDiscovered.map((model) => (
-                <button
-                  key={model.id}
-                  type="button"
-                  onClick={() => {
-                    const existing = parseModelIdList(customModelsText);
-                    if (!existing.includes(model.id)) {
-                      setCustomModelsText([...existing, model.id].join(', '));
-                    }
-                  }}
-                  className="rounded border border-border-subtle bg-surface-panel px-2 py-0.5 font-mono text-xs text-fg-secondary hover:border-accent-primary hover:text-accent-primary cursor-pointer"
-                >
-                  {model.id}
-                </button>
-              ))}
-            </div>
-          )}
-
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              variant="default"
-              size="sm"
-              className="shrink-0 whitespace-nowrap"
-              disabled={
-                busy ||
-                settingsReadOnly ||
-                !isValidCustomRouteId(customRouteId) ||
-                customBaseUrl.trim().length === 0 ||
-                parseModelIdList(customModelsText).length === 0
-              }
-              onClick={() => {
-                void handleAddCustom();
-              }}
-            >
-              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{formatFluentMessage(l10n, 'settings-custom-add')}</span>
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              className="shrink-0 whitespace-nowrap"
-              disabled={busy || customBaseUrl.trim().length === 0}
-              onClick={() => {
-                void handleDiscoverCustom();
-              }}
-            >
-              <Search className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{formatFluentMessage(l10n, 'settings-provider-discover')}</span>
-            </Button>
-          </div>
-        </CardContent>
-      </Card>
+      <AddProviderDialog
+        open={addDialogOpen}
+        onOpenChange={setAddDialogOpen}
+        busy={busy}
+        settingsReadOnly={settingsReadOnly}
+        dormantRows={dormantRows}
+        onSaveProviderRoute={onSaveProviderRoute}
+        onDiscoverProviderModels={onDiscoverProviderModels}
+        onDiscoverCustomGateway={onDiscoverCustomGateway}
+        onAddCustomGateway={onAddCustomGateway}
+      />
     </div>
   );
 }

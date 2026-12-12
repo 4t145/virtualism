@@ -2,6 +2,7 @@
 import { FluentResource } from '@fluent/bundle';
 import { LocalizationProvider } from '@fluent/react';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { SessionId, VIRTUALISM_RPC_SCHEMAS } from '@virtualism/shared';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createTavernA2UIService } from '../../entities/a2ui-surface.ts';
 import pluginMarketEnUs from '../../features/plugin-market/i18n/en-US.ftl';
@@ -55,6 +56,22 @@ function createTestShellContext(options: {
   readonly locale?: 'zh-CN' | 'en-US';
   readonly section?: TavernSettingsSectionId;
   readonly remote?: unknown;
+  readonly rpcCall?: (
+    channel: string,
+    endpoint: string,
+    payload: unknown,
+  ) => Promise<
+    | { readonly ok: true; readonly value: unknown }
+    | {
+        readonly ok: false;
+        readonly error: {
+          readonly code: string;
+          readonly message: string;
+          readonly details: Record<string, unknown>;
+        };
+      }
+  >;
+  readonly activeSessionId?: SessionId;
 }): {
   readonly shell: TavernShellContextValue;
   readonly dispose: () => void;
@@ -64,10 +81,12 @@ function createTestShellContext(options: {
   const a2ui = createTavernA2UIService();
   const liveSession = createTavernLiveSessionBridge();
   const rpc = createTavernRpcClient({
-    call: async () => ({
-      ok: false,
-      error: { code: 'UNUSED', message: 'unused', details: {} },
-    }),
+    call:
+      options.rpcCall ??
+      (async () => ({
+        ok: false,
+        error: { code: 'UNUSED', message: 'unused', details: {} },
+      })),
   });
 
   const shell: TavernShellContextValue = {
@@ -84,7 +103,7 @@ function createTestShellContext(options: {
     openSettings: () => undefined,
     setSettingsSection: () => undefined,
     exitSettings: () => undefined,
-    activeSessionId: undefined,
+    activeSessionId: options.activeSessionId,
     setActiveSessionId: () => undefined,
     renderSlot: () => null,
     SessionProvider: ({ children }) => <>{children}</>,
@@ -243,7 +262,7 @@ describe('pages/settings layout, styling invariants, and Fluent parity', () => {
     }
   });
 
-  it('uses balanced sm:grid-cols-2 rows with justify-end aligned fields in ModelsSection custom gateway and expanded provider editors', () => {
+  it('uses balanced sm:grid-cols-2 rows with justify-end aligned fields in expanded enabled provider editors and AddProviderDialog custom gateway tab', () => {
     const i18n = createSettingsTestI18n('zh-CN');
     const longMaskedDigest = `AQ.Ab${'•'.repeat(43)}RRLg`;
 
@@ -271,7 +290,7 @@ describe('pages/settings layout, styling invariants, and Fluent parity', () => {
     };
 
     try {
-      render(
+      const { container } = render(
         <LocalizationProvider l10n={i18n.l10n}>
           <ModelsSection
             busy={false}
@@ -303,35 +322,10 @@ describe('pages/settings layout, styling invariants, and Fluent parity', () => {
         </LocalizationProvider>,
       );
 
-      // 1. Custom Compatible Gateway form uses sm:grid-cols-2 with justify-end on all 6 paired cells
-      const customRouteInput = screen.getByRole('textbox', { name: '自定义网关路由 ID' });
-      const customNameInput = screen.getByRole('textbox', { name: '自定义网关显示名称' });
-      const customProtocolTrigger = screen.getByRole('combobox', { name: '传输协议' });
-      const customBaseUrlInput = screen.getByRole('textbox', { name: '自定义网关 Base URL' });
-      const customCredRefInput = screen.getByRole('textbox', { name: '服务商凭据环境变量引用' });
-      const customSecretInput = screen.getByLabelText('服务商 API 密钥值');
+      // Standalone Custom Compatible Gateway card is removed from main view
+      expect(screen.queryByRole('textbox', { name: '自定义网关路由 ID' })).toBeNull();
 
-      const customGrid = customRouteInput.parentElement?.parentElement;
-      expect(customGrid).not.toBeNull();
-      expect(customGrid?.className).toContain('sm:grid-cols-2');
-      expect(customGrid?.className).not.toContain('md:grid-cols-3');
-
-      for (const control of [
-        customRouteInput,
-        customNameInput,
-        customProtocolTrigger,
-        customBaseUrlInput,
-        customCredRefInput,
-        customSecretInput,
-      ]) {
-        const cell = control.parentElement;
-        expect(cell?.className).toContain('flex');
-        expect(cell?.className).toContain('min-w-0');
-        expect(cell?.className).toContain('flex-col');
-        expect(cell?.className).toContain('justify-end');
-      }
-
-      // 2. Provider row keeps Configure button pinned and expands into aligned sm:grid-cols-2 form
+      // 1. Enabled provider row keeps Configure button pinned and expands into aligned sm:grid-cols-2 form
       const configureBtn = screen.getByRole('button', { name: '配置' });
       expect(configureBtn.className).toContain('shrink-0');
       expect(configureBtn.className).toContain('whitespace-nowrap');
@@ -346,8 +340,530 @@ describe('pages/settings layout, styling invariants, and Fluent parity', () => {
       const providerGrid = providerBaseUrlInput.parentElement?.parentElement;
       expect(providerGrid?.className).toContain('sm:grid-cols-2');
       expect(providerBaseUrlInput.parentElement?.className).toContain('justify-end');
+
+      // 2. Open AddProviderDialog -> Custom Compatible Gateway tab uses sm:grid-cols-2 with justify-end on all 6 paired cells
+      const openAddBtn = container.querySelector('[data-open-add-provider="true"]');
+      expect(openAddBtn instanceof HTMLButtonElement).toBe(true);
+      if (openAddBtn instanceof HTMLButtonElement) {
+        fireEvent.click(openAddBtn);
+      }
+
+      const dialog = document.querySelector('[data-add-provider-dialog="true"]');
+      expect(dialog instanceof HTMLElement).toBe(true);
+      if (dialog instanceof HTMLElement) {
+        const customTab = within(dialog).getByRole('tab', { name: '自定义兼容网关' });
+        fireEvent.mouseDown(customTab);
+        fireEvent.click(customTab);
+
+        const customRouteInput = within(dialog).getByRole('textbox', { name: '自定义网关路由 ID' });
+        const customNameInput = within(dialog).getByRole('textbox', {
+          name: '自定义网关显示名称',
+        });
+        const customProtocolTrigger = within(dialog).getByRole('combobox', { name: '传输协议' });
+        const customBaseUrlInput = within(dialog).getByRole('textbox', {
+          name: '自定义网关 Base URL',
+        });
+        const customCredRefInput = within(dialog).getByRole('textbox', {
+          name: '服务商凭据环境变量引用',
+        });
+        const customSecretInput = within(dialog).getByLabelText('服务商 API 密钥值');
+
+        const customGrid = customRouteInput.parentElement?.parentElement;
+        expect(customGrid).not.toBeNull();
+        expect(customGrid?.className).toContain('sm:grid-cols-2');
+        expect(customGrid?.className).not.toContain('md:grid-cols-3');
+
+        for (const control of [
+          customRouteInput,
+          customNameInput,
+          customProtocolTrigger,
+          customBaseUrlInput,
+          customCredRefInput,
+          customSecretInput,
+        ]) {
+          const cell = control.parentElement;
+          expect(cell?.className).toContain('flex');
+          expect(cell?.className).toContain('min-w-0');
+          expect(cell?.className).toContain('flex-col');
+          expect(cell?.className).toContain('justify-end');
+        }
+      }
     } finally {
       i18n.dispose();
+    }
+  });
+
+  it('cascades Provider / Model / Effort cleanly in Default Model Route selector and disables Effort for non-reasoning models', async () => {
+    const i18n = createSettingsTestI18n('zh-CN');
+    const selections: Array<{
+      readonly provider: string;
+      readonly model: string;
+      readonly effort: string | undefined;
+    }> = [];
+
+    const catalogGroups = [
+      {
+        id: 'deepseek',
+        name: 'DeepSeek',
+        models: [
+          {
+            id: 'deepseek-reasoner',
+            name: 'DeepSeek Reasoner',
+            reasoning: {
+              defaultEffort: 'medium',
+              efforts: [
+                { id: 'low', name: 'Low' },
+                { id: 'medium', name: 'Medium' },
+                { id: 'high', name: 'High' },
+              ],
+            },
+          },
+          {
+            id: 'deepseek-chat',
+            name: 'DeepSeek Chat',
+          },
+        ],
+      },
+      {
+        id: 'openai',
+        name: 'OpenAI',
+        models: [
+          {
+            id: 'o3',
+            name: 'OpenAI o3',
+            reasoning: {
+              defaultEffort: 'high',
+              efforts: [
+                { id: 'medium', name: 'Medium' },
+                { id: 'high', name: 'High' },
+              ],
+            },
+          },
+        ],
+      },
+    ];
+
+    try {
+      const renderCascade = (
+        defaultProvider: string,
+        defaultModel: string,
+        defaultReasoningEffort?: string,
+      ) => (
+        <LocalizationProvider l10n={i18n.l10n}>
+          <ModelsSection
+            busy={false}
+            settingsReadOnly={false}
+            modelCatalog={{
+              defaultProvider,
+              defaultModel,
+              ...(defaultReasoningEffort !== undefined ? { defaultReasoningEffort } : {}),
+              routableProviders: ['deepseek', 'openai'],
+              groups: catalogGroups,
+              failures: [],
+            }}
+            accountState={null}
+            directoryRows={[]}
+            onSelectDefaultModel={async (provider, model, effort) => {
+              selections.push({ provider, model, effort });
+            }}
+            onSignIn={async () => undefined}
+            onSignOut={async () => undefined}
+            onSaveProviderRoute={async () => true}
+            onDisableProviderRoute={async () => undefined}
+            onDiscoverProviderModels={async () => null}
+            onDiscoverCustomGateway={async () => null}
+            onAddCustomGateway={async () => true}
+          />
+        </LocalizationProvider>
+      );
+
+      const view = render(renderCascade('deepseek', 'deepseek-reasoner', 'medium'));
+
+      // 3-column horizontal cascade grid + badge with effort label
+      const cascadeGrid = view.container.querySelector('[data-default-model-cascade="true"]');
+      expect(cascadeGrid?.className).toContain('sm:grid-cols-3');
+      expect(screen.getByText('默认模型：deepseek / deepseek-reasoner · Medium')).toBeTruthy();
+
+      // 1. Switch Effort (Medium -> High)
+      const effortTrigger = view.container.querySelector('[data-default-route-effort="true"]');
+      expect(effortTrigger?.getAttribute('data-effort-configurable')).toBe('true');
+      if (effortTrigger instanceof HTMLElement) {
+        fireEvent.keyDown(effortTrigger, { key: 'ArrowDown' });
+      }
+      fireEvent.click(await screen.findByRole('option', { name: 'High' }));
+      expect(selections[0]).toEqual({
+        provider: 'deepseek',
+        model: 'deepseek-reasoner',
+        effort: 'high',
+      });
+
+      // 2. Switch Provider (deepseek -> openai): picks first model (`o3`) and preserves supported effort (`medium`)
+      const providerTrigger = view.container.querySelector('[data-default-route-provider="true"]');
+      if (providerTrigger instanceof HTMLElement) {
+        fireEvent.keyDown(providerTrigger, { key: 'ArrowDown' });
+      }
+      fireEvent.click(await screen.findByRole('option', { name: 'OpenAI (openai)' }));
+      expect(selections[1]).toEqual({
+        provider: 'openai',
+        model: 'o3',
+        effort: 'medium',
+      });
+
+      // 3. Switch Model to non-reasoning (`deepseek-chat`) -> resolves effort to `undefined`
+      const modelTrigger = view.container.querySelector('[data-default-route-model="true"]');
+      if (modelTrigger instanceof HTMLElement) {
+        fireEvent.keyDown(modelTrigger, { key: 'ArrowDown' });
+      }
+      fireEvent.click(await screen.findByRole('option', { name: 'DeepSeek Chat' }));
+      expect(selections[2]).toEqual({
+        provider: 'deepseek',
+        model: 'deepseek-chat',
+        effort: undefined,
+      });
+
+      // 4. Re-render on non-reasoning model -> Effort Select is disabled and displays localized fallback
+      view.rerender(renderCascade('deepseek', 'deepseek-chat'));
+      expect(screen.getByText('默认模型：deepseek / deepseek-chat')).toBeTruthy();
+      const disabledEffortTrigger = view.container.querySelector(
+        '[data-default-route-effort="true"]',
+      );
+      expect(disabledEffortTrigger?.getAttribute('data-effort-configurable')).toBe('false');
+      expect(disabledEffortTrigger?.hasAttribute('disabled')).toBe(true);
+      expect(disabledEffortTrigger?.textContent).toContain('标准推理（无档位）');
+
+      // 5. Switch from non-reasoning model back to reasoning model (`deepseek-reasoner`) -> applies `defaultEffort: 'medium'`
+      const modelTrigger2 = view.container.querySelector('[data-default-route-model="true"]');
+      if (modelTrigger2 instanceof HTMLElement) {
+        fireEvent.keyDown(modelTrigger2, { key: 'ArrowDown' });
+      }
+      fireEvent.click(await screen.findByRole('option', { name: 'DeepSeek Reasoner' }));
+      expect(selections[3]).toEqual({
+        provider: 'deepseek',
+        model: 'deepseek-reasoner',
+        effort: 'medium',
+      });
+    } finally {
+      i18n.dispose();
+    }
+  });
+
+  it('hides dormant providers from ModelsSection main view and enables built-in or custom providers via AddProviderDialog', async () => {
+    const i18n = createSettingsTestI18n('zh-CN');
+    const savedBuiltins: Array<{ readonly provider: string; readonly secret: string }> = [];
+    const savedCustom: Array<{
+      readonly routeId: string;
+      readonly baseUrl: string;
+      readonly modelsText: string;
+    }> = [];
+
+    const rows: readonly ProviderDirectoryRow[] = [
+      {
+        provider: 'deepseek',
+        displayName: 'DeepSeek',
+        settingsNs: 'llm-deepseek',
+        settingsPath: [],
+        declared: false,
+        active: true,
+        configuredInSettings: true,
+        credentialRef: 'DEEPSEEK_API_KEY',
+        nativeEnvRefs: ['DEEPSEEK_API_KEY'],
+        supportsOAuth: false,
+        credentialInfo: { configured: true, writable: true, masked: 'sk-...11' },
+        profile: { apiKeyEnv: 'DEEPSEEK_API_KEY', modelIds: [] },
+        featuredRank: 0,
+      },
+      {
+        provider: 'anthropic',
+        displayName: 'Anthropic',
+        settingsNs: 'llm-pi-ai',
+        settingsPath: ['providers', 'anthropic'],
+        declared: false,
+        active: false,
+        configuredInSettings: false,
+        credentialRef: 'ANTHROPIC_API_KEY',
+        nativeEnvRefs: ['ANTHROPIC_API_KEY'],
+        supportsOAuth: false,
+        profile: { modelIds: [] },
+        featuredRank: 2,
+      },
+      {
+        provider: 'openai',
+        displayName: 'OpenAI',
+        settingsNs: 'llm-pi-ai',
+        settingsPath: ['providers', 'openai'],
+        declared: false,
+        active: false,
+        configuredInSettings: false,
+        credentialRef: 'OPENAI_API_KEY',
+        nativeEnvRefs: ['OPENAI_API_KEY'],
+        supportsOAuth: false,
+        profile: { modelIds: [] },
+        featuredRank: 3,
+      },
+    ];
+
+    try {
+      const { container } = render(
+        <LocalizationProvider l10n={i18n.l10n}>
+          <ModelsSection
+            busy={false}
+            settingsReadOnly={false}
+            modelCatalog={{
+              defaultProvider: 'deepseek',
+              defaultModel: 'deepseek-chat',
+              routableProviders: ['deepseek'],
+              groups: [
+                {
+                  id: 'deepseek',
+                  name: 'DeepSeek',
+                  models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat' }],
+                },
+              ],
+              failures: [],
+            }}
+            accountState={null}
+            directoryRows={rows}
+            onSelectDefaultModel={async () => undefined}
+            onSignIn={async () => undefined}
+            onSignOut={async () => undefined}
+            onSaveProviderRoute={async (row, draft) => {
+              savedBuiltins.push({ provider: row.provider, secret: draft.secretValue });
+              return true;
+            }}
+            onDisableProviderRoute={async () => undefined}
+            onDiscoverProviderModels={async () => null}
+            onDiscoverCustomGateway={async () => null}
+            onAddCustomGateway={async (draft) => {
+              savedCustom.push({
+                routeId: draft.routeId,
+                baseUrl: draft.baseUrl,
+                modelsText: draft.modelsText,
+              });
+              return true;
+            }}
+          />
+        </LocalizationProvider>,
+      );
+
+      // Main card lists ONLY enabled providers; dormant rows and custom gateway form are hidden
+      const enabledCard = container.querySelector('[data-enabled-providers-card="true"]');
+      expect(enabledCard instanceof HTMLElement).toBe(true);
+      if (enabledCard instanceof HTMLElement) {
+        expect(within(enabledCard).getByText('已启用服务商 (1)')).toBeTruthy();
+        expect(within(enabledCard).getByText('DEEPSEEK_API_KEY')).toBeTruthy();
+        expect(within(enabledCard).queryByText('ANTHROPIC_API_KEY')).toBeNull();
+        expect(within(enabledCard).queryByText('OPENAI_API_KEY')).toBeNull();
+        expect(within(enabledCard).queryByText('未启用')).toBeNull();
+      }
+      expect(screen.queryByRole('textbox', { name: '自定义网关路由 ID' })).toBeNull();
+
+      // Open AddProviderDialog -> Tab 1 lists dormant built-in providers with search
+      const openAddBtn = container.querySelector('[data-open-add-provider="true"]');
+      expect(openAddBtn instanceof HTMLButtonElement).toBe(true);
+      if (openAddBtn instanceof HTMLButtonElement) {
+        fireEvent.click(openAddBtn);
+      }
+
+      const dialog1 = document.querySelector('[data-add-provider-dialog="true"]');
+      expect(dialog1 instanceof HTMLElement).toBe(true);
+      if (dialog1 instanceof HTMLElement) {
+        expect(within(dialog1).getByRole('tab', { name: '内置服务商 (2)' })).toBeTruthy();
+        expect(dialog1.querySelector('[data-select-dormant-provider="anthropic"]')).not.toBeNull();
+        expect(dialog1.querySelector('[data-select-dormant-provider="openai"]')).not.toBeNull();
+
+        // Search narrows dormant list to Anthropic only
+        const searchInput = within(dialog1).getByRole('textbox', { name: '搜索模型服务商' });
+        fireEvent.change(searchInput, { target: { value: 'anthropic' } });
+        expect(dialog1.querySelector('[data-select-dormant-provider="anthropic"]')).not.toBeNull();
+        expect(dialog1.querySelector('[data-select-dormant-provider="openai"]')).toBeNull();
+
+        // Click Anthropic -> reveals aligned config form with Back button
+        const anthropicBtn = dialog1.querySelector('[data-select-dormant-provider="anthropic"]');
+        if (anthropicBtn instanceof HTMLButtonElement) {
+          fireEvent.click(anthropicBtn);
+        }
+        expect(dialog1.querySelector('[data-add-provider-back="true"]')).not.toBeNull();
+
+        const secretInput = within(dialog1).getByLabelText('服务商 API 密钥值');
+        fireEvent.change(secretInput, { target: { value: 'sk-ant-test-key' } });
+        fireEvent.click(within(dialog1).getByRole('button', { name: '保存并启用路由' }));
+      }
+
+      // Dialog auto-closes on successful save
+      await waitFor(() => {
+        expect(savedBuiltins).toEqual([{ provider: 'anthropic', secret: 'sk-ant-test-key' }]);
+        expect(document.querySelector('[data-add-provider-dialog="true"]')).toBeNull();
+      });
+
+      // Reopen dialog -> switch to Custom Compatible Gateway tab and register gateway
+      if (openAddBtn instanceof HTMLButtonElement) {
+        fireEvent.click(openAddBtn);
+      }
+      const dialog2 = document.querySelector('[data-add-provider-dialog="true"]');
+      expect(dialog2 instanceof HTMLElement).toBe(true);
+      if (dialog2 instanceof HTMLElement) {
+        const customTab = within(dialog2).getByRole('tab', { name: '自定义兼容网关' });
+        fireEvent.mouseDown(customTab);
+        fireEvent.click(customTab);
+
+        fireEvent.change(within(dialog2).getByRole('textbox', { name: '自定义网关路由 ID' }), {
+          target: { value: 'local-vllm' },
+        });
+        fireEvent.change(within(dialog2).getByRole('textbox', { name: '自定义网关 Base URL' }), {
+          target: { value: 'http://127.0.0.1:8000/v1' },
+        });
+        fireEvent.change(within(dialog2).getByRole('textbox', { name: '自定义网关模型列表' }), {
+          target: { value: 'qwen-32b' },
+        });
+        fireEvent.click(within(dialog2).getByRole('button', { name: '注册并启用自定义网关' }));
+      }
+
+      await waitFor(() => {
+        expect(savedCustom).toEqual([
+          {
+            routeId: 'local-vllm',
+            baseUrl: 'http://127.0.0.1:8000/v1',
+            modelsText: 'qwen-32b',
+          },
+        ]);
+        expect(document.querySelector('[data-add-provider-dialog="true"]')).toBeNull();
+      });
+    } finally {
+      i18n.dispose();
+    }
+  });
+
+  it('preserves reasoningEffort metadata in SettingsPage and forwards it to models/setDefault and remote.session.selectModel', async () => {
+    const activeSessionId = SessionId('sess-settings-effort');
+    const setDefaultCalls: unknown[] = [];
+    const selectModelCalls: unknown[] = [];
+    let currentEffort: string | undefined = 'medium';
+
+    const { shell, dispose } = createTestShellContext({
+      locale: 'zh-CN',
+      section: 'models',
+      activeSessionId,
+      rpcCall: async (_channel, endpoint, payload) => {
+        if (endpoint === 'models/setDefault') {
+          const parsed = VIRTUALISM_RPC_SCHEMAS['models/setDefault'].request.parse(payload);
+          setDefaultCalls.push(parsed);
+          currentEffort = parsed.reasoningEffort;
+          return {
+            ok: true,
+            value: {
+              provider: parsed.provider,
+              model: parsed.model,
+              ...(parsed.reasoningEffort !== undefined
+                ? { reasoningEffort: parsed.reasoningEffort }
+                : {}),
+            },
+          };
+        }
+        return {
+          ok: false,
+          error: { code: 'UNUSED', message: endpoint, details: {} },
+        };
+      },
+      remote: {
+        models: {
+          catalog: async () => ({
+            ok: true,
+            value: {
+              default: {
+                provider: 'deepseek',
+                model: 'deepseek-reasoner',
+                ...(currentEffort !== undefined ? { reasoningEffort: currentEffort } : {}),
+              },
+              routableProviders: ['deepseek'],
+              groups: [
+                {
+                  id: 'deepseek',
+                  name: 'DeepSeek',
+                  models: [
+                    {
+                      id: 'deepseek-reasoner',
+                      name: 'DeepSeek Reasoner',
+                      reasoning: {
+                        defaultEffort: 'medium',
+                        efforts: [
+                          { id: 'medium', name: 'Medium' },
+                          { id: 'high', name: 'High' },
+                        ],
+                      },
+                    },
+                  ],
+                },
+              ],
+              failures: [],
+            },
+          }),
+        },
+        account: {
+          getState: async () => ({
+            ok: true,
+            value: { status: 'signed-out', links: { usageUrl: 'https://platform.deepseek.com' } },
+          }),
+        },
+        settings: {
+          describe: async () => ({
+            ok: true,
+            value: { writable: true, hasDocument: true, namespaces: [] },
+          }),
+        },
+        llm: {
+          listProviders: async () => ({ ok: true, value: [{ id: 'deepseek', name: 'DeepSeek' }] }),
+          listConfigurableProviders: async () => ({ ok: true, value: [] }),
+        },
+        credentials: {
+          describe: async () => ({ ok: true, value: {} }),
+        },
+        session: {
+          selectModel: async (req: unknown) => {
+            selectModelCalls.push(req);
+            return { ok: true, value: { selected: true } };
+          },
+        },
+      },
+    });
+
+    try {
+      const { container } = render(
+        <LocalizationProvider l10n={shell.i18n.getSnapshot().l10n}>
+          <TavernShellProvider value={shell}>
+            <SettingsPage />
+          </TavernShellProvider>
+        </LocalizationProvider>,
+      );
+
+      await waitFor(() => {
+        expect(screen.getByText('默认模型：deepseek / deepseek-reasoner · Medium')).toBeTruthy();
+      });
+
+      const effortTrigger = container.querySelector('[data-default-route-effort="true"]');
+      if (effortTrigger instanceof HTMLElement) {
+        fireEvent.keyDown(effortTrigger, { key: 'ArrowDown' });
+      }
+      fireEvent.click(await screen.findByRole('option', { name: 'High' }));
+
+      await waitFor(() => {
+        expect(setDefaultCalls).toHaveLength(1);
+        expect(selectModelCalls).toHaveLength(1);
+      });
+
+      expect(setDefaultCalls[0]).toEqual({
+        provider: 'deepseek',
+        model: 'deepseek-reasoner',
+        reasoningEffort: 'high',
+      });
+      expect(selectModelCalls[0]).toEqual({
+        sessionId: activeSessionId,
+        provider: 'deepseek',
+        model: 'deepseek-reasoner',
+        reasoningEffort: 'high',
+      });
+      expect(screen.getByText('已同步更新：deepseek / deepseek-reasoner (high)')).toBeTruthy();
+    } finally {
+      dispose();
     }
   });
 

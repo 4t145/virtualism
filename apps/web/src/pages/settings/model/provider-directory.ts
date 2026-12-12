@@ -485,3 +485,55 @@ export function assembleProviderDirectory(
 
   return rows;
 }
+
+export function isEnabledProviderRow(row: Readonly<ProviderDirectoryRow>): boolean {
+  return row.active || row.configuredInSettings;
+}
+
+export function matchesProviderSearch(
+  row: Readonly<ProviderDirectoryRow>,
+  rawQuery: string,
+): boolean {
+  const query = rawQuery.trim().toLowerCase();
+  if (query.length === 0) {
+    return true;
+  }
+  return (
+    row.provider.toLowerCase().includes(query) ||
+    row.displayName.toLowerCase().includes(query) ||
+    row.credentialRef.toLowerCase().includes(query) ||
+    row.settingsNs.toLowerCase().includes(query)
+  );
+}
+
+/**
+ * Validates a preferred reasoning effort against a model's declared effort tiers.
+ * Returns `undefined` when the model exposes no configurable effort tiers so the
+ * host never receives an unsupported `reasoningEffort`.
+ */
+export function resolveEffortForModel(
+  reasoning:
+    | Readonly<{
+        readonly efforts: readonly { readonly id: string }[];
+        readonly defaultEffort?: string;
+      }>
+    | undefined,
+  preferredEffort: string | undefined,
+): string | undefined {
+  if (reasoning === undefined || reasoning.efforts.length === 0) {
+    return undefined;
+  }
+  if (
+    preferredEffort !== undefined &&
+    reasoning.efforts.some((effort) => effort.id === preferredEffort)
+  ) {
+    return preferredEffort;
+  }
+  if (
+    reasoning.defaultEffort !== undefined &&
+    reasoning.efforts.some((effort) => effort.id === reasoning.defaultEffort)
+  ) {
+    return reasoning.defaultEffort;
+  }
+  return reasoning.efforts[0]?.id;
+}

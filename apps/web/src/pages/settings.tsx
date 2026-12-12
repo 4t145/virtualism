@@ -156,14 +156,37 @@ export function SettingsPage() {
       recordError(configProvRes);
 
       if (modelsRes?.ok) {
+        const defaultEffort = modelsRes.value.default.reasoningEffort;
         setModelCatalog({
           defaultProvider: modelsRes.value.default.provider,
           defaultModel: modelsRes.value.default.model,
+          ...(defaultEffort !== undefined && defaultEffort.length > 0
+            ? { defaultReasoningEffort: defaultEffort }
+            : {}),
           routableProviders: [...modelsRes.value.routableProviders],
           groups: modelsRes.value.groups.map((g) => ({
             id: g.id,
             name: g.name,
-            models: g.models.map((m) => ({ id: m.id, name: m.name })),
+            models: g.models.map((m) => ({
+              id: m.id,
+              name: m.name,
+              ...(m.reasoning !== undefined
+                ? {
+                    reasoning: {
+                      efforts: m.reasoning.efforts.map((effort) => ({
+                        id: effort.id,
+                        name: effort.name,
+                        ...(effort.description !== undefined
+                          ? { description: effort.description }
+                          : {}),
+                      })),
+                      ...(m.reasoning.defaultEffort !== undefined
+                        ? { defaultEffort: m.reasoning.defaultEffort }
+                        : {}),
+                    },
+                  }
+                : {}),
+            })),
           })),
           failures: modelsRes.value.failures.map((f) => ({
             id: f.id,
@@ -281,12 +304,20 @@ export function SettingsPage() {
     return false;
   };
 
-  const handleSelectDefaultModel = async (provider: string, model: string): Promise<void> => {
+  const handleSelectDefaultModel = async (
+    provider: string,
+    model: string,
+    reasoningEffort?: string,
+  ): Promise<void> => {
     setBusy(true);
     setErrorMessage(null);
     setStatusNotice(null);
     try {
-      const rpcRes = await rpc.call('models/setDefault', { provider, model });
+      const rpcRes = await rpc.call('models/setDefault', {
+        provider,
+        model,
+        ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
+      });
       if (!rpcRes.ok) {
         setErrorMessage(rpcRes.error.message);
         return;
@@ -296,10 +327,13 @@ export function SettingsPage() {
           sessionId: activeSessionId,
           provider,
           model,
+          ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
         });
       }
       await loadSettingsState();
-      setStatusNotice(`${provider} / ${model}`);
+      setStatusNotice(
+        `${provider} / ${model}${reasoningEffort !== undefined ? ` (${reasoningEffort})` : ''}`,
+      );
     } finally {
       setBusy(false);
     }

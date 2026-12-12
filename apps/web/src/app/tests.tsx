@@ -1498,23 +1498,43 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         fireEvent.click(within(updatedLocaleGroup).getByRole('radio', { name: /English/i }));
         expect(i18nCtrl.service.getSnapshot().locale).toBe('en-US');
 
-        // 2. Switch to Models & Providers section: zero standalone Gemini hero quick-connect card.
+        // 2. Switch to Models & Providers section: zero standalone Gemini hero quick-connect card;
+        // main view shows enabled providers only and collapses dormant providers behind AddProviderDialog.
         const settingsNav = screen.getByRole('navigation', { name: 'Settings sections' });
         fireEvent.click(within(settingsNav).getByRole('button', { name: /Models & Providers/i }));
         await waitFor(() => {
-          expect(screen.getByText('Active Model Catalog & Default Route')).toBeTruthy();
+          expect(screen.getByText('Default Model Route')).toBeTruthy();
         });
         expect(screen.queryByText(/Quick Connect/i)).toBeNull();
         expect(screen.queryByText(/Connect & Enable Google AI Studio/i)).toBeNull();
-        // Unified provider directory still surfaces Google neutrally alongside peers.
-        expect(screen.getByText('GEMINI_API_KEY')).toBeTruthy();
-        expect(screen.getByText('ANTHROPIC_API_KEY')).toBeTruthy();
+        expect(screen.getByText('DEEPSEEK_API_KEY')).toBeTruthy();
+        expect(screen.queryByText('GEMINI_API_KEY')).toBeNull();
+        expect(screen.queryByText('ANTHROPIC_API_KEY')).toBeNull();
 
-        // Pressing Escape while focused inside provider search input does NOT exit Settings.
-        const searchInput = screen.getByRole('textbox', { name: 'Search model providers' });
-        searchInput.focus();
-        fireEvent.keyDown(searchInput, { key: 'Escape' });
-        expect(navStore.getSnapshot().activePanel).toBe('settings');
+        // Open Add Provider dialog -> surfaces Google neutrally alongside dormant peers.
+        const openAddProviderBtn = view.container.querySelector('[data-open-add-provider="true"]');
+        expect(openAddProviderBtn instanceof HTMLButtonElement).toBe(true);
+        if (openAddProviderBtn instanceof HTMLButtonElement) {
+          fireEvent.click(openAddProviderBtn);
+        }
+        const addDialog = document.querySelector('[data-add-provider-dialog="true"]');
+        expect(addDialog instanceof HTMLElement).toBe(true);
+        if (addDialog instanceof HTMLElement) {
+          expect(within(addDialog).getByText('GEMINI_API_KEY')).toBeTruthy();
+          expect(within(addDialog).getByText('ANTHROPIC_API_KEY')).toBeTruthy();
+
+          // Pressing Escape while focused inside provider search input does NOT exit Settings.
+          const searchInput = within(addDialog).getByRole('textbox', {
+            name: 'Search model providers',
+          });
+          searchInput.focus();
+          fireEvent.keyDown(searchInput, { key: 'Escape' });
+          expect(navStore.getSnapshot().activePanel).toBe('settings');
+
+          // Close modal cleanly before navigating to other Settings sections
+          const closeDialogBtn = within(addDialog).getByRole('button', { name: 'Close' });
+          fireEvent.click(closeDialogBtn);
+        }
 
         // 3. Switch to Plugins & Extensions section: shows local dropzone + installed bundles.
         fireEvent.click(within(settingsNav).getByRole('button', { name: /Plugins & Extensions/i }));
@@ -5363,14 +5383,18 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         expect(document.documentElement.getAttribute('data-vt-theme')).toBe('parchment');
         expect(document.documentElement.getAttribute('data-vt-scheme')).toBe('light');
 
-        // 3. Models section: set default model -> statusNotice appears -> switching section clears it
+        // 3. Models section: set default model via 3-tier cascade -> statusNotice appears -> switching section clears it
         const settingsNav = screen.getByRole('navigation', { name: 'Settings sections' });
         fireEvent.click(within(settingsNav).getByRole('button', { name: /Models & Providers/i }));
         await waitFor(() => {
-          expect(screen.getByRole('button', { name: 'DeepSeek Reasoner' })).toBeTruthy();
+          expect(view.container.querySelector('[data-default-route-model="true"]')).not.toBeNull();
         });
 
-        fireEvent.click(screen.getByRole('button', { name: 'DeepSeek Reasoner' }));
+        const modelTrigger = view.container.querySelector('[data-default-route-model="true"]');
+        if (modelTrigger instanceof HTMLElement) {
+          fireEvent.keyDown(modelTrigger, { key: 'ArrowDown' });
+        }
+        fireEvent.click(await screen.findByRole('option', { name: 'DeepSeek Reasoner' }));
         await waitFor(() => {
           expect(
             screen.getByText(/Applied settings update: deepseek \/ deepseek-reasoner/),

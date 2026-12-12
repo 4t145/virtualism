@@ -5,15 +5,35 @@ import type {
 } from '@deepseek-ai/dsh-api-remotes/client';
 import type { CustomWireProtocol, ProviderDirectoryRow } from './provider-directory.ts';
 
+export interface ModelReasoningEffortView {
+  readonly id: string;
+  readonly name: string;
+  readonly description?: string;
+}
+
+export interface ModelReasoningView {
+  readonly efforts: readonly ModelReasoningEffortView[];
+  readonly defaultEffort?: string;
+}
+
+export interface ModelCatalogItemView {
+  readonly id: string;
+  readonly name: string;
+  readonly reasoning?: ModelReasoningView;
+}
+
+export interface ModelCatalogGroupView {
+  readonly id: string;
+  readonly name: string;
+  readonly models: readonly ModelCatalogItemView[];
+}
+
 export interface ModelCatalogView {
   readonly defaultProvider: string;
   readonly defaultModel: string;
+  readonly defaultReasoningEffort?: string;
   readonly routableProviders: readonly string[];
-  readonly groups: ReadonlyArray<{
-    readonly id: string;
-    readonly name: string;
-    readonly models: ReadonlyArray<{ readonly id: string; readonly name: string }>;
-  }>;
+  readonly groups: readonly ModelCatalogGroupView[];
   readonly failures: ReadonlyArray<{
     readonly id: string;
     readonly name: string;
@@ -51,7 +71,11 @@ export interface SettingsModelsProps {
   readonly modelCatalog: ModelCatalogView | null;
   readonly accountState: AccountStatusView | null;
   readonly directoryRows: readonly ProviderDirectoryRow[];
-  readonly onSelectDefaultModel: (provider: string, model: string) => Promise<void>;
+  readonly onSelectDefaultModel: (
+    provider: string,
+    model: string,
+    reasoningEffort?: string,
+  ) => Promise<void>;
   readonly onSignIn: () => Promise<void>;
   readonly onSignOut: () => Promise<void>;
   readonly onSaveProviderRoute: (
