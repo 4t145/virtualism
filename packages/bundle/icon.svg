@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <title>Virtualism</title>
+  <defs>
+    <linearGradient id="vt-chassis" x1="16" y1="12" x2="112" y2="116" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ECE7DC" />
+      <stop offset="100%" stop-color="#D4CCBC" />
+    </linearGradient>
+    <radialGradient id="vt-crt" cx="50%" cy="46%" r="58%">
+      <stop offset="0%" stop-color="#19342D" />
+      <stop offset="100%" stop-color="#0B1916" />
+    </radialGradient>
+  </defs>
+  <!-- Benchtop oscilloscope faceplate -->
+  <rect x="10" y="10" width="108" height="108" rx="22" fill="url(#vt-chassis)" stroke="#3D3932" stroke-width="4" />
+  <!-- Corner bezel screws -->
+  <circle cx="23" cy="23" r="3" fill="#8C8476" stroke="#3D3932" stroke-width="1.5" />
+  <circle cx="105" cy="23" r="3" fill="#8C8476" stroke="#3D3932" stroke-width="1.5" />
+  <!-- Recessed CRT bezel and phosphor screen -->
+  <rect x="20" y="21" width="88" height="68" rx="14" fill="#2A2824" stroke="#3D3932" stroke-width="2.5" />
+  <rect x="25" y="26" width="78" height="58" rx="10" fill="url(#vt-crt)" />
+  <!-- Subtle CRT graticule -->
+  <g stroke="#2B5E50" stroke-width="1" opacity="0.65">
+    <line x1="27" y1="55" x2="101" y2="55" />
+    <line x1="64" y1="28" x2="64" y2="82" />
+    <line x1="45" y1="28" x2="45" y2="82" stroke-dasharray="2 4" />
+    <line x1="83" y1="28" x2="83" y2="82" stroke-dasharray="2 4" />
+    <line x1="27" y1="41" x2="101" y2="41" stroke-dasharray="2 4" />
+    <line x1="27" y1="69" x2="101" y2="69" stroke-dasharray="2 4" />
+  </g>
+  <!-- Phosphor glow halo + crisp sinc trace -->
+  <path
+    d="M28 55 C34 55 37 58 41 58 C45 58 48 51 52 51 C56 51 59 75 64 75 C69 75 72 51 76 51 C80 51 83 58 87 58 C91 58 94 55 100 55"
+    stroke="#5BF2B8"
+    stroke-width="6"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+    opacity="0.22"
+  />
+  <path
+    d="M28 55 C34 55 37 58 41 58 C45 58 48 51 52 51 C56 51 59 75 64 75 C69 75 72 51 76 51 C80 51 83 58 87 58 C91 58 94 55 100 55"
+    stroke="#6DF7C2"
+    stroke-width="2.8"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+  <!-- Lower control deck: dual rotary dials + pilot lamp -->
+  <circle cx="38" cy="103" r="9" fill="#3D3932" stroke="#24221E" stroke-width="2" />
+  <line x1="38" y1="103" x2="38" y2="96" stroke="#ECE7DC" stroke-width="2" stroke-linecap="round" />
+  <rect x="55" y="99" width="18" height="8" rx="4" fill="#3D3932" />
+  <circle cx="64" cy="103" r="2.5" fill="#6DF7C2" />
+  <circle cx="90" cy="103" r="9" fill="#3D3932" stroke="#24221E" stroke-width="2" />
+  <line x1="90" y1="103" x2="95" y2="98" stroke="#ECE7DC" stroke-width="2" stroke-linecap="round" />
+</svg>

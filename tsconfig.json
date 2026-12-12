@@ -9,6 +9,7 @@
     { "path": "./packages/compaction-rp" },
     { "path": "./packages/layer-frame" },
     { "path": "./apps/web" },
+    { "path": "./packages/bundle" },
     { "path": "./demos/companion-lin-wan" },
     { "path": "./demos/mistport-lantern" },
     { "path": "./demos/dnd5e" }

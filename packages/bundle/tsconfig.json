@@ -1,0 +1,18 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": "lib"
+  },
+  "include": ["src/**/*.ts"],
+  "references": [
+    { "path": "../assets" },
+    { "path": "../compaction-rp" },
+    { "path": "../layer-frame" },
+    { "path": "../multi-actor" },
+    { "path": "../prompt-composer" },
+    { "path": "../shared" },
+    { "path": "../state-mechanics" },
+    { "path": "../../apps/web" }
+  ]
+}

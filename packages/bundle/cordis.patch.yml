@@ -1,0 +1,264 @@
+# @virtualism/bundle/cordis.patch.yml (Demo-free universal Virtualism platform layer over dsh-base & dsh-web-app)
+- id: session-persistence-jsonl
+  disabled: true
+
+- id: compaction-basic
+  disabled: true
+
+- id: storage-json
+  config:
+    root: !!js dshHomePath('virtualism', 'storages')
+
+- id: system-prompt
+  config:
+    includeHarnessIdentity: false
+    includeRuntimeContext: false
+    personaPrefix: ''
+    personaSuffix: ''
+    toolOrder:
+      - commit_turn_effects
+      - resolve_mechanic
+      - '<unlisted-tools>'
+
+# Disable built-in coding preset registry and all four coding presets to block isolated bash/fs/cordis tools
+- id: agent-preset-registry
+  disabled: true
+- id: preset-standard
+  disabled: true
+- id: preset-ptc
+  disabled: true
+- id: preset-minimal
+  disabled: true
+- id: preset-cordis
+  disabled: true
+
+# Disable all host shell, filesystem, coding-assistant tools, and dynamic script evaluators
+# Note: keep working-directory enabled (hard dependency of dsh-subagent; includeRuntimeContext: false hides its prompt output)
+- id: tool-fs
+  disabled: true
+- id: tool-fs-search
+  disabled: true
+- id: tool-bash
+  disabled: true
+- id: tool-pwsh
+  disabled: true
+- id: tool-jobs
+  disabled: true
+- id: tool-skill
+  disabled: true
+- id: skill-filesystem
+  disabled: true
+- id: skill-office
+  disabled: true
+- id: office-kit
+  disabled: true
+- id: tool-todo
+  disabled: true
+- id: tool-goal
+  disabled: true
+- id: command-goal
+  disabled: true
+- id: plan-mode
+  disabled: true
+- id: agent-instructions
+  disabled: true
+- id: harness-dev-context
+  disabled: true
+- id: tool-workflow
+  disabled: true
+- id: workflow-ptc
+  disabled: true
+- id: tool-web
+  disabled: true
+- id: tool-subagent
+  disabled: true
+- id: tool-subagent-fork
+  disabled: true
+- id: tool-subagent-control
+  disabled: true
+- id: tool-agent-team
+  disabled: true
+- id: tool-session-control
+  disabled: true
+- id: tool-plugin-manager
+  disabled: true
+- id: cordis-host-runner
+  disabled: true
+- id: cordis-client-runner
+  disabled: true
+- id: terminal-controller
+  disabled: true
+- id: workspace-files
+  disabled: true
+- id: workspace-changes
+  disabled: true
+- id: workspace-dependencies
+  disabled: true
+- id: deliverable-file-references
+  disabled: true
+- id: open-in-app
+  disabled: true
+- id: mcp-account
+  disabled: true
+- id: mcp-manager
+  disabled: true
+- id: mcp-resources
+  disabled: true
+- id: session-log-download
+  disabled: true
+- id: message-quotes
+  disabled: true
+- id: directory-picker
+  disabled: true
+
+# Disable default coding-oriented dsh-web-app UI shell and sidebars
+# Retained microkernel rows: client-hmr, modules, connection, authentication-token, file-upload,
+# api-remotes, ui-settings (headless configForms service required by ui-theme & locale),
+# ui-theme, locale, shortcuts, ui-responsive, ui-react, ui-slots, ui-primitives, ui-dockkit,
+# ui-renderer, ui-session, ui-session-status, resources
+- id: ui-layout
+  disabled: true
+- id: ui-context-menu
+  disabled: true
+- id: remote-connection
+  disabled: true
+- id: ui-sidebar
+  disabled: true
+- id: ui-sidebar-right
+  disabled: true
+- id: ui-sidebar-documentpreview
+  disabled: true
+- id: ui-sidebar-browser
+  disabled: true
+- id: ui-sidebar-terminal
+  disabled: true
+- id: ui-sidebar-files
+  disabled: true
+- id: ui-chat
+  disabled: true
+- id: ui-conversation
+  disabled: true
+- id: ui-workspace
+  disabled: true
+- id: ui-settings-general
+  disabled: true
+- id: ui-settings-models
+  disabled: true
+- id: ui-settings-account
+  disabled: true
+- id: ui-settings-agent-loop
+  disabled: true
+- id: ui-settings-session-log
+  disabled: true
+- id: ui-settings-shell
+  disabled: true
+- id: ui-settings-subagent
+  disabled: true
+- id: ui-settings-web-search
+  disabled: true
+- id: ui-plugin-manager
+  disabled: true
+- id: ui-connector-account
+  disabled: true
+- id: ui-account-notifications
+  disabled: true
+- id: ui-brand-official
+  disabled: true
+- id: ui-cordis
+  disabled: true
+- id: ui-deliverables
+  disabled: true
+- id: ui-directory-picker-browse
+  disabled: true
+- id: ui-directory-picker-native
+  disabled: true
+- id: ui-file-actions
+  disabled: true
+- id: ui-file-drag
+  disabled: true
+- id: ui-open-in-app
+  disabled: true
+- id: ui-workflow-run
+  disabled: true
+- id: ui-input-trigger
+  disabled: true
+- id: ui-commands
+  disabled: true
+- id: ui-skill
+  disabled: true
+- id: ui-agent-team
+  disabled: true
+- id: ui-subagent
+  disabled: true
+- id: ui-reference
+  disabled: true
+- id: ui-secret-mask
+  disabled: true
+- id: ui-jobs
+  disabled: true
+- id: ui-schedule
+  disabled: true
+- id: ui-session-panel
+  disabled: true
+- id: ui-goal
+  disabled: true
+- id: ui-message-feedback
+  disabled: true
+- id: ui-model-selection
+  disabled: true
+- id: ui-permission
+  disabled: true
+- id: ui-agent-preset
+  disabled: true
+- id: entry-customization
+  disabled: true
+- id: ui-plan
+  disabled: true
+- id: ui-user-questions
+  disabled: true
+- id: ui-trajectory
+  disabled: true
+- id: ui-approval
+  disabled: true
+- id: ui-attachment
+  disabled: true
+- id: ui-tool
+  disabled: true
+- id: ui-shortcuts
+  disabled: true
+- id: client-ui-action-cards
+  disabled: true
+- id: client-ui-creation-recommendations
+  disabled: true
+- id: client-ui-plugin-recommendations
+  disabled: true
+
+- insert:
+    - id: session-persistence-sqlite
+      name: '@deepseek-ai/dsh-session-persistence-sqlite'
+      config:
+        root: !!js dshHomePath('virtualism', 'sessions')
+        compression: zstd
+
+    - id: virtualism-assets
+      name: '@virtualism/assets'
+
+    - id: virtualism-prompt-composer
+      name: '@virtualism/prompt-composer'
+
+    - id: virtualism-state-mechanics
+      name: '@virtualism/state-mechanics'
+      config:
+        sessionsRoot: !!js dshHomePath('virtualism', 'sessions')
+
+    - id: virtualism-multi-actor
+      name: '@virtualism/multi-actor'
+
+    - id: virtualism-compaction-rp
+      name: '@virtualism/compaction-rp'
+
+    - id: virtualism-layer-frame
+      name: '@virtualism/layer-frame'
+
+    - id: virtualism-web
+      name: '@virtualism/web'

@@ -1,0 +1,28 @@
+# Version control & local metadata
+.git
+.gitignore
+.DS_Store
+
+# Dependencies & build artifacts (rebuilt cleanly inside container)
+node_modules
+**/node_modules
+**/lib
+**/dist
+**/*.tsbuildinfo
+
+# Test, coverage, and local runtime state
+coverage
+.vitest
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+.env
+.env.*
+profiles/*/cordis.yml
+
+# Documentation, scratchpad, and native desktop launcher
+docs
+agent-workspace
+AGENTS.md
+launcher
+tests

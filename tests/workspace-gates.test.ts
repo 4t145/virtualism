@@ -527,8 +527,8 @@ describe('dsh.client bundle builder (scripts/build-client-bundle.mjs)', () => {
   });
 });
 
-describe('Phase 1–4 full host & web profile (profiles/virtualism)', () => {
-  it('declares required bundles, toolOrder, workspace packages, keeps working-directory & ui-settings enabled, and disables coding presets, compaction-basic & IDE UI', () => {
+describe('Phase 1–4 full host & web profile (profiles/virtualism + @virtualism/bundle)', () => {
+  it('declares @virtualism/bundle in profiles/virtualism, validates packages/bundle/cordis.patch.yml, and composes all 7 core plugins + 3 demos + toolOrder with host coding/UI disabled', async () => {
     const repoRoot = path.resolve(import.meta.dirname, '..');
     const pkgRaw = JSON.parse(
       fs.readFileSync(path.join(repoRoot, 'profiles/virtualism/package.json'), 'utf8'),
@@ -539,13 +539,16 @@ describe('Phase 1–4 full host & web profile (profiles/virtualism)', () => {
     expect(pkgRaw.dsh?.profile?.bundles).toEqual([
       '@deepseek-ai/dsh-base',
       '@deepseek-ai/dsh-web-app',
+      '@virtualism/bundle',
     ]);
     for (const workspacePkg of [
+      '@virtualism/bundle',
       '@virtualism/assets',
       '@virtualism/prompt-composer',
       '@virtualism/state-mechanics',
       '@virtualism/multi-actor',
       '@virtualism/compaction-rp',
+      '@virtualism/layer-frame',
       '@virtualism/web',
       '@virtualism/demo-companion-lin-wan',
       '@virtualism/demo-mistport-lantern',
@@ -554,12 +557,15 @@ describe('Phase 1–4 full host & web profile (profiles/virtualism)', () => {
       expect(pkgRaw.dependencies?.[workspacePkg]).toBe('workspace:*');
     }
 
-    const patchYml = fs.readFileSync(
-      path.join(repoRoot, 'profiles/virtualism/cordis.patch.yml'),
+    // 1. Validate universal demo-free bundle patch (packages/bundle/cordis.patch.yml)
+    const bundlePatchYml = fs.readFileSync(
+      path.join(repoRoot, 'packages/bundle/cordis.patch.yml'),
       'utf8',
     );
+    expect(bundlePatchYml).not.toContain('@virtualism/demo-');
+
     const disabledIds = new Set(
-      [...patchYml.matchAll(/- id:\s*([a-zA-Z0-9._-]+)\n\s+disabled:\s*true/g)].map(
+      [...bundlePatchYml.matchAll(/- id:\s*([a-zA-Z0-9._-]+)\n\s+disabled:\s*true/g)].map(
         (match) => match[1] ?? '',
       ),
     );
@@ -568,8 +574,8 @@ describe('Phase 1–4 full host & web profile (profiles/virtualism)', () => {
     expect(disabledIds.has('working-directory')).toBe(false);
     expect(disabledIds.has('ui-settings')).toBe(false);
 
-    // Must be disabled
-    for (const requiredDisabled of [
+    // Must be disabled in @virtualism/bundle
+    const requiredDisabledIds = [
       'session-persistence-jsonl',
       'compaction-basic',
       'agent-preset-registry',
@@ -588,11 +594,12 @@ describe('Phase 1–4 full host & web profile (profiles/virtualism)', () => {
       'remote-connection',
       'ui-chat',
       'ui-sidebar',
-    ]) {
+    ];
+    for (const requiredDisabled of requiredDisabledIds) {
       expect(disabledIds.has(requiredDisabled)).toBe(true);
     }
 
-    // Every disabled entry in profiles/virtualism/cordis.patch.yml must be mirrored in runtime isolation
+    // Every disabled entry in packages/bundle/cordis.patch.yml must be mirrored in runtime isolation
     const missingRuntimeIds = [...disabledIds].filter(
       (id) => !VIRTUALISM_ISOLATED_HOST_ENTRY_IDS.has(id),
     );
@@ -620,27 +627,123 @@ describe('Phase 1–4 full host & web profile (profiles/virtualism)', () => {
       );
     }
 
-    // Phase 2 static toolOrder lock for KV cache stability
-    expect(patchYml).toContain('toolOrder:');
-    expect(patchYml).toContain('- commit_turn_effects');
-    expect(patchYml).toContain('- resolve_mechanic');
-    expect(patchYml).toContain("- '<unlisted-tools>'");
+    // Phase 2 static toolOrder lock for KV cache stability inside @virtualism/bundle
+    expect(bundlePatchYml).toContain('toolOrder:');
+    expect(bundlePatchYml).toContain('- commit_turn_effects');
+    expect(bundlePatchYml).toContain('- resolve_mechanic');
+    expect(bundlePatchYml).toContain("- '<unlisted-tools>'");
 
-    // Full Phase 1–4 plugin inserts + optional modular demo plugins
-    for (const insertedName of [
+    for (const corePluginName of [
       '@deepseek-ai/dsh-session-persistence-sqlite',
       '@virtualism/assets',
       '@virtualism/prompt-composer',
       '@virtualism/state-mechanics',
       '@virtualism/multi-actor',
       '@virtualism/compaction-rp',
+      '@virtualism/layer-frame',
+      '@virtualism/web',
+    ]) {
+      expect(bundlePatchYml).toContain(`name: '${corePluginName}'`);
+    }
+
+    // 2. Validate slimmed profiles/virtualism/cordis.patch.yml only adds demos + local defaults
+    const profilePatchYml = fs.readFileSync(
+      path.join(repoRoot, 'profiles/virtualism/cordis.patch.yml'),
+      'utf8',
+    );
+    for (const demoPluginName of [
+      '@virtualism/demo-companion-lin-wan',
+      '@virtualism/demo-mistport-lantern',
+      '@virtualism/demo-dnd5e',
+    ]) {
+      expect(profilePatchYml).toContain(`name: '${demoPluginName}'`);
+    }
+
+    // 3. Compose the real profile layers through @deepseek-ai/dsh-app-boot loadProfile + composeEntries
+    const profilePkgPath = path.join(repoRoot, 'profiles/virtualism/package.json');
+    const profileRequire = createRequire(profilePkgPath);
+    const profileBootMod = (await import(
+      pathToFileURL(profileRequire.resolve('@deepseek-ai/dsh/profile-boot')).href
+    )) as { readonly INSTALL_ANCHOR: string };
+    const dshRequire = createRequire(profileBootMod.INSTALL_ANCHOR);
+    const appBootMod = (await import(
+      pathToFileURL(dshRequire.resolve('@deepseek-ai/dsh-app-boot')).href
+    )) as {
+      readonly composeEntries: (
+        layers: readonly (readonly unknown[])[],
+      ) => readonly Record<string, unknown>[];
+      readonly loadProfile: (
+        binName: string,
+        name: string,
+        installAnchor: string,
+        home: string,
+        opts: { readonly userLayer: boolean },
+      ) => {
+        readonly layers: readonly {
+          readonly packageName: string;
+          readonly patches: readonly unknown[];
+        }[];
+        readonly patches: readonly unknown[];
+        readonly skippedBundles: readonly {
+          readonly packageName: string;
+          readonly reason: string;
+        }[];
+      };
+    };
+
+    const loaded = appBootMod.loadProfile(
+      'virtualism',
+      'virtualism',
+      profileBootMod.INSTALL_ANCHOR,
+      repoRoot,
+      { userLayer: true },
+    );
+    expect(loaded.skippedBundles).toEqual([]);
+    expect(loaded.layers.map((layer) => layer.packageName)).toEqual([
+      '@deepseek-ai/dsh-base',
+      '@deepseek-ai/dsh-web-app',
+      '@virtualism/bundle',
+    ]);
+
+    const composed = appBootMod.composeEntries([
+      ...loaded.layers.map((layer) => layer.patches),
+      loaded.patches,
+    ]);
+    const activeRows = composed.filter((row) => row['disabled'] !== true);
+    const activeIds = new Set(activeRows.map((row) => String(row['id'])));
+    const activeNames = new Set(activeRows.map((row) => String(row['name'])));
+
+    for (const requiredDisabled of requiredDisabledIds) {
+      expect(activeIds.has(requiredDisabled)).toBe(false);
+    }
+    expect(activeIds.has('working-directory')).toBe(true);
+    expect(activeIds.has('ui-settings')).toBe(true);
+
+    for (const requiredActiveName of [
+      '@deepseek-ai/dsh-session-persistence-sqlite',
+      '@virtualism/assets',
+      '@virtualism/prompt-composer',
+      '@virtualism/state-mechanics',
+      '@virtualism/multi-actor',
+      '@virtualism/compaction-rp',
+      '@virtualism/layer-frame',
       '@virtualism/web',
       '@virtualism/demo-companion-lin-wan',
       '@virtualism/demo-mistport-lantern',
       '@virtualism/demo-dnd5e',
     ]) {
-      expect(patchYml).toContain(`name: '${insertedName}'`);
+      expect(activeNames.has(requiredActiveName)).toBe(true);
     }
+
+    const systemPromptRow = activeRows.find((row) => row['id'] === 'system-prompt');
+    const systemPromptConfig = systemPromptRow?.['config'] as
+      | Readonly<Record<string, unknown>>
+      | undefined;
+    expect(systemPromptConfig?.['toolOrder']).toEqual([
+      'commit_turn_effects',
+      'resolve_mechanic',
+      '<unlisted-tools>',
+    ]);
   });
 
   it('isolates global $DSH_HOME/cordis.patch.yml MCP servers and coding tools while preserving LLM model settings', async () => {

@@ -7,7 +7,8 @@
     "profile": {
       "bundles": [
         "@deepseek-ai/dsh-base",
-        "@deepseek-ai/dsh-web-app"
+        "@deepseek-ai/dsh-web-app",
+        "@virtualism/bundle"
       ]
     }
   },
@@ -17,12 +18,13 @@
     "@deepseek-ai/dsh-session-persistence-sqlite": "0.2.3-alpha.4",
     "@deepseek-ai/dsh-web-app": "0.2.3-alpha.4",
     "@virtualism/assets": "workspace:*",
+    "@virtualism/bundle": "workspace:*",
     "@virtualism/compaction-rp": "workspace:*",
     "@virtualism/demo-companion-lin-wan": "workspace:*",
     "@virtualism/demo-dnd5e": "workspace:*",
     "@virtualism/demo-mistport-lantern": "workspace:*",
-    "@virtualism/multi-actor": "workspace:*",
     "@virtualism/layer-frame": "workspace:*",
+    "@virtualism/multi-actor": "workspace:*",
     "@virtualism/prompt-composer": "workspace:*",
     "@virtualism/state-mechanics": "workspace:*",
     "@virtualism/web": "workspace:*"
