@@ -34,7 +34,7 @@ export {
 } from './theme/registry.ts';
 
 export const VIRTUALISM_THEME_OVERRIDE_SOURCE = 'virtualism-theme' as const;
-const THEME_STORAGE_KEY = 'virtualism.theme.preset.v2';
+const THEME_STORAGE_KEY = 'virtualism.theme.preset.v3';
 const SCHEME_STORAGE_KEY = 'virtualism.theme.scheme';
 
 export interface TavernThemeSnapshot {

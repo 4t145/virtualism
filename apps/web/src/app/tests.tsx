@@ -202,7 +202,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
 
       disposePreset();
       expect(document.documentElement.getAttribute('data-vt-theme')).toBe(DEFAULT_THEME_ID);
-      expect(document.documentElement.getAttribute('data-vt-theme')).toBe('oscilloscope');
+      expect(document.documentElement.getAttribute('data-vt-theme')).toBe('parchment');
       expect(document.documentElement.style.getPropertyValue('--vt-radius-base')).toBe('');
     }
 

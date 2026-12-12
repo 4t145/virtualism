@@ -45,6 +45,32 @@
   --vt-parchment-dark-status-success: oklch(0.68 0.13 150);
   --vt-parchment-dark-status-warning: oklch(0.77 0.14 78);
   --vt-parchment-dark-status-danger: oklch(0.67 0.18 26);
+
+  /* Default fallback tokens before runtime theme hydration */
+  --vt-radius-base: 0.5rem;
+  --vt-surface-canvas: var(--vt-parchment-dark-surface-canvas);
+  --vt-surface-panel: var(--vt-parchment-dark-surface-panel);
+  --vt-surface-elevated: var(--vt-parchment-dark-surface-elevated);
+  --vt-fg-primary: var(--vt-parchment-dark-fg-primary);
+  --vt-fg-secondary: var(--vt-parchment-dark-fg-secondary);
+  --vt-fg-muted: var(--vt-parchment-dark-fg-muted);
+  --vt-border-subtle: var(--vt-parchment-dark-border-subtle);
+  --vt-border-strong: var(--vt-parchment-dark-border-strong);
+  --vt-accent-primary: var(--vt-parchment-dark-accent-primary);
+  --vt-accent-foreground: var(--vt-parchment-dark-accent-foreground);
+  --vt-bubble-user-bg: var(--vt-parchment-dark-bubble-user-bg);
+  --vt-bubble-user-fg: var(--vt-parchment-dark-bubble-user-fg);
+  --vt-bubble-actor-bg: var(--vt-parchment-dark-bubble-actor-bg);
+  --vt-bubble-actor-fg: var(--vt-parchment-dark-bubble-actor-fg);
+  --vt-narration-bg: var(--vt-parchment-dark-narration-bg);
+  --vt-narration-fg: var(--vt-parchment-dark-narration-fg);
+  --vt-lane-pinned-accent: var(--vt-parchment-dark-lane-pinned-accent);
+  --vt-lane-ledger-accent: var(--vt-parchment-dark-lane-ledger-accent);
+  --vt-lane-ephemeral-accent: var(--vt-parchment-dark-lane-ephemeral-accent);
+  --vt-status-success: var(--vt-parchment-dark-status-success);
+  --vt-status-warning: var(--vt-parchment-dark-status-warning);
+  --vt-status-danger: var(--vt-parchment-dark-status-danger);
+  --vt-actor-accent: oklch(0.74 0.13 var(--vt-actor-hue, 62));
 }
 
 [data-vt-theme="parchment"][data-vt-scheme="light"] {

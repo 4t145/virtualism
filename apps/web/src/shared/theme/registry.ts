@@ -45,7 +45,7 @@ export interface ThemePresetDefinition {
 export const OSCILLOSCOPE_THEME_ID: ThemeId = parseThemeId('oscilloscope');
 export const OBSIDIAN_THEME_ID: ThemeId = parseThemeId('obsidian');
 export const PARCHMENT_THEME_ID: ThemeId = parseThemeId('parchment');
-export const DEFAULT_THEME_ID: ThemeId = OSCILLOSCOPE_THEME_ID;
+export const DEFAULT_THEME_ID: ThemeId = PARCHMENT_THEME_ID;
 
 export const BUILT_IN_THEME_IDS: ReadonlySet<ThemeId> = new Set([
   OSCILLOSCOPE_THEME_ID,
@@ -164,7 +164,7 @@ export const PARCHMENT_PRESET: ThemePresetDefinition = {
 };
 
 export const DEFAULT_THEME_PRESETS: readonly ThemePresetDefinition[] = [
-  OSCILLOSCOPE_PRESET,
-  OBSIDIAN_PRESET,
   PARCHMENT_PRESET,
+  OBSIDIAN_PRESET,
+  OSCILLOSCOPE_PRESET,
 ];

@@ -21,7 +21,7 @@ import {
   createTavernThemeService,
   DEFAULT_THEME_ID,
   OBSIDIAN_PRESET,
-  OSCILLOSCOPE_THEME_ID,
+  PARCHMENT_THEME_ID,
 } from '../../shared/theme.ts';
 import { Badge, type TavernShellContextValue, TavernShellProvider } from '../../shared/ui.ts';
 import { SettingsPage } from '../settings.tsx';
@@ -1116,9 +1116,9 @@ describe('pages/settings layout, styling invariants, and Fluent parity', () => {
         return;
       }
       expect(shell.theme.getSnapshot().activeThemeId).toBe(DEFAULT_THEME_ID);
-      expect(shell.theme.getSnapshot().activeThemeId).toBe(OSCILLOSCOPE_THEME_ID);
-      expect(trigger.textContent).toContain('示波器');
-      expect(trigger.textContent).toContain('oscilloscope');
+      expect(shell.theme.getSnapshot().activeThemeId).toBe(PARCHMENT_THEME_ID);
+      expect(trigger.textContent).toContain('羊皮纸');
+      expect(trigger.textContent).toContain('parchment');
       expect(trigger.getAttribute('aria-expanded')).toBe('false');
 
       // Open popover in document.body -> all 15 options rendered inside floating listbox
