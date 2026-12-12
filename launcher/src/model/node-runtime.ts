@@ -300,7 +300,7 @@ function spawnCommandAndWait(
   options: Readonly<{ cwd?: string; timeoutMs?: number; onLog?: (line: string) => void }>,
 ): Promise<ProcessExitEvent> {
   return new Promise((resolve, reject) => {
-    let handle;
+    let handle: ReturnType<LauncherHostAdapter['spawnProcess']>;
     try {
       const spawnOpts: { cwd?: string; timeoutMs?: number } = {};
       if (options.cwd !== undefined) {

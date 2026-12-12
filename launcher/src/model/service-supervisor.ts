@@ -32,7 +32,7 @@ export type ServiceState =
   | { readonly kind: 'error'; readonly code: string; readonly message: string };
 
 // Strip ANSI SGR color sequences commonly emitted by CLI loggers.
-const ANSI_ESCAPE_RE = /\u001b\[[0-9;]*[A-Za-z]/g;
+const ANSI_ESCAPE_RE = new RegExp(`${String.fromCharCode(0x1b)}\\[[0-9;]*[A-Za-z]`, 'g');
 const URL_TOKEN_RE = /(https?:\/\/[^\s"'<>`]+)/gi;
 const ANNOUNCEMENT_LABEL_RE =
   /^\s*(?:local|network|public|tunnel|web\s*app|webapp|server|url|entry|open|ready|listening|serving|label)\b[^:]*:\s*/i;
@@ -62,7 +62,9 @@ function trimUrlTrailingPunctuation(rawUrl: string): string {
 
 function isLoopbackHost(hostname: string): boolean {
   const lowered = hostname.toLowerCase();
-  return lowered === '127.0.0.1' || lowered === 'localhost' || lowered === '::1' || lowered === '[::1]';
+  return (
+    lowered === '127.0.0.1' || lowered === 'localhost' || lowered === '::1' || lowered === '[::1]'
+  );
 }
 
 /**

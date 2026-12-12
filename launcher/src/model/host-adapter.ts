@@ -356,7 +356,11 @@ export function createFakeProcessHandle(
   return { handle, controller };
 }
 
-function readStringParam(params: Readonly<Record<string, unknown>>, key: string, fallback: string): string {
+function readStringParam(
+  params: Readonly<Record<string, unknown>>,
+  key: string,
+  fallback: string,
+): string {
   const value = params[key];
   return typeof value === 'string' ? value : fallback;
 }
@@ -391,7 +395,10 @@ export function createTestBridgeHostAdapter(): LauncherHostAdapter {
   };
 
   if (entryScriptMode === 'bundle') {
-    files.set(joinPosix(appRootPath, 'packages', 'bundle', 'bin', 'virtualism.mjs'), '#!/usr/bin/env node');
+    files.set(
+      joinPosix(appRootPath, 'packages', 'bundle', 'bin', 'virtualism.mjs'),
+      '#!/usr/bin/env node',
+    );
   } else if (entryScriptMode === 'start-web') {
     files.set(joinPosix(appRootPath, 'scripts', 'start-web.mjs'), '// start-web');
   }
@@ -423,7 +430,8 @@ export function createTestBridgeHostAdapter(): LauncherHostAdapter {
     if (activeProcess === null) {
       return;
     }
-    const obj = typeof payload === 'object' && payload !== null ? (payload as Record<string, unknown>) : {};
+    const obj =
+      typeof payload === 'object' && payload !== null ? (payload as Record<string, unknown>) : {};
     const code = typeof obj['code'] === 'number' ? obj['code'] : null;
     const signal = typeof obj['signal'] === 'string' ? obj['signal'] : null;
     activeProcess.emitExit({ code, signal });

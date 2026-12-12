@@ -72,10 +72,7 @@ export function StatusBadge(props: StatusBadgeProps) {
       class="flex-row items-center gap-2 rounded-full border border-border px-3 py-1"
       style={{ backgroundColor: appearance().bgColor }}
     >
-      <View
-        class="size-2 rounded-full"
-        style={{ backgroundColor: appearance().dotColor }}
-      />
+      <View class="size-2 rounded-full" style={{ backgroundColor: appearance().dotColor }} />
       <Text
         testID="service-status-label"
         class="text-xs font-semibold"

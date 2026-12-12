@@ -14,11 +14,7 @@ export function LauncherHeader(props: LauncherHeaderProps) {
     <View class="flex-row items-center justify-between border-b border-border bg-surface-panel px-5 py-3.5">
       <View class="flex-row items-center gap-3">
         <View class="overflow-hidden rounded-lg border border-border bg-surface-elevated p-0.5">
-          <Image
-            testID="brand-icon"
-            src={appIcon}
-            class="size-9 rounded-md object-contain"
-          />
+          <Image testID="brand-icon" src={appIcon} class="size-9 rounded-md object-contain" />
         </View>
         <View class="gap-0.5">
           <Text testID="app-title" class="text-base font-semibold text-foreground">

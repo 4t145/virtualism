@@ -78,31 +78,31 @@ export function LogsPanel(props: LogsPanelProps) {
       >
         <Scroll testID="logs-scroll" class="flex-1">
           <View class="gap-1 p-3.5">
-          <If
-            when={props.store.logs().length > 0}
-            else={
-              <Text
-                testID="logs-empty"
-                class="font-mono text-xs"
-                style={{ color: token('terminal-muted') }}
-              >
-                {t('logs.empty')}
-              </Text>
-            }
-          >
-            <View selectable class="gap-1">
-              <Each of={props.store.logs()} key={(entry) => entry.id}>
-                {(entry) => (
-                  <Text
-                    class="font-mono text-xs leading-5"
-                    style={{ color: logStreamColor(entry().stream) }}
-                  >
-                    {`[${entry().timestamp}] [${entry().stream}] ${entry().text}`}
-                  </Text>
-                )}
-              </Each>
-            </View>
-          </If>
+            <If
+              when={props.store.logs().length > 0}
+              else={
+                <Text
+                  testID="logs-empty"
+                  class="font-mono text-xs"
+                  style={{ color: token('terminal-muted') }}
+                >
+                  {t('logs.empty')}
+                </Text>
+              }
+            >
+              <View selectable class="gap-1">
+                <Each of={props.store.logs()} key={(entry) => entry.id}>
+                  {(entry) => (
+                    <Text
+                      class="font-mono text-xs leading-5"
+                      style={{ color: logStreamColor(entry().stream) }}
+                    >
+                      {`[${entry().timestamp}] [${entry().stream}] ${entry().text}`}
+                    </Text>
+                  )}
+                </Each>
+              </View>
+            </If>
           </View>
         </Scroll>
       </View>

@@ -6,6 +6,8 @@
       "!**/lib",
       "!**/dist",
       "!**/coverage",
+      "!**/.nsh",
+      "!**/target",
       "!agent-workspace",
       "!docs",
       "!AGENTS.md",
@@ -50,5 +52,17 @@
         "noUnusedVariables": "error"
       }
     }
-  }
+  },
+  "overrides": [
+    {
+      "includes": ["launcher/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "useNodejsImportProtocol": "off"
+          }
+        }
+      }
+    }
+  ]
 }

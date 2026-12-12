@@ -5,6 +5,8 @@ node_modules/
 # Build & TypeScript Outputs
 lib/
 dist/
+.nsh/
+target/
 *.tsbuildinfo
 profiles/*/cordis.yml
 

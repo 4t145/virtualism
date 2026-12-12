@@ -29,10 +29,7 @@ export interface SettingsDraft {
   readonly locale: LauncherLocale;
 }
 
-export type SettingsValidationErrorCode =
-  | 'INVALID_HOST'
-  | 'INVALID_PORT'
-  | 'INVALID_PUBLIC_URL';
+export type SettingsValidationErrorCode = 'INVALID_HOST' | 'INVALID_PORT' | 'INVALID_PUBLIC_URL';
 
 export type SettingsValidationResult =
   | { readonly ok: true; readonly settings: LauncherSettings }
@@ -172,8 +169,7 @@ export function parsePersistedSettings(
       ? rawPublicUrl
       : defaults.publicUrl;
 
-  const rawAppRootDir =
-    typeof parsed['appRootDir'] === 'string' ? parsed['appRootDir'].trim() : '';
+  const rawAppRootDir = typeof parsed['appRootDir'] === 'string' ? parsed['appRootDir'].trim() : '';
   const appRootDir = rawAppRootDir.length > 0 ? rawAppRootDir : defaults.appRootDir;
 
   const locale: LauncherLocale =

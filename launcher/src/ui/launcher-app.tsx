@@ -114,11 +114,7 @@ export function LauncherApp(props: LauncherAppProps) {
           <Text class="text-sm font-semibold text-destructive">
             {error instanceof Error ? error.message : String(error)}
           </Text>
-          <View
-            role="button"
-            onPress={reset}
-            class="rounded-lg bg-primary px-4 py-2"
-          >
+          <View role="button" onPress={reset} class="rounded-lg bg-primary px-4 py-2">
             <Text class="text-xs font-semibold text-primary-foreground">
               {t('overview.refreshRuntime')}
             </Text>

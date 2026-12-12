@@ -105,6 +105,10 @@ function parseInitProfileArgs(argv: readonly string[]): ParseVirtualismCliResult
 
   for (let i = 0; i < argv.length; ) {
     const arg = argv[i] ?? '';
+    if (arg === '--') {
+      i += 1;
+      continue;
+    }
     if (arg === '--help' || arg === '-h') {
       return { ok: true, command: { kind: 'help' } };
     }
@@ -151,6 +155,10 @@ function parseDoctorArgs(argv: readonly string[]): ParseVirtualismCliResult {
 
   for (let i = 0; i < argv.length; ) {
     const arg = argv[i] ?? '';
+    if (arg === '--') {
+      i += 1;
+      continue;
+    }
     if (arg === '--help' || arg === '-h') {
       return { ok: true, command: { kind: 'help' } };
     }

@@ -270,9 +270,9 @@ describe('node-runtime pure helpers', () => {
     expect(extractExpectedSha256(shasums, 'node-v24.12.4-win-x64.zip')).toBe(otherHash);
     expect(extractExpectedSha256(shasums, 'node-v24.12.4-linux-arm64.tar.gz')).toBeNull();
 
-    expect(
-      parseComputedSha256Output('sha256sum', `${expectedHash}  /tmp/node.tar.gz\n`),
-    ).toBe(expectedHash);
+    expect(parseComputedSha256Output('sha256sum', `${expectedHash}  /tmp/node.tar.gz\n`)).toBe(
+      expectedHash,
+    );
     expect(
       parseComputedSha256Output('shasum', `${expectedHash.toUpperCase()}  /tmp/node.tar.gz\n`),
     ).toBe(expectedHash);
@@ -287,9 +287,9 @@ describe('node-runtime pure helpers', () => {
 
 describe('service-supervisor and settings pure helpers', () => {
   test('extractAnnouncedEntryUrl parses DSH WebApp URLs and ignores unrelated lines', () => {
-    expect(
-      extractAnnouncedEntryUrl('http://127.0.0.1:3180/?token=abc123', '127.0.0.1', 3180),
-    ).toBe('http://127.0.0.1:3180/?token=abc123');
+    expect(extractAnnouncedEntryUrl('http://127.0.0.1:3180/?token=abc123', '127.0.0.1', 3180)).toBe(
+      'http://127.0.0.1:3180/?token=abc123',
+    );
 
     expect(
       extractAnnouncedEntryUrl(
@@ -303,13 +303,13 @@ describe('service-supervisor and settings pure helpers', () => {
       extractAnnouncedEntryUrl('label: https://vt.4t145.com/?token=secret', '127.0.0.1', 3180),
     ).toBe('https://vt.4t145.com/?token=secret');
 
-    expect(
-      extractAnnouncedEntryUrl('Public: https://studio.example.com/', '127.0.0.1', 3180),
-    ).toBe('https://studio.example.com/');
+    expect(extractAnnouncedEntryUrl('Public: https://studio.example.com/', '127.0.0.1', 3180)).toBe(
+      'https://studio.example.com/',
+    );
 
-    expect(
-      extractAnnouncedEntryUrl('http://0.0.0.0:3180/?token=wild', '0.0.0.0', 3180),
-    ).toBe('http://127.0.0.1:3180/?token=wild');
+    expect(extractAnnouncedEntryUrl('http://0.0.0.0:3180/?token=wild', '0.0.0.0', 3180)).toBe(
+      'http://127.0.0.1:3180/?token=wild',
+    );
 
     expect(extractAnnouncedEntryUrl('Booting Cordis runtime...', '127.0.0.1', 3180)).toBeNull();
     expect(
@@ -427,7 +427,12 @@ describe('managed Node 24 installer and supervisor workflows', () => {
       },
       onRunCommand: async (command, args) => {
         if (command === 'sha256sum' && args[0] === expectedArchivePath) {
-          return { code: 0, signal: null, stdout: `${expectedHash}  ${expectedArchivePath}\n`, stderr: '' };
+          return {
+            code: 0,
+            signal: null,
+            stdout: `${expectedHash}  ${expectedArchivePath}\n`,
+            stderr: '',
+          };
         }
         if (command === expectedBinPath && args[0] === '--version') {
           return { code: 0, signal: null, stdout: `${version}\n`, stderr: '' };
@@ -481,7 +486,12 @@ describe('managed Node 24 installer and supervisor workflows', () => {
       },
       onRunCommand: async (command) => {
         if (command === 'sha256sum') {
-          return { code: 0, signal: null, stdout: `${wrongHash}  ${expectedArchivePath}\n`, stderr: '' };
+          return {
+            code: 0,
+            signal: null,
+            stdout: `${wrongHash}  ${expectedArchivePath}\n`,
+            stderr: '',
+          };
         }
         return { code: 1, signal: null, stdout: '', stderr: '' };
       },

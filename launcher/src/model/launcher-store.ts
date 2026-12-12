@@ -2,11 +2,7 @@ import { locale as deviceLocale, signal } from 'nsh';
 import { setLocale } from 'nsh/i18n';
 import type { LauncherHostAdapter } from './host-adapter';
 import { createNodeRuntimeManager, type NodeRuntimeState } from './node-runtime';
-import {
-  createServiceSupervisor,
-  type LogEntry,
-  type ServiceState,
-} from './service-supervisor';
+import { createServiceSupervisor, type LogEntry, type ServiceState } from './service-supervisor';
 import {
   createDefaultSettings,
   formatConfiguredEndpointPreview,
@@ -145,10 +141,7 @@ export function createLauncherStore(hostAdapter: LauncherHostAdapter): LauncherS
   }
 
   async function resetSettings(): Promise<void> {
-    const resetValues = createDefaultSettings(
-      hostAdapter.defaultAppRootDir(),
-      activeLocale(),
-    );
+    const resetValues = createDefaultSettings(hostAdapter.defaultAppRootDir(), activeLocale());
     draftError.set(null);
     currentSettings.set(resetValues);
     draft.set(settingsToDraft(resetValues));

@@ -167,216 +167,214 @@ export function OverviewPanel(props: OverviewPanelProps) {
     <Scroll class="flex-1">
       <View class="gap-4 p-5">
         {/* Primary Service Control Deck */}
-      <View class="gap-4 rounded-xl border border-border bg-card p-5">
-        <View class="gap-1">
-          <Text class="text-base font-semibold text-card-foreground">
-            {t('overview.serviceTitle')}
-          </Text>
-          <Text testID="service-description" class="text-sm text-fg-secondary">
-            {describeServiceState(serviceState())}
-          </Text>
-        </View>
-
-        <View selectable class="gap-1 rounded-lg border border-border bg-surface-panel px-3.5 py-2.5">
-          <Text class="text-xs font-medium text-muted-foreground">
-            {t('overview.endpointLabel')}
-          </Text>
-          <Text
-            testID="endpoint-url"
-            class="font-mono text-sm text-foreground"
-          >
-            {endpointText()}
-          </Text>
-        </View>
-
-        <If when={serviceState().kind === 'error'}>
-          {() => {
-            const state = serviceState();
-            const message = state.kind === 'error' ? `[${state.code}] ${state.message}` : '';
-            return (
-              <View
-                testID="service-error-banner"
-                class="rounded-lg border px-3 py-2"
-                style={{
-                  backgroundColor: token('status-danger-soft'),
-                  borderColor: token('status-danger'),
-                }}
-              >
-                <Text class="text-xs" style={{ color: token('status-danger') }}>
-                  {message}
-                </Text>
-              </View>
-            );
-          }}
-        </If>
-
-        <If when={overviewNoticeText(props.store.notice())}>
-          {(message) => (
-            <View
-              testID="overview-notice-banner"
-              class="rounded-lg border border-border bg-surface-panel px-3 py-2"
-            >
-              <Text class="text-xs text-foreground">{message()}</Text>
-            </View>
-          )}
-        </If>
-
-        <View class="flex-row flex-wrap items-center gap-2.5">
-          <Button
-            testID="btn-toggle-service"
-            disabled={isTransitioning()}
-            onPress={handleToggleService}
-            class={
-              isActive()
-                ? 'rounded-lg border border-destructive bg-destructive px-4 py-2.5 disabled:opacity-50'
-                : 'rounded-lg bg-primary px-4 py-2.5 active:bg-primary/90 disabled:opacity-50'
-            }
-          >
-            <Text class="text-sm font-semibold text-primary-foreground">
-              {isActive() ? t('overview.stopService') : t('overview.startService')}
+        <View class="gap-4 rounded-xl border border-border bg-card p-5">
+          <View class="gap-1">
+            <Text class="text-base font-semibold text-card-foreground">
+              {t('overview.serviceTitle')}
             </Text>
-          </Button>
-
-          <Button
-            testID="btn-open-workspace"
-            disabled={!isRunning()}
-            onPress={() => {
-              void props.store.openWorkspace();
-            }}
-            class="rounded-lg border border-border-strong bg-surface-elevated px-3.5 py-2.5 hover:bg-accent disabled:opacity-45"
-          >
-            <Text class="text-sm font-medium text-foreground">
-              {t('overview.openWorkspace')}
-            </Text>
-          </Button>
-
-          <Button
-            testID="btn-copy-url"
-            disabled={!isRunning()}
-            onPress={() => {
-              void props.store.copyEntryUrl();
-            }}
-            class="rounded-lg border border-border-strong bg-surface-elevated px-3.5 py-2.5 hover:bg-accent disabled:opacity-45"
-          >
-            <Text class="text-sm font-medium text-foreground">{t('overview.copyUrl')}</Text>
-          </Button>
-        </View>
-      </View>
-
-      {/* Node.js 24 Runtime Readiness Card */}
-      <View class="gap-3.5 rounded-xl border border-border bg-card p-5">
-        <View class="flex-row items-center justify-between gap-2">
-          <Text class="text-base font-semibold text-card-foreground">
-            {t('overview.runtimeTitle')}
-          </Text>
-          <View
-            testID="runtime-source-badge"
-            class="rounded-full px-2.5 py-1"
-            style={{ backgroundColor: runtimeBadgeInfo(runtimeState()).bg }}
-          >
-            <Text
-              class="text-xs font-semibold"
-              style={{ color: runtimeBadgeInfo(runtimeState()).fg }}
-            >
-              {runtimeBadgeInfo(runtimeState()).label}
+            <Text testID="service-description" class="text-sm text-fg-secondary">
+              {describeServiceState(serviceState())}
             </Text>
           </View>
-        </View>
 
-        <View class="gap-1">
-          <Text testID="runtime-summary" class="text-sm text-foreground">
-            {runtimeDetailText(runtimeState())}
-          </Text>
-          <If when={runtimeState().kind === 'ready'}>
+          <View
+            selectable
+            class="gap-1 rounded-lg border border-border bg-surface-panel px-3.5 py-2.5"
+          >
+            <Text class="text-xs font-medium text-muted-foreground">
+              {t('overview.endpointLabel')}
+            </Text>
+            <Text testID="endpoint-url" class="font-mono text-sm text-foreground">
+              {endpointText()}
+            </Text>
+          </View>
+
+          <If when={serviceState().kind === 'error'}>
             {() => {
-              const state = runtimeState();
-              const path = state.kind === 'ready' ? state.binaryPath : '';
+              const state = serviceState();
+              const message = state.kind === 'error' ? `[${state.code}] ${state.message}` : '';
               return (
-                <Text class="font-mono text-xs text-muted-foreground">
-                  {t('overview.runtimeBinaryPath', { path })}
-                </Text>
+                <View
+                  testID="service-error-banner"
+                  class="rounded-lg border px-3 py-2"
+                  style={{
+                    backgroundColor: token('status-danger-soft'),
+                    borderColor: token('status-danger'),
+                  }}
+                >
+                  <Text class="text-xs" style={{ color: token('status-danger') }}>
+                    {message}
+                  </Text>
+                </View>
               );
             }}
           </If>
-          <Text class="text-xs text-muted-foreground">
-            {props.store.settings().nodeMode === 'managed'
-              ? t('overview.runtimePolicyManaged')
-              : t('overview.runtimePolicyAuto')}
-          </Text>
-        </View>
 
-        <View class="flex-row flex-wrap items-center gap-2.5">
-          <Button
-            testID="btn-install-node"
-            disabled={isInstallingNode() || isActive() || isTransitioning()}
-            onPress={() => {
-              void props.store.installManagedNode();
-            }}
-            class="rounded-lg border border-border-strong bg-surface-elevated px-3.5 py-2 hover:bg-accent disabled:opacity-45"
-          >
-            <Text class="text-xs font-semibold text-foreground">
-              {runtimeState().kind === 'ready' &&
-              (() => {
-                const state = runtimeState();
-                return state.kind === 'ready' && state.source === 'managed';
-              })()
-                ? t('overview.repairManagedNode')
-                : t('overview.installManagedNode')}
-            </Text>
-          </Button>
+          <If when={overviewNoticeText(props.store.notice())}>
+            {(message) => (
+              <View
+                testID="overview-notice-banner"
+                class="rounded-lg border border-border bg-surface-panel px-3 py-2"
+              >
+                <Text class="text-xs text-foreground">{message()}</Text>
+              </View>
+            )}
+          </If>
 
-          <Button
-            testID="btn-probe-node"
-            disabled={isInstallingNode() || isProbingNode()}
-            onPress={() => {
-              void props.store.refreshRuntime();
-            }}
-            class="rounded-lg border border-border bg-surface-panel px-3 py-2 hover:bg-accent disabled:opacity-45"
-          >
-            <Text class="text-xs font-medium text-fg-secondary">
-              {t('overview.refreshRuntime')}
-            </Text>
-          </Button>
-        </View>
-      </View>
+          <View class="flex-row flex-wrap items-center gap-2.5">
+            <Button
+              testID="btn-toggle-service"
+              disabled={isTransitioning()}
+              onPress={handleToggleService}
+              class={
+                isActive()
+                  ? 'rounded-lg border border-destructive bg-destructive px-4 py-2.5 disabled:opacity-50'
+                  : 'rounded-lg bg-primary px-4 py-2.5 active:bg-primary/90 disabled:opacity-50'
+              }
+            >
+              <Text class="text-sm font-semibold text-primary-foreground">
+                {isActive() ? t('overview.stopService') : t('overview.startService')}
+              </Text>
+            </Button>
 
-      {/* Collapsible Launch Details */}
-      <Collapsible
-        open={detailsOpen()}
-        reveal
-        class="rounded-xl border border-border bg-card px-4 py-3"
-        content={
-          <View class="mt-2.5 gap-1.5 border-t border-border pt-2.5">
-            <Text class="font-mono text-xs text-fg-secondary">
-              {t('overview.detailsAppRoot', {
-                path:
-                  props.store.settings().appRootDir.length > 0
-                    ? props.store.settings().appRootDir
-                    : t('overview.detailsAppRootUnset'),
-              })}
-            </Text>
-            <If when={props.store.lastScriptPath()}>
-              {(scriptPath) => (
-                <Text class="font-mono text-xs text-muted-foreground">
-                  {t('overview.detailsScript', { path: scriptPath() })}
-                </Text>
-              )}
-            </If>
+            <Button
+              testID="btn-open-workspace"
+              disabled={!isRunning()}
+              onPress={() => {
+                void props.store.openWorkspace();
+              }}
+              class="rounded-lg border border-border-strong bg-surface-elevated px-3.5 py-2.5 hover:bg-accent disabled:opacity-45"
+            >
+              <Text class="text-sm font-medium text-foreground">{t('overview.openWorkspace')}</Text>
+            </Button>
+
+            <Button
+              testID="btn-copy-url"
+              disabled={!isRunning()}
+              onPress={() => {
+                void props.store.copyEntryUrl();
+              }}
+              class="rounded-lg border border-border-strong bg-surface-elevated px-3.5 py-2.5 hover:bg-accent disabled:opacity-45"
+            >
+              <Text class="text-sm font-medium text-foreground">{t('overview.copyUrl')}</Text>
+            </Button>
           </View>
-        }
-      >
-        <Button
-          testID="btn-launch-details"
-          expanded={detailsOpen()}
-          onPress={() => detailsOpen.update((open) => !open)}
-          class="flex-row items-center justify-between"
+        </View>
+
+        {/* Node.js 24 Runtime Readiness Card */}
+        <View class="gap-3.5 rounded-xl border border-border bg-card p-5">
+          <View class="flex-row items-center justify-between gap-2">
+            <Text class="text-base font-semibold text-card-foreground">
+              {t('overview.runtimeTitle')}
+            </Text>
+            <View
+              testID="runtime-source-badge"
+              class="rounded-full px-2.5 py-1"
+              style={{ backgroundColor: runtimeBadgeInfo(runtimeState()).bg }}
+            >
+              <Text
+                class="text-xs font-semibold"
+                style={{ color: runtimeBadgeInfo(runtimeState()).fg }}
+              >
+                {runtimeBadgeInfo(runtimeState()).label}
+              </Text>
+            </View>
+          </View>
+
+          <View class="gap-1">
+            <Text testID="runtime-summary" class="text-sm text-foreground">
+              {runtimeDetailText(runtimeState())}
+            </Text>
+            <If when={runtimeState().kind === 'ready'}>
+              {() => {
+                const state = runtimeState();
+                const path = state.kind === 'ready' ? state.binaryPath : '';
+                return (
+                  <Text class="font-mono text-xs text-muted-foreground">
+                    {t('overview.runtimeBinaryPath', { path })}
+                  </Text>
+                );
+              }}
+            </If>
+            <Text class="text-xs text-muted-foreground">
+              {props.store.settings().nodeMode === 'managed'
+                ? t('overview.runtimePolicyManaged')
+                : t('overview.runtimePolicyAuto')}
+            </Text>
+          </View>
+
+          <View class="flex-row flex-wrap items-center gap-2.5">
+            <Button
+              testID="btn-install-node"
+              disabled={isInstallingNode() || isActive() || isTransitioning()}
+              onPress={() => {
+                void props.store.installManagedNode();
+              }}
+              class="rounded-lg border border-border-strong bg-surface-elevated px-3.5 py-2 hover:bg-accent disabled:opacity-45"
+            >
+              <Text class="text-xs font-semibold text-foreground">
+                {runtimeState().kind === 'ready' &&
+                (() => {
+                  const state = runtimeState();
+                  return state.kind === 'ready' && state.source === 'managed';
+                })()
+                  ? t('overview.repairManagedNode')
+                  : t('overview.installManagedNode')}
+              </Text>
+            </Button>
+
+            <Button
+              testID="btn-probe-node"
+              disabled={isInstallingNode() || isProbingNode()}
+              onPress={() => {
+                void props.store.refreshRuntime();
+              }}
+              class="rounded-lg border border-border bg-surface-panel px-3 py-2 hover:bg-accent disabled:opacity-45"
+            >
+              <Text class="text-xs font-medium text-fg-secondary">
+                {t('overview.refreshRuntime')}
+              </Text>
+            </Button>
+          </View>
+        </View>
+
+        {/* Collapsible Launch Details */}
+        <Collapsible
+          open={detailsOpen()}
+          reveal
+          class="rounded-xl border border-border bg-card px-4 py-3"
+          content={
+            <View class="mt-2.5 gap-1.5 border-t border-border pt-2.5">
+              <Text class="font-mono text-xs text-fg-secondary">
+                {t('overview.detailsAppRoot', {
+                  path:
+                    props.store.settings().appRootDir.length > 0
+                      ? props.store.settings().appRootDir
+                      : t('overview.detailsAppRootUnset'),
+                })}
+              </Text>
+              <If when={props.store.lastScriptPath()}>
+                {(scriptPath) => (
+                  <Text class="font-mono text-xs text-muted-foreground">
+                    {t('overview.detailsScript', { path: scriptPath() })}
+                  </Text>
+                )}
+              </If>
+            </View>
+          }
         >
-          <Text class="text-xs font-semibold text-fg-secondary">
-            {t('overview.detailsTrigger')}
-          </Text>
-          <Text class="text-xs text-muted-foreground">{detailsOpen() ? '−' : '+'}</Text>
-        </Button>
-      </Collapsible>
+          <Button
+            testID="btn-launch-details"
+            expanded={detailsOpen()}
+            onPress={() => detailsOpen.update((open) => !open)}
+            class="flex-row items-center justify-between"
+          >
+            <Text class="text-xs font-semibold text-fg-secondary">
+              {t('overview.detailsTrigger')}
+            </Text>
+            <Text class="text-xs text-muted-foreground">{detailsOpen() ? '−' : '+'}</Text>
+          </Button>
+        </Collapsible>
       </View>
     </Scroll>
   );
