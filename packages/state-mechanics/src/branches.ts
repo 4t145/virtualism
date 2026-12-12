@@ -46,6 +46,7 @@ import {
   projectPublicStateView,
   type ResolvedLayerTrigger,
   type RoomVisibility,
+  type SessionCatalogMeta,
   sessionIdSchema,
   sessionSeqSchema,
   type TriggerHitTelemetry,
@@ -60,6 +61,7 @@ import type { WorldStateProjectionState } from './projection.ts';
 
 export const BRANCH_MIGRATION_MODULE_ID = 'virtualism-state-mechanics' as const;
 export const BRANCH_MIGRATION_VERSION = 1 as const;
+export const SESSION_CATALOG_META_MIGRATION_VERSION = 2 as const;
 
 export const BRANCH_NODES_MIGRATION_SQL = `
 CREATE TABLE IF NOT EXISTS branch_nodes (
@@ -81,6 +83,20 @@ CREATE TABLE IF NOT EXISTS branch_fork_anchors (
   session_id TEXT NOT NULL,
   created_at_ms INTEGER NOT NULL,
   PRIMARY KEY (lineage_root_id, fork_turn, fork_anchor_seq, session_id)
+);
+`;
+
+export const SESSION_CATALOG_META_MIGRATION_SQL = `
+CREATE TABLE IF NOT EXISTS session_catalog_meta (
+  session_id TEXT PRIMARY KEY,
+  pinned INTEGER NOT NULL DEFAULT 0,
+  bookmarked INTEGER NOT NULL DEFAULT 0,
+  archived INTEGER NOT NULL DEFAULT 0,
+  deleted INTEGER NOT NULL DEFAULT 0,
+  custom_title TEXT,
+  cluster_label TEXT,
+  scenario_id TEXT,
+  updated_at_ms INTEGER NOT NULL
 );
 `;
 
@@ -164,6 +180,55 @@ type LlmCallRow = z.infer<typeof llmCallRowSchema>;
 const compactionSeqRowSchema = z.object({
   seq: z.number().int().nonnegative(),
 });
+
+const sessionCatalogMetaRowSchema = z.object({
+  session_id: sessionIdSchema,
+  pinned: z.number().int(),
+  bookmarked: z.number().int(),
+  archived: z.number().int(),
+  deleted: z.number().int(),
+  custom_title: z.string().nullable(),
+  cluster_label: z.string().nullable(),
+  scenario_id: z.string().nullable(),
+  updated_at_ms: z.number().int().nonnegative(),
+});
+
+type SessionCatalogMetaRow = z.infer<typeof sessionCatalogMetaRowSchema>;
+
+function mapSessionCatalogMetaRow(row: Readonly<SessionCatalogMetaRow>): SessionCatalogMeta {
+  const customTitle = row.custom_title?.trim();
+  const clusterLabel = row.cluster_label?.trim();
+  const scenarioId = row.scenario_id?.trim();
+  return {
+    sessionId: row.session_id,
+    pinned: row.pinned !== 0,
+    bookmarked: row.bookmarked !== 0,
+    archived: row.archived !== 0,
+    deleted: row.deleted !== 0,
+    ...(customTitle !== undefined && customTitle.length > 0 ? { customTitle } : {}),
+    ...(clusterLabel !== undefined && clusterLabel.length > 0 ? { clusterLabel } : {}),
+    ...(scenarioId !== undefined && scenarioId.length > 0 ? { scenarioId } : {}),
+    updatedAtMs: row.updated_at_ms,
+  };
+}
+
+function findLatestScenarioId(events: readonly SessionEvent[]): string | undefined {
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const evt = events[i];
+    if (evt === undefined) {
+      continue;
+    }
+    const record = pluginRecordOf(evt);
+    if (record === undefined || record.type !== PLUGIN_RECORD_TYPES.scenarioLock) {
+      continue;
+    }
+    const parsed = parseScenarioLockPayload(record.data);
+    if (parsed !== undefined) {
+      return String(parsed.scenarioId);
+    }
+  }
+  return undefined;
+}
 
 const roomVisibilityFieldSchema: z.ZodType<RoomVisibility> = z.union([
   z.literal('public'),
@@ -503,6 +568,11 @@ export class VirtualismBranchOrchestrator {
       BRANCH_MIGRATION_VERSION,
       BRANCH_NODES_MIGRATION_SQL,
     );
+    this.deps.db.migrate(
+      BRANCH_MIGRATION_MODULE_ID,
+      SESSION_CATALOG_META_MIGRATION_VERSION,
+      SESSION_CATALOG_META_MIGRATION_SQL,
+    );
   }
 
   /**
@@ -616,6 +686,20 @@ export class VirtualismBranchOrchestrator {
       return undefined;
     }
     return branchNodeRowSchema.parse(raw);
+  }
+
+  private getSessionCatalogMetaRow(sessionId: SessionId): SessionCatalogMetaRow | undefined {
+    const raw = this.deps.db.db
+      .prepare(
+        `SELECT session_id, pinned, bookmarked, archived, deleted, custom_title, cluster_label, scenario_id, updated_at_ms
+         FROM session_catalog_meta
+         WHERE session_id = ?`,
+      )
+      .get(sessionId);
+    if (raw === undefined) {
+      return undefined;
+    }
+    return sessionCatalogMetaRowSchema.parse(raw);
   }
 
   private resolveSessionsSqlitePath(): string {
@@ -751,11 +835,19 @@ export class VirtualismBranchOrchestrator {
     });
 
     const nowMs = Date.now();
+    const scenarioId = String(compiled.payload.scenarioId);
     this.deps.db.withTransaction((db) => {
       db.prepare(
         `INSERT INTO branch_nodes (session_id, lineage_root_id, parent_session_id, fork_turn, fork_anchor_seq, created_at_ms)
          VALUES (?, ?, NULL, 0, 0, ?)`,
       ).run(sessionId, sessionId, nowMs);
+
+      db.prepare(
+        `INSERT INTO session_catalog_meta (session_id, scenario_id, updated_at_ms)
+         VALUES (?, ?, ?)
+         ON CONFLICT(session_id) DO UPDATE SET
+           scenario_id = COALESCE(session_catalog_meta.scenario_id, excluded.scenario_id)`,
+      ).run(sessionId, scenarioId, nowMs);
     });
 
     return {
@@ -849,6 +941,7 @@ export class VirtualismBranchOrchestrator {
     let promptMessage: ReturnType<typeof createUserMessage> | undefined;
     let childData: Awaited<ReturnType<typeof observed.data.fork>>;
     let scenarioMode: 'dm' | 'multi-agent' | undefined;
+    let sourceScenarioId: string | undefined;
     let isRoomTurnDispatch = false;
     let roomPromptText = '';
     let roomVisibility: RoomVisibility | undefined;
@@ -856,6 +949,7 @@ export class VirtualismBranchOrchestrator {
     try {
       signal.throwIfAborted();
       scenarioMode = findLatestScenarioMode(observed.events);
+      sourceScenarioId = findLatestScenarioId(observed.events);
       const turnStartSeq = findTurnStartSeq(observed.events, turn);
       const roomTurnRecord =
         turnStartSeq === undefined ? findCanonicalRoomTurnRecord(observed.events, turn) : undefined;
@@ -968,6 +1062,19 @@ export class VirtualismBranchOrchestrator {
         `INSERT OR IGNORE INTO branch_fork_anchors (lineage_root_id, fork_turn, fork_anchor_seq, session_id, created_at_ms)
          VALUES (?, ?, ?, ?, ?)`,
       ).run(rootId, turn, forkAnchorSeq, childSessionId, nowMs);
+
+      const parentMeta = this.getSessionCatalogMetaRow(sessionId);
+      const inheritedScenarioId = parentMeta?.scenario_id ?? sourceScenarioId ?? null;
+      const inheritedClusterLabel = parentMeta?.cluster_label ?? null;
+      if (inheritedScenarioId !== null || inheritedClusterLabel !== null) {
+        db.prepare(
+          `INSERT INTO session_catalog_meta (session_id, scenario_id, cluster_label, updated_at_ms)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT(session_id) DO UPDATE SET
+             scenario_id = COALESCE(session_catalog_meta.scenario_id, excluded.scenario_id),
+             cluster_label = COALESCE(session_catalog_meta.cluster_label, excluded.cluster_label)`,
+        ).run(childSessionId, inheritedScenarioId, inheritedClusterLabel, nowMs);
+      }
 
       return rootId;
     });
@@ -1243,6 +1350,237 @@ export class VirtualismBranchOrchestrator {
     return {
       sessionId: request.sessionId,
       diagnostics: [...diagnostics],
+    };
+  }
+
+  async listSessionCatalogMeta(
+    request: VirtualismRpcRequest<'sessions/listCatalogMeta'>,
+    signal: AbortSignal,
+  ): Promise<VirtualismRpcResponse<'sessions/listCatalogMeta'>> {
+    signal.throwIfAborted();
+
+    if (request.sessionIds === undefined) {
+      const rawRows = this.deps.db.db
+        .prepare(
+          `SELECT session_id, pinned, bookmarked, archived, deleted, custom_title, cluster_label, scenario_id, updated_at_ms
+           FROM session_catalog_meta
+           ORDER BY updated_at_ms DESC, session_id ASC`,
+        )
+        .all();
+      return {
+        items: rawRows.map((raw) =>
+          mapSessionCatalogMetaRow(sessionCatalogMetaRowSchema.parse(raw)),
+        ),
+      };
+    }
+
+    const uniqueIds = [...new Set(request.sessionIds)];
+    if (uniqueIds.length === 0) {
+      return { items: [] };
+    }
+
+    const placeholders = uniqueIds.map(() => '?').join(', ');
+    const querySql = `SELECT session_id, pinned, bookmarked, archived, deleted, custom_title, cluster_label, scenario_id, updated_at_ms
+       FROM session_catalog_meta
+       WHERE session_id IN (${placeholders})
+       ORDER BY updated_at_ms DESC, session_id ASC`;
+
+    const existingRows = this.deps.db.db
+      .prepare(querySql)
+      .all(...uniqueIds)
+      .map((raw) => sessionCatalogMetaRowSchema.parse(raw));
+    const existingById = new Map<SessionId, SessionCatalogMetaRow>();
+    for (const row of existingRows) {
+      existingById.set(row.session_id, row);
+    }
+
+    let needsRequery = false;
+    for (const sessionId of uniqueIds) {
+      signal.throwIfAborted();
+      const existing = existingById.get(sessionId);
+      if (existing !== undefined && (existing.scenario_id !== null || existing.deleted !== 0)) {
+        continue;
+      }
+
+      const liveSession = this.deps.sessions.get(sessionId);
+      let discoveredScenarioId: string | undefined =
+        liveSession !== undefined
+          ? this.deps.prompts.scenarioStateOf(liveSession)?.scenarioId
+          : undefined;
+
+      if (discoveredScenarioId === undefined) {
+        needsRequery = true;
+        try {
+          const observed = await this.deps.sessionQuery.observeSession(sessionId, { signal });
+          try {
+            discoveredScenarioId = findLatestScenarioId(observed.events);
+          } finally {
+            observed[Symbol.dispose]();
+          }
+        } catch (err: unknown) {
+          if (signal.aborted) {
+            throw err;
+          }
+          // Missing or external sessions must never fail catalog metadata listing.
+        }
+      }
+
+      if (discoveredScenarioId !== undefined) {
+        const nowMs = Date.now();
+        this.deps.db.withTransaction((db) => {
+          db.prepare(
+            `INSERT INTO session_catalog_meta (session_id, scenario_id, updated_at_ms)
+             VALUES (?, ?, ?)
+             ON CONFLICT(session_id) DO UPDATE SET
+               scenario_id = COALESCE(session_catalog_meta.scenario_id, excluded.scenario_id)`,
+          ).run(sessionId, discoveredScenarioId, nowMs);
+        });
+        needsRequery = true;
+      }
+    }
+
+    signal.throwIfAborted();
+    const finalRows = needsRequery
+      ? this.deps.db.db
+          .prepare(querySql)
+          .all(...uniqueIds)
+          .map((raw) => sessionCatalogMetaRowSchema.parse(raw))
+      : existingRows;
+
+    return {
+      items: finalRows.map((row) => mapSessionCatalogMetaRow(row)),
+    };
+  }
+
+  async updateSessionCatalogMeta(
+    request: VirtualismRpcRequest<'sessions/updateCatalogMeta'>,
+    signal: AbortSignal,
+  ): Promise<VirtualismRpcResponse<'sessions/updateCatalogMeta'>> {
+    signal.throwIfAborted();
+
+    const nowMs = Date.now();
+    const liveSession = this.deps.sessions.get(request.sessionId);
+    const liveScenarioId =
+      liveSession !== undefined
+        ? this.deps.prompts.scenarioStateOf(liveSession)?.scenarioId
+        : undefined;
+
+    const updatedRow = this.deps.db.withTransaction((db) => {
+      const existing = this.getSessionCatalogMetaRow(request.sessionId);
+      const nextPinned =
+        request.pinned !== undefined ? (request.pinned ? 1 : 0) : (existing?.pinned ?? 0);
+      const nextBookmarked =
+        request.bookmarked !== undefined
+          ? request.bookmarked
+            ? 1
+            : 0
+          : (existing?.bookmarked ?? 0);
+      const nextArchived =
+        request.archived !== undefined ? (request.archived ? 1 : 0) : (existing?.archived ?? 0);
+      const nextDeleted = existing?.deleted ?? 0;
+
+      const nextCustomTitle =
+        request.customTitle === undefined
+          ? (existing?.custom_title ?? null)
+          : request.customTitle === null || request.customTitle.trim().length === 0
+            ? null
+            : request.customTitle.trim();
+
+      const nextClusterLabel =
+        request.clusterLabel === undefined
+          ? (existing?.cluster_label ?? null)
+          : request.clusterLabel === null || request.clusterLabel.trim().length === 0
+            ? null
+            : request.clusterLabel.trim();
+
+      const nextScenarioId = existing?.scenario_id ?? liveScenarioId ?? null;
+
+      db.prepare(
+        `INSERT INTO session_catalog_meta (
+           session_id,
+           pinned,
+           bookmarked,
+           archived,
+           deleted,
+           custom_title,
+           cluster_label,
+           scenario_id,
+           updated_at_ms
+         )
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(session_id) DO UPDATE SET
+           pinned = excluded.pinned,
+           bookmarked = excluded.bookmarked,
+           archived = excluded.archived,
+           custom_title = excluded.custom_title,
+           cluster_label = excluded.cluster_label,
+           scenario_id = COALESCE(session_catalog_meta.scenario_id, excluded.scenario_id),
+           updated_at_ms = excluded.updated_at_ms`,
+      ).run(
+        request.sessionId,
+        nextPinned,
+        nextBookmarked,
+        nextArchived,
+        nextDeleted,
+        nextCustomTitle,
+        nextClusterLabel,
+        nextScenarioId,
+        nowMs,
+      );
+
+      const persisted = this.getSessionCatalogMetaRow(request.sessionId);
+      if (persisted === undefined) {
+        throw new DomainError(
+          'SESSION_CATALOG_WRITE_FAILED',
+          `Failed to persist catalog metadata for session "${request.sessionId}"`,
+        );
+      }
+      return persisted;
+    });
+
+    return {
+      meta: mapSessionCatalogMetaRow(updatedRow),
+    };
+  }
+
+  async deleteSessions(
+    request: VirtualismRpcRequest<'sessions/delete'>,
+    signal: AbortSignal,
+  ): Promise<VirtualismRpcResponse<'sessions/delete'>> {
+    signal.throwIfAborted();
+
+    const uniqueIds = [...new Set(request.sessionIds)];
+    for (const sessionId of uniqueIds) {
+      signal.throwIfAborted();
+      const activeAgent = this.deps.agents.get(sessionId);
+      if (activeAgent !== undefined && activeAgent.status !== 'idle') {
+        activeAgent.cancel({ kind: 'user' });
+        await activeAgent.whenIdle();
+      }
+    }
+
+    signal.throwIfAborted();
+    const nowMs = Date.now();
+    this.deps.db.withTransaction((db) => {
+      const markDeletedStmt = db.prepare(
+        `INSERT INTO session_catalog_meta (session_id, deleted, updated_at_ms)
+         VALUES (?, 1, ?)
+         ON CONFLICT(session_id) DO UPDATE SET
+           deleted = 1,
+           updated_at_ms = excluded.updated_at_ms`,
+      );
+      const deleteAnchorsStmt = db.prepare('DELETE FROM branch_fork_anchors WHERE session_id = ?');
+      const deleteNodesStmt = db.prepare('DELETE FROM branch_nodes WHERE session_id = ?');
+
+      for (const sessionId of uniqueIds) {
+        markDeletedStmt.run(sessionId, nowMs);
+        deleteAnchorsStmt.run(sessionId);
+        deleteNodesStmt.run(sessionId);
+      }
+    });
+
+    return {
+      deletedIds: uniqueIds,
     };
   }
 }

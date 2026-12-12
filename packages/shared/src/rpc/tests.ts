@@ -28,8 +28,8 @@ describe('rpc contracts and structural service faces', () => {
     ]);
   });
 
-  it('validates all 26 /virtualism RPC request and response schemas', () => {
-    expect(Object.keys(VIRTUALISM_RPC_SCHEMAS)).toHaveLength(26);
+  it('validates all 29 /virtualism RPC request and response schemas', () => {
+    expect(Object.keys(VIRTUALISM_RPC_SCHEMAS)).toHaveLength(29);
 
     expect(
       VIRTUALISM_RPC_SCHEMAS['models/setDefault'].request.parse({
@@ -194,6 +194,69 @@ describe('rpc contracts and structural service faces', () => {
         summaryForNextTurn: 'Player lit the torch.',
       }).actionId,
     ).toBe('toggle-torch');
+
+    const listCatalogEmpty = VIRTUALISM_RPC_SCHEMAS['sessions/listCatalogMeta'].request.parse({});
+    expect(listCatalogEmpty).toEqual({});
+    expect(Object.hasOwn(listCatalogEmpty, 'sessionIds')).toBe(false);
+    expect(
+      VIRTUALISM_RPC_SCHEMAS['sessions/listCatalogMeta'].request.parse({
+        sessionIds: ['sess-1'],
+      }),
+    ).toEqual({ sessionIds: [SessionId('sess-1')] });
+    const listCatalogRes = VIRTUALISM_RPC_SCHEMAS['sessions/listCatalogMeta'].response.parse({
+      items: [
+        {
+          sessionId: 'sess-1',
+          pinned: true,
+          bookmarked: false,
+          archived: false,
+          deleted: false,
+          customTitle: 'Midnight Run',
+          scenarioId: 'fog-mystery',
+          updatedAtMs: 1700000000000,
+        },
+      ],
+    });
+    expect(listCatalogRes.items[0]).toEqual({
+      sessionId: SessionId('sess-1'),
+      pinned: true,
+      bookmarked: false,
+      archived: false,
+      deleted: false,
+      customTitle: 'Midnight Run',
+      scenarioId: 'fog-mystery',
+      updatedAtMs: 1700000000000,
+    });
+    expect(Object.hasOwn(listCatalogRes.items[0] ?? {}, 'clusterLabel')).toBe(false);
+
+    const updateCatalogReq = VIRTUALISM_RPC_SCHEMAS['sessions/updateCatalogMeta'].request.parse({
+      sessionId: 'sess-1',
+      pinned: true,
+      customTitle: '  Updated Title  ',
+      clusterLabel: '   ',
+    });
+    expect(updateCatalogReq).toEqual({
+      sessionId: SessionId('sess-1'),
+      pinned: true,
+      customTitle: 'Updated Title',
+      clusterLabel: null,
+    });
+    expect(Object.hasOwn(updateCatalogReq, 'archived')).toBe(false);
+
+    expect(
+      VIRTUALISM_RPC_SCHEMAS['sessions/delete'].request.parse({
+        sessionIds: ['sess-1', 'sess-2'],
+      }),
+    ).toEqual({
+      sessionIds: [SessionId('sess-1'), SessionId('sess-2')],
+    });
+    expect(
+      VIRTUALISM_RPC_SCHEMAS['sessions/delete'].response.parse({
+        deletedIds: ['sess-1'],
+      }),
+    ).toEqual({
+      deletedIds: [SessionId('sess-1')],
+    });
 
     const swipeRes = VIRTUALISM_RPC_SCHEMAS['branches/swipeTurn'].response.parse({
       sessionId: 'sess-2',

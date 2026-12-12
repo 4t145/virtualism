@@ -27,6 +27,8 @@ export {
   computeTurnCacheDiagnostics,
   type MultiActorRoomForkContext,
   type MultiActorRoomForkHook,
+  SESSION_CATALOG_META_MIGRATION_SQL,
+  SESSION_CATALOG_META_MIGRATION_VERSION,
   VirtualismBranchOrchestrator,
 } from './branches.ts';
 export {

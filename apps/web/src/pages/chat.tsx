@@ -19,10 +19,11 @@ import {
   readOpeningsCapability,
   type SandboxUiSurfaceDef,
   type ScenarioLockPayload,
+  type SessionCatalogMeta,
   type SessionId,
   type TurnEffectsPayload,
 } from '@virtualism/shared';
-import { Bug, MessageSquareText, PanelLeft, Play, Plus, RefreshCw } from 'lucide-react';
+import { Bug, MessageSquareText, PanelLeft, Play } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { z } from 'zod';
 import { CharacterAvatarBadge } from '../entities/character-card.ts';
@@ -44,7 +45,6 @@ import type {
   StorySendTurnOptions,
 } from '../shared/story-ui.ts';
 import {
-  Badge,
   Button,
   Card,
   CardContent,
@@ -65,12 +65,20 @@ import { ChatConversationStream } from '../widgets/chat-thread.tsx';
 import { collectCatalogTags } from '../widgets/prompt-lanes-board.tsx';
 import { StoryStageWidget } from '../widgets/story-stage.tsx';
 import {
+  applyOptimisticCatalogMetaPatch,
+  buildCatalogMetaMap,
+  markSessionsDeletedInMetaMap,
+  resolveNextActiveSessionIdAfterDelete,
+  type SessionCatalogMetaPatch,
+} from './chat/model/session-catalog.ts';
+import {
   type ChatModelCatalogSnapshot,
   ChatModelToolbar,
   findCatalogModel,
   resolveActiveModelSelection,
   resolveEffortForModel,
 } from './chat/ui/chat-model-toolbar.tsx';
+import { ChatSessionsSidebar } from './chat/ui/chat-sessions-sidebar.tsx';
 
 interface PlayableStoryCardEntry {
   readonly layer: PromptLayerDef;
@@ -176,6 +184,9 @@ export function ChatPage() {
   } = useTavernShell();
 
   const [sessions, setSessions] = useState<readonly SessionSummary[]>([]);
+  const [catalogMetaById, setCatalogMetaById] = useState<
+    Readonly<Record<string, SessionCatalogMeta>>
+  >({});
   const [loadingSessions, setLoadingSessions] = useState(false);
   const [launchingId, setLaunchingId] = useState<string | null>(null);
   const [availableLayers, setAvailableLayers] = useState<readonly PromptLayerDef[]>([]);
@@ -197,6 +208,10 @@ export function ChatPage() {
 
   const activeSessionIdRef = useRef(activeSessionId);
   activeSessionIdRef.current = activeSessionId;
+  const sessionsRef = useRef(sessions);
+  sessionsRef.current = sessions;
+  const catalogMetaByIdRef = useRef(catalogMetaById);
+  catalogMetaByIdRef.current = catalogMetaById;
   const optimisticModelsRef = useRef(optimisticModels);
   optimisticModelsRef.current = optimisticModels;
   const modelCatalogRef = useRef(modelCatalog);
@@ -268,27 +283,171 @@ export function ChatPage() {
 
   const refreshSessions = useCallback(
     async (signal?: AbortSignal): Promise<void> => {
+      if (signal?.aborted) {
+        return;
+      }
       setLoadingSessions(true);
       try {
         const res = await remote.session.list({}, signal);
+        if (signal?.aborted) {
+          return;
+        }
         if (res.ok) {
           const storySessions = res.value.items.filter(
             (item) => !isStudioAgentSessionSummary(item),
           );
+          const sessionIds = storySessions.map((item) => item.sessionId);
+          const metaPayload =
+            sessionIds.length > 0 && sessionIds.length <= 500 ? { sessionIds } : {};
+          const metaRes = await rpc.call('sessions/listCatalogMeta', metaPayload, signal);
+          if (signal?.aborted) {
+            return;
+          }
+          const nextMetaMap = metaRes.ok
+            ? buildCatalogMetaMap(metaRes.value.items)
+            : catalogMetaByIdRef.current;
+
+          if (metaRes.ok) {
+            setCatalogMetaById(nextMetaMap);
+          }
           setSessions(storySessions);
+
+          const firstActiveSession = storySessions.find((item) => {
+            const meta = nextMetaMap[item.sessionId];
+            return meta?.deleted !== true && meta?.archived !== true;
+          });
+
           if (
             !userChoseLauncherRef.current &&
             activeSessionIdRef.current === undefined &&
-            storySessions[0] !== undefined
+            firstActiveSession !== undefined
           ) {
-            setActiveSessionId(storySessions[0].sessionId);
+            setActiveSessionId(firstActiveSession.sessionId);
+          } else if (
+            activeSessionIdRef.current !== undefined &&
+            nextMetaMap[activeSessionIdRef.current]?.deleted === true
+          ) {
+            const fallbackId = resolveNextActiveSessionIdAfterDelete(
+              activeSessionIdRef.current,
+              [activeSessionIdRef.current],
+              storySessions,
+              nextMetaMap,
+            );
+            if (fallbackId === undefined) {
+              userChoseLauncherRef.current = true;
+            }
+            setActiveSessionId(fallbackId);
           }
         }
+      } catch (err: unknown) {
+        if (signal?.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
+          return;
+        }
+        throw err;
       } finally {
-        setLoadingSessions(false);
+        if (!signal?.aborted) {
+          setLoadingSessions(false);
+        }
       }
     },
-    [remote, setActiveSessionId],
+    [remote, rpc, setActiveSessionId],
+  );
+
+  const handleUpdateCatalogMeta = useCallback(
+    async (sessionId: SessionId, patch: SessionCatalogMetaPatch): Promise<void> => {
+      const previousMeta = catalogMetaByIdRef.current[sessionId];
+      setCatalogMetaById((prev) =>
+        applyOptimisticCatalogMetaPatch(prev, sessionId, patch, Date.now()),
+      );
+
+      const res = await rpc.call('sessions/updateCatalogMeta', {
+        sessionId,
+        ...patch,
+      });
+
+      if (res.ok) {
+        setCatalogMetaById((prev) => ({
+          ...prev,
+          [sessionId]: res.value.meta,
+        }));
+      } else {
+        setCatalogMetaById((prev) => {
+          const next = { ...prev };
+          if (previousMeta !== undefined) {
+            next[sessionId] = previousMeta;
+          } else {
+            delete next[sessionId];
+          }
+          return next;
+        });
+      }
+    },
+    [rpc],
+  );
+
+  const handleRenameSession = useCallback(
+    async (sessionId: SessionId, customTitle: string | null): Promise<void> => {
+      const normalizedTitle =
+        customTitle === null || customTitle.trim().length === 0 ? null : customTitle.trim();
+
+      if (normalizedTitle !== null) {
+        const sessionNs: unknown = Reflect.get(remote, 'session');
+        const hasRename =
+          typeof sessionNs === 'object' &&
+          sessionNs !== null &&
+          typeof Reflect.get(sessionNs, 'rename') === 'function';
+        if (hasRename) {
+          try {
+            await remote.session.rename({ sessionId, title: normalizedTitle });
+          } catch {
+            // Catalog customTitle remains authoritative even when remote rename is unavailable.
+          }
+        }
+      }
+
+      await handleUpdateCatalogMeta(sessionId, { customTitle: normalizedTitle });
+    },
+    [remote, handleUpdateCatalogMeta],
+  );
+
+  const handleDeleteSessions = useCallback(
+    async (sessionIds: readonly SessionId[]): Promise<void> => {
+      if (sessionIds.length === 0) {
+        return;
+      }
+      const res = await rpc.call('sessions/delete', { sessionIds: [...sessionIds] });
+      if (!res.ok) {
+        return;
+      }
+
+      const deletedIds = res.value.deletedIds;
+      const deletedSet = new Set<SessionId>(deletedIds);
+      const nextMetaMap = markSessionsDeletedInMetaMap(
+        catalogMetaByIdRef.current,
+        deletedIds,
+        Date.now(),
+      );
+      const currentActiveId = activeSessionIdRef.current;
+      const nextActiveId = resolveNextActiveSessionIdAfterDelete(
+        currentActiveId,
+        deletedIds,
+        sessionsRef.current,
+        nextMetaMap,
+      );
+
+      setCatalogMetaById(nextMetaMap);
+      setSessions((prev) => prev.filter((item) => !deletedSet.has(item.sessionId)));
+
+      if (currentActiveId !== undefined && deletedSet.has(currentActiveId)) {
+        if (nextActiveId === undefined) {
+          userChoseLauncherRef.current = true;
+        } else {
+          userChoseLauncherRef.current = false;
+        }
+        setActiveSessionId(nextActiveId);
+      }
+    },
+    [rpc, setActiveSessionId],
   );
 
   const refreshAuxiliaryCatalogs = useCallback(
@@ -412,6 +571,17 @@ export function ChatPage() {
     const map = new Map<LayerId, PromptLayerDef>();
     for (const layer of availableLayers) {
       map.set(layer.id, layer);
+    }
+    return map;
+  }, [availableLayers]);
+
+  const layerTitleById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const layer of availableLayers) {
+      const trimmed = layer.title.trim();
+      if (trimmed.length > 0) {
+        map.set(layer.id, trimmed);
+      }
     }
     return map;
   }, [availableLayers]);
@@ -1305,86 +1475,28 @@ export function ChatPage() {
   return (
     <div className="flex h-full min-h-0 w-full overflow-hidden bg-surface-canvas text-fg-primary">
       {!isImmersiveStage && showSessions && (
-        <aside className="flex h-full w-64 shrink-0 flex-col border-r border-border-subtle bg-surface-panel">
-          <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border-subtle px-3">
-            <h2 className="text-sm font-semibold text-fg-primary">
-              {formatFluentMessage(l10n, 'chat-page-sessions-title')}
-            </h2>
-            <div className="flex items-center gap-1">
-              <Button
-                variant="ghost"
-                size="icon"
-                disabled={loadingSessions}
-                aria-label={formatFluentMessage(l10n, 'common-action-refresh')}
-                onClick={() => {
-                  void refreshSessions();
-                  void refreshAuxiliaryCatalogs();
-                }}
-              >
-                <RefreshCw
-                  className={cn('h-3.5 w-3.5', loadingSessions && 'animate-spin')}
-                  aria-hidden="true"
-                />
-              </Button>
-              <Button
-                variant={activeSessionId === undefined ? 'default' : 'secondary'}
-                size="icon"
-                data-theater-new-story="true"
-                aria-label={formatFluentAttribute(l10n, 'chat-page-new-story', 'aria-label')}
-                title={formatFluentAttribute(l10n, 'chat-page-new-story', 'title')}
-                onClick={() => {
-                  userChoseLauncherRef.current = true;
-                  setActiveSessionId(undefined);
-                }}
-              >
-                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-              </Button>
-            </div>
-          </div>
-
-          <div className="min-h-0 flex-1 overflow-y-auto p-2">
-            {sessions.length === 0 ? (
-              <p className="rounded-lg border border-dashed border-border-subtle bg-surface-canvas/60 p-4 text-center text-xs leading-relaxed text-fg-muted">
-                {formatFluentMessage(l10n, 'chat-page-sessions-empty')}
-              </p>
-            ) : (
-              <ul className="space-y-1">
-                {sessions.map((item) => {
-                  const selected = item.sessionId === activeSessionId;
-                  const rawTitle = item.projections?.values?.['title'];
-                  const title =
-                    typeof rawTitle === 'string' && rawTitle.trim().length > 0
-                      ? rawTitle
-                      : formatFluentMessage(l10n, 'chat-page-session-untitled');
-                  return (
-                    <li key={item.sessionId}>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          userChoseLauncherRef.current = false;
-                          setActiveSessionId(item.sessionId);
-                        }}
-                        className={cn(
-                          'flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition-colors cursor-pointer',
-                          selected
-                            ? 'bg-accent-primary/15 font-medium text-accent-primary'
-                            : 'text-fg-secondary hover:bg-surface-elevated hover:text-fg-primary',
-                        )}
-                      >
-                        <span className="truncate">{title}</span>
-                        {item.running && (
-                          <Badge variant="accent">
-                            {formatFluentMessage(l10n, 'chat-page-session-running')}
-                          </Badge>
-                        )}
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </div>
-        </aside>
+        <ChatSessionsSidebar
+          sessions={sessions}
+          catalogMetaById={catalogMetaById}
+          layerTitleById={layerTitleById}
+          {...(activeSessionId !== undefined ? { activeSessionId } : {})}
+          loadingSessions={loadingSessions}
+          onSelectSession={(sessionId) => {
+            userChoseLauncherRef.current = false;
+            setActiveSessionId(sessionId);
+          }}
+          onNewStory={() => {
+            userChoseLauncherRef.current = true;
+            setActiveSessionId(undefined);
+          }}
+          onRefresh={() => {
+            void refreshSessions();
+            void refreshAuxiliaryCatalogs();
+          }}
+          onUpdateCatalogMeta={handleUpdateCatalogMeta}
+          onRenameSession={handleRenameSession}
+          onDeleteSessions={handleDeleteSessions}
+        />
       )}
 
       {activeSessionId !== undefined ? (

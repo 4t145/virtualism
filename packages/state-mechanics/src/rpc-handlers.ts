@@ -107,6 +107,24 @@ export function registerStateMechanicsRpcHandlers(
       (req, signal) => orchestrator.submitLocalAction(req, signal),
     ),
     rpc.register(
+      'sessions/listCatalogMeta',
+      VIRTUALISM_RPC_SCHEMAS['sessions/listCatalogMeta'].request,
+      VIRTUALISM_RPC_SCHEMAS['sessions/listCatalogMeta'].response,
+      (req, signal) => orchestrator.listSessionCatalogMeta(req, signal),
+    ),
+    rpc.register(
+      'sessions/updateCatalogMeta',
+      VIRTUALISM_RPC_SCHEMAS['sessions/updateCatalogMeta'].request,
+      VIRTUALISM_RPC_SCHEMAS['sessions/updateCatalogMeta'].response,
+      (req, signal) => orchestrator.updateSessionCatalogMeta(req, signal),
+    ),
+    rpc.register(
+      'sessions/delete',
+      VIRTUALISM_RPC_SCHEMAS['sessions/delete'].request,
+      VIRTUALISM_RPC_SCHEMAS['sessions/delete'].response,
+      (req, signal) => orchestrator.deleteSessions(req, signal),
+    ),
+    rpc.register(
       'branches/swipeTurn',
       VIRTUALISM_RPC_SCHEMAS['branches/swipeTurn'].request,
       VIRTUALISM_RPC_SCHEMAS['branches/swipeTurn'].response,

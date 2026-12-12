@@ -29,12 +29,14 @@ import SessionStore, {
 import VirtualismPromptsService from '@virtualism/prompt-composer';
 import {
   BUILTIN_CAPABILITY_IDS,
+  foldLayerStack,
   type LayerId,
   PLUGIN_RECORD_TYPES,
   type PromptLayerDef,
   parseCasAssetUri,
   parseCharacterId,
   parseLayerId,
+  parseScenarioId,
   type SqliteDatabaseFace,
   type VirtualismAssetsServiceFace,
   type VirtualismDbServiceFace,
@@ -243,6 +245,7 @@ async function makeTestHarness(sessionsRoot?: string) {
     { agent: Agent; followups: UserMessage[]; cancelled: boolean; status: 'idle' | 'running' }
   >();
   const detachers: Array<() => void> = [];
+  const detacherBySessionId = new Map<SessionId, () => void>();
 
   const clockworkId = parseLayerId('clockwork');
   const elenaLayerId = parseLayerId('elena');
@@ -411,7 +414,9 @@ async function makeTestHarness(sessionsRoot?: string) {
       );
       dataBySessionId.set(options.sessionId, data);
       const session = SessionImpl.fromData(data, { mode: 'create' });
-      detachers.push(ctx.sessions.enter(session));
+      const detach = ctx.sessions.enter(session);
+      detachers.push(detach);
+      detacherBySessionId.set(options.sessionId, detach);
       ctx.sessions.announce(session);
       const handle = makeLiveAgent(session);
       if (options.setup !== undefined) {
@@ -465,6 +470,10 @@ async function makeTestHarness(sessionsRoot?: string) {
     fakeAgents,
     fakeSessionQuery,
     agentsBySessionId,
+    detachLiveSession: (sessionId: SessionId) => {
+      detacherBySessionId.get(sessionId)?.();
+      detacherBySessionId.delete(sessionId);
+    },
     scenarioLayerId,
     sessionsRoot,
     cleanup: async () => {
@@ -821,7 +830,10 @@ describe('branches DAG, nested swipes, local actions, and turn cache diagnostics
         'layers/previewStack',
         'models/setDefault',
         'sessions/createFromLayers',
+        'sessions/delete',
+        'sessions/listCatalogMeta',
         'sessions/submitLocalAction',
+        'sessions/updateCatalogMeta',
         'triggers/probe',
       ]);
 
@@ -1090,6 +1102,229 @@ describe('branches DAG, nested swipes, local actions, and turn cache diagnostics
       await expect(orchestrator.swipeTurn({ sessionId: roomId, turn: 2 }, signal)).rejects.toThrow(
         /multi-actor hook/i,
       );
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it('persists session catalog metadata, inherits scenario/cluster on swipeTurn, backfills scenarioLock lazily, and deletes sessions atomically', async () => {
+    const h = await makeTestHarness();
+    const observeCalls: SessionId[] = [];
+    const countingSessionQuery = {
+      observeSession: async (sessionId: SessionId, opts?: { readonly signal?: AbortSignal }) => {
+        observeCalls.push(sessionId);
+        return h.fakeSessionQuery.observeSession(sessionId, opts);
+      },
+    } as unknown as Context['sessionQuery'];
+
+    try {
+      const worldStateHandle = await h.ctx.sessionProjections.register(
+        createVirtualismWorldStateProjection(),
+      );
+      const orchestrator = new VirtualismBranchOrchestrator({
+        db: h.dbHolder.service,
+        assets: h.assets,
+        agents: h.fakeAgents,
+        sessions: h.ctx.sessions,
+        sessionQuery: countingSessionQuery,
+        prompts: h.ctx.virtualismPrompts,
+        worldStateHandle,
+      });
+
+      const signal = new AbortController().signal;
+
+      // 1. createFromLayers records scenario_id for both story projects and pure native chat ('identity')
+      const storyCreated = await orchestrator.createFromLayers(
+        { entryLayerIds: [h.scenarioLayerId] },
+        signal,
+      );
+      const pureChatCreated = await orchestrator.createFromLayers({ entryLayerIds: [] }, signal);
+
+      const initialMeta = await orchestrator.listSessionCatalogMeta(
+        { sessionIds: [storyCreated.sessionId, pureChatCreated.sessionId] },
+        signal,
+      );
+      const storyMeta0 = initialMeta.items.find((m) => m.sessionId === storyCreated.sessionId);
+      const pureMeta0 = initialMeta.items.find((m) => m.sessionId === pureChatCreated.sessionId);
+      expect(storyMeta0).toMatchObject({
+        sessionId: storyCreated.sessionId,
+        pinned: false,
+        bookmarked: false,
+        archived: false,
+        deleted: false,
+        scenarioId: 'fog-mystery',
+      });
+      expect(pureMeta0).toMatchObject({
+        sessionId: pureChatCreated.sessionId,
+        scenarioId: 'identity',
+      });
+
+      // 2. updateCatalogMeta updates specified fields, leaves unspecified unchanged, and clears with null
+      const updated1 = await orchestrator.updateSessionCatalogMeta(
+        {
+          sessionId: storyCreated.sessionId,
+          pinned: true,
+          bookmarked: true,
+          customTitle: 'Midnight Clockwork Run',
+          clusterLabel: 'Main Campaign',
+        },
+        signal,
+      );
+      expect(updated1.meta).toMatchObject({
+        sessionId: storyCreated.sessionId,
+        pinned: true,
+        bookmarked: true,
+        archived: false,
+        deleted: false,
+        customTitle: 'Midnight Clockwork Run',
+        clusterLabel: 'Main Campaign',
+        scenarioId: 'fog-mystery',
+      });
+
+      // Partial update preserves existing pinned/bookmarked/customTitle/clusterLabel
+      const updated2 = await orchestrator.updateSessionCatalogMeta(
+        {
+          sessionId: storyCreated.sessionId,
+          archived: true,
+        },
+        signal,
+      );
+      expect(updated2.meta).toMatchObject({
+        pinned: true,
+        bookmarked: true,
+        archived: true,
+        customTitle: 'Midnight Clockwork Run',
+        clusterLabel: 'Main Campaign',
+      });
+
+      // 3. Forking via swipeTurn inherits parent's scenario_id and cluster_label automatically
+      const storySession = h.ctx.sessions.get(storyCreated.sessionId);
+      expect(storySession).toBeDefined();
+      if (storySession === undefined) return;
+      appendSimulatedTurn(storySession, 1, 'Inspect clock', '<narration>Gears whir.</narration>');
+
+      const forked = await orchestrator.swipeTurn(
+        { sessionId: storyCreated.sessionId, turn: 1 },
+        signal,
+      );
+      const forkedList = await orchestrator.listSessionCatalogMeta(
+        { sessionIds: [forked.sessionId] },
+        signal,
+      );
+      expect(forkedList.items).toHaveLength(1);
+      expect(forkedList.items[0]).toMatchObject({
+        sessionId: forked.sessionId,
+        pinned: false,
+        bookmarked: false,
+        archived: false,
+        deleted: false,
+        scenarioId: 'fog-mystery',
+        clusterLabel: 'Main Campaign',
+      });
+
+      // Null clears customTitle and clusterLabel cleanly
+      const cleared = await orchestrator.updateSessionCatalogMeta(
+        {
+          sessionId: storyCreated.sessionId,
+          archived: false,
+          customTitle: null,
+          clusterLabel: null,
+        },
+        signal,
+      );
+      expect(cleared.meta.customTitle).toBeUndefined();
+      expect(cleared.meta.clusterLabel).toBeUndefined();
+      expect(cleared.meta.archived).toBe(false);
+      expect(cleared.meta.pinned).toBe(true);
+
+      // 4. Lazy backfill for pre-existing session without a session_catalog_meta row
+      const legacyId = SessionId('vt-legacy-preexisting');
+      const legacyHandle = await h.fakeAgents.create({ sessionId: legacyId });
+      const legacyCompiled = h.ctx.virtualismPrompts.compileLayerStackLock({
+        folded: foldLayerStack([]),
+        primaryScenarioId: parseScenarioId('fog-mystery'),
+      });
+      expect(legacyCompiled.ok).toBe(true);
+      if (legacyCompiled.ok) {
+        appendPluginRecord(
+          legacyHandle.agent.session,
+          PLUGIN_RECORD_TYPES.scenarioLock,
+          legacyCompiled.payload,
+        );
+      }
+
+      // Create a cold session: detach from live SessionStore so backfill must read via sessionQuery.observeSession
+      const coldLegacyId = SessionId('vt-cold-legacy');
+      const coldHandle = await h.fakeAgents.create({ sessionId: coldLegacyId });
+      if (legacyCompiled.ok) {
+        appendPluginRecord(
+          coldHandle.agent.session,
+          PLUGIN_RECORD_TYPES.scenarioLock,
+          legacyCompiled.payload,
+        );
+      }
+      h.detachLiveSession(coldLegacyId);
+      expect(h.ctx.sessions.get(coldLegacyId)).toBeUndefined();
+
+      const missingId = SessionId('vt-missing-external');
+      observeCalls.length = 0;
+
+      const backfilled1 = await orchestrator.listSessionCatalogMeta(
+        { sessionIds: [legacyId, coldLegacyId, missingId] },
+        signal,
+      );
+      expect(backfilled1.items.find((m) => m.sessionId === legacyId)?.scenarioId).toBe(
+        'fog-mystery',
+      );
+      expect(backfilled1.items.find((m) => m.sessionId === coldLegacyId)?.scenarioId).toBe(
+        'fog-mystery',
+      );
+      expect(backfilled1.items.find((m) => m.sessionId === missingId)).toBeUndefined();
+      // Cold legacy + missing were observed; live legacy resolved directly from prompts.scenarioStateOf
+      expect(observeCalls).toEqual([coldLegacyId, missingId]);
+
+      // Second call hits SQLite O(1) without calling observeSession for already-backfilled sessions!
+      observeCalls.length = 0;
+      const backfilled2 = await orchestrator.listSessionCatalogMeta(
+        { sessionIds: [legacyId, coldLegacyId] },
+        signal,
+      );
+      expect(observeCalls).toEqual([]);
+      expect(backfilled2.items).toHaveLength(2);
+
+      // 5. deleteSessions cancels running agent, marks deleted=1, and cleans up branch_nodes & branch_fork_anchors
+      const runningEntry = h.agentsBySessionId.get(forked.sessionId);
+      expect(runningEntry).toBeDefined();
+      if (runningEntry !== undefined) {
+        runningEntry.status = 'running';
+      }
+
+      const deleteRes = await orchestrator.deleteSessions(
+        { sessionIds: [forked.sessionId, pureChatCreated.sessionId] },
+        signal,
+      );
+      expect(deleteRes.deletedIds).toEqual([forked.sessionId, pureChatCreated.sessionId]);
+      expect(runningEntry?.cancelled).toBe(true);
+
+      // listSessionCatalogMeta returns deleted: true so clients filter them out of remote.session.list()
+      const afterDelete = await orchestrator.listSessionCatalogMeta(
+        { sessionIds: [forked.sessionId, pureChatCreated.sessionId] },
+        signal,
+      );
+      expect(afterDelete.items.find((m) => m.sessionId === forked.sessionId)?.deleted).toBe(true);
+      expect(
+        afterDelete.items.find((m) => m.sessionId === pureChatCreated.sessionId)?.deleted,
+      ).toBe(true);
+
+      // branch_nodes and branch_fork_anchors rows for deleted sessions are removed
+      const remainingNode = h.dbHolder.service.db
+        .prepare('SELECT session_id FROM branch_nodes WHERE session_id = ?')
+        .get(forked.sessionId);
+      const remainingAnchor = h.dbHolder.service.db
+        .prepare('SELECT session_id FROM branch_fork_anchors WHERE session_id = ?')
+        .get(forked.sessionId);
+      expect(remainingNode).toBeUndefined();
+      expect(remainingAnchor).toBeUndefined();
     } finally {
       await h.cleanup();
     }

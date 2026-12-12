@@ -232,6 +232,18 @@ export interface BranchSiblingInfo {
   readonly createdAtMs: number;
 }
 
+export interface SessionCatalogMeta {
+  readonly sessionId: SessionId;
+  readonly pinned: boolean;
+  readonly bookmarked: boolean;
+  readonly archived: boolean;
+  readonly deleted: boolean;
+  readonly customTitle?: string;
+  readonly clusterLabel?: string;
+  readonly scenarioId?: string;
+  readonly updatedAtMs: number;
+}
+
 // ---------------------------------------------------------------------------
 // Narrow Structural Host Service Faces
 // ---------------------------------------------------------------------------
@@ -525,6 +537,32 @@ const branchForkResponseSchema = z.object({
   forkAnchorSeq: sessionSeqSchema,
 });
 
+export const sessionCatalogMetaSchema: z.ZodType<SessionCatalogMeta> = z
+  .object({
+    sessionId: sessionIdSchema,
+    pinned: z.boolean(),
+    bookmarked: z.boolean(),
+    archived: z.boolean(),
+    deleted: z.boolean(),
+    customTitle: z.string().min(1).optional(),
+    clusterLabel: z.string().min(1).optional(),
+    scenarioId: z.string().min(1).optional(),
+    updatedAtMs: z.number().int().nonnegative(),
+  })
+  .transform(
+    (raw): SessionCatalogMeta => ({
+      sessionId: raw.sessionId,
+      pinned: raw.pinned,
+      bookmarked: raw.bookmarked,
+      archived: raw.archived,
+      deleted: raw.deleted,
+      ...(raw.customTitle !== undefined ? { customTitle: raw.customTitle } : {}),
+      ...(raw.clusterLabel !== undefined ? { clusterLabel: raw.clusterLabel } : {}),
+      ...(raw.scenarioId !== undefined ? { scenarioId: raw.scenarioId } : {}),
+      updatedAtMs: raw.updatedAtMs,
+    }),
+  );
+
 export const mediaAssetSummarySchema: z.ZodType<MediaAssetSummary> = z.object({
   sha256: casSha256Schema,
   uri: casAssetUriSchema,
@@ -807,6 +845,62 @@ export const VIRTUALISM_RPC_SCHEMAS = {
       publicWorldState: jsonObjectSchema,
       reconciledNotes: z.array(z.string()),
       pendingSummaries: z.array(z.string()),
+    }),
+  },
+  'sessions/listCatalogMeta': {
+    request: z
+      .object({
+        sessionIds: z.array(sessionIdSchema).max(500).optional(),
+      })
+      .transform((raw) => ({
+        ...(raw.sessionIds !== undefined ? { sessionIds: raw.sessionIds } : {}),
+      })),
+    response: z.object({
+      items: z.array(sessionCatalogMetaSchema),
+    }),
+  },
+  'sessions/updateCatalogMeta': {
+    request: z
+      .object({
+        sessionId: sessionIdSchema,
+        pinned: z.boolean().optional(),
+        bookmarked: z.boolean().optional(),
+        archived: z.boolean().optional(),
+        customTitle: z.string().trim().max(160).nullable().optional(),
+        clusterLabel: z.string().trim().max(80).nullable().optional(),
+      })
+      .transform((raw) => {
+        const normalizedCustomTitle =
+          raw.customTitle === undefined
+            ? undefined
+            : raw.customTitle === null || raw.customTitle.length === 0
+              ? null
+              : raw.customTitle;
+        const normalizedClusterLabel =
+          raw.clusterLabel === undefined
+            ? undefined
+            : raw.clusterLabel === null || raw.clusterLabel.length === 0
+              ? null
+              : raw.clusterLabel;
+        return {
+          sessionId: raw.sessionId,
+          ...(raw.pinned !== undefined ? { pinned: raw.pinned } : {}),
+          ...(raw.bookmarked !== undefined ? { bookmarked: raw.bookmarked } : {}),
+          ...(raw.archived !== undefined ? { archived: raw.archived } : {}),
+          ...(normalizedCustomTitle !== undefined ? { customTitle: normalizedCustomTitle } : {}),
+          ...(normalizedClusterLabel !== undefined ? { clusterLabel: normalizedClusterLabel } : {}),
+        };
+      }),
+    response: z.object({
+      meta: sessionCatalogMetaSchema,
+    }),
+  },
+  'sessions/delete': {
+    request: z.object({
+      sessionIds: z.array(sessionIdSchema).min(1).max(200),
+    }),
+    response: z.object({
+      deletedIds: z.array(sessionIdSchema),
     }),
   },
   'branches/swipeTurn': {
