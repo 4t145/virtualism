@@ -224,6 +224,11 @@ function StackTreeBranch({
     ? focus.kind === 'local-layer' && focus.layerId === node.layerId
     : focus.kind === 'base' && focus.layerId === node.layerId;
 
+  const nodeDisplayTitle =
+    node.title.trim().length > 0
+      ? node.title
+      : formatFluentMessage(l10n, 'lanes-studio-untitled-layer');
+
   const explicitIdx = node.isExplicit ? baseEntryIds.indexOf(node.layerId) : -1;
   const canMoveUp = node.isExplicit && explicitIdx < baseEntryIds.length - 1;
   const canMoveDown = node.isExplicit && explicitIdx > 0;
@@ -331,10 +336,10 @@ function StackTreeBranch({
             data-stack-drag-handle={node.layerId}
             disabled={!canDragReorder}
             aria-label={formatFluentAttribute(l10n, 'lanes-stack-drag-handle', 'aria-label', {
-              title: node.title,
+              title: nodeDisplayTitle,
             })}
             title={formatFluentAttribute(l10n, 'lanes-stack-drag-handle', 'title', {
-              title: node.title,
+              title: nodeDisplayTitle,
             })}
             className={cn(
               'flex h-5 w-4 shrink-0 items-center justify-center rounded text-fg-muted transition-colors',
@@ -353,7 +358,7 @@ function StackTreeBranch({
             data-tree-toggle={node.layerId}
             aria-expanded={!isCollapsed}
             aria-label={formatFluentAttribute(l10n, 'lanes-tree-toggle-aria', 'aria-label', {
-              title: node.title,
+              title: nodeDisplayTitle,
             })}
             onClick={() => onToggleCollapse(node.treeKey, isRecipeBlackbox)}
             className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-fg-muted hover:bg-surface-elevated hover:text-fg-primary cursor-pointer"
@@ -381,7 +386,7 @@ function StackTreeBranch({
                 #{node.loadOrder}
               </Badge>
             )}
-            <span className="truncate font-medium">{node.title}</span>
+            <span className="truncate font-medium">{nodeDisplayTitle}</span>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
             <FourDotStrip occupancy={node.occupancy} />

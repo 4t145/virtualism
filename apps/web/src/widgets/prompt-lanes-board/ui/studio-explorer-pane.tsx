@@ -211,6 +211,10 @@ function ExplorerLocalChildRow({
 }: ExplorerLocalChildRowProps) {
   const { l10n } = useLocalization();
   const menuOpen = menuStyle !== undefined;
+  const displayTitle =
+    layer.title.trim().length > 0
+      ? layer.title
+      : formatFluentMessage(l10n, 'lanes-studio-untitled-layer');
 
   return (
     <li
@@ -240,7 +244,7 @@ function ExplorerLocalChildRow({
           data-explorer-file-kind="vlayer"
           data-explorer-local-file={layer.id}
           aria-current={isActiveLocal ? 'true' : undefined}
-          title={layer.title}
+          title={displayTitle}
           onClick={() => onOpenProjectLocalLayer(projectId, layer.id)}
           className="flex min-w-0 flex-1 items-center gap-1.5 px-2 py-1 text-left cursor-pointer"
         >
@@ -251,7 +255,7 @@ function ExplorerLocalChildRow({
             )}
             aria-hidden="true"
           />
-          <span className="min-w-0 flex-1 truncate">{layer.title}</span>
+          <span className="min-w-0 flex-1 truncate">{displayTitle}</span>
         </button>
 
         <div data-explorer-popover-root="true" className="relative shrink-0">
@@ -260,10 +264,10 @@ function ExplorerLocalChildRow({
             data-explorer-file-menu={layer.id}
             aria-expanded={menuOpen}
             aria-label={formatFluentAttribute(l10n, 'lanes-explorer-file-menu-aria', 'aria-label', {
-              title: layer.title,
+              title: displayTitle,
             })}
             title={formatFluentAttribute(l10n, 'lanes-explorer-file-menu-aria', 'title', {
-              title: layer.title,
+              title: displayTitle,
             })}
             onClick={(event) => {
               event.stopPropagation();
@@ -399,6 +403,13 @@ function ExplorerFileRow({
   const { l10n } = useLocalization();
   const kind = resolveLayerKind(layer);
   const isProject = section === 'projects';
+  const displayTitle =
+    layer.title.trim().length > 0
+      ? layer.title
+      : formatFluentMessage(
+          l10n,
+          isProject ? 'lanes-studio-default-project-title' : 'lanes-studio-default-library-title',
+        );
   const isRootActive = activeRootId === layer.id;
   const isDirectlyFocused = isRootActive && focus.kind !== 'local-layer';
   const menuStyle = openFileMenu?.layerId === layer.id ? openFileMenu.style : undefined;
@@ -440,7 +451,7 @@ function ExplorerFileRow({
               l10n,
               'lanes-explorer-project-children-toggle-aria',
               'aria-label',
-              { title: layer.title },
+              { title: displayTitle },
             )}
             onClick={(event) => {
               event.stopPropagation();
@@ -461,7 +472,7 @@ function ExplorerFileRow({
           data-explorer-file={layer.id}
           data-explorer-file-kind={kind}
           aria-current={isDirectlyFocused ? 'true' : undefined}
-          title={layer.title}
+          title={displayTitle}
           onClick={() => onOpenLayer(layer.id)}
           className={cn(
             'flex min-w-0 flex-1 items-center gap-1.5 py-1 text-left cursor-pointer',
@@ -487,7 +498,7 @@ function ExplorerFileRow({
               aria-hidden="true"
             />
           )}
-          <span className="min-w-0 flex-1 truncate">{layer.title}</span>
+          <span className="min-w-0 flex-1 truncate">{displayTitle}</span>
           {hasLocalChildren && (
             <span className="shrink-0 rounded-full bg-surface-canvas/85 px-1.5 font-mono text-[10px] leading-4 text-fg-muted ring-1 ring-inset ring-border-subtle">
               {localChildren.length}
@@ -504,10 +515,10 @@ function ExplorerFileRow({
                 l10n,
                 'lanes-explorer-quick-new-local-aria',
                 'aria-label',
-                { title: layer.title },
+                { title: displayTitle },
               )}
               title={formatFluentAttribute(l10n, 'lanes-explorer-quick-new-local-aria', 'title', {
-                title: layer.title,
+                title: displayTitle,
               })}
               onClick={(event) => {
                 event.stopPropagation();
@@ -527,10 +538,10 @@ function ExplorerFileRow({
                 l10n,
                 'lanes-explorer-quick-add-base-aria',
                 'aria-label',
-                { title: layer.title },
+                { title: displayTitle },
               )}
               title={formatFluentAttribute(l10n, 'lanes-explorer-quick-add-base-aria', 'title', {
-                title: layer.title,
+                title: displayTitle,
               })}
               onClick={(event) => {
                 event.stopPropagation();
@@ -551,10 +562,10 @@ function ExplorerFileRow({
                 l10n,
                 'lanes-explorer-file-menu-aria',
                 'aria-label',
-                { title: layer.title },
+                { title: displayTitle },
               )}
               title={formatFluentAttribute(l10n, 'lanes-explorer-file-menu-aria', 'title', {
-                title: layer.title,
+                title: displayTitle,
               })}
               onClick={(event) => {
                 event.stopPropagation();
@@ -972,10 +983,10 @@ function ExplorerFolderBranch({
 }
 
 /**
- * Column 1: Two-Section Project-Centric IDE Resource Explorer.
- * - Section 1 (`我的项目`): top-level playable Projects (`isTopLevelProject`) grouped by folder,
+ * Left Panel 1: 2-Tab Project-Centric IDE Resource Explorer.
+ * - Tab 1 (`我的项目`): top-level playable Projects (`isTopLevelProject`) grouped by folder,
  *   with each project's owned Project-Local Layers (`ownerProjectId === project.id`) nested underneath.
- * - Section 2 (`公共模块库`): reusable Shared Library modules (`isSharedLibraryLayer`) grouped by folder,
+ * - Tab 2 (`模块库`): reusable Shared Library modules (`isSharedLibraryLayer`) grouped by folder,
  *   completely clean of project-internal local files.
  */
 export function StudioExplorerPane({
@@ -1015,12 +1026,15 @@ export function StudioExplorerPane({
   const [openFileMenu, setOpenFileMenu] = useState<FloatingMenuState | null>(null);
   const [urlImportOpen, setUrlImportOpen] = useState(false);
 
-  const [projectsOpen, setProjectsOpen] = useState(true);
-  const [libraryOpen, setLibraryOpen] = useState(true);
+  const [activeTab, setActiveTab] = useState<ExplorerSectionKind>(() =>
+    !activeWork.isNew && isSharedLibraryLayer(activeWork.draft) ? 'library' : 'projects',
+  );
 
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedFolder, setSelectedFolder] = useState<string | undefined>(undefined);
-  const [customFolders, setCustomFolders] = useState<readonly string[]>([]);
+  const [customFoldersBySection, setCustomFoldersBySection] = useState<
+    Readonly<Record<ExplorerSectionKind, readonly string[]>>
+  >({ projects: [], library: [] });
   const [collapsedPaths, setCollapsedPaths] = useState<ReadonlySet<string>>(() => new Set());
 
   const [creatingFolder, setCreatingFolder] = useState(false);
@@ -1121,20 +1135,30 @@ export function StudioExplorerPane({
     [allLibraryModules, searchQuery],
   );
 
+  const allCustomFolders = useMemo(
+    () => [...customFoldersBySection.projects, ...customFoldersBySection.library],
+    [customFoldersBySection],
+  );
+
   const allExistingFolders = useMemo(
-    () => buildFolderTree([...allProjects, ...allLibraryModules], customFolders).allFolderPaths,
-    [allProjects, allLibraryModules, customFolders],
+    () => buildFolderTree([...allProjects, ...allLibraryModules], allCustomFolders).allFolderPaths,
+    [allProjects, allLibraryModules, allCustomFolders],
   );
 
   const projectFolderTree = useMemo(
-    () => buildFolderTree(filteredProjects, isFiltering ? undefined : customFolders),
-    [filteredProjects, isFiltering, customFolders],
+    () =>
+      buildFolderTree(filteredProjects, isFiltering ? undefined : customFoldersBySection.projects),
+    [filteredProjects, isFiltering, customFoldersBySection.projects],
   );
   const projectGroups = useMemo(() => groupByFolder(filteredProjects), [filteredProjects]);
 
   const libraryFolderTree = useMemo(
-    () => buildFolderTree(filteredLibraryModules),
-    [filteredLibraryModules],
+    () =>
+      buildFolderTree(
+        filteredLibraryModules,
+        isFiltering ? undefined : customFoldersBySection.library,
+      ),
+    [filteredLibraryModules, isFiltering, customFoldersBySection.library],
   );
   const libraryGroups = useMemo(
     () => groupByFolder(filteredLibraryModules),
@@ -1143,6 +1167,24 @@ export function StudioExplorerPane({
 
   const activeRootId = !activeWork.isNew ? activeWork.draft.id : undefined;
   const activeProjectRoot = !activeWork.isNew && isTopLevelProject(activeWork.draft);
+  const prevActiveRootIdRef = useRef<LayerId | undefined>(activeRootId);
+
+  // Sync active Explorer tab only when switching to a different root layer, never overriding manual tab clicks.
+  useEffect(() => {
+    if (activeRootId === prevActiveRootIdRef.current) {
+      return;
+    }
+    prevActiveRootIdRef.current = activeRootId;
+    if (activeRootId === undefined) {
+      return;
+    }
+    const rootLayer = catalogById.get(activeRootId) ?? activeWork.draft;
+    if (isTopLevelProject(rootLayer) || rootLayer.ownerProjectId !== undefined) {
+      setActiveTab('projects');
+    } else if (isSharedLibraryLayer(rootLayer)) {
+      setActiveTab('library');
+    }
+  }, [activeRootId, catalogById, activeWork.draft]);
 
   const canAddBaseCheck = (layerId: LayerId): boolean => {
     if (layerId === activeWork.draft.id) {
@@ -1187,7 +1229,16 @@ export function StudioExplorerPane({
         setFolderError(formatFluentMessage(l10n, 'lanes-editor-invalid-folder'));
         return;
       }
-      setCustomFolders((prev) => (prev.includes(normalized) ? prev : [...prev, normalized]));
+      setCustomFoldersBySection((prev) => {
+        const list = prev[activeTab];
+        if (list.includes(normalized)) {
+          return prev;
+        }
+        return {
+          ...prev,
+          [activeTab]: [...list, normalized],
+        };
+      });
       setSelectedFolder(normalized);
       setDraftFolderInput('');
       setCreatingFolder(false);
@@ -1271,9 +1322,9 @@ export function StudioExplorerPane({
         }
 
         const oldPrefix = `${target.currentFolder}/`;
-        setCustomFolders((prev) => {
+        const rewriteFolderList = (list: readonly string[]): readonly string[] => {
           const updated: string[] = [];
-          for (const existing of prev) {
+          for (const existing of list) {
             if (existing === target.currentFolder) {
               if (nextFolder.length > 0 && !updated.includes(nextFolder)) {
                 updated.push(nextFolder);
@@ -1289,7 +1340,11 @@ export function StudioExplorerPane({
             }
           }
           return updated;
-        });
+        };
+        setCustomFoldersBySection((prev) => ({
+          projects: rewriteFolderList(prev.projects),
+          library: rewriteFolderList(prev.library),
+        }));
 
         if (selectedFolder === target.currentFolder) {
           setSelectedFolder(nextFolder.length > 0 ? nextFolder : undefined);
@@ -1313,10 +1368,19 @@ export function StudioExplorerPane({
 
   const handleRequestMoveLayer = (layer: PromptLayerDef): void => {
     setMoveError(null);
+    const displayTitle =
+      layer.title.trim().length > 0
+        ? layer.title
+        : formatFluentMessage(
+            l10n,
+            isTopLevelProject(layer)
+              ? 'lanes-studio-default-project-title'
+              : 'lanes-studio-default-library-title',
+          );
     setMoveTarget({
       kind: 'layer',
       layerId: layer.id,
-      layerTitle: layer.title,
+      layerTitle: displayTitle,
       ...(layer.folder !== undefined ? { currentFolder: layer.folder } : {}),
     });
   };
@@ -1388,113 +1452,177 @@ export function StudioExplorerPane({
         }}
       />
 
-      {/* Top Compact Action Strip */}
+      {/* Top Compact Action Strip: Heading + Refresh + Import menu */}
       <div className="flex h-9 shrink-0 items-center justify-between gap-1.5 border-b border-border-subtle px-2.5">
         <span className="truncate text-xs font-semibold tracking-tight text-fg-primary">
           {formatFluentMessage(l10n, 'lanes-explorer-heading')}
         </span>
 
-        <div data-explorer-popover-root="true" className="relative shrink-0">
+        <div className="flex shrink-0 items-center gap-0.5">
           <Button
-            variant={importMenuOpen ? 'secondary' : 'ghost'}
-            size="sm"
-            className="h-6 gap-0.5 px-1.5 text-[11px] text-fg-secondary hover:text-fg-primary"
-            data-explorer-import-btn="true"
-            aria-expanded={importMenuOpen}
-            onClick={() => {
-              setOpenFileMenu(null);
-              setImportMenuOpen((prev) => !prev);
-            }}
+            variant="ghost"
+            size="icon"
+            className="h-6 w-6 shrink-0 text-fg-secondary hover:text-fg-primary"
+            data-explorer-refresh-btn="true"
+            disabled={loadingCatalog}
+            aria-label={formatFluentMessage(l10n, 'lanes-explorer-refresh')}
+            title={formatFluentMessage(l10n, 'lanes-explorer-refresh')}
+            onClick={onRefreshCatalog}
           >
-            <span>{formatFluentMessage(l10n, 'lanes-explorer-import-btn')}</span>
-            <ChevronDown className="h-3 w-3" aria-hidden="true" />
+            <RefreshCw
+              className={cn('h-3.5 w-3.5', loadingCatalog && 'animate-spin')}
+              aria-hidden="true"
+            />
           </Button>
 
-          {importMenuOpen && (
-            <div
-              role="menu"
-              data-explorer-import-menu="true"
-              className="absolute right-0 top-7 z-30 w-48 rounded-lg border border-border-strong bg-surface-panel p-1 text-xs shadow-lg"
+          <div data-explorer-popover-root="true" className="relative shrink-0">
+            <Button
+              variant={importMenuOpen ? 'secondary' : 'ghost'}
+              size="sm"
+              className="h-6 gap-0.5 px-1.5 text-[11px] text-fg-secondary hover:text-fg-primary"
+              data-explorer-import-btn="true"
+              aria-expanded={importMenuOpen}
+              onClick={() => {
+                setOpenFileMenu(null);
+                setImportMenuOpen((prev) => !prev);
+              }}
             >
-              <button
-                type="button"
-                role="menuitem"
-                data-import-local-file="true"
-                onClick={() => {
-                  setImportMenuOpen(false);
-                  fileInputRef.current?.click();
-                }}
-                className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-fg-primary transition-colors hover:bg-surface-elevated cursor-pointer"
-              >
-                <Upload className="h-3.5 w-3.5 shrink-0 text-accent-primary" aria-hidden="true" />
-                <span className="truncate">
-                  {formatFluentMessage(l10n, 'lanes-explorer-import-local')}
-                </span>
-              </button>
+              <span>{formatFluentMessage(l10n, 'lanes-explorer-import-btn')}</span>
+              <ChevronDown className="h-3 w-3" aria-hidden="true" />
+            </Button>
 
-              <button
-                type="button"
-                role="menuitem"
-                data-open-url-import="true"
-                onClick={() => {
-                  setImportMenuOpen(false);
-                  setUrlImportOpen(true);
-                }}
-                className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-fg-primary transition-colors hover:bg-surface-elevated cursor-pointer"
+            {importMenuOpen && (
+              <div
+                role="menu"
+                data-explorer-import-menu="true"
+                className="absolute right-0 top-7 z-30 w-48 rounded-lg border border-border-strong bg-surface-panel p-1 text-xs shadow-lg"
               >
-                <CloudDownload
-                  className="h-3.5 w-3.5 shrink-0 text-accent-primary"
-                  aria-hidden="true"
-                />
-                <span className="truncate">
-                  {formatFluentMessage(l10n, 'lanes-explorer-import-url')}
-                </span>
-              </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-import-local-file="true"
+                  onClick={() => {
+                    setImportMenuOpen(false);
+                    fileInputRef.current?.click();
+                  }}
+                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-fg-primary transition-colors hover:bg-surface-elevated cursor-pointer"
+                >
+                  <Upload className="h-3.5 w-3.5 shrink-0 text-accent-primary" aria-hidden="true" />
+                  <span className="truncate">
+                    {formatFluentMessage(l10n, 'lanes-explorer-import-local')}
+                  </span>
+                </button>
 
-              <div className="my-1 border-t border-border-subtle" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-open-url-import="true"
+                  onClick={() => {
+                    setImportMenuOpen(false);
+                    setUrlImportOpen(true);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-fg-primary transition-colors hover:bg-surface-elevated cursor-pointer"
+                >
+                  <CloudDownload
+                    className="h-3.5 w-3.5 shrink-0 text-accent-primary"
+                    aria-hidden="true"
+                  />
+                  <span className="truncate">
+                    {formatFluentMessage(l10n, 'lanes-explorer-import-url')}
+                  </span>
+                </button>
 
-              <button
-                type="button"
-                role="menuitem"
-                data-explorer-new-folder="true"
-                onClick={() => {
-                  setImportMenuOpen(false);
-                  setFolderError(null);
-                  setDraftFolderInput(selectedFolder !== undefined ? `${selectedFolder}/` : '');
-                  setCreatingFolder(true);
-                }}
-                className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-fg-primary transition-colors hover:bg-surface-elevated cursor-pointer"
-              >
-                <FolderPlus className="h-3.5 w-3.5 shrink-0 text-fg-secondary" aria-hidden="true" />
-                <span className="truncate">
-                  {formatFluentMessage(l10n, 'lanes-explorer-new-folder')}
-                </span>
-              </button>
+                <div className="my-1 border-t border-border-subtle" />
 
-              <button
-                type="button"
-                role="menuitem"
-                data-explorer-refresh-btn="true"
-                disabled={loadingCatalog}
-                onClick={() => {
-                  setImportMenuOpen(false);
-                  onRefreshCatalog();
-                }}
-                className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-fg-primary transition-colors hover:bg-surface-elevated disabled:opacity-50 cursor-pointer"
-              >
-                <RefreshCw
-                  className={cn(
-                    'h-3.5 w-3.5 shrink-0 text-fg-secondary',
-                    loadingCatalog && 'animate-spin',
-                  )}
-                  aria-hidden="true"
-                />
-                <span className="truncate">
-                  {formatFluentMessage(l10n, 'lanes-explorer-refresh')}
-                </span>
-              </button>
-            </div>
-          )}
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-explorer-new-folder="true"
+                  onClick={() => {
+                    setImportMenuOpen(false);
+                    setFolderError(null);
+                    setDraftFolderInput(selectedFolder !== undefined ? `${selectedFolder}/` : '');
+                    setCreatingFolder(true);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-fg-primary transition-colors hover:bg-surface-elevated cursor-pointer"
+                >
+                  <FolderPlus
+                    className="h-3.5 w-3.5 shrink-0 text-fg-secondary"
+                    aria-hidden="true"
+                  />
+                  <span className="truncate">
+                    {formatFluentMessage(l10n, 'lanes-explorer-new-folder')}
+                  </span>
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* 2-Tab Segmented Switcher (`我的项目` | `模块库`) */}
+      <div className="shrink-0 border-b border-border-subtle bg-surface-panel px-2.5 py-2">
+        <div
+          role="tablist"
+          data-explorer-tabs="true"
+          aria-label={formatFluentMessage(l10n, 'lanes-explorer-tabs-aria')}
+          className="grid grid-cols-2 gap-1 rounded-lg border border-border-subtle bg-surface-canvas p-0.5"
+        >
+          <button
+            type="button"
+            role="tab"
+            data-explorer-tab="projects"
+            aria-selected={activeTab === 'projects'}
+            onClick={() => setActiveTab('projects')}
+            className={cn(
+              'flex h-7 min-w-0 items-center justify-center gap-1 rounded-md px-1.5 text-[11px] font-medium transition-colors cursor-pointer',
+              activeTab === 'projects'
+                ? 'bg-surface-panel text-fg-primary shadow-2xs ring-1 ring-inset ring-border-strong/60'
+                : 'text-fg-secondary hover:text-fg-primary',
+            )}
+          >
+            <Play
+              className={cn(
+                'h-3 w-3 shrink-0',
+                activeTab === 'projects' ? 'text-status-success' : 'text-fg-muted',
+              )}
+              aria-hidden="true"
+            />
+            <span className="truncate">
+              {formatFluentMessage(l10n, 'lanes-explorer-projects-heading')}
+            </span>
+            <span className="shrink-0 rounded-full bg-surface-elevated/90 px-1.5 font-mono text-[10px] leading-4 text-fg-muted">
+              {filteredProjects.length}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            data-explorer-tab="library"
+            aria-selected={activeTab === 'library'}
+            onClick={() => setActiveTab('library')}
+            className={cn(
+              'flex h-7 min-w-0 items-center justify-center gap-1 rounded-md px-1.5 text-[11px] font-medium transition-colors cursor-pointer',
+              activeTab === 'library'
+                ? 'bg-surface-panel text-fg-primary shadow-2xs ring-1 ring-inset ring-border-strong/60'
+                : 'text-fg-secondary hover:text-fg-primary',
+            )}
+          >
+            <Package
+              className={cn(
+                'h-3 w-3 shrink-0',
+                activeTab === 'library' ? 'text-accent-primary' : 'text-fg-muted',
+              )}
+              aria-hidden="true"
+            />
+            <span className="truncate">
+              {formatFluentMessage(l10n, 'lanes-explorer-library-tab')}
+            </span>
+            <span className="shrink-0 rounded-full bg-surface-elevated/90 px-1.5 font-mono text-[10px] leading-4 text-fg-muted">
+              {filteredLibraryModules.length}
+            </span>
+          </button>
         </div>
       </div>
 
@@ -1677,9 +1805,9 @@ export function StudioExplorerPane({
         </div>
       )}
 
-      {/* Compact Single-Row Search Bar */}
-      <div className="shrink-0 border-b border-border-subtle bg-surface-panel px-2.5 py-2">
-        <div className="relative">
+      {/* Search & Contextual Create Row */}
+      <div className="flex shrink-0 items-center gap-1.5 border-b border-border-subtle bg-surface-panel px-2.5 py-2">
+        <div className="relative min-w-0 flex-1">
           <Search
             className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-fg-muted"
             aria-hidden="true"
@@ -1703,63 +1831,48 @@ export function StudioExplorerPane({
             </button>
           )}
         </div>
+
+        {activeTab === 'projects' ? (
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-7 shrink-0 gap-1 border-border-subtle bg-surface-canvas px-2 text-[11px] font-medium text-fg-primary shadow-2xs hover:border-border-strong hover:bg-surface-elevated"
+            disabled={creatingItem}
+            data-explorer-new-project="true"
+            data-explorer-new-btn="true"
+            onClick={() => {
+              void onCreateProject(selectedFolder);
+            }}
+          >
+            <Plus className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <span>{formatFluentMessage(l10n, 'lanes-explorer-new-project-btn')}</span>
+          </Button>
+        ) : (
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-7 shrink-0 gap-1 border-border-subtle bg-surface-canvas px-2 text-[11px] font-medium text-fg-primary shadow-2xs hover:border-border-strong hover:bg-surface-elevated"
+            disabled={creatingItem}
+            data-explorer-new-library-layer="true"
+            data-explorer-new-btn="true"
+            onClick={() => {
+              void onCreateLibraryLayer(selectedFolder);
+            }}
+          >
+            <Plus className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <span>{formatFluentMessage(l10n, 'lanes-explorer-new-library-btn')}</span>
+          </Button>
+        )}
       </div>
 
-      {/* Two-Section Split IDE Panes: Pane 1 (我的项目) + Pane 2 (公共模块库) */}
-      <div
-        data-explorer-split-panes="true"
-        className="flex min-h-0 flex-1 flex-col overflow-hidden"
-      >
-        {/* Pane 1: Projects */}
-        <section
-          data-explorer-projects-section="true"
-          className={projectsOpen ? 'flex min-h-0 flex-1 flex-col overflow-hidden' : 'shrink-0'}
-        >
-          <div
-            className={cn(
-              'flex h-8 shrink-0 items-center justify-between gap-1 bg-surface-elevated/55 px-2 select-none',
-              projectsOpen && 'border-b border-border-subtle',
-            )}
+      {/* Full-Height Active Tab Panel (`我的项目` or `模块库`) */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        {activeTab === 'projects' ? (
+          <section
+            role="tabpanel"
+            data-explorer-projects-section="true"
+            className="flex min-h-0 flex-1 flex-col overflow-hidden"
           >
-            <button
-              type="button"
-              data-explorer-section-toggle="projects"
-              aria-expanded={projectsOpen}
-              onClick={() => setProjectsOpen((prev) => !prev)}
-              className="flex min-w-0 flex-1 items-center gap-1.5 rounded py-1 pr-1 text-left transition-colors hover:text-fg-primary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring cursor-pointer"
-            >
-              {projectsOpen ? (
-                <ChevronDown className="h-3.5 w-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
-              ) : (
-                <ChevronRight className="h-3.5 w-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
-              )}
-              <Play className="h-3.5 w-3.5 shrink-0 text-status-success" aria-hidden="true" />
-              <span className="truncate text-[11px] font-semibold tracking-tight text-fg-primary">
-                {formatFluentMessage(l10n, 'lanes-explorer-projects-heading')}
-              </span>
-              <span className="shrink-0 rounded-full bg-surface-canvas/90 px-1.5 font-mono text-[10px] leading-4 text-fg-muted ring-1 ring-inset ring-border-subtle">
-                {filteredProjects.length}
-              </span>
-            </button>
-
-            <Button
-              variant="ghost"
-              size="sm"
-              className="h-6 shrink-0 gap-0.5 px-1.5 text-[11px] font-medium text-fg-secondary hover:bg-surface-canvas hover:text-fg-primary"
-              disabled={creatingItem}
-              data-explorer-new-project="true"
-              data-explorer-new-btn="true"
-              onClick={(event) => {
-                event.stopPropagation();
-                void onCreateProject(selectedFolder);
-              }}
-            >
-              <Plus className="h-3 w-3 shrink-0" aria-hidden="true" />
-              <span>{formatFluentMessage(l10n, 'lanes-explorer-new-project-btn')}</span>
-            </Button>
-          </div>
-
-          {projectsOpen && (
             <div
               data-explorer-projects-body="true"
               onScroll={handlePaneScroll}
@@ -1838,56 +1951,13 @@ export function StudioExplorerPane({
                 </ul>
               )}
             </div>
-          )}
-        </section>
-
-        {/* Pane 2: Shared Library Modules */}
-        <section
-          data-explorer-library-section="true"
-          className={cn(
-            'border-t border-border-strong/70',
-            libraryOpen ? 'flex min-h-0 flex-1 flex-col overflow-hidden' : 'shrink-0',
-          )}
-        >
-          <div className="flex h-8 shrink-0 items-center justify-between gap-1 border-b border-border-subtle bg-surface-elevated/55 px-2 select-none">
-            <button
-              type="button"
-              data-explorer-section-toggle="library"
-              aria-expanded={libraryOpen}
-              onClick={() => setLibraryOpen((prev) => !prev)}
-              className="flex min-w-0 flex-1 items-center gap-1.5 rounded py-1 pr-1 text-left transition-colors hover:text-fg-primary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring cursor-pointer"
-            >
-              {libraryOpen ? (
-                <ChevronDown className="h-3.5 w-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
-              ) : (
-                <ChevronRight className="h-3.5 w-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
-              )}
-              <Package className="h-3.5 w-3.5 shrink-0 text-accent-primary" aria-hidden="true" />
-              <span className="truncate text-[11px] font-semibold tracking-tight text-fg-primary">
-                {formatFluentMessage(l10n, 'lanes-explorer-library-heading')}
-              </span>
-              <span className="shrink-0 rounded-full bg-surface-canvas/90 px-1.5 font-mono text-[10px] leading-4 text-fg-muted ring-1 ring-inset ring-border-subtle">
-                {filteredLibraryModules.length}
-              </span>
-            </button>
-
-            <Button
-              variant="ghost"
-              size="sm"
-              className="h-6 shrink-0 gap-0.5 px-1.5 text-[11px] font-medium text-fg-secondary hover:bg-surface-canvas hover:text-fg-primary"
-              disabled={creatingItem}
-              data-explorer-new-library-layer="true"
-              onClick={(event) => {
-                event.stopPropagation();
-                void onCreateLibraryLayer(selectedFolder);
-              }}
-            >
-              <Plus className="h-3 w-3 shrink-0" aria-hidden="true" />
-              <span>{formatFluentMessage(l10n, 'lanes-explorer-new-library-btn')}</span>
-            </Button>
-          </div>
-
-          {libraryOpen && (
+          </section>
+        ) : (
+          <section
+            role="tabpanel"
+            data-explorer-library-section="true"
+            className="flex min-h-0 flex-1 flex-col overflow-hidden"
+          >
             <div
               data-explorer-library-body="true"
               onScroll={handlePaneScroll}
@@ -1966,8 +2036,8 @@ export function StudioExplorerPane({
                 </ul>
               )}
             </div>
-          )}
-        </section>
+          </section>
+        )}
       </div>
 
       {/* Selected Folder Footer Indicator */}

@@ -25,6 +25,7 @@ const persistedIdeWorkspaceSchema = z.object({
   focus: studioStackFocusSchema.optional(),
   activeTab: studioPrimitiveKeySchema.optional(),
   explorerOpen: z.boolean().optional(),
+  stackWorkbenchOpen: z.boolean().optional(),
   studioAgentOpen: z.boolean().optional(),
   studioAgentSessionId: sessionIdSchema.optional(),
 });
@@ -34,6 +35,7 @@ export interface PersistedIdeWorkspace {
   readonly focus?: StudioStackFocus;
   readonly activeTab?: StudioPrimitiveKey;
   readonly explorerOpen?: boolean;
+  readonly stackWorkbenchOpen?: boolean;
   readonly studioAgentOpen?: boolean;
   readonly studioAgentSessionId?: SessionId;
 }
@@ -73,6 +75,9 @@ export function readPersistedWorkspace(): PersistedIdeWorkspace | undefined {
       ...(data.focus !== undefined ? { focus: data.focus } : {}),
       ...(data.activeTab !== undefined ? { activeTab: data.activeTab } : {}),
       ...(data.explorerOpen !== undefined ? { explorerOpen: data.explorerOpen } : {}),
+      ...(data.stackWorkbenchOpen !== undefined
+        ? { stackWorkbenchOpen: data.stackWorkbenchOpen }
+        : {}),
       ...(data.studioAgentOpen !== undefined ? { studioAgentOpen: data.studioAgentOpen } : {}),
       ...(data.studioAgentSessionId !== undefined
         ? { studioAgentSessionId: data.studioAgentSessionId }
@@ -94,6 +99,9 @@ export function writePersistedWorkspace(workspace: Readonly<PersistedIdeWorkspac
       ...(workspace.focus !== undefined ? { focus: workspace.focus } : {}),
       ...(workspace.activeTab !== undefined ? { activeTab: workspace.activeTab } : {}),
       ...(workspace.explorerOpen !== undefined ? { explorerOpen: workspace.explorerOpen } : {}),
+      ...(workspace.stackWorkbenchOpen !== undefined
+        ? { stackWorkbenchOpen: workspace.stackWorkbenchOpen }
+        : {}),
       ...(workspace.studioAgentOpen !== undefined
         ? { studioAgentOpen: workspace.studioAgentOpen }
         : {}),

@@ -14,6 +14,18 @@ lanes-studio-saved-badge = Saved
 lanes-studio-toggle-explorer =
     .aria-label = Toggle left resource explorer
     .title = Explorer
+lanes-studio-toggle-stack = Layer Stack
+    .aria-label = Toggle left layer stack panel
+    .title = Layer Stack
+lanes-studio-agent-toggle = AI Copilot
+    .aria-label = Toggle right AI Copilot sidebar
+    .title = AI Copilot
+lanes-studio-bottom-bar-aria = Studio bottom bar
+lanes-studio-bottom-compile-summary =
+    { $layers ->
+        [one] 1 layer · ~{ $tokens } tok
+       *[other] { $layers } layers · ~{ $tokens } tok
+    }
 lanes-studio-kind-short-vlayer = Module
 lanes-studio-kind-short-vrecipe = Recipe
 lanes-studio-doc-props-btn = Properties
@@ -940,9 +952,11 @@ lanes-local-published-notice = Published "{ $title }" to Shared Library
 lanes-fork-local-title = { $title } (Project Copy)
 lanes-fork-local-notice = Forked "{ $title }" into this project for local editing
 
+lanes-explorer-tabs-aria = Switch explorer view
 lanes-explorer-projects-heading = My Projects
 lanes-explorer-new-project-btn = New Project
 lanes-explorer-projects-empty = No projects yet. Click "New Project" to start.
+lanes-explorer-library-tab = Modules
 lanes-explorer-library-heading = Shared Library
 lanes-explorer-new-library-btn = New Module
 lanes-explorer-library-empty = No shared modules yet.

@@ -2476,19 +2476,36 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         </LocalizationProvider>,
       );
 
-      // Left Explorer opens by default with nested folders & files (no giant dropzone card)
+      // Left Explorer opens by default on `My Projects` tab, and switching to `Modules` tab reveals shared library folders & layers
       await waitFor(() => {
         expect(container.querySelector('[data-studio-explorer="true"]')).not.toBeNull();
+        expect(container.querySelector('[data-explorer-file="lin-wan-companion"]')).not.toBeNull();
+      });
+      const switchToLibraryTab = (): void => {
+        const tab = container.querySelector('[data-explorer-tab="library"]');
+        if (tab instanceof HTMLElement) {
+          fireEvent.click(tab);
+        }
+      };
+      const switchToProjectsTab = (): void => {
+        const tab = container.querySelector('[data-explorer-tab="projects"]');
+        if (tab instanceof HTMLElement) {
+          fireEvent.click(tab);
+        }
+      };
+      switchToLibraryTab();
+      await waitFor(() => {
         expect(
           container.querySelector('[data-explorer-folder="mistport/characters"]'),
         ).not.toBeNull();
-        expect(container.querySelector('[data-explorer-file="lin-wan-companion"]')).not.toBeNull();
         expect(container.querySelector('[data-explorer-file="elena"]')).not.toBeNull();
         expect(container.querySelector('[data-explorer-file="dnd-5e-srd-rules"]')).not.toBeNull();
       });
 
-      // Toggle Explorer collapsed & expanded cleanly via the 48px IDE top bar
-      const toggleExplorerBtn = container.querySelector('[data-toggle-studio-explorer="true"]');
+      // Toggle Explorer collapsed & expanded cleanly via the dedicated IDE bottom function bar
+      const toggleExplorerBtn = container.querySelector(
+        '[data-studio-bottom-bar="true"] [data-toggle-studio-explorer="true"]',
+      );
       expect(toggleExplorerBtn).not.toBeNull();
       if (toggleExplorerBtn instanceof HTMLElement) {
         fireEvent.click(toggleExplorerBtn);
@@ -2497,7 +2514,8 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         expect(container.querySelector('[data-studio-explorer="true"]')).not.toBeNull();
       }
 
-      // Clicking a folder selects it, and clicking `+ New` pre-fills that folder inside the DocPropertiesDrawer modal
+      // Clicking a folder in Modules tab selects it, and clicking `+ New Module` pre-fills that folder inside the DocPropertiesDrawer modal
+      switchToLibraryTab();
       const mistportCharsFolder = container.querySelector(
         '[data-explorer-folder="mistport/characters"]',
       );
@@ -2530,6 +2548,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       });
 
       // Per-file `⋯` menu: Add to Base Stack, Export .vrecipe / .vlayer, Move to Folder…, and Delete
+      switchToLibraryTab();
       const elenaMenuBtn = container.querySelector('[data-explorer-file-menu="elena"]');
       if (elenaMenuBtn instanceof HTMLElement) {
         fireEvent.click(elenaMenuBtn);
@@ -2543,7 +2562,8 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         expect(container.querySelector('[data-stack-layer-id="elena"]')).not.toBeNull();
       });
 
-      // Export `.vrecipe` from `lin-wan-companion` and `.vlayer` from `elena`
+      // Export `.vrecipe` from `lin-wan-companion` (Projects tab) and `.vlayer` from `elena` (Modules tab)
+      switchToProjectsTab();
       const companionMenuBtn = container.querySelector(
         '[data-explorer-file-menu="lin-wan-companion"]',
       );
@@ -2561,6 +2581,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         expect(exportCalls).toEqual([{ format: 'vrecipe', targetId: 'lin-wan-companion' }]);
       });
 
+      switchToLibraryTab();
       const elenaMenuBtn2 = container.querySelector('[data-explorer-file-menu="elena"]');
       if (elenaMenuBtn2 instanceof HTMLElement) {
         fireEvent.click(elenaMenuBtn2);
@@ -2606,8 +2627,8 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         expect(moveFolderCalls).toEqual([{ layerIds: ['elena'], folder: 'archive/npcs' }]);
       });
 
-      // Two-section split Explorer removes the `#tag` pill cloud, supports free-text search (including tags),
-      // and expands/collapses the Projects and Shared Library panes independently
+      // 2-tab Explorer removes the `#tag` pill cloud, supports free-text search (including tags),
+      // and switches cleanly between full-height Projects and Modules tab panels
       expect(container.querySelector('[data-explorer-tag-bar="true"]')).toBeNull();
       const explorerSearch = container.querySelector('[data-explorer-search="true"]');
       expect(explorerSearch).not.toBeNull();
@@ -2616,8 +2637,9 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       }
       await waitFor(() => {
         expect(container.querySelector('[data-explorer-file="dnd-5e-srd-rules"]')).not.toBeNull();
-        expect(container.querySelector('[data-explorer-file="lin-wan-companion"]')).toBeNull();
       });
+      switchToProjectsTab();
+      expect(container.querySelector('[data-explorer-file="lin-wan-companion"]')).toBeNull();
       if (explorerSearch instanceof HTMLInputElement) {
         fireEvent.change(explorerSearch, { target: { value: '' } });
       }
@@ -2625,47 +2647,31 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         expect(container.querySelector('[data-explorer-file="lin-wan-companion"]')).not.toBeNull();
       });
 
-      const projectsSection = container.querySelector('[data-explorer-projects-section="true"]');
-      const librarySection = container.querySelector('[data-explorer-library-section="true"]');
-      const projectsToggle = container.querySelector('[data-explorer-section-toggle="projects"]');
-      const libraryToggle = container.querySelector('[data-explorer-section-toggle="library"]');
-      expect(projectsSection).not.toBeNull();
-      expect(librarySection).not.toBeNull();
-      expect(projectsToggle?.getAttribute('aria-expanded')).toBe('true');
-      expect(libraryToggle?.getAttribute('aria-expanded')).toBe('true');
+      const projectsTabBtn = container.querySelector('[data-explorer-tab="projects"]');
+      const libraryTabBtn = container.querySelector('[data-explorer-tab="library"]');
+      expect(projectsTabBtn?.getAttribute('aria-selected')).toBe('true');
+      expect(libraryTabBtn?.getAttribute('aria-selected')).toBe('false');
+      expect(container.querySelector('[data-explorer-projects-section="true"]')).not.toBeNull();
+      expect(container.querySelector('[data-explorer-library-section="true"]')).toBeNull();
 
-      if (projectsToggle instanceof HTMLElement) {
-        fireEvent.click(projectsToggle);
-      }
+      switchToLibraryTab();
       await waitFor(() => {
-        expect(projectsToggle?.getAttribute('aria-expanded')).toBe('false');
+        expect(libraryTabBtn?.getAttribute('aria-selected')).toBe('true');
+        expect(container.querySelector('[data-explorer-projects-section="true"]')).toBeNull();
         expect(
-          projectsSection?.querySelector('[data-explorer-file="lin-wan-companion"]'),
-        ).toBeNull();
-        expect(
-          librarySection?.querySelector('[data-explorer-file="dnd-5e-srd-rules"]'),
+          container
+            .querySelector('[data-explorer-library-section="true"]')
+            ?.querySelector('[data-explorer-file="dnd-5e-srd-rules"]'),
         ).not.toBeNull();
       });
-      if (projectsToggle instanceof HTMLElement) {
-        fireEvent.click(projectsToggle);
-      }
 
-      if (libraryToggle instanceof HTMLElement) {
-        fireEvent.click(libraryToggle);
-      }
+      switchToProjectsTab();
       await waitFor(() => {
-        expect(libraryToggle?.getAttribute('aria-expanded')).toBe('false');
-        expect(librarySection?.querySelector('[data-explorer-file="dnd-5e-srd-rules"]')).toBeNull();
+        expect(projectsTabBtn?.getAttribute('aria-selected')).toBe('true');
         expect(
-          projectsSection?.querySelector('[data-explorer-file="lin-wan-companion"]'),
-        ).not.toBeNull();
-      });
-      if (libraryToggle instanceof HTMLElement) {
-        fireEvent.click(libraryToggle);
-      }
-      await waitFor(() => {
-        expect(
-          librarySection?.querySelector('[data-explorer-file="dnd-5e-srd-rules"]'),
+          container
+            .querySelector('[data-explorer-projects-section="true"]')
+            ?.querySelector('[data-explorer-file="lin-wan-companion"]'),
         ).not.toBeNull();
       });
 
@@ -2709,7 +2715,8 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         ).toContain('2 remote dependencies');
       });
 
-      // Delete `dnd-5e-srd-rules` via Explorer file `⋯` menu
+      // Delete `dnd-5e-srd-rules` via Explorer file `⋯` menu on Modules tab
+      switchToLibraryTab();
       const srdMenuBtn = container.querySelector('[data-explorer-file-menu="dnd-5e-srd-rules"]');
       if (srdMenuBtn instanceof HTMLElement) {
         fireEvent.click(srdMenuBtn);
@@ -3157,7 +3164,17 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         }
       }
 
-      // 4. Create a brand-new Project via Explorer [+ New Project] and author across all 5 universal tabs!
+      // 4. Opening standalone module `cozy-rain` auto-synced Explorer to `Modules`; switch back to `My Projects` and click [+ New Project]
+      expect(
+        view.container
+          .querySelector('[data-explorer-tab="library"]')
+          ?.getAttribute('aria-selected'),
+      ).toBe('true');
+      const projectsTabBtn = view.container.querySelector('[data-explorer-tab="projects"]');
+      expect(projectsTabBtn).not.toBeNull();
+      if (projectsTabBtn instanceof HTMLElement) {
+        fireEvent.click(projectsTabBtn);
+      }
       const newProjectBtn = view.container.querySelector('[data-explorer-new-project="true"]');
       expect(newProjectBtn).not.toBeNull();
       if (newProjectBtn instanceof HTMLElement) {
@@ -4776,18 +4793,29 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         </LocalizationProvider>,
       );
 
-      // 1. Two-Section Explorer: `My Projects` vs `Shared Library`, auto-opening `Starter Story`
+      // 1. 2-Tab Explorer: `My Projects` vs `Modules`, auto-opening `Starter Story`
       await waitFor(() => {
         const projectsSec = view1.container.querySelector(
           '[data-explorer-projects-section="true"]',
         );
-        const librarySec = view1.container.querySelector('[data-explorer-library-section="true"]');
         expect(projectsSec?.querySelector('[data-explorer-file="proj-starter"]')).not.toBeNull();
+        expect(projectsSec?.querySelector('[data-explorer-file="shared-harbor-world"]')).toBeNull();
+      });
+      const v1LibraryTab = view1.container.querySelector('[data-explorer-tab="library"]');
+      if (v1LibraryTab instanceof HTMLElement) {
+        fireEvent.click(v1LibraryTab);
+      }
+      await waitFor(() => {
+        const librarySec = view1.container.querySelector('[data-explorer-library-section="true"]');
         expect(
           librarySec?.querySelector('[data-explorer-file="shared-harbor-world"]'),
         ).not.toBeNull();
         expect(librarySec?.querySelector('[data-explorer-file="proj-starter"]')).toBeNull();
       });
+      const v1ProjectsTab = view1.container.querySelector('[data-explorer-tab="projects"]');
+      if (v1ProjectsTab instanceof HTMLElement) {
+        fireEvent.click(v1ProjectsTab);
+      }
 
       // 2. Click external Shared Library module in Column 2 -> read-only view -> 1-click Fork into Project!
       const externalRowBtn = view1.container.querySelector(
@@ -4825,21 +4853,27 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       });
       expect(forkedLocalId).toBeDefined();
 
-      // Verify forked local layer appears nested under `Starter Story` and NEVER leaks into `Shared Library`
+      // Verify forked local layer appears nested under `Starter Story` and NEVER leaks into `Modules` tab
       const projectsSection = view1.container.querySelector(
         '[data-explorer-projects-section="true"]',
-      );
-      const librarySection = view1.container.querySelector(
-        '[data-explorer-library-section="true"]',
       );
       expect(
         projectsSection?.querySelector(
           `[data-explorer-project-children="proj-starter"] [data-explorer-file="${forkedLocalId ?? ''}"]`,
         ),
       ).not.toBeNull();
+      if (v1LibraryTab instanceof HTMLElement) {
+        fireEvent.click(v1LibraryTab);
+      }
+      const librarySection = view1.container.querySelector(
+        '[data-explorer-library-section="true"]',
+      );
       expect(
         librarySection?.querySelector(`[data-explorer-file="${forkedLocalId ?? ''}"]`),
       ).toBeNull();
+      if (v1ProjectsTab instanceof HTMLElement) {
+        fireEvent.click(v1ProjectsTab);
+      }
 
       // 3. Create another Project-Local Layer (`+ New Project Layer`) -> edits in-place -> auto-saves!
       const createLocalBtn = view1.container.querySelector('[data-create-project-layer="true"]');
@@ -4916,17 +4950,26 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       if (publishBtn instanceof HTMLElement) {
         fireEvent.click(publishBtn);
       }
-      await waitFor(() => {
+      const publishedCopy = await waitFor(() => {
         const published = saveCalls.find(
           (l) => l.title === 'Harbor Weather Local' && l.ownerProjectId === undefined,
         );
         expect(published).toBeDefined();
+        return published;
+      });
+      if (v1LibraryTab instanceof HTMLElement) {
+        fireEvent.click(v1LibraryTab);
+      }
+      await waitFor(() => {
         expect(
           view1.container
             .querySelector('[data-explorer-library-section="true"]')
-            ?.querySelector(`[data-explorer-file="${published?.id ?? ''}"]`),
+            ?.querySelector(`[data-explorer-file="${publishedCopy?.id ?? ''}"]`),
         ).not.toBeNull();
       });
+      if (v1ProjectsTab instanceof HTMLElement) {
+        fireEvent.click(v1ProjectsTab);
+      }
 
       // 5. Switch to Triggers tab, make a rapid edit, and immediately click `Test Play` BEFORE 300ms timer fires!
       const triggersTab = view1.container.querySelector('[data-primitive-tab="triggers"]');
@@ -4997,7 +5040,12 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         expect(view2.container.querySelector('[data-draft-section="weather:fog"]')).not.toBeNull();
       });
 
-      // 7. Create a new standalone Shared Library module via `+ New Module`
+      // 7. Switch to Modules tab and create a new standalone Shared Library module via `+ New Module`
+      const v2LibraryTab = view2.container.querySelector('[data-explorer-tab="library"]');
+      expect(v2LibraryTab).not.toBeNull();
+      if (v2LibraryTab instanceof HTMLElement) {
+        fireEvent.click(v2LibraryTab);
+      }
       const newLibBtn = view2.container.querySelector('[data-explorer-new-library-layer="true"]');
       expect(newLibBtn).not.toBeNull();
       if (newLibBtn instanceof HTMLElement) {

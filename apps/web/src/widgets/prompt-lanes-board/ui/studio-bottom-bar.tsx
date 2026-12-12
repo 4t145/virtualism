@@ -1,0 +1,176 @@
+import { useLocalization } from '@fluent/react';
+import { AlertCircle, Check, Layers, Loader2, PanelLeft, Sparkles } from 'lucide-react';
+import { formatFluentAttribute, formatFluentMessage } from '../../../shared/i18n.ts';
+import { cn } from '../../../shared/ui.ts';
+import type { AutoSaveStatus } from '../model/layer-algebra-store.ts';
+
+export interface StudioBottomBarProps {
+  readonly explorerOpen: boolean;
+  readonly stackWorkbenchOpen: boolean;
+  readonly studioAgentOpen: boolean;
+  readonly autoSaveStatus: AutoSaveStatus;
+  readonly hasPendingDirty: boolean;
+  readonly autoSaveError?: string;
+  readonly totalLayerCount: number;
+  readonly estimatedPrefixTokens: number;
+  readonly onToggleExplorer: () => void;
+  readonly onToggleStackWorkbench: () => void;
+  readonly onToggleStudioAgent: () => void;
+  readonly onRetryAutoSave: () => void;
+  readonly onOpenCompilePreview: () => void;
+}
+
+/**
+ * Dedicated 32px IDE bottom function bar housing all left/right panel visibility switches
+ * (Explorer, Layer Stack, AI Copilot) alongside live auto-save and prefix token telemetry.
+ */
+export function StudioBottomBar({
+  explorerOpen,
+  stackWorkbenchOpen,
+  studioAgentOpen,
+  autoSaveStatus,
+  hasPendingDirty,
+  autoSaveError,
+  totalLayerCount,
+  estimatedPrefixTokens,
+  onToggleExplorer,
+  onToggleStackWorkbench,
+  onToggleStudioAgent,
+  onRetryAutoSave,
+  onOpenCompilePreview,
+}: StudioBottomBarProps) {
+  const { l10n } = useLocalization();
+
+  const effectiveAutoSave: AutoSaveStatus =
+    autoSaveStatus === 'error'
+      ? 'error'
+      : autoSaveStatus === 'saving' || hasPendingDirty
+        ? 'saving'
+        : 'saved';
+
+  return (
+    <div
+      role="toolbar"
+      data-studio-bottom-bar="true"
+      aria-label={formatFluentMessage(l10n, 'lanes-studio-bottom-bar-aria')}
+      className="flex h-8 shrink-0 items-center justify-between gap-2 border-t border-border-subtle bg-surface-panel px-3 text-xs select-none"
+    >
+      {/* Left Cluster: Left panel toggles + live auto-save telemetry */}
+      <div className="flex min-w-0 items-center gap-1.5">
+        <button
+          type="button"
+          data-toggle-studio-explorer="true"
+          aria-pressed={explorerOpen}
+          aria-label={formatFluentAttribute(l10n, 'lanes-studio-toggle-explorer', 'aria-label')}
+          title={formatFluentAttribute(l10n, 'lanes-studio-toggle-explorer', 'title')}
+          onClick={onToggleExplorer}
+          className={cn(
+            'inline-flex h-6 shrink-0 items-center gap-1.5 rounded-md border px-2 text-[11px] font-medium transition-colors cursor-pointer',
+            explorerOpen
+              ? 'border-border-strong bg-surface-canvas text-fg-primary shadow-2xs'
+              : 'border-transparent text-fg-secondary hover:bg-surface-elevated/70 hover:text-fg-primary',
+          )}
+        >
+          <PanelLeft className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span>{formatFluentMessage(l10n, 'lanes-explorer-heading')}</span>
+        </button>
+
+        <button
+          type="button"
+          data-toggle-stack-workbench="true"
+          aria-pressed={stackWorkbenchOpen}
+          aria-label={formatFluentAttribute(l10n, 'lanes-studio-toggle-stack', 'aria-label')}
+          title={formatFluentAttribute(l10n, 'lanes-studio-toggle-stack', 'title')}
+          onClick={onToggleStackWorkbench}
+          className={cn(
+            'inline-flex h-6 shrink-0 items-center gap-1.5 rounded-md border px-2 text-[11px] font-medium transition-colors cursor-pointer',
+            stackWorkbenchOpen
+              ? 'border-border-strong bg-surface-canvas text-fg-primary shadow-2xs'
+              : 'border-transparent text-fg-secondary hover:bg-surface-elevated/70 hover:text-fg-primary',
+          )}
+        >
+          <Layers className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span>{formatFluentMessage(l10n, 'lanes-studio-toggle-stack')}</span>
+        </button>
+
+        <span aria-hidden="true" className="h-3.5 w-px shrink-0 bg-border-subtle" />
+
+        {effectiveAutoSave === 'error' ? (
+          <button
+            type="button"
+            data-studio-autosave-status="error"
+            title={autoSaveError}
+            onClick={onRetryAutoSave}
+            className="inline-flex h-6 items-center gap-1 rounded-md border border-status-danger/50 bg-status-danger/10 px-2 text-[11px] font-medium text-status-danger transition-colors hover:bg-status-danger/20 cursor-pointer"
+          >
+            <AlertCircle className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <span>{formatFluentMessage(l10n, 'lanes-studio-autosave-error')}</span>
+          </button>
+        ) : effectiveAutoSave === 'saving' ? (
+          <span
+            data-studio-autosave-status="saving"
+            className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] text-fg-secondary"
+          >
+            <Loader2
+              className="h-3 w-3 shrink-0 animate-spin text-accent-primary"
+              aria-hidden="true"
+            />
+            <span>{formatFluentMessage(l10n, 'lanes-studio-autosave-saving')}</span>
+          </span>
+        ) : (
+          <span
+            data-studio-autosave-status="saved"
+            className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] text-status-success"
+          >
+            <Check className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <span>{formatFluentMessage(l10n, 'lanes-studio-autosave-saved')}</span>
+          </span>
+        )}
+      </div>
+
+      {/* Right Cluster: Layer & Prefix Token summary + Right AI Copilot sidebar switch */}
+      <div className="flex shrink-0 items-center gap-1.5">
+        <button
+          type="button"
+          data-bottom-compile-summary="true"
+          title={formatFluentMessage(l10n, 'lanes-studio-compile-preview-btn')}
+          onClick={onOpenCompilePreview}
+          className="inline-flex h-6 shrink-0 items-center rounded-md px-2 font-mono text-[11px] text-fg-muted transition-colors hover:bg-surface-elevated/70 hover:text-fg-primary cursor-pointer"
+        >
+          <span>
+            {formatFluentMessage(l10n, 'lanes-studio-bottom-compile-summary', {
+              layers: totalLayerCount,
+              tokens: estimatedPrefixTokens,
+            })}
+          </span>
+        </button>
+
+        <span aria-hidden="true" className="h-3.5 w-px shrink-0 bg-border-subtle" />
+
+        <button
+          type="button"
+          data-toggle-studio-agent="true"
+          aria-pressed={studioAgentOpen}
+          aria-label={formatFluentAttribute(l10n, 'lanes-studio-agent-toggle', 'aria-label')}
+          title={formatFluentAttribute(l10n, 'lanes-studio-agent-toggle', 'title')}
+          onClick={onToggleStudioAgent}
+          className={cn(
+            'inline-flex h-6 shrink-0 items-center gap-1.5 rounded-md border px-2 text-[11px] font-medium transition-colors cursor-pointer',
+            studioAgentOpen
+              ? 'border-border-strong bg-surface-canvas text-fg-primary shadow-2xs'
+              : 'border-transparent text-fg-secondary hover:bg-surface-elevated/70 hover:text-fg-primary',
+          )}
+        >
+          <Sparkles
+            className={cn(
+              'h-3.5 w-3.5 shrink-0',
+              studioAgentOpen ? 'text-accent-primary' : 'text-fg-secondary',
+            )}
+            aria-hidden="true"
+          />
+          <span>{formatFluentMessage(l10n, 'lanes-studio-agent-toggle')}</span>
+        </button>
+      </div>
+    </div>
+  );
+}

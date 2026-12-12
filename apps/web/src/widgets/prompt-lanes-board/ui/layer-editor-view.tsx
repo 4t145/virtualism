@@ -187,7 +187,8 @@ export function LayerEditorView({
             <FileCode2 className="h-3.5 w-3.5 shrink-0 text-accent-primary" aria-hidden="true" />
             <span className="font-semibold text-fg-primary">
               {formatFluentMessage(l10n, 'lanes-local-layer-banner-title', {
-                title: layer.title.trim() || layer.id,
+                title:
+                  layer.title.trim() || formatFluentMessage(l10n, 'lanes-studio-untitled-layer'),
               })}
             </span>
             <Badge variant="accent" className="px-1.5 py-0 text-[10px]">

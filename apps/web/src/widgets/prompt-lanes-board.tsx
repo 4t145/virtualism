@@ -68,6 +68,7 @@ import {
   type LayerPickerMode,
 } from './prompt-lanes-board/ui/layer-picker-dialog.tsx';
 import { StackWorkbenchPane } from './prompt-lanes-board/ui/stack-workbench-pane.tsx';
+import { StudioBottomBar } from './prompt-lanes-board/ui/studio-bottom-bar.tsx';
 import { StudioExplorerPane } from './prompt-lanes-board/ui/studio-explorer-pane.tsx';
 import { StudioHeaderBar } from './prompt-lanes-board/ui/studio-header-bar.tsx';
 import {
@@ -244,6 +245,9 @@ export function PromptLanesBoardWidget({
 
   const [explorerOpen, setExplorerOpen] = useState<boolean>(
     () => readPersistedWorkspace()?.explorerOpen ?? true,
+  );
+  const [stackWorkbenchOpen, setStackWorkbenchOpen] = useState<boolean>(
+    () => readPersistedWorkspace()?.stackWorkbenchOpen ?? true,
   );
   const [studioAgentOpen, setStudioAgentOpen] = useState<boolean>(
     () => readPersistedWorkspace()?.studioAgentOpen ?? false,
@@ -602,6 +606,7 @@ export function PromptLanesBoardWidget({
       focus: state.focus,
       activeTab: state.activePrimitiveTab,
       explorerOpen,
+      stackWorkbenchOpen,
       studioAgentOpen,
       ...(studioAgentSessionId !== undefined ? { studioAgentSessionId } : {}),
     });
@@ -611,6 +616,7 @@ export function PromptLanesBoardWidget({
     state.focus,
     state.activePrimitiveTab,
     explorerOpen,
+    stackWorkbenchOpen,
     studioAgentOpen,
     studioAgentSessionId,
   ]);
@@ -1411,18 +1417,11 @@ export function PromptLanesBoardWidget({
         {...(state.focusedLocalLayer !== undefined
           ? { focusedLocalLayer: state.focusedLocalLayer.layer }
           : {})}
-        explorerOpen={explorerOpen}
         docPropsOpen={docPropsOpen}
-        studioAgentOpen={studioAgentOpen}
-        autoSaveStatus={state.autoSaveStatus}
-        hasPendingDirty={state.dirtyLayerIds.length > 0}
-        {...(state.autoSaveError !== undefined ? { autoSaveError: state.autoSaveError } : {})}
         launchingSession={launchingSession}
         availableOpenings={activeOpenings}
         selectedOpeningId={effectiveOpeningId}
-        onToggleExplorer={() => setExplorerOpen((prev) => !prev)}
         onToggleDocProps={() => setDocPropsOpen((prev) => !prev)}
-        onToggleStudioAgent={() => setStudioAgentOpen((prev) => !prev)}
         onSelectProjectRoot={() => store.selectSelfLayer()}
         onUpdateTitle={(title) => store.updateDraftMeta({ title })}
         onUpdateKind={(kind) => store.updateDraftMeta({ kind })}
@@ -1433,15 +1432,12 @@ export function PromptLanesBoardWidget({
           setFrontendPreviewOverride(null);
           setFrontendPreviewOpen(true);
         }}
-        onRetryAutoSave={() => {
-          void flushAutoSave();
-        }}
         onStartSession={handleStartSession}
       />
 
-      {/* Unified Full-Height 3-Pane IDE Body */}
+      {/* Unified Full-Height 4-Zone IDE Body */}
       <div data-geometric-studio-grid="true" className="flex min-h-0 flex-1 overflow-hidden">
-        {/* ② Column 1: Two-Section IDE Resource Explorer (`我的项目` + `公共模块库`) */}
+        {/* ② Left Panel 1: 2-Tab IDE Resource Explorer (`我的项目` | `模块库`) */}
         {explorerOpen && (
           <StudioExplorerPane
             catalog={state.catalog}
@@ -1477,28 +1473,30 @@ export function PromptLanesBoardWidget({
           />
         )}
 
-        {/* ③ Column 2: Project / Module Layer Stack Workbench */}
-        <StackWorkbenchPane
-          draft={state.activeWork.draft}
-          isProjectRoot={isProjectRoot}
-          selfOccupancy={state.selfOccupancy}
-          baseEntryIds={state.baseEntryIds}
-          stackTree={state.stackTree}
-          totalLayerCount={state.totalLayerCount}
-          focus={state.focus}
-          creatingLocalLayer={creatingItem}
-          onSelectMergedOverview={() => store.selectMergedOverview()}
-          onSelectSelfLayer={() => store.selectSelfLayer()}
-          onSelectStackLayer={(layerId) => store.selectStackLayer(layerId)}
-          onRemoveBaseLayer={handleRemoveStackLayer}
-          onMoveBaseLayer={(layerId, direction) => store.moveBaseLayer(layerId, direction)}
-          onReorderBaseLayer={(sourceLayerId, targetIndex) =>
-            store.reorderBaseLayer(sourceLayerId, targetIndex)
-          }
-          onClearBaseLayers={() => store.clearBaseLayers()}
-          onCreateProjectLocalLayer={() => handleCreateLocalLayer()}
-          onOpenBasePicker={() => setLayerPickerMode('add-base')}
-        />
+        {/* ③ Left Panel 2: Collapsible Project / Module Layer Stack Workbench */}
+        {stackWorkbenchOpen && (
+          <StackWorkbenchPane
+            draft={state.activeWork.draft}
+            isProjectRoot={isProjectRoot}
+            selfOccupancy={state.selfOccupancy}
+            baseEntryIds={state.baseEntryIds}
+            stackTree={state.stackTree}
+            totalLayerCount={state.totalLayerCount}
+            focus={state.focus}
+            creatingLocalLayer={creatingItem}
+            onSelectMergedOverview={() => store.selectMergedOverview()}
+            onSelectSelfLayer={() => store.selectSelfLayer()}
+            onSelectStackLayer={(layerId) => store.selectStackLayer(layerId)}
+            onRemoveBaseLayer={handleRemoveStackLayer}
+            onMoveBaseLayer={(layerId, direction) => store.moveBaseLayer(layerId, direction)}
+            onReorderBaseLayer={(sourceLayerId, targetIndex) =>
+              store.reorderBaseLayer(sourceLayerId, targetIndex)
+            }
+            onClearBaseLayers={() => store.clearBaseLayers()}
+            onCreateProjectLocalLayer={() => handleCreateLocalLayer()}
+            onOpenBasePicker={() => setLayerPickerMode('add-base')}
+          />
+        )}
 
         {/* ④ Column 3: Spacious Content Canvas */}
         <section
@@ -1571,7 +1569,7 @@ export function PromptLanesBoardWidget({
           {renderRightDetailPane()}
         </section>
 
-        {/* ⑤ Column 5: Collapsible Studio AI Agent Copilot Dock */}
+        {/* ⑤ Right Panel: Collapsible Studio AI Agent Copilot Dock */}
         {studioAgentOpen && (
           <StudioAgentPane
             controller={studioAgentController}
@@ -1590,6 +1588,25 @@ export function PromptLanesBoardWidget({
           />
         )}
       </div>
+
+      {/* ⑥ Dedicated 32px IDE Bottom Function Bar (all panel toggles + status telemetry) */}
+      <StudioBottomBar
+        explorerOpen={explorerOpen}
+        stackWorkbenchOpen={stackWorkbenchOpen}
+        studioAgentOpen={studioAgentOpen}
+        autoSaveStatus={state.autoSaveStatus}
+        hasPendingDirty={state.dirtyLayerIds.length > 0}
+        {...(state.autoSaveError !== undefined ? { autoSaveError: state.autoSaveError } : {})}
+        totalLayerCount={state.totalLayerCount}
+        estimatedPrefixTokens={state.estimatedPrefixTokens}
+        onToggleExplorer={() => setExplorerOpen((prev) => !prev)}
+        onToggleStackWorkbench={() => setStackWorkbenchOpen((prev) => !prev)}
+        onToggleStudioAgent={() => setStudioAgentOpen((prev) => !prev)}
+        onRetryAutoSave={() => {
+          void flushAutoSave();
+        }}
+        onOpenCompilePreview={() => setCompilePreviewOpen(true)}
+      />
 
       {/* Document / Layer Properties Modal Dialog */}
       <DocPropertiesDrawer

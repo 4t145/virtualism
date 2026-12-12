@@ -974,6 +974,7 @@ function computePreviewRpcPayload(
  */
 export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
   const dirtyVersions = new Map<LayerId, number>();
+  const clearedTitleIds = new Set<LayerId>();
   let mutationSeq = 0;
 
   const initialWork = createBlankWork([]);
@@ -1153,13 +1154,17 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
         prevMap.set(layer.id, layer);
       }
 
-      // Preserve any locally dirty layers so background server refreshes never clobber edits.
+      // Preserve any locally dirty layers (and intentionally cleared inline titles) so
+      // background server refreshes / `onLayersPersisted` echoes never clobber active edits.
       const mergedMap = new Map<LayerId, PromptLayerDef>();
       for (const serverLayer of layers) {
         const cleaned = normalizePromptLayer(serverLayer);
         if (dirtyVersions.has(cleaned.id)) {
           const localDirty = prevMap.get(cleaned.id);
           mergedMap.set(cleaned.id, localDirty ?? cleaned);
+        } else if (clearedTitleIds.has(cleaned.id)) {
+          const preservedTitle = prevMap.get(cleaned.id)?.title ?? '';
+          mergedMap.set(cleaned.id, { ...cleaned, title: preservedTitle });
         } else {
           mergedMap.set(cleaned.id, cleaned);
         }
@@ -1177,6 +1182,7 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
       const existingIds = nextCatalog.map((layer) => layer.id);
 
       if (initialBaseStack !== undefined) {
+        clearedTitleIds.clear();
         const validIds = dedupeValidLayerIds(initialBaseStack, mergedMap);
         const compositeWork = createBlankWork(existingIds, {
           includes: validIds,
@@ -1195,6 +1201,9 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
       if (nextWork.isNew && !nextWork.hasCustomId && mergedMap.has(nextWork.draft.id)) {
         const prefix = resolveLayerKind(nextWork.draft) === 'vrecipe' ? 'project' : 'layer';
         const nonCollidingId = deriveLayerSlugId(nextWork.draft.title, prefix, existingIds);
+        if (clearedTitleIds.delete(nextWork.draft.id)) {
+          clearedTitleIds.add(nonCollidingId);
+        }
         nextWork = {
           ...nextWork,
           draft: { ...nextWork.draft, id: nonCollidingId },
@@ -1202,9 +1211,18 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
       } else if (!nextWork.isNew && !dirtyVersions.has(nextWork.draft.id)) {
         const refreshed = mergedMap.get(nextWork.draft.id);
         if (refreshed !== undefined) {
+          const preservedDraft = clearedTitleIds.has(nextWork.draft.id)
+            ? {
+                ...refreshed,
+                title:
+                  prev.activeWork.draft.title.trim().length === 0
+                    ? prev.activeWork.draft.title
+                    : '',
+              }
+            : refreshed;
           nextWork = {
             ...nextWork,
-            draft: refreshed,
+            draft: preservedDraft,
             isDirty: false,
           };
         }
@@ -1220,6 +1238,7 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
     startCreateNewLayer(
       options?: Readonly<{ readonly folder?: string; readonly kind?: LayerKind }>,
     ): void {
+      clearedTitleIds.clear();
       const prev = store.getSnapshot();
       const blankWork = createBlankWork(
         prev.catalog.map((l) => l.id),
@@ -1254,6 +1273,7 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
         return this.openProjectLocalLayer(target.ownerProjectId, target.id, options?.tab);
       }
 
+      clearedTitleIds.clear();
       const cleanedDraft = normalizePromptLayer(structuredClone(target));
       const nextWork: ActiveLayerEditorState = {
         isNew: false,
@@ -1286,6 +1306,7 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
       ) {
         return false;
       }
+      clearedTitleIds.clear();
       const nextWork: ActiveLayerEditorState = {
         isNew: false,
         originalId: project.id,
@@ -1303,6 +1324,7 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
     },
 
     openWorkWithBaseStack(layerIds: readonly LayerId[]): void {
+      clearedTitleIds.clear();
       const prev = store.getSnapshot();
       const catalogMap = new Map<LayerId, PromptLayerDef>();
       for (const layer of prev.catalog) {
@@ -1375,6 +1397,7 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
     resetActiveWorkDraft(): void {
       const prev = store.getSnapshot();
       if (prev.activeWork.isNew) {
+        clearedTitleIds.delete(prev.activeWork.draft.id);
         const blank = createBlankWork(prev.catalog.map((l) => l.id));
         recompute({
           activeWork: blank,
@@ -1392,6 +1415,7 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
       const prev = store.getSnapshot();
       const cleanedSaved = normalizePromptLayer(structuredClone(savedLayer));
       dirtyVersions.delete(cleanedSaved.id);
+      clearedTitleIds.clear();
       const nextCatalog = upsertLayerInCatalog(prev.catalog, cleanedSaved);
       const nextWork: ActiveLayerEditorState = {
         isNew: false,
@@ -1421,6 +1445,9 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
       for (const saved of savedLayers) {
         const cleaned = normalizePromptLayer(structuredClone(saved));
         dirtyVersions.delete(cleaned.id);
+        if (cleaned.title.trim().length > 0) {
+          clearedTitleIds.delete(cleaned.id);
+        }
         nextCatalog = upsertLayerInCatalog(nextCatalog, cleaned);
       }
 
@@ -1463,6 +1490,9 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
       for (const rawLayer of mutatedLayers) {
         const cleaned = normalizePromptLayer(structuredClone(rawLayer));
         dirtyVersions.delete(cleaned.id);
+        if (rawLayer.title.trim().length > 0) {
+          clearedTitleIds.delete(cleaned.id);
+        }
         nextCatalog = upsertLayerInCatalog(nextCatalog, cleaned);
         mutatedMap.set(cleaned.id, cleaned);
       }
@@ -1471,6 +1501,7 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
       if (removedSet.size > 0) {
         for (const deletedId of removedSet) {
           dirtyVersions.delete(deletedId);
+          clearedTitleIds.delete(deletedId);
           mutatedMap.delete(deletedId);
         }
         nextCatalog = nextCatalog
@@ -1561,6 +1592,7 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
       const removedSet = new Set<LayerId>(layerIds);
       for (const id of removedSet) {
         dirtyVersions.delete(id);
+        clearedTitleIds.delete(id);
       }
 
       const nextCatalog = prev.catalog
@@ -1580,6 +1612,7 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
         removedSet.has(prev.activeWork.originalId);
 
       if (activeWasRemoved) {
+        clearedTitleIds.clear();
         const fallbackRoot =
           nextCatalog.find((layer) => isTopLevelProject(layer)) ??
           nextCatalog.find((layer) => layer.ownerProjectId === undefined);
@@ -1668,12 +1701,15 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
           dirtyVersions.delete(layerId);
           const serverLayer = savedMap.get(layerId);
           const inMemory = nextCatalog.find((item) => item.id === layerId);
-          // Avoid snapping an actively cleared title input back to the fallback placeholder while typing.
-          if (
-            serverLayer !== undefined &&
-            (inMemory === undefined || inMemory.title.trim().length > 0)
-          ) {
-            nextCatalog = upsertLayerInCatalog(nextCatalog, serverLayer);
+          // Avoid snapping an actively cleared title input back to the server fallback title while typing.
+          if (serverLayer !== undefined) {
+            const keepClearedTitle =
+              clearedTitleIds.has(layerId) ||
+              (inMemory !== undefined && inMemory.title.trim().length === 0);
+            const mergedLayer: PromptLayerDef = keepClearedTitle
+              ? { ...serverLayer, title: inMemory?.title ?? '' }
+              : serverLayer;
+            nextCatalog = upsertLayerInCatalog(nextCatalog, mergedLayer);
           }
         }
       }
@@ -1865,6 +1901,13 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
       if (prev.focus.kind === 'local-layer' && prev.focusedLocalLayer !== undefined) {
         const local = prev.focusedLocalLayer.layer;
         const nextTitle = patch.title ?? local.title;
+        if (patch.title !== undefined) {
+          if (patch.title.trim().length === 0) {
+            clearedTitleIds.add(local.id);
+          } else {
+            clearedTitleIds.delete(local.id);
+          }
+        }
         const nextSummary = Object.hasOwn(patch, 'summary') ? patch.summary : local.summary;
         const nextTags = Object.hasOwn(patch, 'tags') ? normalizeLayerTags(patch.tags) : local.tags;
 
@@ -1919,6 +1962,21 @@ export function createLayerAlgebraStore(): LayerAlgebraWorkbenchStore {
       const nextTags = Object.hasOwn(patch, 'tags')
         ? normalizeLayerTags(patch.tags)
         : work.draft.tags;
+
+      const resolvedTargetId = work.isNew ? nextId : work.draft.id;
+      if (work.isNew && nextId !== work.draft.id) {
+        const hadCleared = clearedTitleIds.delete(work.draft.id);
+        if (hadCleared && patch.title === undefined) {
+          clearedTitleIds.add(resolvedTargetId);
+        }
+      }
+      if (patch.title !== undefined) {
+        if (patch.title.trim().length === 0) {
+          clearedTitleIds.add(resolvedTargetId);
+        } else {
+          clearedTitleIds.delete(resolvedTargetId);
+        }
+      }
 
       mutateRootLayer(
         (draft) => {
