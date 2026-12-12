@@ -260,5 +260,8 @@
     - id: virtualism-layer-frame
       name: '@virtualism/layer-frame'
 
+    - id: virtualism-showcase-changan
+      name: '@virtualism/showcase-changan'
+
     - id: virtualism-web
       name: '@virtualism/web'

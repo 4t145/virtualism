@@ -532,7 +532,7 @@ describe('dsh.client bundle builder (scripts/build-client-bundle.mjs)', () => {
 });
 
 describe('Phase 1–4 full host & web profile (profiles/virtualism + @virtualism/bundle)', () => {
-  it('declares @virtualism/bundle in profiles/virtualism, validates packages/bundle/cordis.patch.yml, and composes universal core + @virtualism/layer-frame stdlib with ZERO demos and host coding/UI disabled', async () => {
+  it('declares @virtualism/bundle in profiles/virtualism, validates packages/bundle/cordis.patch.yml, and composes universal core + @virtualism/layer-frame stdlib + @virtualism/showcase-changan flagship with ZERO demos and host coding/UI disabled', async () => {
     const repoRoot = path.resolve(import.meta.dirname, '..');
     const pkgRaw = JSON.parse(
       fs.readFileSync(path.join(repoRoot, 'profiles/virtualism/package.json'), 'utf8'),
@@ -553,6 +553,7 @@ describe('Phase 1–4 full host & web profile (profiles/virtualism + @virtualism
       '@virtualism/multi-actor',
       '@virtualism/compaction-rp',
       '@virtualism/layer-frame',
+      '@virtualism/showcase-changan',
       '@virtualism/web',
     ]) {
       expect(pkgRaw.dependencies?.[workspacePkg]).toBe('workspace:*');
@@ -646,6 +647,7 @@ describe('Phase 1–4 full host & web profile (profiles/virtualism + @virtualism
       '@virtualism/multi-actor',
       '@virtualism/compaction-rp',
       '@virtualism/layer-frame',
+      '@virtualism/showcase-changan',
       '@virtualism/web',
     ]) {
       expect(bundlePatchYml).toContain(`name: '${corePluginName}'`);
@@ -720,6 +722,7 @@ describe('Phase 1–4 full host & web profile (profiles/virtualism + @virtualism
     expect(activeIds.has('ui-settings')).toBe(true);
 
     expect(activeIds.has('virtualism-layer-frame')).toBe(true);
+    expect(activeIds.has('virtualism-showcase-changan')).toBe(true);
 
     for (const requiredActiveName of [
       '@deepseek-ai/dsh-session-persistence-sqlite',
@@ -729,6 +732,7 @@ describe('Phase 1–4 full host & web profile (profiles/virtualism + @virtualism
       '@virtualism/multi-actor',
       '@virtualism/compaction-rp',
       '@virtualism/layer-frame',
+      '@virtualism/showcase-changan',
       '@virtualism/web',
     ]) {
       expect(activeNames.has(requiredActiveName)).toBe(true);
@@ -914,6 +918,7 @@ describe('Phase 1–4 full host & web profile (profiles/virtualism + @virtualism
       './packages/multi-actor',
       './packages/compaction-rp',
       './packages/layer-frame',
+      './packages/showcase-changan',
       './packages/bundle',
       './apps/web',
     ]);

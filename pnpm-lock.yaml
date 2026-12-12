@@ -358,6 +358,9 @@ importers:
       '@virtualism/prompt-composer':
         specifier: workspace:*
         version: link:../prompt-composer
+      '@virtualism/showcase-changan':
+        specifier: workspace:*
+        version: link:../showcase-changan
       '@virtualism/state-mechanics':
         specifier: workspace:*
         version: link:../state-mechanics
@@ -551,6 +554,37 @@ importers:
         specifier: ^4.1.12
         version: 4.1.12(@opentelemetry/api@1.10.0)(@types/node@24.19.4)(happy-dom@21.0.4)(vite@8.4.1(@types/node@24.19.4)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))
 
+  packages/showcase-changan:
+    dependencies:
+      '@deepseek-ai/cordis':
+        specifier: ~4.2.0-alpha.3
+        version: 4.2.0-alpha.3(@deepseek-ai/cordis-plugin-include@1.2.0-alpha.3)(@deepseek-ai/cordis-plugin-loader@1.2.0-alpha.3)
+      '@deepseek-ai/schemastery':
+        specifier: ~3.20.0-alpha.3
+        version: 3.20.0-alpha.3
+      '@virtualism/assets':
+        specifier: workspace:*
+        version: link:../assets
+      '@virtualism/layer-frame':
+        specifier: workspace:*
+        version: link:../layer-frame
+      '@virtualism/shared':
+        specifier: workspace:*
+        version: link:../shared
+    devDependencies:
+      '@types/node':
+        specifier: ^24.19.4
+        version: 24.19.4
+      '@virtualism/state-mechanics':
+        specifier: workspace:*
+        version: link:../state-mechanics
+      happy-dom:
+        specifier: ^21.0.4
+        version: 21.0.4
+      vitest:
+        specifier: ^4.1.12
+        version: 4.1.12(@opentelemetry/api@1.10.0)(@types/node@24.19.4)(happy-dom@21.0.4)(vite@8.4.1(@types/node@24.19.4)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))
+
   packages/state-mechanics:
     dependencies:
       '@deepseek-ai/cordis':
@@ -635,6 +669,9 @@ importers:
       '@virtualism/prompt-composer':
         specifier: workspace:*
         version: link:../../packages/prompt-composer
+      '@virtualism/showcase-changan':
+        specifier: workspace:*
+        version: link:../../packages/showcase-changan
       '@virtualism/state-mechanics':
         specifier: workspace:*
         version: link:../../packages/state-mechanics

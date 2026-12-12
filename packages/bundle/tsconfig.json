@@ -12,6 +12,7 @@
     { "path": "../multi-actor" },
     { "path": "../prompt-composer" },
     { "path": "../shared" },
+    { "path": "../showcase-changan" },
     { "path": "../state-mechanics" },
     { "path": "../../apps/web" }
   ]

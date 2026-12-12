@@ -1,0 +1,29 @@
+{
+  "name": "@virtualism/showcase-changan",
+  "version": "0.1.0",
+  "description": "Virtualism flagship built-in showcase: 长安十二刻 · 上元灯劫",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./lib/index.d.ts",
+      "default": "./lib/index.js"
+    }
+  },
+  "files": [
+    "lib"
+  ],
+  "dependencies": {
+    "@deepseek-ai/cordis": "~4.2.0-alpha.3",
+    "@deepseek-ai/schemastery": "~3.20.0-alpha.3",
+    "@virtualism/assets": "workspace:*",
+    "@virtualism/layer-frame": "workspace:*",
+    "@virtualism/shared": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.4",
+    "@virtualism/state-mechanics": "workspace:*",
+    "happy-dom": "^21.0.4",
+    "vitest": "^4.1.12"
+  }
+}

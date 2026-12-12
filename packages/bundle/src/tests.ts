@@ -104,6 +104,7 @@ describe('@virtualism/bundle DSH manifest and metadata contract', () => {
 
     expect(manifest.name).toBe(BUNDLE_PACKAGE_NAME);
     expect(manifest.dependencies?.['@virtualism/layer-frame']).toBe('workspace:*');
+    expect(manifest.dependencies?.['@virtualism/showcase-changan']).toBe('workspace:*');
     expect(
       Object.keys(manifest.dependencies ?? {}).filter((dep) => dep.startsWith('@virtualism/demo-')),
     ).toEqual([]);
@@ -120,10 +121,12 @@ describe('@virtualism/bundle DSH manifest and metadata contract', () => {
     const parsedPatches = appBoot.loadOverlayPatches('virtualism', patchPaths[0] ?? '');
     expect(parsedPatches.length).toBeGreaterThan(0);
 
-    // Ensure @virtualism/layer-frame stdlib is bundled and zero demo references exist inside @virtualism/bundle's patch layer
+    // Ensure @virtualism/layer-frame stdlib and the flagship showcase are bundled, and zero demo references exist inside @virtualism/bundle's patch layer
     const patchRaw = fs.readFileSync(patchPaths[0] ?? '', 'utf8');
     expect(patchRaw).toContain('id: virtualism-layer-frame');
     expect(patchRaw).toContain("name: '@virtualism/layer-frame'");
+    expect(patchRaw).toContain('id: virtualism-showcase-changan');
+    expect(patchRaw).toContain("name: '@virtualism/showcase-changan'");
     expect(patchRaw).not.toContain('@virtualism/demo-');
 
     // Verify readPluginMeta resolves localized title/description and base64 SVG icon with zero error
@@ -188,6 +191,13 @@ describe('initVirtualismProfile', () => {
         activeRows.some(
           (row) =>
             row['id'] === 'virtualism-layer-frame' && row['name'] === '@virtualism/layer-frame',
+        ),
+      ).toBe(true);
+      expect(
+        activeRows.some(
+          (row) =>
+            row['id'] === 'virtualism-showcase-changan' &&
+            row['name'] === '@virtualism/showcase-changan',
         ),
       ).toBe(true);
       expect(

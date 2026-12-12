@@ -23,6 +23,7 @@
     "@virtualism/layer-frame": "workspace:*",
     "@virtualism/multi-actor": "workspace:*",
     "@virtualism/prompt-composer": "workspace:*",
+    "@virtualism/showcase-changan": "workspace:*",
     "@virtualism/state-mechanics": "workspace:*",
     "@virtualism/web": "workspace:*"
   }

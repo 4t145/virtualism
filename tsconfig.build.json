@@ -8,6 +8,7 @@
     { "path": "./packages/multi-actor" },
     { "path": "./packages/compaction-rp" },
     { "path": "./packages/layer-frame" },
+    { "path": "./packages/showcase-changan" },
     { "path": "./packages/bundle" },
     { "path": "./apps/web" }
   ]

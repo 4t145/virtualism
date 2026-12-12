@@ -16,6 +16,7 @@ COPY packages/state-mechanics/package.json ./packages/state-mechanics/
 COPY packages/multi-actor/package.json ./packages/multi-actor/
 COPY packages/compaction-rp/package.json ./packages/compaction-rp/
 COPY packages/layer-frame/package.json ./packages/layer-frame/
+COPY packages/showcase-changan/package.json ./packages/showcase-changan/
 COPY packages/bundle/package.json ./packages/bundle/
 COPY apps/web/package.json ./apps/web/
 COPY profiles/virtualism/package.json ./profiles/virtualism/
