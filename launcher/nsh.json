@@ -1,0 +1,22 @@
+{
+  "name": "Virtualism",
+  "id": "com.virtualism.launcher",
+  "version": "0.1.0",
+  "build": 1,
+  "nsh": ">=0.9",
+  "icon": "assets/icon.png",
+  "singleInstance": true,
+  "locales": ["zh-CN", "en-US"],
+  "theme": "theme.json",
+  "window": {
+    "title": "Virtualism",
+    "defaultSize": {
+      "width": 760,
+      "height": 560
+    },
+    "minSize": {
+      "width": 640,
+      "height": 480
+    }
+  }
+}
