@@ -75,6 +75,7 @@ import {
   normalizePromptLayer,
   validateTier0Eligibility,
 } from './model/layer-algebra-store.ts';
+import { buildSaveModulePlan, materializeFoldedToModule } from './model/save-module.ts';
 import {
   computeCapabilityDiffs,
   computeLineDiff,
@@ -3524,6 +3525,701 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
       ).toBe('true');
 
       remountedView.unmount();
+    } finally {
+      clearPersistedWorkspace();
+      disposeAgentI18n();
+      disposeBundleI18n();
+      disposeLanesI18n();
+      i18nCtrl.dispose();
+      themeCtrl.dispose();
+    }
+  });
+
+  it('plans atomic project-self extraction, local-layer linking, dependency-flattened copies, and custom folder persistence cleanly', () => {
+    const baseLore: PromptLayerDef = {
+      id: parseLayerId('base-lore'),
+      version: '1.0.0',
+      title: 'Base Lore',
+      kind: 'vlayer',
+      sections: {
+        'world:base': { slot: 'preamble', content: 'Ancient mist harbor.' },
+      },
+      triggers: {
+        'trig-bell': { anchors: ['bell'], content: 'Harbor bell rings thrice.' },
+      },
+      state: {
+        fieldsPatch: {
+          fogLevel: { kind: 'integer', min: 0, max: 10, visibility: 'public' },
+        },
+        initialStateMerge: { fogLevel: 3 },
+      },
+    };
+
+    const localLayer: PromptLayerDef = {
+      id: parseLayerId('local-weather'),
+      version: '1.0.0',
+      title: 'Harbor Weather',
+      kind: 'vlayer',
+      ownerProjectId: parseLayerId('proj-mist'),
+      sections: {
+        'env:weather': { slot: 'body', content: 'Freezing sleet lashes the pier.' },
+      },
+    };
+
+    const project: PromptLayerDef = {
+      id: parseLayerId('proj-mist'),
+      version: '1.0.0',
+      title: 'Mistport Chronicles',
+      kind: 'vrecipe',
+      includes: [baseLore.id, localLayer.id],
+      sections: {
+        'story:hook': { slot: 'postamble', content: 'A lantern flickers on Pier 9.' },
+      },
+      triggers: {
+        'trig-lantern': { anchors: ['lantern'], content: 'The wick burns blue.' },
+      },
+      state: {
+        initialStateMerge: { fogLevel: 7 },
+      },
+      capabilities: {
+        [BUILTIN_CAPABILITY_IDS.dramaXml]: true,
+      },
+      tables: {
+        clues: { pier9: 'silver-key' },
+      },
+      scripts: {
+        'calc-fog': { id: 'calc-fog', code: 'return state.fogLevel + 1;' },
+      },
+      sandboxUi: {
+        title: 'Fog Meter',
+        html: '<div>Fog</div>',
+        mode: 'hud',
+      },
+      permissions: {
+        storage: true,
+      },
+    };
+
+    const catalog = [baseLore, localLayer, project];
+    const foldedBefore = foldLayerStack([baseLore, localLayer, project]);
+
+    // 1. Extract project `★ Self` into standalone `vlayer` and mount onto `project.includes`
+    const selfPlan = buildSaveModulePlan(
+      {
+        kind: 'project-self',
+        project,
+        meta: {
+          id: parseLayerId('mod-mist-hook'),
+          title: 'Mist Hook Module',
+          folder: 'worlds/mistport',
+          tags: ['mystery', 'intro'],
+        },
+        extractAndMount: true,
+      },
+      catalog,
+    );
+    expect(selfPlan.newModule.kind).toBe('vlayer');
+    expect(selfPlan.newModule.includes).toBeUndefined();
+    expect(selfPlan.newModule.ownerProjectId).toBeUndefined();
+    expect(selfPlan.newModule.folder).toBe('worlds/mistport');
+    expect(selfPlan.newModule.tags).toEqual(['mystery', 'intro']);
+    expect(selfPlan.layersToSave).toHaveLength(2);
+    const updatedProj = selfPlan.layersToSave[1];
+    expect(updatedProj).toBeDefined();
+    if (updatedProj !== undefined) {
+      expect(updatedProj.includes).toEqual([baseLore.id, localLayer.id, selfPlan.newModule.id]);
+      expect(hasOwnLayerPatches(updatedProj)).toBe(false);
+      const foldedAfter = foldLayerStack([baseLore, localLayer, selfPlan.newModule, updatedProj]);
+      expect(foldedAfter.sections).toEqual(foldedBefore.sections);
+      expect(foldedAfter.triggers).toEqual(foldedBefore.triggers);
+      expect(foldedAfter.initialWorldState).toEqual(foldedBefore.initialWorldState);
+      expect(foldedAfter.capabilities).toEqual(foldedBefore.capabilities);
+      expect(foldedAfter.tables).toEqual(foldedBefore.tables);
+      expect(foldedAfter.scripts).toEqual(foldedBefore.scripts);
+      expect(foldedAfter.sandboxUi).toEqual(foldedBefore.sandboxUi);
+      expect(foldedAfter.permissions).toEqual(foldedBefore.permissions);
+    }
+
+    // 2. Link local layer -> replaces localLayer.id in project.includes and schedules delete
+    const linkPlan = buildSaveModulePlan(
+      {
+        kind: 'local-layer',
+        projectId: project.id,
+        layer: localLayer,
+        meta: {
+          id: parseLayerId('mod-weather'),
+          title: 'Shared Harbor Weather',
+          folder: 'mechanics/weather',
+          tags: ['weather'],
+        },
+        linkToCurrentProject: true,
+      },
+      catalog,
+    );
+    expect(linkPlan.newModule.ownerProjectId).toBeUndefined();
+    expect(linkPlan.newModule.kind).toBe('vlayer');
+    expect(linkPlan.layerIdToDelete).toBe(localLayer.id);
+    expect(linkPlan.layersToSave[1]?.includes).toEqual([baseLore.id, linkPlan.newModule.id]);
+
+    // 3. Flatten dependencies into a standalone single-layer module via `layer-copy`
+    const mergedCopyPlan = buildSaveModulePlan(
+      {
+        kind: 'layer-copy',
+        sourceLayer: project,
+        meta: {
+          id: parseLayerId('mod-mist-all-in-one'),
+          title: 'Mistport All-in-One',
+        },
+        mergeDependencies: true,
+      },
+      catalog,
+    );
+    expect(mergedCopyPlan.newModule.includes).toBeUndefined();
+    expect(mergedCopyPlan.newModule.kind).toBe('vlayer');
+    const foldedMaterialized = foldLayerStack([mergedCopyPlan.newModule]);
+    expect(foldedMaterialized.sections.map((s) => ({ id: s.id, content: s.content }))).toEqual(
+      foldedBefore.sections.map((s) => ({ id: s.id, content: s.content })),
+    );
+    expect(foldedMaterialized.triggers.map((t) => t.id)).toEqual(
+      foldedBefore.triggers.map((t) => t.id),
+    );
+    expect(foldedMaterialized.initialWorldState).toEqual(foldedBefore.initialWorldState);
+    expect(
+      materializeFoldedToModule(foldedBefore, { id: parseLayerId('mat-check'), title: 'Check' })
+        .kind,
+    ).toBe('vlayer');
+
+    // 4. Custom folders persist & normalize cleanly via workspace-persistence
+    clearPersistedWorkspace();
+    writePersistedWorkspace({
+      customProjectFolders: [' campaigns/noir/ ', 'campaigns/noir', 'sci-fi'],
+      customLibraryFolders: ['mechanics/dice', '  '],
+    });
+    const persisted = readPersistedWorkspace();
+    expect(persisted?.customProjectFolders).toEqual(['campaigns/noir', 'sci-fi']);
+    expect(persisted?.customLibraryFolders).toEqual(['mechanics/dice']);
+    clearPersistedWorkspace();
+  });
+
+  it('supports SaveModuleDialog for Project self-layer extraction and local-layer promotion with linking', async () => {
+    clearPersistedWorkspace();
+    const themeCtrl = createTavernThemeService();
+    const i18nCtrl = createTavernI18nService({ initialLocale: 'en-US' });
+    const disposeLanesI18n = i18nCtrl.service.registerResources({
+      namespace: 'widgets.prompt-lanes-board',
+      resources: { 'en-US': promptLanesEnUs, 'zh-CN': promptLanesZhCn },
+    });
+    const disposeBundleI18n = i18nCtrl.service.registerResources({
+      namespace: 'features.bundle-import',
+      resources: { 'en-US': bundleImportEnUs, 'zh-CN': bundleImportZhCn },
+    });
+    const disposeAgentI18n = i18nCtrl.service.registerResources({
+      namespace: 'features.studio-agent',
+      resources: { 'en-US': studioAgentEnUs, 'zh-CN': studioAgentZhCn },
+    });
+    const studioService = createTavernStudioService();
+    const liveSession = createTavernLiveSessionBridge();
+    const a2ui: TavernA2UIService = {
+      getSnapshot: () => ({ revision: 0, componentNames: [] }),
+      subscribe: () => () => undefined,
+      registerCatalogComponent: () => () => undefined,
+      getComponent: () => undefined,
+      listComponentNames: () => [],
+    };
+
+    const projId = parseLayerId('proj-save-mod');
+    const localId = parseLayerId('local-weather-1');
+    const existingLibId = parseLayerId('lib-tone-1');
+
+    const db = new Map<string, PromptLayerDef>([
+      [
+        existingLibId,
+        {
+          id: existingLibId,
+          version: '1.0.0',
+          title: 'Gothic Tone',
+          kind: 'vlayer',
+          folder: 'styles/gothic',
+          sections: {
+            'style:gothic': { slot: 'preamble', content: 'Candlelit shadows.' },
+          },
+        },
+      ],
+      [
+        localId,
+        {
+          id: localId,
+          version: '1.0.0',
+          title: 'Storm Weather Local',
+          kind: 'vlayer',
+          ownerProjectId: projId,
+          sections: {
+            'env:storm': { slot: 'body', content: 'Thunder rolls across the bay.' },
+          },
+        },
+      ],
+      [
+        projId,
+        {
+          id: projId,
+          version: '1.0.0',
+          title: 'Harbor Saga',
+          kind: 'vrecipe',
+          includes: [existingLibId, localId],
+          sections: {
+            'self:hook': { slot: 'postamble', content: 'A stranger knocks at midnight.' },
+          },
+        },
+      ],
+    ]);
+
+    const saveBatchCalls: (readonly PromptLayerDef[])[] = [];
+    const deleteCalls: string[] = [];
+
+    const rpc = createTavernRpcClient({
+      async call(_channel, endpoint, payload) {
+        if (endpoint === 'layers/save') {
+          const parsed = VIRTUALISM_RPC_SCHEMAS['layers/save'].request.parse(payload);
+          db.set(parsed.layer.id, parsed.layer);
+          return { ok: true, value: { layer: parsed.layer } };
+        }
+        if (endpoint === 'layers/saveBatch') {
+          const parsed = VIRTUALISM_RPC_SCHEMAS['layers/saveBatch'].request.parse(payload);
+          saveBatchCalls.push(parsed.layers);
+          for (const layer of parsed.layers) {
+            db.set(layer.id, layer);
+          }
+          return { ok: true, value: { layers: [...parsed.layers] } };
+        }
+        if (endpoint === 'layers/delete') {
+          const parsed = VIRTUALISM_RPC_SCHEMAS['layers/delete'].request.parse(payload);
+          deleteCalls.push(parsed.layerId);
+          db.delete(parsed.layerId);
+          return { ok: true, value: { deleted: true, layerId: parsed.layerId } };
+        }
+        if (endpoint === 'layers/previewStack') {
+          return {
+            ok: true,
+            value: {
+              linearizedLayers: [...db.values()],
+              folded: foldLayerStack([...db.values()]),
+              compiledTier0: 'Compiled',
+              estimatedPrefixTokens: 64,
+            },
+          };
+        }
+        return { ok: false, error: { code: 'UNKNOWN', message: endpoint, details: {} } };
+      },
+    });
+
+    const shellValue: TavernShellContextValue = {
+      theme: themeCtrl.service,
+      i18n: i18nCtrl.service,
+      a2ui,
+      tavernStudio: studioService,
+      liveSession,
+      rpc,
+      remote: {} as TavernShellContextValue['remote'],
+      activePanel: 'canvas',
+      previousWorkspacePanel: 'canvas',
+      activeSettingsSection: 'appearance',
+      setActivePanel: () => undefined,
+      openSettings: () => undefined,
+      setSettingsSection: () => undefined,
+      exitSettings: () => undefined,
+      activeSessionId: undefined,
+      setActiveSessionId: () => undefined,
+      renderSlot: () => null,
+      SessionProvider: ({ children }) => createElement('div', null, children),
+    };
+
+    try {
+      const store = createLayerAlgebraStore();
+      const view = render(
+        createElement(LocalizationProvider, {
+          l10n: i18nCtrl.service.getSnapshot().l10n,
+          children: createElement(TavernShellProvider, {
+            value: shellValue,
+            children: createElement(PromptLanesBoardWidget, {
+              layers: [...db.values()],
+              catalogLoaded: true,
+              initialRecipeId: projId,
+              algebraStore: store,
+            }),
+          }),
+        }),
+      );
+
+      const foldedBeforeExtract = store.getSnapshot().folded;
+
+      // 1. Both LayerEditorView and StackWorkbenchPane expose Save Self Layer as Module
+      const saveSelfBtn = await waitFor(() => {
+        const btn = view.container.querySelector('[data-save-self-as-module="true"]');
+        expect(btn).toBeInstanceOf(HTMLButtonElement);
+        if (!(btn instanceof HTMLButtonElement)) {
+          throw new Error('Expected save-self button');
+        }
+        expect(btn.disabled).toBe(false);
+        return btn;
+      });
+      expect(view.container.querySelector('[data-stack-save-self-module="true"]')).not.toBeNull();
+      expect(
+        view.container.querySelector(`[data-stack-save-local-module="${localId}"]`),
+      ).not.toBeNull();
+
+      // Open SaveModuleDialog for Project `★ Self`
+      fireEvent.click(saveSelfBtn);
+      const selfDialog = await waitFor(() => {
+        const dlg = document.querySelector('[data-save-module-dialog="true"]');
+        expect(dlg).toBeInstanceOf(HTMLElement);
+        if (!(dlg instanceof HTMLElement)) {
+          throw new Error('Expected SaveModuleDialog');
+        }
+        expect(dlg.getAttribute('data-save-module-kind')).toBe('project-self');
+        return dlg;
+      });
+
+      const titleInput = selfDialog.querySelector('[data-save-module-title-input="true"]');
+      if (titleInput instanceof HTMLInputElement) {
+        fireEvent.change(titleInput, { target: { value: 'Midnight Hook Brick' } });
+      }
+      const folderPill = selfDialog.querySelector('[data-save-module-folder-pill="styles/gothic"]');
+      expect(folderPill).not.toBeNull();
+      if (folderPill instanceof HTMLElement) {
+        fireEvent.click(folderPill);
+      }
+      const extractCb = selfDialog.querySelector('[data-save-module-extract-checkbox="true"]');
+      expect(extractCb instanceof HTMLInputElement && extractCb.checked).toBe(true);
+
+      const submitBtn = selfDialog.querySelector('[data-save-module-submit="true"]');
+      if (submitBtn instanceof HTMLElement) {
+        fireEvent.click(submitBtn);
+      }
+
+      await waitFor(() => {
+        expect(document.querySelector('[data-save-module-dialog="true"]')).toBeNull();
+        expect(saveBatchCalls).toHaveLength(1);
+      });
+
+      // Verify new shared module extracted, mounted on project, self patches cleared, folded identical!
+      const savedSelfBatch = saveBatchCalls[0];
+      expect(savedSelfBatch).toHaveLength(2);
+      const extractedMod = savedSelfBatch?.[0];
+      const updatedProj = savedSelfBatch?.[1];
+      expect(extractedMod?.kind).toBe('vlayer');
+      expect(extractedMod?.folder).toBe('styles/gothic');
+      expect(extractedMod?.includes).toBeUndefined();
+      expect(extractedMod?.sections?.['self:hook']?.content).toBe('A stranger knocks at midnight.');
+      expect(updatedProj?.id).toBe(projId);
+      expect(updatedProj?.includes).toEqual([existingLibId, localId, extractedMod?.id]);
+      expect(updatedProj !== undefined && hasOwnLayerPatches(updatedProj)).toBe(false);
+      expect(store.getSnapshot().folded.sections).toEqual(foldedBeforeExtract.sections);
+      const updatedSaveSelfBtn = view.container.querySelector('[data-save-self-as-module="true"]');
+      expect(updatedSaveSelfBtn instanceof HTMLButtonElement && updatedSaveSelfBtn.disabled).toBe(
+        true,
+      );
+
+      // 2. Focus Project-Local Layer and promote/link it via SaveModuleDialog
+      const localStackBtn = view.container.querySelector(`[data-select-layer="${localId}"]`);
+      expect(localStackBtn).not.toBeNull();
+      if (localStackBtn instanceof HTMLElement) {
+        fireEvent.click(localStackBtn);
+      }
+      const saveLocalBtn = await waitFor(() => {
+        const btn = view.container.querySelector(`[data-save-local-as-module="${localId}"]`);
+        expect(btn).toBeInstanceOf(HTMLElement);
+        if (!(btn instanceof HTMLElement)) {
+          throw new Error('Expected save-local button');
+        }
+        return btn;
+      });
+      fireEvent.click(saveLocalBtn);
+
+      const localDialog = await waitFor(() => {
+        const dlg = document.querySelector('[data-save-module-dialog="true"]');
+        expect(dlg).toBeInstanceOf(HTMLElement);
+        if (!(dlg instanceof HTMLElement)) {
+          throw new Error('Expected local SaveModuleDialog');
+        }
+        expect(dlg.getAttribute('data-save-module-kind')).toBe('local-layer');
+        return dlg;
+      });
+      const localTitleInput = localDialog.querySelector('[data-save-module-title-input="true"]');
+      if (localTitleInput instanceof HTMLInputElement) {
+        fireEvent.change(localTitleInput, { target: { value: 'Reusable Storm Weather' } });
+      }
+      const localFolderInput = localDialog.querySelector('[data-save-module-folder-input="true"]');
+      if (localFolderInput instanceof HTMLInputElement) {
+        fireEvent.change(localFolderInput, { target: { value: 'mechanics/weather' } });
+      }
+      const localTagInput = localDialog.querySelector('[data-save-module-tag-input="true"]');
+      if (localTagInput instanceof HTMLInputElement) {
+        fireEvent.change(localTagInput, { target: { value: 'weather, storm' } });
+        fireEvent.keyDown(localTagInput, { key: 'Enter' });
+      }
+      const linkCb = localDialog.querySelector('[data-save-module-link-checkbox="true"]');
+      expect(linkCb instanceof HTMLInputElement && linkCb.checked).toBe(true);
+
+      const localSubmitBtn = localDialog.querySelector('[data-save-module-submit="true"]');
+      if (localSubmitBtn instanceof HTMLElement) {
+        fireEvent.click(localSubmitBtn);
+      }
+
+      await waitFor(() => {
+        expect(document.querySelector('[data-save-module-dialog="true"]')).toBeNull();
+        expect(saveBatchCalls).toHaveLength(2);
+        expect(deleteCalls).toContain(localId);
+      });
+
+      const promotedMod = saveBatchCalls[1]?.[0];
+      const relinkedProj = saveBatchCalls[1]?.[1];
+      expect(promotedMod?.ownerProjectId).toBeUndefined();
+      expect(promotedMod?.folder).toBe('mechanics/weather');
+      expect(promotedMod?.tags).toEqual(['weather', 'storm']);
+      expect(relinkedProj?.includes).toEqual([existingLibId, promotedMod?.id, extractedMod?.id]);
+
+      // Focus switched cleanly to BaseLayerReadonlyView with `[data-save-base-as-module]` action
+      await waitFor(() => {
+        expect(
+          view.container.querySelector(`[data-save-base-as-module="${promotedMod?.id ?? ''}"]`),
+        ).not.toBeNull();
+      });
+
+      view.unmount();
+    } finally {
+      clearPersistedWorkspace();
+      disposeAgentI18n();
+      disposeBundleI18n();
+      disposeLanesI18n();
+      i18nCtrl.dispose();
+      themeCtrl.dispose();
+    }
+  });
+
+  it('supports creating persistent folders, subfolders, quick-creating projects in folders, drag-dropping projects into folders, and deleting empty folders in Projects view', async () => {
+    clearPersistedWorkspace();
+    const themeCtrl = createTavernThemeService();
+    const i18nCtrl = createTavernI18nService({ initialLocale: 'en-US' });
+    const disposeLanesI18n = i18nCtrl.service.registerResources({
+      namespace: 'widgets.prompt-lanes-board',
+      resources: { 'en-US': promptLanesEnUs, 'zh-CN': promptLanesZhCn },
+    });
+    const disposeBundleI18n = i18nCtrl.service.registerResources({
+      namespace: 'features.bundle-import',
+      resources: { 'en-US': bundleImportEnUs, 'zh-CN': bundleImportZhCn },
+    });
+    const disposeAgentI18n = i18nCtrl.service.registerResources({
+      namespace: 'features.studio-agent',
+      resources: { 'en-US': studioAgentEnUs, 'zh-CN': studioAgentZhCn },
+    });
+    const studioService = createTavernStudioService();
+    const liveSession = createTavernLiveSessionBridge();
+    const a2ui: TavernA2UIService = {
+      getSnapshot: () => ({ revision: 0, componentNames: [] }),
+      subscribe: () => () => undefined,
+      registerCatalogComponent: () => () => undefined,
+      getComponent: () => undefined,
+      listComponentNames: () => [],
+    };
+
+    const rootProjId = parseLayerId('proj-root-noir');
+    const rootProj: PromptLayerDef = {
+      id: rootProjId,
+      version: '1.0.0',
+      title: 'Noir Detective',
+      kind: 'vrecipe',
+    };
+
+    const savedLayers: PromptLayerDef[] = [];
+    const moveFolderCalls: { readonly layerIds: readonly string[]; readonly folder: string }[] = [];
+
+    const rpc = createTavernRpcClient({
+      async call(_channel, endpoint, payload) {
+        if (endpoint === 'layers/save') {
+          const parsed = VIRTUALISM_RPC_SCHEMAS['layers/save'].request.parse(payload);
+          savedLayers.push(parsed.layer);
+          return { ok: true, value: { layer: parsed.layer } };
+        }
+        if (endpoint === 'layers/moveFolder') {
+          const parsed = VIRTUALISM_RPC_SCHEMAS['layers/moveFolder'].request.parse(payload);
+          moveFolderCalls.push({ layerIds: [...parsed.layerIds], folder: parsed.folder });
+          return {
+            ok: true,
+            value: {
+              updatedCount: parsed.layerIds.length,
+              ...(parsed.folder.length > 0 ? { folder: parsed.folder } : {}),
+            },
+          };
+        }
+        if (endpoint === 'layers/previewStack') {
+          return {
+            ok: true,
+            value: {
+              linearizedLayers: [rootProj],
+              folded: foldLayerStack([rootProj]),
+              compiledTier0: '',
+              estimatedPrefixTokens: 0,
+            },
+          };
+        }
+        return { ok: false, error: { code: 'UNKNOWN', message: endpoint, details: {} } };
+      },
+    });
+
+    const shellValue: TavernShellContextValue = {
+      theme: themeCtrl.service,
+      i18n: i18nCtrl.service,
+      a2ui,
+      tavernStudio: studioService,
+      liveSession,
+      rpc,
+      remote: {} as TavernShellContextValue['remote'],
+      activePanel: 'canvas',
+      previousWorkspacePanel: 'canvas',
+      activeSettingsSection: 'appearance',
+      setActivePanel: () => undefined,
+      openSettings: () => undefined,
+      setSettingsSection: () => undefined,
+      exitSettings: () => undefined,
+      activeSessionId: undefined,
+      setActiveSessionId: () => undefined,
+      renderSlot: () => null,
+      SessionProvider: ({ children }) => createElement('div', null, children),
+    };
+
+    try {
+      const renderBoard = () =>
+        render(
+          createElement(LocalizationProvider, {
+            l10n: i18nCtrl.service.getSnapshot().l10n,
+            children: createElement(TavernShellProvider, {
+              value: shellValue,
+              children: createElement(PromptLanesBoardWidget, {
+                layers: [rootProj],
+                catalogLoaded: true,
+                initialRecipeId: rootProjId,
+              }),
+            }),
+          }),
+        );
+
+      const view1 = renderBoard();
+
+      // 1. Click dedicated FolderPlus toolbar button in `My Projects`
+      const quickFolderBtn = await waitFor(() => {
+        const btn = view1.container.querySelector('[data-explorer-quick-new-folder="true"]');
+        expect(btn).toBeInstanceOf(HTMLElement);
+        if (!(btn instanceof HTMLElement)) {
+          throw new Error('Expected quick new folder button');
+        }
+        return btn;
+      });
+      fireEvent.click(quickFolderBtn);
+
+      const folderInput = await waitFor(() => {
+        const input = view1.container.querySelector('[data-explorer-new-folder-input="true"]');
+        expect(input).toBeInstanceOf(HTMLInputElement);
+        if (!(input instanceof HTMLInputElement)) {
+          throw new Error('Expected new folder input');
+        }
+        return input;
+      });
+      fireEvent.change(folderInput, { target: { value: 'campaigns/noir' } });
+      const confirmBtn = view1.container.querySelector('[data-explorer-new-folder-confirm="true"]');
+      if (confirmBtn instanceof HTMLElement) {
+        fireEvent.click(confirmBtn);
+      }
+
+      await waitFor(() => {
+        expect(
+          view1.container.querySelector('[data-explorer-folder="campaigns/noir"]'),
+        ).not.toBeNull();
+        expect(readPersistedWorkspace()?.customProjectFolders).toContain('campaigns/noir');
+      });
+
+      // 2. Create nested subfolder via folder row quick action (`data-folder-new-subfolder`)
+      const newSubBtn = view1.container.querySelector(
+        '[data-folder-new-subfolder="campaigns/noir"]',
+      );
+      expect(newSubBtn).not.toBeNull();
+      if (newSubBtn instanceof HTMLElement) {
+        fireEvent.click(newSubBtn);
+      }
+      const subInput = view1.container.querySelector('[data-explorer-new-folder-input="true"]');
+      expect(subInput).toBeInstanceOf(HTMLInputElement);
+      if (subInput instanceof HTMLInputElement) {
+        expect(subInput.value).toBe('campaigns/noir/');
+        fireEvent.change(subInput, { target: { value: 'campaigns/noir/act-1' } });
+        fireEvent.keyDown(subInput, { key: 'Enter' });
+      }
+
+      await waitFor(() => {
+        expect(
+          view1.container.querySelector('[data-explorer-folder="campaigns/noir/act-1"]'),
+        ).not.toBeNull();
+        expect(readPersistedWorkspace()?.customProjectFolders).toContain('campaigns/noir/act-1');
+      });
+
+      // 3. Unmount and remount -> empty custom folders survive reload
+      view1.unmount();
+      const view2 = renderBoard();
+      await waitFor(() => {
+        expect(
+          view2.container.querySelector('[data-explorer-folder="campaigns/noir"]'),
+        ).not.toBeNull();
+        expect(
+          view2.container.querySelector('[data-explorer-folder="campaigns/noir/act-1"]'),
+        ).not.toBeNull();
+      });
+
+      // 4. Delete empty leaf subfolder via Trash2 quick button
+      const deleteLeafBtn = view2.container.querySelector(
+        '[data-delete-empty-folder="campaigns/noir/act-1"]',
+      );
+      expect(deleteLeafBtn).not.toBeNull();
+      if (deleteLeafBtn instanceof HTMLElement) {
+        fireEvent.click(deleteLeafBtn);
+      }
+      await waitFor(() => {
+        expect(
+          view2.container.querySelector('[data-explorer-folder="campaigns/noir/act-1"]'),
+        ).toBeNull();
+        expect(readPersistedWorkspace()?.customProjectFolders).toEqual(['campaigns/noir']);
+      });
+
+      // 5. Drag root project and drop onto `campaigns/noir` folder row -> calls `layers/moveFolder`
+      const draggableRow = view2.container.querySelector(
+        `[data-explorer-file-row="${rootProjId}"] > [draggable="true"]`,
+      );
+      const targetFolderRow = view2.container.querySelector(
+        '[data-explorer-folder-row="campaigns/noir"]',
+      );
+      expect(draggableRow).not.toBeNull();
+      expect(targetFolderRow).not.toBeNull();
+      if (draggableRow instanceof HTMLElement && targetFolderRow instanceof HTMLElement) {
+        fireEvent.dragStart(draggableRow);
+        fireEvent.dragOver(targetFolderRow);
+        fireEvent.drop(targetFolderRow);
+      }
+      await waitFor(() => {
+        expect(moveFolderCalls).toEqual([{ layerIds: [rootProjId], folder: 'campaigns/noir' }]);
+      });
+
+      // 6. Quick-create a brand-new Project directly inside `campaigns/noir`
+      const quickCreateBtn = view2.container.querySelector(
+        '[data-folder-quick-create="campaigns/noir"]',
+      );
+      expect(quickCreateBtn).not.toBeNull();
+      if (quickCreateBtn instanceof HTMLElement) {
+        fireEvent.click(quickCreateBtn);
+      }
+      await waitFor(() => {
+        expect(savedLayers).toHaveLength(1);
+        expect(savedLayers[0]?.kind).toBe('vrecipe');
+        expect(savedLayers[0]?.folder).toBe('campaigns/noir');
+      });
+
+      view2.unmount();
     } finally {
       clearPersistedWorkspace();
       disposeAgentI18n();

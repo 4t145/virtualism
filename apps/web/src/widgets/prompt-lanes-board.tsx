@@ -48,6 +48,16 @@ import {
   type LayerAlgebraWorkbenchStore,
   normalizePromptLayer,
 } from './prompt-lanes-board/model/layer-algebra-store.ts';
+import {
+  buildSaveModulePlan,
+  canExtractProjectSelf,
+  countOwnModulePatchEntries,
+  materializeFoldedToModule,
+  type SaveModuleMetadata,
+  type SaveModulePlan,
+  type SaveModuleRequest,
+  type SaveModuleTarget,
+} from './prompt-lanes-board/model/save-module.ts';
 import { buildLayerTitleMap } from './prompt-lanes-board/model/tree-diff.ts';
 import {
   clearPersistedWorkspace,
@@ -67,9 +77,13 @@ import {
   LayerPickerDialog,
   type LayerPickerMode,
 } from './prompt-lanes-board/ui/layer-picker-dialog.tsx';
+import { SaveModuleDialog } from './prompt-lanes-board/ui/save-module-dialog.tsx';
 import { StackWorkbenchPane } from './prompt-lanes-board/ui/stack-workbench-pane.tsx';
 import { StudioBottomBar } from './prompt-lanes-board/ui/studio-bottom-bar.tsx';
-import { StudioExplorerPane } from './prompt-lanes-board/ui/studio-explorer-pane.tsx';
+import {
+  type ExplorerCustomFoldersBySection,
+  StudioExplorerPane,
+} from './prompt-lanes-board/ui/studio-explorer-pane.tsx';
 import { StudioHeaderBar } from './prompt-lanes-board/ui/studio-header-bar.tsx';
 import {
   WorkSaveDialog,
@@ -141,8 +155,11 @@ export {
 } from './prompt-lanes-board/model/tree-diff.ts';
 export {
   buildFolderTree,
+  buildSaveModulePlan,
+  canExtractProjectSelf,
   clearPersistedWorkspace,
   collectCatalogTags,
+  countOwnModulePatchEntries,
   type FolderTreeNode,
   type FolderTreeSummary,
   isFolderInSubtree,
@@ -150,10 +167,15 @@ export {
   type LibraryFolderSelection,
   type LibraryKindFilter,
   matchesKindAndFolderAndTags,
+  materializeFoldedToModule,
   type PersistedIdeWorkspace,
   planFolderSubtreeRename,
   readPersistedWorkspace,
   resolveLayerKind,
+  type SaveModuleMetadata,
+  type SaveModulePlan,
+  type SaveModuleRequest,
+  type SaveModuleTarget,
   type TagCountEntry,
   tryNormalizeFolderPath,
   WORKSPACE_STORAGE_KEY,
@@ -251,6 +273,14 @@ export function PromptLanesBoardWidget({
   const [studioAgentSessionId, setStudioAgentSessionId] = useState<SessionId | undefined>(
     () => readPersistedWorkspace()?.studioAgentSessionId,
   );
+  const [customFoldersBySection, setCustomFoldersBySection] =
+    useState<ExplorerCustomFoldersBySection>(() => {
+      const persisted = readPersistedWorkspace();
+      return {
+        projects: persisted?.customProjectFolders ?? [],
+        library: persisted?.customLibraryFolders ?? [],
+      };
+    });
   const [pendingComposerInject, setPendingComposerInject] = useState<
     StudioAgentComposerInject | undefined
   >(undefined);
@@ -319,6 +349,8 @@ export function PromptLanesBoardWidget({
     useState<SandboxUiSurfaceDef | null>(null);
   const [frontendPreviewOpen, setFrontendPreviewOpen] = useState(false);
   const [workSaveMode, setWorkSaveMode] = useState<WorkSaveMode | null>(null);
+  const [saveModuleTarget, setSaveModuleTarget] = useState<SaveModuleTarget | null>(null);
+  const [saveModuleError, setSaveModuleError] = useState<string | null>(null);
   const [savingWork, setSavingWork] = useState(false);
   const [creatingItem, setCreatingItem] = useState(false);
   const [saveDialogError, setSaveDialogError] = useState<string | null>(null);
@@ -604,6 +636,12 @@ export function PromptLanesBoardWidget({
       activeTab: state.activePrimitiveTab,
       studioAgentOpen,
       ...(studioAgentSessionId !== undefined ? { studioAgentSessionId } : {}),
+      ...(customFoldersBySection.projects.length > 0
+        ? { customProjectFolders: customFoldersBySection.projects }
+        : {}),
+      ...(customFoldersBySection.library.length > 0
+        ? { customLibraryFolders: customFoldersBySection.library }
+        : {}),
     });
   }, [
     state.activeWork.isNew,
@@ -612,6 +650,7 @@ export function PromptLanesBoardWidget({
     state.activePrimitiveTab,
     studioAgentOpen,
     studioAgentSessionId,
+    customFoldersBySection,
   ]);
 
   // Live host compilation preview via `layers/previewStack`
@@ -969,6 +1008,145 @@ export function PromptLanesBoardWidget({
     }
   };
 
+  const handleOpenSaveSelfAsModule = (): void => {
+    const snap = store.getSnapshot();
+    setSaveModuleError(null);
+    setSaveModuleTarget({
+      kind: 'project-self',
+      project: snap.activeWork.draft,
+    });
+  };
+
+  const handleOpenSaveLocalAsModule = (projectId: LayerId, layerId: LayerId): void => {
+    const snap = store.getSnapshot();
+    const localLayer =
+      snap.focusedLocalLayer?.layer.id === layerId
+        ? snap.focusedLocalLayer.layer
+        : snap.catalog.find((item) => item.id === layerId);
+    if (localLayer === undefined) {
+      return;
+    }
+    setSaveModuleError(null);
+    setSaveModuleTarget({
+      kind: 'local-layer',
+      projectId,
+      layer: localLayer,
+    });
+  };
+
+  const handleOpenSaveLayerAsModule = (sourceLayer: PromptLayerDef): void => {
+    setSaveModuleError(null);
+    setSaveModuleTarget({
+      kind: 'layer-copy',
+      sourceLayer,
+    });
+  };
+
+  const handleSaveModuleSubmit = async (request: SaveModuleRequest): Promise<void> => {
+    setActionError(null);
+    setSaveModuleError(null);
+    setStatusNotice(null);
+    setSavingWork(true);
+    try {
+      const flushed = await flushAutoSave();
+      if (!flushed) {
+        const err = store.getSnapshot().autoSaveError;
+        if (err !== undefined) {
+          setSaveModuleError(err);
+        }
+        return;
+      }
+
+      const snap = store.getSnapshot();
+      const refreshedRequest: SaveModuleRequest =
+        request.kind === 'project-self' && snap.activeWork.draft.id === request.project.id
+          ? { ...request, project: snap.activeWork.draft }
+          : request;
+
+      const plan = buildSaveModulePlan(refreshedRequest, snap.catalog);
+      const validatedLayers: PromptLayerDef[] = [];
+      for (const candidate of plan.layersToSave) {
+        const parsed = promptLayerDefSchema.safeParse(candidate);
+        if (!parsed.success) {
+          setSaveModuleError(parsed.error.message);
+          return;
+        }
+        validatedLayers.push(parsed.data);
+      }
+
+      let savedLayers: readonly PromptLayerDef[];
+      if (validatedLayers.length === 1 && validatedLayers[0] !== undefined) {
+        const res = await rpc.call('layers/save', { layer: validatedLayers[0] });
+        if (!res.ok) {
+          setSaveModuleError(res.error.message);
+          return;
+        }
+        savedLayers = [res.value.layer];
+      } else {
+        const res = await rpc.call('layers/saveBatch', { layers: validatedLayers });
+        if (!res.ok) {
+          setSaveModuleError(res.error.message);
+          return;
+        }
+        savedLayers = res.value.layers;
+      }
+
+      const shouldApplyFocus =
+        plan.affectedRootId !== undefined &&
+        plan.nextFocusIfActive !== undefined &&
+        !snap.activeWork.isNew &&
+        snap.activeWork.draft.id === plan.affectedRootId;
+
+      store.applyPersistedLayers(
+        savedLayers,
+        shouldApplyFocus &&
+          plan.affectedRootId !== undefined &&
+          plan.nextFocusIfActive !== undefined
+          ? { activeRootId: plan.affectedRootId, focus: plan.nextFocusIfActive }
+          : undefined,
+      );
+      onLayersPersisted?.(savedLayers);
+
+      const savedModule =
+        savedLayers.find((item) => item.id === plan.newModule.id) ?? plan.newModule;
+      onSavedLayer?.(savedModule);
+
+      if (plan.layerIdToDelete !== undefined) {
+        const delRes = await rpc.call('layers/delete', { layerId: plan.layerIdToDelete });
+        if (delRes.ok) {
+          store.removeCatalogLayers([plan.layerIdToDelete]);
+          onDeletedLayers?.([plan.layerIdToDelete]);
+          onDeletedLayer?.(plan.layerIdToDelete);
+        } else {
+          setActionError(delRes.error.message);
+        }
+      }
+
+      setSaveModuleTarget(null);
+      if (request.kind === 'local-layer' && request.linkToCurrentProject) {
+        setStatusNotice(
+          formatFluentMessage(l10n, 'lanes-save-module-notice-linked', {
+            title: savedModule.title,
+          }),
+        );
+      } else if (request.kind === 'project-self' && request.extractAndMount) {
+        setStatusNotice(
+          formatFluentMessage(l10n, 'lanes-save-module-notice-extracted', {
+            title: savedModule.title,
+          }),
+        );
+      } else {
+        setStatusNotice(
+          formatFluentMessage(l10n, 'lanes-save-module-notice-saved', {
+            title: savedModule.title,
+          }),
+        );
+      }
+    } finally {
+      setSavingWork(false);
+    }
+  };
+
   const handlePublishLocalToLibrary = async (localLayerId: LayerId): Promise<void> => {
     setActionError(null);
     setStatusNotice(null);
@@ -1190,8 +1368,19 @@ export function PromptLanesBoardWidget({
   const existingLayerIds = state.catalog.map((item) => item.id);
   const existingFolders = useMemo(
     () =>
-      buildFolderTree(state.catalog.filter((l) => l.ownerProjectId === undefined)).allFolderPaths,
-    [state.catalog],
+      buildFolderTree(
+        state.catalog.filter((l) => l.ownerProjectId === undefined),
+        [...customFoldersBySection.projects, ...customFoldersBySection.library],
+      ).allFolderPaths,
+    [state.catalog, customFoldersBySection],
+  );
+  const existingLibraryFolders = useMemo(
+    () =>
+      buildFolderTree(
+        state.catalog.filter((l) => l.ownerProjectId === undefined && !isTopLevelProject(l)),
+        customFoldersBySection.library,
+      ).allFolderPaths,
+    [state.catalog, customFoldersBySection.library],
   );
   const focusedBaseLayerId = state.focus.kind === 'base' ? state.focus.layerId : undefined;
   const focusedBaseLayer =
@@ -1214,6 +1403,7 @@ export function PromptLanesBoardWidget({
           <LayerEditorView
             layer={state.activeWork.draft}
             isProjectLocal={false}
+            isProjectRoot={isProjectRoot}
             activeTab={state.activePrimitiveTab}
             inheritedFolded={state.inheritedFolded}
             effectiveFolded={state.folded}
@@ -1257,6 +1447,7 @@ export function PromptLanesBoardWidget({
             onSetSandboxUi={(surface) => store.setDraftSandboxUi(surface)}
             onSetPermissions={(permissions) => store.setDraftPermissions(permissions)}
             onSetRemoteInput={(layerId, lock) => store.setDraftRemoteInput(layerId, lock)}
+            {...(isProjectRoot ? { onSaveSelfAsModule: handleOpenSaveSelfAsModule } : {})}
             onOpenFullFrontendPreview={handleOpenFullFrontendPreview}
             onRequestAiFullStageDesign={handleRequestAiFullStageDesign}
           />
@@ -1314,6 +1505,9 @@ export function PromptLanesBoardWidget({
             onSetPermissions={(permissions) => store.setDraftPermissions(permissions)}
             onSetRemoteInput={(layerId, lock) => store.setDraftRemoteInput(layerId, lock)}
             onPublishLocalToLibrary={handlePublishLocalToLibrary}
+            onSaveLocalAsModule={(layerId) =>
+              handleOpenSaveLocalAsModule(state.activeWork.draft.id, layerId)
+            }
             onExportLocalLayer={(layerId) => handleExportLayer(layerId, 'vlayer')}
             onOpenFullFrontendPreview={handleOpenFullFrontendPreview}
             onRequestAiFullStageDesign={handleRequestAiFullStageDesign}
@@ -1388,6 +1582,7 @@ export function PromptLanesBoardWidget({
             canForkIntoProject={isProjectRoot}
             onTabChange={(tab) => store.setActivePrimitiveTab(tab)}
             onForkIntoProject={handleForkBaseIntoProject}
+            onSaveAsModule={handleOpenSaveLayerAsModule}
             onOpenStandalone={handleOpenLayer}
             onOpenFullFrontendPreview={handleOpenFullFrontendPreview}
           />
@@ -1443,6 +1638,8 @@ export function PromptLanesBoardWidget({
             deletingLayerId={deletingLayerId}
             rpc={rpc}
             importStore={importStore}
+            customFoldersBySection={customFoldersBySection}
+            onCustomFoldersChange={setCustomFoldersBySection}
             onCreateProject={async (folder) => {
               await createAndPersistRootLayer('vrecipe', folder);
             }}
@@ -1457,12 +1654,33 @@ export function PromptLanesBoardWidget({
             }}
             onForkIntoCurrentProject={handleForkBaseIntoProject}
             onPublishLocalToLibrary={handlePublishLocalToLibrary}
+            onSaveLayerAsModule={handleOpenSaveLayerAsModule}
+            onSaveLocalAsModule={(projectId, localLayer) =>
+              handleOpenSaveLocalAsModule(projectId, localLayer.id)
+            }
             onExportLayer={handleExportLayer}
             onDeleteLayer={handleDeleteLayer}
+            onLayersMovedFolder={(layerIds, folder) => {
+              const movedSet = new Set<LayerId>(layerIds);
+              const normalized = tryNormalizeFolderPath(folder);
+              const mutated = store
+                .getSnapshot()
+                .catalog.filter((item) => movedSet.has(item.id))
+                .map((item) => {
+                  const { folder: _prev, ...rest } = item;
+                  return normalizePromptLayer(
+                    normalized !== undefined ? { ...rest, folder: normalized } : rest,
+                  );
+                });
+              if (mutated.length > 0) {
+                store.applyExternalLayerMutations({ mutatedLayers: mutated });
+              }
+            }}
             onRefreshCatalog={() => {
               onRefreshCatalog?.();
             }}
             onStatusNotice={(msg) => setStatusNotice(msg)}
+            onActionError={(msg) => setActionError(msg)}
           />
         )}
 
@@ -1487,6 +1705,10 @@ export function PromptLanesBoardWidget({
             }
             onClearBaseLayers={() => store.clearBaseLayers()}
             onCreateProjectLocalLayer={() => handleCreateLocalLayer()}
+            {...(isProjectRoot ? { onSaveSelfAsModule: handleOpenSaveSelfAsModule } : {})}
+            onSaveLocalLayerAsModule={(layerId) =>
+              handleOpenSaveLocalAsModule(state.activeWork.draft.id, layerId)
+            }
             onOpenBasePicker={() => setLayerPickerMode('add-base')}
           />
         )}
@@ -1662,6 +1884,24 @@ export function PromptLanesBoardWidget({
         folded={state.folded}
         targetLabel={activeWorkDisplayTitle}
         onJumpToEditor={handleJumpToEditSandboxUi}
+      />
+
+      {/* Save Layer as Reusable Module Dialog */}
+      <SaveModuleDialog
+        target={saveModuleTarget}
+        existingLayerIds={existingLayerIds}
+        existingFolders={
+          existingLibraryFolders.length > 0 ? existingLibraryFolders : existingFolders
+        }
+        saving={savingWork}
+        errorMessage={saveModuleError}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) {
+            setSaveModuleTarget(null);
+            setSaveModuleError(null);
+          }
+        }}
+        onSubmit={handleSaveModuleSubmit}
       />
 
       {/* Save As Copy Dialog */}

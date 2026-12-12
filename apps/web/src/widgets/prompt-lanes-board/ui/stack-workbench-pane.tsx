@@ -19,7 +19,9 @@ import {
   FilePlus2,
   GripVertical,
   Layers,
+  PackagePlus,
   Plus,
+  Share2,
   X,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
@@ -32,7 +34,7 @@ import {
   type GeometricOperator,
   type StackTreeNode,
 } from '../model/geometric-matrix.ts';
-import type { StudioStackFocus } from '../model/layer-algebra-store.ts';
+import { hasOwnLayerPatches, type StudioStackFocus } from '../model/layer-algebra-store.ts';
 
 export type StackDropEdge = 'top' | 'bottom';
 
@@ -53,6 +55,8 @@ export interface StackWorkbenchPaneProps {
   readonly onReorderBaseLayer: (sourceLayerId: LayerId, targetIndex: number) => void;
   readonly onClearBaseLayers: () => void;
   readonly onCreateProjectLocalLayer?: () => Promise<void>;
+  readonly onSaveSelfAsModule?: () => void;
+  readonly onSaveLocalLayerAsModule?: (layerId: LayerId) => void;
   readonly onOpenBasePicker: () => void;
 }
 
@@ -184,6 +188,7 @@ interface StackTreeBranchProps {
   readonly onMoveBaseLayer: (layerId: LayerId, direction: 'up' | 'down') => void;
   readonly onReorderBaseLayer: (sourceLayerId: LayerId, targetIndex: number) => void;
   readonly onRemoveBaseLayer: (layerId: LayerId) => void;
+  readonly onSaveLocalLayerAsModule?: (layerId: LayerId) => void;
 }
 
 function StackTreeBranch({
@@ -198,6 +203,7 @@ function StackTreeBranch({
   onMoveBaseLayer,
   onReorderBaseLayer,
   onRemoveBaseLayer,
+  onSaveLocalLayerAsModule,
 }: StackTreeBranchProps) {
   const { l10n } = useLocalization();
   const rowRef = useRef<HTMLDivElement | null>(null);
@@ -432,6 +438,29 @@ function StackTreeBranch({
 
         {node.isExplicit && (
           <div className="flex shrink-0 items-center gap-0.5">
+            {isOwnedLocal && onSaveLocalLayerAsModule !== undefined && (
+              <Button
+                variant="ghost"
+                size="icon"
+                className="h-6 w-6"
+                data-stack-save-local-module={node.layerId}
+                aria-label={formatFluentAttribute(
+                  l10n,
+                  'lanes-stack-save-local-module-aria',
+                  'aria-label',
+                  { title: nodeDisplayTitle },
+                )}
+                title={formatFluentAttribute(l10n, 'lanes-stack-save-local-module-aria', 'title', {
+                  title: nodeDisplayTitle,
+                })}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onSaveLocalLayerAsModule(node.layerId);
+                }}
+              >
+                <Share2 className="h-3 w-3 text-accent-primary" aria-hidden="true" />
+              </Button>
+            )}
             <Button
               variant="ghost"
               size="icon"
@@ -483,6 +512,7 @@ function StackTreeBranch({
               onMoveBaseLayer={onMoveBaseLayer}
               onReorderBaseLayer={onReorderBaseLayer}
               onRemoveBaseLayer={onRemoveBaseLayer}
+              {...(onSaveLocalLayerAsModule !== undefined ? { onSaveLocalLayerAsModule } : {})}
             />
           ))}
         </ul>
@@ -508,6 +538,8 @@ export function StackWorkbenchPane({
   onReorderBaseLayer,
   onClearBaseLayers,
   onCreateProjectLocalLayer,
+  onSaveSelfAsModule,
+  onSaveLocalLayerAsModule,
   onOpenBasePicker,
 }: StackWorkbenchPaneProps) {
   const { l10n } = useLocalization();
@@ -549,6 +581,8 @@ export function StackWorkbenchPane({
       ? draft.title.trim()
       : formatFluentMessage(l10n, 'lanes-studio-untitled-layer');
   const hasBaseLayers = baseEntryIds.length > 0;
+  const canSaveSelf =
+    isProjectRoot && hasOwnLayerPatches(draft) && onSaveSelfAsModule !== undefined;
 
   return (
     <aside
@@ -609,45 +643,69 @@ export function StackWorkbenchPane({
 
         {/* Pinned Top Row: ★ Project Root Entry / ★ Self Layer */}
         <div className="shrink-0 border-t border-border-subtle pt-2">
-          <button
-            type="button"
-            data-select-self-layer="true"
-            aria-current={focus.kind === 'self' ? 'true' : undefined}
-            onClick={onSelectSelfLayer}
+          <div
             className={cn(
-              'flex w-full flex-col gap-1 rounded-lg border px-2 py-1.5 text-left text-xs transition-colors cursor-pointer',
+              'flex w-full items-center gap-1 rounded-lg border px-2 py-1.5 text-xs transition-colors',
               focus.kind === 'self'
                 ? 'border-accent-primary bg-accent-primary/15 text-fg-primary shadow-xs'
                 : 'border-accent-primary/35 bg-accent-primary/5 text-fg-primary hover:border-accent-primary/70',
             )}
           >
-            <div className="flex w-full items-center justify-between gap-1.5">
-              <span className="truncate font-semibold">
-                {formatFluentMessage(
+            <button
+              type="button"
+              data-select-self-layer="true"
+              aria-current={focus.kind === 'self' ? 'true' : undefined}
+              onClick={onSelectSelfLayer}
+              className="flex min-w-0 flex-1 flex-col gap-1 text-left cursor-pointer"
+            >
+              <div className="flex w-full items-center justify-between gap-1.5">
+                <span className="truncate font-semibold">
+                  {formatFluentMessage(
+                    l10n,
+                    isProjectRoot ? 'lanes-stack-project-root-title' : 'lanes-studio-doc-title',
+                    { title: selfDisplayTitle },
+                  )}
+                </span>
+                <Badge variant="accent" className="shrink-0 px-1 py-0 text-[10px]">
+                  {formatFluentMessage(
+                    l10n,
+                    isProjectRoot ? 'lanes-stack-project-entry-badge' : 'lanes-stack-self-badge',
+                  )}
+                </Badge>
+              </div>
+              <div className="flex w-full items-center justify-between gap-1.5">
+                <span className="truncate text-[10px] text-fg-muted">
+                  {formatFluentMessage(
+                    l10n,
+                    hasBaseLayers
+                      ? 'lanes-stack-self-subtitle-with-base'
+                      : 'lanes-stack-self-subtitle-standalone',
+                  )}
+                </span>
+                <FourDotStrip occupancy={selfOccupancy} />
+              </div>
+            </button>
+            {canSaveSelf && (
+              <Button
+                variant="ghost"
+                size="icon"
+                className="h-6 w-6 shrink-0 text-accent-primary hover:bg-surface-canvas"
+                data-stack-save-self-module="true"
+                aria-label={formatFluentAttribute(
                   l10n,
-                  isProjectRoot ? 'lanes-stack-project-root-title' : 'lanes-studio-doc-title',
-                  { title: selfDisplayTitle },
+                  'lanes-stack-save-self-module-aria',
+                  'aria-label',
                 )}
-              </span>
-              <Badge variant="accent" className="shrink-0 px-1 py-0 text-[10px]">
-                {formatFluentMessage(
-                  l10n,
-                  isProjectRoot ? 'lanes-stack-project-entry-badge' : 'lanes-stack-self-badge',
-                )}
-              </Badge>
-            </div>
-            <div className="flex w-full items-center justify-between gap-1.5">
-              <span className="truncate text-[10px] text-fg-muted">
-                {formatFluentMessage(
-                  l10n,
-                  hasBaseLayers
-                    ? 'lanes-stack-self-subtitle-with-base'
-                    : 'lanes-stack-self-subtitle-standalone',
-                )}
-              </span>
-              <FourDotStrip occupancy={selfOccupancy} />
-            </div>
-          </button>
+                title={formatFluentAttribute(l10n, 'lanes-stack-save-self-module-aria', 'title')}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onSaveSelfAsModule();
+                }}
+              >
+                <PackagePlus className="h-3.5 w-3.5" aria-hidden="true" />
+              </Button>
+            )}
+          </div>
         </div>
 
         {/* Underneath Layer Stack (`includes`, scrollable region with top action bar) */}
@@ -742,6 +800,9 @@ export function StackWorkbenchPane({
                     onMoveBaseLayer={onMoveBaseLayer}
                     onReorderBaseLayer={onReorderBaseLayer}
                     onRemoveBaseLayer={onRemoveBaseLayer}
+                    {...(onSaveLocalLayerAsModule !== undefined
+                      ? { onSaveLocalLayerAsModule }
+                      : {})}
                   />
                 ))}
               </ul>

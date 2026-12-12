@@ -30,6 +30,7 @@ import {
   Loader2,
   MoreHorizontal,
   Package,
+  PackagePlus,
   Play,
   Plus,
   QrCode,
@@ -70,7 +71,14 @@ import {
 } from '../model/folder-tags.ts';
 import { wouldCreateIncludeCycle } from '../model/geometric-matrix.ts';
 import type { ActiveLayerEditorState, StudioStackFocus } from '../model/layer-algebra-store.ts';
+import { readPersistedWorkspace, writePersistedWorkspace } from '../model/workspace-persistence.ts';
 import { type FolderMoveTarget, MoveFolderDialog } from './move-folder-dialog.tsx';
+
+export type ExplorerSectionKind = 'projects' | 'library';
+
+export type ExplorerCustomFoldersBySection = Readonly<
+  Record<ExplorerSectionKind, readonly string[]>
+>;
 
 export interface StudioExplorerPaneProps {
   readonly catalog: readonly PromptLayerDef[];
@@ -83,6 +91,8 @@ export interface StudioExplorerPaneProps {
   readonly deletingLayerId: LayerId | null;
   readonly rpc: TavernRpcClient;
   readonly importStore: BundleImportFlowStore;
+  readonly customFoldersBySection?: ExplorerCustomFoldersBySection;
+  readonly onCustomFoldersChange?: (next: ExplorerCustomFoldersBySection) => void;
   readonly onCreateProject: (folder?: string) => Promise<void>;
   readonly onCreateLibraryLayer: (folder?: string) => Promise<void>;
   readonly onCreateLocalLayerForProject: (projectId: LayerId) => Promise<void>;
@@ -91,21 +101,38 @@ export interface StudioExplorerPaneProps {
   readonly onAddBaseLayer: (layerId: LayerId) => void;
   readonly onForkIntoCurrentProject: (layerId: LayerId) => Promise<void>;
   readonly onPublishLocalToLibrary: (layerId: LayerId) => Promise<void>;
+  readonly onSaveLayerAsModule?: (layer: PromptLayerDef) => void;
+  readonly onSaveLocalAsModule?: (projectId: LayerId, layer: PromptLayerDef) => void;
   readonly onExportLayer: (layerId: LayerId, format: ExportBundleFormat) => Promise<void>;
   readonly onDeleteLayer: (layer: PromptLayerDef) => Promise<void>;
+  readonly onLayersMovedFolder?: (layerIds: readonly LayerId[], folder: string) => void;
   readonly onRefreshCatalog: () => void;
   readonly onStatusNotice: (message: string) => void;
+  readonly onActionError?: (message: string) => void;
 }
 
-type ExplorerSectionKind = 'projects' | 'library';
 type FloatingMenuKind = 'root' | 'local';
 
+interface DraggingExplorerLayer {
+  readonly layerId: LayerId;
+  readonly section: ExplorerSectionKind;
+}
+
+const EXPLORER_LAYER_DRAG_MIME = 'application/x-virtualism-explorer-layer';
 const FILE_POPOVER_WIDTH_PX = 192;
 const LOCAL_POPOVER_WIDTH_PX = 176;
-const FILE_POPOVER_EST_HEIGHT_PX = 256;
-const LOCAL_POPOVER_EST_HEIGHT_PX = 136;
+const FILE_POPOVER_EST_HEIGHT_PX = 292;
+const LOCAL_POPOVER_EST_HEIGHT_PX = 172;
 const POPOVER_VIEWPORT_MARGIN_PX = 8;
 const POPOVER_TRIGGER_GAP_PX = 4;
+
+function hasExplorerLayerDragMime(event: DragEvent<HTMLElement>): boolean {
+  const types = event.dataTransfer?.types;
+  if (types === undefined) {
+    return false;
+  }
+  return Array.from(types).includes(EXPLORER_LAYER_DRAG_MIME);
+}
 
 interface FloatingMenuState {
   readonly layerId: LayerId;
@@ -192,6 +219,7 @@ interface ExplorerLocalChildRowProps {
   readonly onToggleMenu: (layerId: LayerId, triggerEl: HTMLElement, kind: FloatingMenuKind) => void;
   readonly onCloseMenu: () => void;
   readonly onPublishLocalToLibrary: (layerId: LayerId) => Promise<void>;
+  readonly onSaveLocalAsModule?: (projectId: LayerId, layer: PromptLayerDef) => void;
   readonly onExportLayer: (layerId: LayerId, format: ExportBundleFormat) => Promise<void>;
   readonly onDeleteLayer: (layer: PromptLayerDef) => Promise<void>;
 }
@@ -206,6 +234,7 @@ function ExplorerLocalChildRow({
   onToggleMenu,
   onCloseMenu,
   onPublishLocalToLibrary,
+  onSaveLocalAsModule,
   onExportLayer,
   onDeleteLayer,
 }: ExplorerLocalChildRowProps) {
@@ -290,6 +319,27 @@ function ExplorerLocalChildRow({
               style={menuStyle}
               className="fixed z-50 w-44 rounded-lg border border-border-strong bg-surface-panel p-1 text-xs shadow-lg"
             >
+              {onSaveLocalAsModule !== undefined && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-file-action-save-local-module={layer.id}
+                  onClick={() => {
+                    onCloseMenu();
+                    onSaveLocalAsModule(projectId, layer);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-fg-primary transition-colors hover:bg-surface-elevated cursor-pointer"
+                >
+                  <PackagePlus
+                    className="h-3.5 w-3.5 shrink-0 text-accent-primary"
+                    aria-hidden="true"
+                  />
+                  <span className="truncate">
+                    {formatFluentMessage(l10n, 'lanes-explorer-action-save-local-module')}
+                  </span>
+                </button>
+              )}
+
               <button
                 type="button"
                 role="menuitem"
@@ -361,6 +411,7 @@ interface ExplorerFileRowProps {
   readonly canAddAsBase: boolean;
   readonly openFileMenu: FloatingMenuState | null;
   readonly deletingLayerId: LayerId | null;
+  readonly isDragging: boolean;
   readonly onToggleCollapse: (key: string) => void;
   readonly onOpenLayer: (layerId: LayerId) => void;
   readonly onOpenProjectLocalLayer: (projectId: LayerId, localLayerId: LayerId) => void;
@@ -370,9 +421,13 @@ interface ExplorerFileRowProps {
   readonly onAddBaseLayer: (layerId: LayerId) => void;
   readonly onForkIntoCurrentProject: (layerId: LayerId) => Promise<void>;
   readonly onPublishLocalToLibrary: (layerId: LayerId) => Promise<void>;
+  readonly onSaveLayerAsModule?: (layer: PromptLayerDef) => void;
+  readonly onSaveLocalAsModule?: (projectId: LayerId, layer: PromptLayerDef) => void;
   readonly onRequestMove: (layer: PromptLayerDef) => void;
   readonly onExportLayer: (layerId: LayerId, format: ExportBundleFormat) => Promise<void>;
   readonly onDeleteLayer: (layer: PromptLayerDef) => Promise<void>;
+  readonly onLayerDragStart: (layerId: LayerId, section: ExplorerSectionKind) => void;
+  readonly onLayerDragEnd: () => void;
 }
 
 function ExplorerFileRow({
@@ -387,6 +442,7 @@ function ExplorerFileRow({
   canAddAsBase,
   openFileMenu,
   deletingLayerId,
+  isDragging,
   onToggleCollapse,
   onOpenLayer,
   onOpenProjectLocalLayer,
@@ -396,9 +452,13 @@ function ExplorerFileRow({
   onAddBaseLayer,
   onForkIntoCurrentProject,
   onPublishLocalToLibrary,
+  onSaveLayerAsModule,
+  onSaveLocalAsModule,
   onRequestMove,
   onExportLayer,
   onDeleteLayer,
+  onLayerDragStart,
+  onLayerDragEnd,
 }: ExplorerFileRowProps) {
   const { l10n } = useLocalization();
   const kind = resolveLayerKind(layer);
@@ -425,7 +485,20 @@ function ExplorerFileRow({
       data-explorer-file-ownership={isProject ? 'project' : 'library'}
       className="relative"
     >
-      <div
+      <section
+        aria-label={displayTitle}
+        draggable={true}
+        onDragStart={(event) => {
+          const transfer: DataTransfer | null | undefined = event.dataTransfer;
+          if (transfer !== null && transfer !== undefined) {
+            transfer.effectAllowed = 'move';
+            transfer.setData(EXPLORER_LAYER_DRAG_MIME, layer.id);
+          }
+          onLayerDragStart(layer.id, section);
+        }}
+        onDragEnd={() => {
+          onLayerDragEnd();
+        }}
         className={cn(
           'group relative flex min-h-[28px] items-center gap-0.5 rounded-md pr-0.5 text-xs transition-colors',
           isDirectlyFocused
@@ -433,6 +506,7 @@ function ExplorerFileRow({
             : isRootActive
               ? 'bg-surface-elevated/90 font-medium text-fg-primary'
               : 'text-fg-secondary hover:bg-surface-elevated/80 hover:text-fg-primary',
+          isDragging && 'opacity-50',
         )}
       >
         {isDirectlyFocused && (
@@ -609,6 +683,27 @@ function ExplorerFileRow({
                   </button>
                 )}
 
+                {isProject && onSaveLayerAsModule !== undefined && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-file-action-save-as-module={layer.id}
+                    onClick={() => {
+                      onCloseMenu();
+                      onSaveLayerAsModule(layer);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-fg-primary transition-colors hover:bg-surface-elevated cursor-pointer"
+                  >
+                    <PackagePlus
+                      className="h-3.5 w-3.5 shrink-0 text-accent-primary"
+                      aria-hidden="true"
+                    />
+                    <span className="truncate">
+                      {formatFluentMessage(l10n, 'lanes-explorer-action-save-as-module')}
+                    </span>
+                  </button>
+                )}
+
                 <button
                   type="button"
                   role="menuitem"
@@ -740,7 +835,7 @@ function ExplorerFileRow({
             )}
           </div>
         </div>
-      </div>
+      </section>
 
       {/* Nested Project-Local Layers directly beneath their owning Project */}
       {hasLocalChildren && childrenExpanded && (
@@ -762,6 +857,7 @@ function ExplorerFileRow({
               onToggleMenu={onToggleMenu}
               onCloseMenu={onCloseMenu}
               onPublishLocalToLibrary={onPublishLocalToLibrary}
+              {...(onSaveLocalAsModule !== undefined ? { onSaveLocalAsModule } : {})}
               onExportLayer={onExportLayer}
               onDeleteLayer={onDeleteLayer}
             />
@@ -785,10 +881,18 @@ interface ExplorerFolderBranchProps {
   readonly focus: StudioStackFocus;
   readonly openFileMenu: FloatingMenuState | null;
   readonly deletingLayerId: LayerId | null;
+  readonly creatingItem: boolean;
+  readonly draggingLayer: DraggingExplorerLayer | null;
   readonly canAddBaseCheck: (layerId: LayerId) => boolean;
   readonly onToggleCollapse: (key: string) => void;
   readonly onSelectFolder: (path: string) => void;
+  readonly onQuickCreateInFolder: (folderPath: string) => Promise<void>;
+  readonly onRequestNewSubfolder: (folderPath: string) => void;
   readonly onRenameFolder: (node: FolderTreeNode) => void;
+  readonly onDeleteEmptyFolder: (folderPath: string) => void;
+  readonly onDropLayerIntoFolder: (rawLayerId: string, targetFolder: string) => Promise<void>;
+  readonly onLayerDragStart: (layerId: LayerId, section: ExplorerSectionKind) => void;
+  readonly onLayerDragEnd: () => void;
   readonly onOpenLayer: (layerId: LayerId) => void;
   readonly onOpenProjectLocalLayer: (projectId: LayerId, localLayerId: LayerId) => void;
   readonly onToggleFileMenu: (
@@ -801,6 +905,8 @@ interface ExplorerFolderBranchProps {
   readonly onAddBaseLayer: (layerId: LayerId) => void;
   readonly onForkIntoCurrentProject: (layerId: LayerId) => Promise<void>;
   readonly onPublishLocalToLibrary: (layerId: LayerId) => Promise<void>;
+  readonly onSaveLayerAsModule?: (layer: PromptLayerDef) => void;
+  readonly onSaveLocalAsModule?: (projectId: LayerId, layer: PromptLayerDef) => void;
   readonly onRequestMoveLayer: (layer: PromptLayerDef) => void;
   readonly onExportLayer: (layerId: LayerId, format: ExportBundleFormat) => Promise<void>;
   readonly onDeleteLayer: (layer: PromptLayerDef) => Promise<void>;
@@ -819,10 +925,18 @@ function ExplorerFolderBranch({
   focus,
   openFileMenu,
   deletingLayerId,
+  creatingItem,
+  draggingLayer,
   canAddBaseCheck,
   onToggleCollapse,
   onSelectFolder,
+  onQuickCreateInFolder,
+  onRequestNewSubfolder,
   onRenameFolder,
+  onDeleteEmptyFolder,
+  onDropLayerIntoFolder,
+  onLayerDragStart,
+  onLayerDragEnd,
   onOpenLayer,
   onOpenProjectLocalLayer,
   onToggleFileMenu,
@@ -831,25 +945,78 @@ function ExplorerFolderBranch({
   onAddBaseLayer,
   onForkIntoCurrentProject,
   onPublishLocalToLibrary,
+  onSaveLayerAsModule,
+  onSaveLocalAsModule,
   onRequestMoveLayer,
   onExportLayer,
   onDeleteLayer,
 }: ExplorerFolderBranchProps) {
   const { l10n } = useLocalization();
+  const [isDropTarget, setIsDropTarget] = useState(false);
   const collapseKey = `${section}:${node.path}`;
   const isCollapsed = collapsedPaths.has(collapseKey);
   const isSelected = selectedFolder === node.path;
   const directFiles = filesByFolder.get(node.path) ?? [];
   const hasEntries = node.children.length > 0 || directFiles.length > 0;
+  const isEmptyLeafFolder = node.totalCount === 0 && node.children.length === 0;
+  const isProjectsSection = section === 'projects';
+
+  const isAcceptingLayerDrag = (event: DragEvent<HTMLElement>): boolean => {
+    if (draggingLayer !== null) {
+      return draggingLayer.section === section;
+    }
+    return hasExplorerLayerDragMime(event);
+  };
 
   return (
     <li>
-      <div
+      <section
+        aria-label={node.path}
+        data-explorer-folder-row={node.path}
+        data-folder-drop-active={isDropTarget ? 'true' : undefined}
+        onDragOver={(event) => {
+          if (!isAcceptingLayerDrag(event)) {
+            return;
+          }
+          event.preventDefault();
+          event.stopPropagation();
+          const transfer: DataTransfer | null | undefined = event.dataTransfer;
+          if (transfer !== null && transfer !== undefined) {
+            transfer.dropEffect = 'move';
+          }
+          setIsDropTarget(true);
+        }}
+        onDragLeave={(event) => {
+          if (event.currentTarget.contains(event.relatedTarget as Node | null)) {
+            return;
+          }
+          setIsDropTarget(false);
+        }}
+        onDrop={(event) => {
+          if (!isAcceptingLayerDrag(event)) {
+            return;
+          }
+          event.preventDefault();
+          event.stopPropagation();
+          setIsDropTarget(false);
+          const transfer: DataTransfer | null | undefined = event.dataTransfer;
+          const rawFromTransfer =
+            transfer !== null && transfer !== undefined
+              ? transfer.getData(EXPLORER_LAYER_DRAG_MIME)
+              : '';
+          const draggedId = rawFromTransfer.length > 0 ? rawFromTransfer : draggingLayer?.layerId;
+          onLayerDragEnd();
+          if (draggedId !== undefined && draggedId.length > 0) {
+            void onDropLayerIntoFolder(draggedId, node.path);
+          }
+        }}
         className={cn(
           'group flex min-h-[28px] items-center gap-0.5 rounded-md pr-0.5 text-xs transition-colors',
-          isSelected
-            ? 'bg-accent-primary/10 font-medium text-fg-primary ring-1 ring-inset ring-accent-primary/25'
-            : 'text-fg-secondary hover:bg-surface-elevated/80 hover:text-fg-primary',
+          isDropTarget
+            ? 'bg-accent-primary/15 font-medium text-fg-primary ring-2 ring-inset ring-accent-primary'
+            : isSelected
+              ? 'bg-accent-primary/10 font-medium text-fg-primary ring-1 ring-inset ring-accent-primary/25'
+              : 'text-fg-secondary hover:bg-surface-elevated/80 hover:text-fg-primary',
         )}
       >
         <button
@@ -891,27 +1058,108 @@ function ExplorerFolderBranch({
           </span>
         </button>
 
-        <button
-          type="button"
-          data-rename-folder-btn={node.path}
-          aria-label={formatFluentAttribute(
-            l10n,
-            'lanes-explorer-rename-folder-aria',
-            'aria-label',
-            { folder: node.path },
+        <div className="flex shrink-0 items-center gap-0.5">
+          <button
+            type="button"
+            data-folder-quick-create={node.path}
+            disabled={creatingItem}
+            aria-label={formatFluentAttribute(
+              l10n,
+              isProjectsSection
+                ? 'lanes-explorer-folder-quick-create-project-aria'
+                : 'lanes-explorer-folder-quick-create-module-aria',
+              'aria-label',
+              { folder: node.path },
+            )}
+            title={formatFluentAttribute(
+              l10n,
+              isProjectsSection
+                ? 'lanes-explorer-folder-quick-create-project-aria'
+                : 'lanes-explorer-folder-quick-create-module-aria',
+              'title',
+              { folder: node.path },
+            )}
+            onClick={(event) => {
+              event.stopPropagation();
+              void onQuickCreateInFolder(node.path);
+            }}
+            className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-fg-muted opacity-0 transition-opacity hover:bg-surface-canvas hover:text-accent-primary disabled:opacity-40 group-hover:opacity-100 focus-visible:opacity-100 cursor-pointer"
+          >
+            <Plus className="h-3 w-3" aria-hidden="true" />
+          </button>
+
+          <button
+            type="button"
+            data-folder-new-subfolder={node.path}
+            aria-label={formatFluentAttribute(
+              l10n,
+              'lanes-explorer-folder-new-subfolder-aria',
+              'aria-label',
+              { folder: node.path },
+            )}
+            title={formatFluentAttribute(
+              l10n,
+              'lanes-explorer-folder-new-subfolder-aria',
+              'title',
+              { folder: node.path },
+            )}
+            onClick={(event) => {
+              event.stopPropagation();
+              onRequestNewSubfolder(node.path);
+            }}
+            className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-fg-muted opacity-0 transition-opacity hover:bg-surface-canvas hover:text-fg-primary group-hover:opacity-100 focus-visible:opacity-100 cursor-pointer"
+          >
+            <FolderPlus className="h-3 w-3" aria-hidden="true" />
+          </button>
+
+          <button
+            type="button"
+            data-rename-folder-btn={node.path}
+            aria-label={formatFluentAttribute(
+              l10n,
+              'lanes-explorer-rename-folder-aria',
+              'aria-label',
+              { folder: node.path },
+            )}
+            title={formatFluentAttribute(l10n, 'lanes-explorer-rename-folder-aria', 'title', {
+              folder: node.path,
+            })}
+            onClick={(event) => {
+              event.stopPropagation();
+              onRenameFolder(node);
+            }}
+            className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-fg-muted opacity-0 transition-opacity hover:bg-surface-canvas hover:text-fg-primary group-hover:opacity-100 focus-visible:opacity-100 cursor-pointer"
+          >
+            <FolderPen className="h-3 w-3" aria-hidden="true" />
+          </button>
+
+          {isEmptyLeafFolder && (
+            <button
+              type="button"
+              data-delete-empty-folder={node.path}
+              aria-label={formatFluentAttribute(
+                l10n,
+                'lanes-explorer-delete-empty-folder-aria',
+                'aria-label',
+                { folder: node.path },
+              )}
+              title={formatFluentAttribute(
+                l10n,
+                'lanes-explorer-delete-empty-folder-aria',
+                'title',
+                { folder: node.path },
+              )}
+              onClick={(event) => {
+                event.stopPropagation();
+                onDeleteEmptyFolder(node.path);
+              }}
+              className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-fg-muted opacity-0 transition-opacity hover:bg-status-danger/10 hover:text-status-danger group-hover:opacity-100 focus-visible:opacity-100 cursor-pointer"
+            >
+              <Trash2 className="h-3 w-3" aria-hidden="true" />
+            </button>
           )}
-          title={formatFluentAttribute(l10n, 'lanes-explorer-rename-folder-aria', 'title', {
-            folder: node.path,
-          })}
-          onClick={(event) => {
-            event.stopPropagation();
-            onRenameFolder(node);
-          }}
-          className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-fg-muted opacity-0 transition-opacity hover:bg-surface-canvas hover:text-fg-primary group-hover:opacity-100 focus-visible:opacity-100 cursor-pointer"
-        >
-          <FolderPen className="h-3 w-3" aria-hidden="true" />
-        </button>
-      </div>
+        </div>
+      </section>
 
       {!isCollapsed && hasEntries && (
         <ul className="ml-2.5 mt-0.5 space-y-0.5 border-l border-border-subtle/70 pl-1.5">
@@ -930,10 +1178,18 @@ function ExplorerFolderBranch({
               focus={focus}
               openFileMenu={openFileMenu}
               deletingLayerId={deletingLayerId}
+              creatingItem={creatingItem}
+              draggingLayer={draggingLayer}
               canAddBaseCheck={canAddBaseCheck}
               onToggleCollapse={onToggleCollapse}
               onSelectFolder={onSelectFolder}
+              onQuickCreateInFolder={onQuickCreateInFolder}
+              onRequestNewSubfolder={onRequestNewSubfolder}
               onRenameFolder={onRenameFolder}
+              onDeleteEmptyFolder={onDeleteEmptyFolder}
+              onDropLayerIntoFolder={onDropLayerIntoFolder}
+              onLayerDragStart={onLayerDragStart}
+              onLayerDragEnd={onLayerDragEnd}
               onOpenLayer={onOpenLayer}
               onOpenProjectLocalLayer={onOpenProjectLocalLayer}
               onToggleFileMenu={onToggleFileMenu}
@@ -942,6 +1198,8 @@ function ExplorerFolderBranch({
               onAddBaseLayer={onAddBaseLayer}
               onForkIntoCurrentProject={onForkIntoCurrentProject}
               onPublishLocalToLibrary={onPublishLocalToLibrary}
+              {...(onSaveLayerAsModule !== undefined ? { onSaveLayerAsModule } : {})}
+              {...(onSaveLocalAsModule !== undefined ? { onSaveLocalAsModule } : {})}
               onRequestMoveLayer={onRequestMoveLayer}
               onExportLayer={onExportLayer}
               onDeleteLayer={onDeleteLayer}
@@ -962,6 +1220,7 @@ function ExplorerFolderBranch({
               canAddAsBase={canAddBaseCheck(layer.id)}
               openFileMenu={openFileMenu}
               deletingLayerId={deletingLayerId}
+              isDragging={draggingLayer?.layerId === layer.id}
               onToggleCollapse={onToggleCollapse}
               onOpenLayer={onOpenLayer}
               onOpenProjectLocalLayer={onOpenProjectLocalLayer}
@@ -971,9 +1230,13 @@ function ExplorerFolderBranch({
               onAddBaseLayer={onAddBaseLayer}
               onForkIntoCurrentProject={onForkIntoCurrentProject}
               onPublishLocalToLibrary={onPublishLocalToLibrary}
+              {...(onSaveLayerAsModule !== undefined ? { onSaveLayerAsModule } : {})}
+              {...(onSaveLocalAsModule !== undefined ? { onSaveLocalAsModule } : {})}
               onRequestMove={onRequestMoveLayer}
               onExportLayer={onExportLayer}
               onDeleteLayer={onDeleteLayer}
+              onLayerDragStart={onLayerDragStart}
+              onLayerDragEnd={onLayerDragEnd}
             />
           ))}
         </ul>
@@ -1000,6 +1263,8 @@ export function StudioExplorerPane({
   deletingLayerId,
   rpc,
   importStore,
+  customFoldersBySection: controlledCustomFolders,
+  onCustomFoldersChange,
   onCreateProject,
   onCreateLibraryLayer,
   onCreateLocalLayerForProject,
@@ -1008,10 +1273,14 @@ export function StudioExplorerPane({
   onAddBaseLayer,
   onForkIntoCurrentProject,
   onPublishLocalToLibrary,
+  onSaveLayerAsModule,
+  onSaveLocalAsModule,
   onExportLayer,
   onDeleteLayer,
+  onLayersMovedFolder,
   onRefreshCatalog,
   onStatusNotice,
+  onActionError,
 }: StudioExplorerPaneProps) {
   const { l10n } = useLocalization();
   const importState = useSyncExternalStore(
@@ -1021,7 +1290,9 @@ export function StudioExplorerPane({
   );
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const newFolderInputRef = useRef<HTMLInputElement | null>(null);
   const [dragActive, setDragActive] = useState(false);
+  const [draggingLayer, setDraggingLayer] = useState<DraggingExplorerLayer | null>(null);
   const [importMenuOpen, setImportMenuOpen] = useState(false);
   const [openFileMenu, setOpenFileMenu] = useState<FloatingMenuState | null>(null);
   const [urlImportOpen, setUrlImportOpen] = useState(false);
@@ -1031,15 +1302,60 @@ export function StudioExplorerPane({
   );
 
   const [searchQuery, setSearchQuery] = useState('');
-  const [selectedFolder, setSelectedFolder] = useState<string | undefined>(undefined);
-  const [customFoldersBySection, setCustomFoldersBySection] = useState<
-    Readonly<Record<ExplorerSectionKind, readonly string[]>>
-  >({ projects: [], library: [] });
+  const [selectedFolderBySection, setSelectedFolderBySection] = useState<
+    Readonly<Record<ExplorerSectionKind, string | undefined>>
+  >({ projects: undefined, library: undefined });
+  const selectedFolder = selectedFolderBySection[activeTab];
+  const setSelectedFolderForSection = (
+    section: ExplorerSectionKind,
+    next: string | undefined,
+  ): void => {
+    setSelectedFolderBySection((prev) => ({
+      ...prev,
+      [section]: next,
+    }));
+  };
+
+  const [uncontrolledCustomFolders, setUncontrolledCustomFolders] =
+    useState<ExplorerCustomFoldersBySection>(() => {
+      const persisted = readPersistedWorkspace();
+      return {
+        projects: persisted?.customProjectFolders ?? [],
+        library: persisted?.customLibraryFolders ?? [],
+      };
+    });
+  const customFoldersBySection = controlledCustomFolders ?? uncontrolledCustomFolders;
+  const updateCustomFolders = (
+    updater: (prev: ExplorerCustomFoldersBySection) => ExplorerCustomFoldersBySection,
+  ): void => {
+    const next = updater(customFoldersBySection);
+    if (onCustomFoldersChange !== undefined) {
+      onCustomFoldersChange(next);
+      return;
+    }
+    setUncontrolledCustomFolders(next);
+    const {
+      customProjectFolders: _prevProjects,
+      customLibraryFolders: _prevLibrary,
+      ...restPersisted
+    } = readPersistedWorkspace() ?? {};
+    writePersistedWorkspace({
+      ...restPersisted,
+      ...(next.projects.length > 0 ? { customProjectFolders: next.projects } : {}),
+      ...(next.library.length > 0 ? { customLibraryFolders: next.library } : {}),
+    });
+  };
   const [collapsedPaths, setCollapsedPaths] = useState<ReadonlySet<string>>(() => new Set());
 
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [draftFolderInput, setDraftFolderInput] = useState('');
   const [folderError, setFolderError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (creatingFolder) {
+      newFolderInputRef.current?.focus();
+    }
+  }, [creatingFolder]);
 
   const [moveTarget, setMoveTarget] = useState<FolderMoveTarget | null>(null);
   const [movingFolder, setMovingFolder] = useState(false);
@@ -1214,7 +1530,37 @@ export function StudioExplorerPane({
   };
 
   const handleSelectFolder = (path: string): void => {
-    setSelectedFolder((prev) => (prev === path ? undefined : path));
+    setSelectedFolderBySection((prev) => ({
+      ...prev,
+      [activeTab]: prev[activeTab] === path ? undefined : path,
+    }));
+  };
+
+  const openNewFolderForm = (prefillPath: string): void => {
+    setImportMenuOpen(false);
+    setOpenFileMenu(null);
+    setFolderError(null);
+    setDraftFolderInput(prefillPath);
+    setCreatingFolder(true);
+  };
+
+  const expandFolderAncestors = (section: ExplorerSectionKind, folderPath: string): void => {
+    const segments = folderPath.split('/').filter((seg) => seg.length > 0);
+    if (segments.length === 0) {
+      return;
+    }
+    setCollapsedPaths((prev) => {
+      let changed = false;
+      const next = new Set(prev);
+      let prefix = '';
+      for (const seg of segments) {
+        prefix = prefix.length > 0 ? `${prefix}/${seg}` : seg;
+        if (next.delete(`${section}:${prefix}`)) {
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
   };
 
   const handleCreateFolderSubmit = (): void => {
@@ -1229,7 +1575,7 @@ export function StudioExplorerPane({
         setFolderError(formatFluentMessage(l10n, 'lanes-editor-invalid-folder'));
         return;
       }
-      setCustomFoldersBySection((prev) => {
+      updateCustomFolders((prev) => {
         const list = prev[activeTab];
         if (list.includes(normalized)) {
           return prev;
@@ -1239,12 +1585,67 @@ export function StudioExplorerPane({
           [activeTab]: [...list, normalized],
         };
       });
-      setSelectedFolder(normalized);
+      expandFolderAncestors(activeTab, normalized);
+      setSelectedFolderForSection(activeTab, normalized);
       setDraftFolderInput('');
       setCreatingFolder(false);
     } catch {
       setFolderError(formatFluentMessage(l10n, 'lanes-editor-invalid-folder'));
     }
+  };
+
+  const handleDeleteEmptyFolder = (folderPath: string): void => {
+    const childPrefix = `${folderPath}/`;
+    updateCustomFolders((prev) => ({
+      ...prev,
+      [activeTab]: prev[activeTab].filter(
+        (existing) => existing !== folderPath && !existing.startsWith(childPrefix),
+      ),
+    }));
+    if (selectedFolder === folderPath || selectedFolder?.startsWith(childPrefix)) {
+      setSelectedFolderForSection(activeTab, undefined);
+    }
+  };
+
+  const handleQuickCreateInFolder = async (folderPath: string): Promise<void> => {
+    expandFolderAncestors(activeTab, folderPath);
+    setSelectedFolderForSection(activeTab, folderPath);
+    if (activeTab === 'projects') {
+      await onCreateProject(folderPath);
+      return;
+    }
+    await onCreateLibraryLayer(folderPath);
+  };
+
+  const handleDropLayerIntoFolder = async (
+    rawLayerId: string,
+    targetFolder: string,
+  ): Promise<void> => {
+    const targetLayer = catalog.find((item) => item.id === rawLayerId);
+    if (targetLayer === undefined || targetLayer.ownerProjectId !== undefined) {
+      return;
+    }
+    const currentFolder = tryNormalizeFolderPath(targetLayer.folder);
+    if (currentFolder === targetFolder) {
+      return;
+    }
+    const res = await rpc.call('layers/moveFolder', {
+      layerIds: [targetLayer.id],
+      folder: targetFolder,
+    });
+    if (!res.ok) {
+      onActionError?.(res.error.message);
+      return;
+    }
+    expandFolderAncestors(activeTab, targetFolder);
+    onLayersMovedFolder?.([targetLayer.id], targetFolder);
+    onStatusNotice(
+      formatFluentMessage(l10n, 'lanes-folder-moved-notice', {
+        count: res.value.updatedCount,
+        folder: targetFolder,
+      }),
+    );
+    onRefreshCatalog();
   };
 
   const handleFileUpload = async (file: File): Promise<void> => {
@@ -1259,6 +1660,11 @@ export function StudioExplorerPane({
   };
 
   const handleDrop = (event: DragEvent<HTMLElement>): void => {
+    if (draggingLayer !== null || hasExplorerLayerDragMime(event)) {
+      setDraggingLayer(null);
+      setDragActive(false);
+      return;
+    }
     event.preventDefault();
     setDragActive(false);
     const file = event.dataTransfer.files[0];
@@ -1341,13 +1747,13 @@ export function StudioExplorerPane({
           }
           return updated;
         };
-        setCustomFoldersBySection((prev) => ({
+        updateCustomFolders((prev) => ({
           projects: rewriteFolderList(prev.projects),
           library: rewriteFolderList(prev.library),
         }));
 
         if (selectedFolder === target.currentFolder) {
-          setSelectedFolder(nextFolder.length > 0 ? nextFolder : undefined);
+          setSelectedFolderForSection(activeTab, nextFolder.length > 0 ? nextFolder : undefined);
         }
       }
 
@@ -1422,6 +1828,9 @@ export function StudioExplorerPane({
       data-studio-explorer="true"
       aria-label={formatFluentMessage(l10n, 'lanes-explorer-heading')}
       onDragOver={(event) => {
+        if (draggingLayer !== null || hasExplorerLayerDragMime(event)) {
+          return;
+        }
         event.preventDefault();
         setDragActive(true);
       }}
@@ -1539,10 +1948,7 @@ export function StudioExplorerPane({
                   role="menuitem"
                   data-explorer-new-folder="true"
                   onClick={() => {
-                    setImportMenuOpen(false);
-                    setFolderError(null);
-                    setDraftFolderInput(selectedFolder !== undefined ? `${selectedFolder}/` : '');
-                    setCreatingFolder(true);
+                    openNewFolderForm(selectedFolder !== undefined ? `${selectedFolder}/` : '');
                   }}
                   className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-fg-primary transition-colors hover:bg-surface-elevated cursor-pointer"
                 >
@@ -1634,6 +2040,7 @@ export function StudioExplorerPane({
         >
           <div className="flex items-center gap-1">
             <Input
+              ref={newFolderInputRef}
               data-explorer-new-folder-input="true"
               value={draftFolderInput}
               onChange={(event) => {
@@ -1863,6 +2270,20 @@ export function StudioExplorerPane({
             <span>{formatFluentMessage(l10n, 'lanes-explorer-new-library-btn')}</span>
           </Button>
         )}
+
+        <Button
+          variant="outline"
+          size="icon"
+          className="h-7 w-7 shrink-0 border-border-subtle bg-surface-canvas text-fg-secondary shadow-2xs hover:border-border-strong hover:bg-surface-elevated hover:text-fg-primary"
+          data-explorer-quick-new-folder="true"
+          aria-label={formatFluentAttribute(l10n, 'lanes-explorer-quick-new-folder', 'aria-label')}
+          title={formatFluentAttribute(l10n, 'lanes-explorer-quick-new-folder', 'title')}
+          onClick={() => {
+            openNewFolderForm(selectedFolder !== undefined ? `${selectedFolder}/` : '');
+          }}
+        >
+          <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />
+        </Button>
       </div>
 
       {/* Full-Height Active Tab Panel (`我的项目` or `模块库`) */}
@@ -1902,10 +2323,23 @@ export function StudioExplorerPane({
                       focus={focus}
                       openFileMenu={openFileMenu}
                       deletingLayerId={deletingLayerId}
+                      creatingItem={creatingItem}
+                      draggingLayer={draggingLayer}
                       canAddBaseCheck={canAddBaseCheck}
                       onToggleCollapse={handleToggleCollapse}
                       onSelectFolder={handleSelectFolder}
+                      onQuickCreateInFolder={handleQuickCreateInFolder}
+                      onRequestNewSubfolder={(folderPath) => {
+                        expandFolderAncestors('projects', folderPath);
+                        openNewFolderForm(`${folderPath}/`);
+                      }}
                       onRenameFolder={handleRequestRenameFolder}
+                      onDeleteEmptyFolder={handleDeleteEmptyFolder}
+                      onDropLayerIntoFolder={handleDropLayerIntoFolder}
+                      onLayerDragStart={(layerId, sec) =>
+                        setDraggingLayer({ layerId, section: sec })
+                      }
+                      onLayerDragEnd={() => setDraggingLayer(null)}
                       onOpenLayer={onOpenLayer}
                       onOpenProjectLocalLayer={onOpenProjectLocalLayer}
                       onToggleFileMenu={handleToggleFileMenu}
@@ -1914,6 +2348,8 @@ export function StudioExplorerPane({
                       onAddBaseLayer={onAddBaseLayer}
                       onForkIntoCurrentProject={onForkIntoCurrentProject}
                       onPublishLocalToLibrary={onPublishLocalToLibrary}
+                      {...(onSaveLayerAsModule !== undefined ? { onSaveLayerAsModule } : {})}
+                      {...(onSaveLocalAsModule !== undefined ? { onSaveLocalAsModule } : {})}
                       onRequestMoveLayer={handleRequestMoveLayer}
                       onExportLayer={onExportLayer}
                       onDeleteLayer={onDeleteLayer}
@@ -1934,6 +2370,7 @@ export function StudioExplorerPane({
                       canAddAsBase={canAddBaseCheck(project.id)}
                       openFileMenu={openFileMenu}
                       deletingLayerId={deletingLayerId}
+                      isDragging={draggingLayer?.layerId === project.id}
                       onToggleCollapse={handleToggleCollapse}
                       onOpenLayer={onOpenLayer}
                       onOpenProjectLocalLayer={onOpenProjectLocalLayer}
@@ -1943,9 +2380,15 @@ export function StudioExplorerPane({
                       onAddBaseLayer={onAddBaseLayer}
                       onForkIntoCurrentProject={onForkIntoCurrentProject}
                       onPublishLocalToLibrary={onPublishLocalToLibrary}
+                      {...(onSaveLayerAsModule !== undefined ? { onSaveLayerAsModule } : {})}
+                      {...(onSaveLocalAsModule !== undefined ? { onSaveLocalAsModule } : {})}
                       onRequestMove={handleRequestMoveLayer}
                       onExportLayer={onExportLayer}
                       onDeleteLayer={onDeleteLayer}
+                      onLayerDragStart={(layerId, sec) =>
+                        setDraggingLayer({ layerId, section: sec })
+                      }
+                      onLayerDragEnd={() => setDraggingLayer(null)}
                     />
                   ))}
                 </ul>
@@ -1987,10 +2430,23 @@ export function StudioExplorerPane({
                       focus={focus}
                       openFileMenu={openFileMenu}
                       deletingLayerId={deletingLayerId}
+                      creatingItem={creatingItem}
+                      draggingLayer={draggingLayer}
                       canAddBaseCheck={canAddBaseCheck}
                       onToggleCollapse={handleToggleCollapse}
                       onSelectFolder={handleSelectFolder}
+                      onQuickCreateInFolder={handleQuickCreateInFolder}
+                      onRequestNewSubfolder={(folderPath) => {
+                        expandFolderAncestors('library', folderPath);
+                        openNewFolderForm(`${folderPath}/`);
+                      }}
                       onRenameFolder={handleRequestRenameFolder}
+                      onDeleteEmptyFolder={handleDeleteEmptyFolder}
+                      onDropLayerIntoFolder={handleDropLayerIntoFolder}
+                      onLayerDragStart={(layerId, sec) =>
+                        setDraggingLayer({ layerId, section: sec })
+                      }
+                      onLayerDragEnd={() => setDraggingLayer(null)}
                       onOpenLayer={onOpenLayer}
                       onOpenProjectLocalLayer={onOpenProjectLocalLayer}
                       onToggleFileMenu={handleToggleFileMenu}
@@ -1999,6 +2455,8 @@ export function StudioExplorerPane({
                       onAddBaseLayer={onAddBaseLayer}
                       onForkIntoCurrentProject={onForkIntoCurrentProject}
                       onPublishLocalToLibrary={onPublishLocalToLibrary}
+                      {...(onSaveLayerAsModule !== undefined ? { onSaveLayerAsModule } : {})}
+                      {...(onSaveLocalAsModule !== undefined ? { onSaveLocalAsModule } : {})}
                       onRequestMoveLayer={handleRequestMoveLayer}
                       onExportLayer={onExportLayer}
                       onDeleteLayer={onDeleteLayer}
@@ -2019,6 +2477,7 @@ export function StudioExplorerPane({
                       canAddAsBase={canAddBaseCheck(layer.id)}
                       openFileMenu={openFileMenu}
                       deletingLayerId={deletingLayerId}
+                      isDragging={draggingLayer?.layerId === layer.id}
                       onToggleCollapse={handleToggleCollapse}
                       onOpenLayer={onOpenLayer}
                       onOpenProjectLocalLayer={onOpenProjectLocalLayer}
@@ -2028,9 +2487,15 @@ export function StudioExplorerPane({
                       onAddBaseLayer={onAddBaseLayer}
                       onForkIntoCurrentProject={onForkIntoCurrentProject}
                       onPublishLocalToLibrary={onPublishLocalToLibrary}
+                      {...(onSaveLayerAsModule !== undefined ? { onSaveLayerAsModule } : {})}
+                      {...(onSaveLocalAsModule !== undefined ? { onSaveLocalAsModule } : {})}
                       onRequestMove={handleRequestMoveLayer}
                       onExportLayer={onExportLayer}
                       onDeleteLayer={onDeleteLayer}
+                      onLayerDragStart={(layerId, sec) =>
+                        setDraggingLayer({ layerId, section: sec })
+                      }
+                      onLayerDragEnd={() => setDraggingLayer(null)}
                     />
                   ))}
                 </ul>
@@ -2050,7 +2515,7 @@ export function StudioExplorerPane({
           <button
             type="button"
             aria-label={formatFluentMessage(l10n, 'common-action-close')}
-            onClick={() => setSelectedFolder(undefined)}
+            onClick={() => setSelectedFolderForSection(activeTab, undefined)}
             className="shrink-0 rounded p-0.5 hover:text-fg-primary cursor-pointer"
           >
             <X className="h-2.5 w-2.5" aria-hidden="true" />

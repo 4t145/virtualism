@@ -13,6 +13,7 @@ import {
   ExternalLink,
   Folder,
   Lock,
+  PackagePlus,
   Puzzle,
   Sparkles,
   Table2,
@@ -45,6 +46,7 @@ export interface BaseLayerReadonlyViewProps {
   readonly canForkIntoProject?: boolean;
   readonly onTabChange: (tab: StudioPrimitiveKey) => void;
   readonly onForkIntoProject?: (layerId: LayerId) => Promise<void>;
+  readonly onSaveAsModule?: (layer: PromptLayerDef) => void;
   readonly onOpenStandalone: (layerId: LayerId) => void;
   readonly onOpenFullFrontendPreview?: (surface: SandboxUiSurfaceDef) => void;
 }
@@ -71,6 +73,7 @@ export function BaseLayerReadonlyView({
   canForkIntoProject = false,
   onTabChange,
   onForkIntoProject,
+  onSaveAsModule,
   onOpenStandalone,
   onOpenFullFrontendPreview,
 }: BaseLayerReadonlyViewProps) {
@@ -166,6 +169,19 @@ export function BaseLayerReadonlyView({
               >
                 <CopyPlus className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>{formatFluentMessage(l10n, 'lanes-base-readonly-fork-btn')}</span>
+              </Button>
+            )}
+
+            {onSaveAsModule !== undefined && (
+              <Button
+                variant="outline"
+                size="sm"
+                className="shrink-0"
+                data-save-base-as-module={layer.id}
+                onClick={() => onSaveAsModule(layer)}
+              >
+                <PackagePlus className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{formatFluentMessage(l10n, 'lanes-base-readonly-save-module-btn')}</span>
               </Button>
             )}
 

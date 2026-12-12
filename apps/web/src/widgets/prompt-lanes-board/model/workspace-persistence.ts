@@ -1,5 +1,6 @@
 import { type LayerId, layerIdSchema, type SessionId, sessionIdSchema } from '@virtualism/shared';
 import { z } from 'zod';
+import { tryNormalizeFolderPath } from './folder-tags.ts';
 import type { StudioPrimitiveKey } from './geometric-matrix.ts';
 import type { StudioStackFocus } from './layer-algebra-store.ts';
 
@@ -28,6 +29,8 @@ const persistedIdeWorkspaceSchema = z.object({
   stackWorkbenchOpen: z.boolean().optional(),
   studioAgentOpen: z.boolean().optional(),
   studioAgentSessionId: sessionIdSchema.optional(),
+  customProjectFolders: z.array(z.string()).optional(),
+  customLibraryFolders: z.array(z.string()).optional(),
 });
 
 export interface PersistedIdeWorkspace {
@@ -38,6 +41,24 @@ export interface PersistedIdeWorkspace {
   readonly stackWorkbenchOpen?: boolean;
   readonly studioAgentOpen?: boolean;
   readonly studioAgentSessionId?: SessionId;
+  readonly customProjectFolders?: readonly string[];
+  readonly customLibraryFolders?: readonly string[];
+}
+
+function normalizePersistedFolders(raw?: readonly string[]): readonly string[] | undefined {
+  if (raw === undefined || raw.length === 0) {
+    return undefined;
+  }
+  const seen = new Set<string>();
+  const normalized: string[] = [];
+  for (const entry of raw) {
+    const clean = tryNormalizeFolderPath(entry);
+    if (clean !== undefined && !seen.has(clean)) {
+      seen.add(clean);
+      normalized.push(clean);
+    }
+  }
+  return normalized.length > 0 ? normalized : undefined;
 }
 
 function getSafeStorage(): Storage | undefined {
@@ -70,6 +91,8 @@ export function readPersistedWorkspace(): PersistedIdeWorkspace | undefined {
       return undefined;
     }
     const data = parsed.data;
+    const customProjectFolders = normalizePersistedFolders(data.customProjectFolders);
+    const customLibraryFolders = normalizePersistedFolders(data.customLibraryFolders);
     return {
       ...(data.activeRootId !== undefined ? { activeRootId: data.activeRootId } : {}),
       ...(data.focus !== undefined ? { focus: data.focus } : {}),
@@ -82,6 +105,8 @@ export function readPersistedWorkspace(): PersistedIdeWorkspace | undefined {
       ...(data.studioAgentSessionId !== undefined
         ? { studioAgentSessionId: data.studioAgentSessionId }
         : {}),
+      ...(customProjectFolders !== undefined ? { customProjectFolders } : {}),
+      ...(customLibraryFolders !== undefined ? { customLibraryFolders } : {}),
     };
   } catch {
     return undefined;
@@ -94,6 +119,8 @@ export function writePersistedWorkspace(workspace: Readonly<PersistedIdeWorkspac
     return;
   }
   try {
+    const customProjectFolders = normalizePersistedFolders(workspace.customProjectFolders);
+    const customLibraryFolders = normalizePersistedFolders(workspace.customLibraryFolders);
     const payload = {
       ...(workspace.activeRootId !== undefined ? { activeRootId: workspace.activeRootId } : {}),
       ...(workspace.focus !== undefined ? { focus: workspace.focus } : {}),
@@ -108,6 +135,8 @@ export function writePersistedWorkspace(workspace: Readonly<PersistedIdeWorkspac
       ...(workspace.studioAgentSessionId !== undefined
         ? { studioAgentSessionId: workspace.studioAgentSessionId }
         : {}),
+      ...(customProjectFolders !== undefined ? { customProjectFolders } : {}),
+      ...(customLibraryFolders !== undefined ? { customLibraryFolders } : {}),
     };
     storage.setItem(WORKSPACE_STORAGE_KEY, JSON.stringify(payload));
   } catch {

@@ -19,6 +19,7 @@ import {
   Database,
   Download,
   FileCode2,
+  PackagePlus,
   Puzzle,
   Share2,
   Sparkles,
@@ -34,6 +35,7 @@ import {
   useTavernStudioState,
 } from '../../../shared/ui.ts';
 import type { StudioPrimitiveKey } from '../model/geometric-matrix.ts';
+import { hasOwnLayerPatches } from '../model/layer-algebra-store.ts';
 import type {
   CapabilityDiffEntry,
   SectionDiffEntry,
@@ -50,6 +52,8 @@ export interface LayerEditorViewProps {
   readonly layer: PromptLayerDef;
   /** True when editing an owned Project-Local Layer in-place inside a Project. */
   readonly isProjectLocal?: boolean;
+  /** True when editing the root entry layer of a top-level Project (`vrecipe`). */
+  readonly isProjectRoot?: boolean;
   readonly activeTab: StudioPrimitiveKey;
   readonly inheritedFolded: FoldedLayerComposition;
   readonly effectiveFolded: FoldedLayerComposition;
@@ -89,6 +93,8 @@ export interface LayerEditorViewProps {
   readonly onSetPermissions: (permissions: SandboxPermissionsDef | null | undefined) => void;
   readonly onSetRemoteInput: (layerId: LayerId, lock: RemoteLayerInputLock | undefined) => void;
   readonly onPublishLocalToLibrary?: (layerId: LayerId) => Promise<void>;
+  readonly onSaveLocalAsModule?: (layerId: LayerId) => void;
+  readonly onSaveSelfAsModule?: () => void;
   readonly onExportLocalLayer?: (layerId: LayerId) => Promise<void>;
   readonly onOpenFullFrontendPreview?: (surface: SandboxUiSurfaceDef) => void;
   readonly onRequestAiFullStageDesign?: (targetLayerId?: LayerId) => void;
@@ -112,6 +118,7 @@ function isStudioPrimitiveKey(value: string): value is StudioPrimitiveKey {
 export function LayerEditorView({
   layer,
   isProjectLocal = false,
+  isProjectRoot = false,
   activeTab,
   inheritedFolded,
   effectiveFolded,
@@ -150,6 +157,8 @@ export function LayerEditorView({
   onSetPermissions,
   onSetRemoteInput,
   onPublishLocalToLibrary,
+  onSaveLocalAsModule,
+  onSaveSelfAsModule,
   onExportLocalLayer,
   onOpenFullFrontendPreview,
   onRequestAiFullStageDesign,
@@ -175,6 +184,7 @@ export function LayerEditorView({
     ...Object.keys(inheritedFolded.capabilities),
   ]);
   const capabilityCount = visibleCapIds.size;
+  const canSaveSelfAsModule = !isProjectLocal && isProjectRoot && hasOwnLayerPatches(layer);
 
   return (
     <div className="flex flex-col gap-3">
@@ -200,6 +210,18 @@ export function LayerEditorView({
           </div>
 
           <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+            {onSaveLocalAsModule !== undefined && (
+              <Button
+                variant="default"
+                size="sm"
+                className="h-7 px-2.5 text-xs"
+                data-save-local-as-module={layer.id}
+                onClick={() => onSaveLocalAsModule(layer.id)}
+              >
+                <PackagePlus className="h-3 w-3" aria-hidden="true" />
+                <span>{formatFluentMessage(l10n, 'lanes-local-save-as-module-btn')}</span>
+              </Button>
+            )}
             {onPublishLocalToLibrary !== undefined && (
               <Button
                 variant="secondary"
@@ -245,53 +267,75 @@ export function LayerEditorView({
             }
           }}
         >
-          <TabsList className="w-full justify-start overflow-x-auto">
-            <TabsTrigger value="sections" data-primitive-tab="sections">
-              <Anchor className="h-3.5 w-3.5 text-lane-pinned" aria-hidden="true" />
-              <span>{formatFluentMessage(l10n, 'lanes-prim-tab-sections')}</span>
-              {sectionCount > 0 && (
-                <Badge variant="muted" className="ml-0.5 font-mono text-[10px]">
-                  {sectionCount}
-                </Badge>
-              )}
-            </TabsTrigger>
-            <TabsTrigger value="triggers" data-primitive-tab="triggers">
-              <Sparkles className="h-3.5 w-3.5 text-lane-ephemeral" aria-hidden="true" />
-              <span>{formatFluentMessage(l10n, 'lanes-prim-tab-triggers')}</span>
-              {triggerCount > 0 && (
-                <Badge variant="muted" className="ml-0.5 font-mono text-[10px]">
-                  {triggerCount}
-                </Badge>
-              )}
-            </TabsTrigger>
-            <TabsTrigger value="state" data-primitive-tab="state">
-              <Database className="h-3.5 w-3.5 text-lane-ledger" aria-hidden="true" />
-              <span>{formatFluentMessage(l10n, 'lanes-prim-tab-state')}</span>
-              {stateCount > 0 && (
-                <Badge variant="muted" className="ml-0.5 font-mono text-[10px]">
-                  {stateCount}
-                </Badge>
-              )}
-            </TabsTrigger>
-            <TabsTrigger value="scripts" data-primitive-tab="scripts">
-              <Code2 className="h-3.5 w-3.5 text-fg-secondary" aria-hidden="true" />
-              <span>{formatFluentMessage(l10n, 'lanes-prim-tab-scripts')}</span>
-              {scriptsCount > 0 && (
-                <Badge variant="muted" className="ml-0.5 font-mono text-[10px]">
-                  {scriptsCount}
-                </Badge>
-              )}
-            </TabsTrigger>
-            <TabsTrigger value="capabilities" data-primitive-tab="capabilities">
-              <Puzzle className="h-3.5 w-3.5 text-accent-primary" aria-hidden="true" />
-              <span>{formatFluentMessage(l10n, 'lanes-prim-tab-capabilities')}</span>
-              {capabilityCount > 0 && (
-                <Badge variant="muted" className="ml-0.5 font-mono text-[10px]">
-                  {capabilityCount}
-                </Badge>
-              )}
-            </TabsTrigger>
-          </TabsList>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <TabsList className="min-w-0 justify-start overflow-x-auto">
+              <TabsTrigger value="sections" data-primitive-tab="sections">
+                <Anchor className="h-3.5 w-3.5 text-lane-pinned" aria-hidden="true" />
+                <span>{formatFluentMessage(l10n, 'lanes-prim-tab-sections')}</span>
+                {sectionCount > 0 && (
+                  <Badge variant="muted" className="ml-0.5 font-mono text-[10px]">
+                    {sectionCount}
+                  </Badge>
+                )}
+              </TabsTrigger>
+              <TabsTrigger value="triggers" data-primitive-tab="triggers">
+                <Sparkles className="h-3.5 w-3.5 text-lane-ephemeral" aria-hidden="true" />
+                <span>{formatFluentMessage(l10n, 'lanes-prim-tab-triggers')}</span>
+                {triggerCount > 0 && (
+                  <Badge variant="muted" className="ml-0.5 font-mono text-[10px]">
+                    {triggerCount}
+                  </Badge>
+                )}
+              </TabsTrigger>
+              <TabsTrigger value="state" data-primitive-tab="state">
+                <Database className="h-3.5 w-3.5 text-lane-ledger" aria-hidden="true" />
+                <span>{formatFluentMessage(l10n, 'lanes-prim-tab-state')}</span>
+                {stateCount > 0 && (
+                  <Badge variant="muted" className="ml-0.5 font-mono text-[10px]">
+                    {stateCount}
+                  </Badge>
+                )}
+              </TabsTrigger>
+              <TabsTrigger value="scripts" data-primitive-tab="scripts">
+                <Code2 className="h-3.5 w-3.5 text-fg-secondary" aria-hidden="true" />
+                <span>{formatFluentMessage(l10n, 'lanes-prim-tab-scripts')}</span>
+                {scriptsCount > 0 && (
+                  <Badge variant="muted" className="ml-0.5 font-mono text-[10px]">
+                    {scriptsCount}
+                  </Badge>
+                )}
+              </TabsTrigger>
+              <TabsTrigger value="capabilities" data-primitive-tab="capabilities">
+                <Puzzle className="h-3.5 w-3.5 text-accent-primary" aria-hidden="true" />
+                <span>{formatFluentMessage(l10n, 'lanes-prim-tab-capabilities')}</span>
+                {capabilityCount > 0 && (
+                  <Badge variant="muted" className="ml-0.5 font-mono text-[10px]">
+                    {capabilityCount}
+                  </Badge>
+                )}
+              </TabsTrigger>
+            </TabsList>
+
+            {!isProjectLocal && isProjectRoot && onSaveSelfAsModule !== undefined && (
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-7 shrink-0 gap-1.5 px-2.5 text-xs"
+                data-save-self-as-module="true"
+                disabled={!canSaveSelfAsModule}
+                title={formatFluentMessage(
+                  l10n,
+                  canSaveSelfAsModule
+                    ? 'lanes-self-save-as-module-hint'
+                    : 'lanes-self-save-as-module-empty-title',
+                )}
+                onClick={onSaveSelfAsModule}
+              >
+                <PackagePlus className="h-3.5 w-3.5 text-accent-primary" aria-hidden="true" />
+                <span>{formatFluentMessage(l10n, 'lanes-self-save-as-module-btn')}</span>
+              </Button>
+            )}
+          </div>
 
           <TabsContent value="sections" className="pt-2.5">
             <SectionsEditor
