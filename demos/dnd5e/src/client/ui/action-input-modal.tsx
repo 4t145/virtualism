@@ -97,7 +97,7 @@ export function ActionInputModal({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent data-dnd-input-dialog="true" className="max-w-xl">
+      <DialogContent data-dnd-input-dialog="true" data-dnd5e-ui="true" className="max-w-xl">
         <DialogHeader>
           <DialogTitle>{formatFluentMessage(l10n, 'dnd-input-modal-title')}</DialogTitle>
           <DialogDescription>{formatFluentMessage(l10n, 'dnd-input-modal-desc')}</DialogDescription>

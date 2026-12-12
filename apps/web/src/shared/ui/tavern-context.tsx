@@ -55,6 +55,8 @@ export interface TavernShellContextValue {
   readonly activeSessionId: SessionId | undefined;
   readonly activeSessionScopeTarget?: TavernSessionScopeTarget;
   readonly setActiveSessionId: (sessionId: SessionId | undefined) => void;
+  readonly immersiveFullscreen?: boolean;
+  readonly setImmersiveFullscreen?: (active: boolean) => void;
   readonly canvasIntent?: CanvasNavigationIntent;
   readonly canvasLayerStack?: readonly LayerId[];
   readonly canvasRecipeId?: LayerId;

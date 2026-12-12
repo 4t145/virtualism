@@ -50,6 +50,7 @@ export interface SandboxUiFrameProps {
   readonly onSendPrompt: (prompt: string) => Promise<void> | void;
   readonly onCancelTurn?: () => Promise<void> | void;
   readonly onRegenerateTurn?: (turn: number) => Promise<void> | void;
+  readonly onEscape?: () => void;
   readonly defaultOpen?: boolean;
   readonly className?: string;
 }
@@ -81,6 +82,7 @@ export function SandboxUiFrame({
   onSendPrompt,
   onCancelTurn,
   onRegenerateTurn,
+  onEscape,
   defaultOpen = true,
   className,
 }: SandboxUiFrameProps) {
@@ -227,6 +229,8 @@ export function SandboxUiFrame({
   onCancelTurnRef.current = onCancelTurn;
   const onRegenerateTurnRef = useRef(onRegenerateTurn);
   onRegenerateTurnRef.current = onRegenerateTurn;
+  const onEscapeRef = useRef(onEscape);
+  onEscapeRef.current = onEscape;
   const fetchImplRef = useRef(fetchImpl);
   fetchImplRef.current = fetchImpl;
   const resolvedCasByShaRef = useRef(resolvedCasBySha);
@@ -367,6 +371,9 @@ export function SandboxUiFrame({
           });
           return;
         }
+        case 'virtualism:escape':
+          onEscapeRef.current?.();
+          return;
         default:
           assertNever(parsed);
       }

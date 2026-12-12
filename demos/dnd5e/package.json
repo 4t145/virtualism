@@ -16,6 +16,7 @@
   "dsh": {
     "client": {
       "platform": "web",
+      "styleScope": "[data-dnd5e-ui=\"true\"]",
       "inject": [
         "@virtualism/web"
       ]

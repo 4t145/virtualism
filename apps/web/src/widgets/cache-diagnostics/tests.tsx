@@ -185,6 +185,11 @@ describe('widgets/cache-diagnostics', () => {
     expect(container.querySelectorAll('[data-provider-cache-notice="unreported"]')).toHaveLength(1);
     expect(container.querySelectorAll('[data-bar-segment="uncached"]')).toHaveLength(3);
     expect(container.querySelector('[data-trigger-telemetry="true"]')).toBeNull();
+    expect(
+      Array.from(container.querySelectorAll('[data-cache-turn]')).map((el) =>
+        el.getAttribute('data-cache-turn'),
+      ),
+    ).toEqual(['3-1', '2-1', '1-1']);
 
     i18n.dispose();
   });
@@ -204,8 +209,13 @@ describe('widgets/cache-diagnostics', () => {
       </LocalizationProvider>,
     );
 
-    // Level 1 compact rows show hit rate, inline waterline bar, and trigger count pills; Level 2 is collapsed by default
+    // Level 1 compact rows render newest-first, show hit rate, inline waterline bar, and trigger count pills; Level 2 is collapsed by default
     expect(screen.getByText('48%')).toBeTruthy();
+    expect(
+      Array.from(container.querySelectorAll('[data-cache-turn]')).map((el) =>
+        el.getAttribute('data-cache-turn'),
+      ),
+    ).toEqual(['2-1', '1-1']);
     expect(container.querySelectorAll('[data-waterline-bar="true"]')).toHaveLength(2);
     expect(container.querySelectorAll('[data-cache-turn-trigger-pill="true"]')).toHaveLength(2);
     expect(container.querySelector('[data-cache-turn-details="1-1"]')).toBeNull();
@@ -314,6 +324,96 @@ describe('widgets/cache-diagnostics', () => {
     expect(screen.getByText('RRF 0.94 · ~180 tok')).toBeTruthy();
     expect(screen.getByText('Tail Budget 180 / 1,600 tok')).toBeTruthy();
     expect(screen.getByText('Budget dropped: mem-overflow-diary')).toBeTruthy();
+
+    i18n.dispose();
+  });
+
+  it('renders multi-step turn telemetry newest-first while keeping computeCacheWaterlineSummary chronological', () => {
+    const i18n = createTavernI18nService({ initialLocale: 'en-US' });
+    i18n.service.registerResources({
+      namespace: 'widgets.cache-diagnostics',
+      resources: { 'en-US': diagEnUs, 'zh-CN': diagZhCn },
+    });
+
+    const multiStepDiagnostics: readonly TurnCacheDiagnostic[] = [
+      {
+        turn: 1,
+        step: 1,
+        provider: 'deepseek',
+        model: 'deepseek-chat',
+        inputTokens: 1000,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        outputTokens: 100,
+        reasoningTokens: 0,
+        missAttribution: 'cold-start',
+        activatedLoreIds: [],
+        activatedRuleIds: [],
+      },
+      {
+        turn: 1,
+        step: 2,
+        provider: 'deepseek',
+        model: 'deepseek-chat',
+        inputTokens: 200,
+        cacheReadTokens: 1100,
+        cacheWriteTokens: 0,
+        outputTokens: 120,
+        reasoningTokens: 0,
+        missAttribution: 'normal-incremental',
+        activatedLoreIds: [],
+        activatedRuleIds: [],
+      },
+      {
+        turn: 11,
+        step: 1,
+        provider: 'deepseek',
+        model: 'deepseek-chat',
+        inputTokens: 300,
+        cacheReadTokens: 2400,
+        cacheWriteTokens: 0,
+        outputTokens: 140,
+        reasoningTokens: 0,
+        missAttribution: 'normal-incremental',
+        activatedLoreIds: [],
+        activatedRuleIds: [],
+      },
+      {
+        turn: 11,
+        step: 2,
+        provider: 'deepseek',
+        model: 'deepseek-chat',
+        inputTokens: 150,
+        cacheReadTokens: 2800,
+        cacheWriteTokens: 0,
+        outputTokens: 90,
+        reasoningTokens: 0,
+        missAttribution: 'normal-incremental',
+        activatedLoreIds: [],
+        activatedRuleIds: [],
+      },
+    ];
+
+    const summary = computeCacheWaterlineSummary(multiStepDiagnostics);
+    // Internal summary rows remain strictly chronological for accurate prefix calculations
+    expect(summary.rows.map((r) => `${r.diagnostic.turn}-${r.diagnostic.step}`)).toEqual([
+      '1-1',
+      '1-2',
+      '11-1',
+      '11-2',
+    ]);
+
+    const { container } = render(
+      <LocalizationProvider l10n={i18n.service.getSnapshot().l10n}>
+        <CacheWaterlineChart summary={summary} compact />
+      </LocalizationProvider>,
+    );
+
+    expect(
+      Array.from(container.querySelectorAll('[data-cache-turn]')).map((el) =>
+        el.getAttribute('data-cache-turn'),
+      ),
+    ).toEqual(['11-2', '11-1', '1-2', '1-1']);
 
     i18n.dispose();
   });

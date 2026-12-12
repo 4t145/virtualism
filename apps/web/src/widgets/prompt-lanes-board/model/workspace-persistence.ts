@@ -3,7 +3,7 @@ import { z } from 'zod';
 import type { StudioPrimitiveKey } from './geometric-matrix.ts';
 import type { StudioStackFocus } from './layer-algebra-store.ts';
 
-export const WORKSPACE_STORAGE_KEY = 'virtualism.ide.workspace.v1';
+export const WORKSPACE_STORAGE_KEY = 'virtualism.ide.workspace.v2';
 
 const studioPrimitiveKeySchema = z.enum([
   'sections',

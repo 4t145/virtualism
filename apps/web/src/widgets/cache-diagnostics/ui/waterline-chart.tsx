@@ -207,7 +207,7 @@ export function CacheWaterlineChart({ summary, compact = false }: CacheWaterline
       </div>
 
       <div className="space-y-1.5">
-        {summary.rows.map((row) => {
+        {[...summary.rows].reverse().map((row) => {
           const { diagnostic } = row;
           const rowKey = `${diagnostic.turn}-${diagnostic.step}-${diagnostic.model}`;
           const isExpanded = expandedRowKeys.has(rowKey);

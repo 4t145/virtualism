@@ -66,6 +66,137 @@ function isExternalSpecifier(specifier, declaredExternals) {
   );
 }
 
+const ROOT_LEVEL_PRESERVED_ATRULES = new Set([
+  'property',
+  'keyframes',
+  'font-face',
+  'charset',
+  'namespace',
+]);
+
+function splitTopLevelSelectors(selectorText) {
+  const parts = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < selectorText.length; i += 1) {
+    const ch = selectorText[i];
+    if (ch === '(' || ch === '[') {
+      depth += 1;
+    } else if (ch === ')' || ch === ']') {
+      depth = Math.max(0, depth - 1);
+    } else if (ch === ',' && depth === 0) {
+      parts.push(selectorText.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(selectorText.slice(start));
+  return parts;
+}
+
+function rewriteRootSelectorsToScope(selectorText) {
+  const rewritten = [];
+  const seen = new Set();
+  for (const part of splitTopLevelSelectors(selectorText)) {
+    const next = part.trim().replace(/(^|[\s>+~(]):(?:root|host)(?=$|[\s>+~).#:[\]])/g, '$1:scope');
+    if (next.length > 0 && !seen.has(next)) {
+      seen.add(next);
+      rewritten.push(next);
+    }
+  }
+  return rewritten.join(',');
+}
+
+/**
+ * Post-processes compiled CSS via PostCSS AST so plugin-injected stylesheets stay strictly
+ * contained inside CSS Cascade Layers + `@scope (<styleScope>)`, preventing unlayered or
+ * unscoped utility rules from overriding host shell layout rules.
+ */
+export function scopeCompiledCss(cssText, rawScope) {
+  const styleScope = rawScope.trim();
+  if (styleScope.length === 0) {
+    return cssText;
+  }
+
+  const parsed = postcss.parse(cssText);
+  const output = postcss.root();
+  let pendingUnlayeredNodes = [];
+
+  const flushUnlayeredNodes = () => {
+    if (pendingUnlayeredNodes.length === 0) {
+      return;
+    }
+    const scopeRule = postcss.atRule({ name: 'scope', params: `(${styleScope})` });
+    for (const item of pendingUnlayeredNodes) {
+      scopeRule.append(item);
+    }
+    const utilitiesLayer = postcss.atRule({ name: 'layer', params: 'utilities' });
+    utilitiesLayer.append(scopeRule);
+    output.append(utilitiesLayer);
+    pendingUnlayeredNodes = [];
+  };
+
+  for (const node of parsed.nodes) {
+    if (node.type === 'comment') {
+      flushUnlayeredNodes();
+      output.append(node.clone());
+      continue;
+    }
+
+    if (node.type === 'atrule') {
+      const name = node.name.toLowerCase();
+      if (ROOT_LEVEL_PRESERVED_ATRULES.has(name)) {
+        flushUnlayeredNodes();
+        output.append(node.clone());
+        continue;
+      }
+
+      if (name === 'layer') {
+        flushUnlayeredNodes();
+        if (!Array.isArray(node.nodes) || node.nodes.length === 0) {
+          output.append(node.clone());
+          continue;
+        }
+
+        const clonedLayer = node.clone();
+        if (clonedLayer.params.trim() === 'theme') {
+          clonedLayer.walkRules((rule) => {
+            rule.selector = rewriteRootSelectorsToScope(rule.selector);
+          });
+        }
+
+        const scopeRule = postcss.atRule({ name: 'scope', params: `(${styleScope})` });
+        const children = clonedLayer.nodes.slice();
+        clonedLayer.removeAll();
+        for (const child of children) {
+          scopeRule.append(child);
+        }
+        clonedLayer.append(scopeRule);
+        output.append(clonedLayer);
+        continue;
+      }
+
+      pendingUnlayeredNodes.push(node.clone());
+      continue;
+    }
+
+    if (node.type === 'rule') {
+      pendingUnlayeredNodes.push(node.clone());
+      continue;
+    }
+
+    flushUnlayeredNodes();
+    output.append(node.clone());
+  }
+
+  flushUnlayeredNodes();
+  return output.toString();
+}
+
+function readDeclaredStyleScope(pkgJson) {
+  const rawScope = pkgJson.dsh?.client?.styleScope;
+  return typeof rawScope === 'string' && rawScope.trim().length > 0 ? rawScope.trim() : null;
+}
+
 /**
  * Bundles a workspace package's `src/client.ts(x)` into `lib/client.js` using the canonical
  * `@deepseek-ai/dsh-client-modules` lazy CJS factory format (`window.__ModuleLoader__.load`).
@@ -86,6 +217,7 @@ export async function buildClientBundle(pkgDir) {
   }
 
   const declaredExternals = collectAllowedExternals(pkgJson);
+  const declaredStyleScope = readDeclaredStyleScope(pkgJson);
   const collectedStylesheets = new Map();
   const cssProcessor = postcss([tailwindcss({ base: pkgDir, optimize: true })]);
 
@@ -118,8 +250,12 @@ export async function buildClientBundle(pkgDir) {
         const processed = await cssProcessor.process(rawCss, {
           from: args.path,
         });
+        const finalCss =
+          declaredStyleScope !== null
+            ? scopeCompiledCss(processed.css, declaredStyleScope)
+            : processed.css;
         const relKey = toPosix(path.relative(pkgDir, args.path));
-        collectedStylesheets.set(relKey, processed.css);
+        collectedStylesheets.set(relKey, finalCss);
         return { contents: '', loader: 'js' };
       });
     },

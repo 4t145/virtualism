@@ -422,6 +422,8 @@ export interface DefaultStoryRendererProps extends StoryRendererProps {
   readonly hideStageChrome?: boolean;
   /** When true, immersive fullscreen mode collapses any fallback right dialogue pane & restore pill. */
   readonly immersiveStage?: boolean;
+  /** Invoked when an isolated stage iframe forwards an unhandled Escape keypress. */
+  readonly onEscape?: () => void;
 }
 
 /**
@@ -442,6 +444,7 @@ export function DefaultStoryRenderer({
   onToggleStageClassic,
   hideStageChrome = false,
   immersiveStage = false,
+  onEscape,
 }: DefaultStoryRendererProps) {
   const { l10n } = useLocalization();
 
@@ -579,6 +582,7 @@ export function DefaultStoryRenderer({
         onRegenerateTurn={(turn) => {
           void actions.regenerateTurn(turn);
         }}
+        {...(onEscape !== undefined ? { onEscape } : {})}
         {...(!hideStageChrome
           ? {
               headerActions: (

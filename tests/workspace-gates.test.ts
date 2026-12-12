@@ -4,8 +4,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import vm from 'node:vm';
+import postcss from 'postcss';
 import { describe, expect, it } from 'vitest';
-import { buildClientBundle } from '../scripts/build-client-bundle.mjs';
+import { buildClientBundle, scopeCompiledCss } from '../scripts/build-client-bundle.mjs';
 import {
   isIsolatedHostToolPluginName,
   writeHostIsolationOverlay,
@@ -436,6 +437,87 @@ describe('dsh.client bundle builder (scripts/build-client-bundle.mjs)', () => {
     expect(cssEntry).toBeDefined();
     const compiledCss = cssEntry?.text() ?? '';
     expect(compiledCss).toContain('var(--vt-');
+    expect(compiledCss).toContain('@scope ([data-dnd5e-ui="true"])');
+
+    const parsedCss = postcss.parse(compiledCss);
+    const topLevelStyleRules = parsedCss.nodes.filter((node) => node.type === 'rule');
+    expect(topLevelStyleRules).toEqual([]);
+
+    const unlayeredFlexCol = parsedCss.nodes.filter(
+      (node) => node.type === 'rule' && node.selector.includes('.flex-col'),
+    );
+    expect(unlayeredFlexCol).toEqual([]);
+
+    const blockLayers = parsedCss.nodes.filter(
+      (node) => node.type === 'atrule' && node.name === 'layer' && Array.isArray(node.nodes),
+    );
+    expect(blockLayers.length).toBeGreaterThan(0);
+    for (const layerNode of blockLayers) {
+      if (layerNode.type === 'atrule' && Array.isArray(layerNode.nodes)) {
+        expect(layerNode.nodes).toHaveLength(1);
+        const firstChild = layerNode.nodes[0];
+        expect(firstChild?.type).toBe('atrule');
+        if (firstChild?.type === 'atrule') {
+          expect(firstChild.name).toBe('scope');
+          expect(firstChild.params).toBe('([data-dnd5e-ui="true"])');
+        }
+        if (layerNode.params.trim() === 'theme') {
+          let sawScopeSelector = false;
+          layerNode.walkRules((rule) => {
+            expect(rule.selector).not.toContain(':root');
+            expect(rule.selector).not.toContain(':host');
+            if (rule.selector.includes(':scope')) {
+              sawScopeSelector = true;
+            }
+          });
+          expect(sawScopeSelector).toBe(true);
+        }
+      }
+    }
+
+    // Also verify raw bundle file on disk contains the scoped stylesheet marker and no unlayered `.flex-col`
+    expect(bundleCode).toContain('@scope ([data-dnd5e-ui=\\"true\\"])');
+  });
+
+  it('scopeCompiledCss wraps unlayered rules and @media blocks into @layer utilities + @scope while preserving @property/@keyframes/@font-face', () => {
+    const rawCss = [
+      '@layer theme, base, components, utilities;',
+      '@layer theme { :root, :host { --spacing: 0.25rem; } }',
+      '@layer utilities { .flex-col { flex-direction: column; } }',
+      '.leaked { display: block; }',
+      '@media (min-width: 48rem) { .md\\:flex-row { flex-direction: row; } }',
+      '@property --tw-shadow { syntax: "*"; inherits: false; }',
+      '@keyframes spin { to { transform: rotate(360deg); } }',
+      '@font-face { font-family: "TestFont"; src: local("Arial"); }',
+      '',
+    ].join('\n');
+
+    const scoped = scopeCompiledCss(rawCss, '[data-plugin-ui="true"]');
+    const ast = postcss.parse(scoped);
+
+    expect(ast.nodes.filter((n) => n.type === 'rule')).toEqual([]);
+    expect(
+      ast.nodes.some(
+        (n) => n.type === 'atrule' && n.name === 'property' && n.params === '--tw-shadow',
+      ),
+    ).toBe(true);
+    expect(
+      ast.nodes.some((n) => n.type === 'atrule' && n.name === 'keyframes' && n.params === 'spin'),
+    ).toBe(true);
+    expect(ast.nodes.some((n) => n.type === 'atrule' && n.name === 'font-face')).toBe(true);
+    expect(
+      ast.nodes.some(
+        (n) =>
+          n.type === 'atrule' &&
+          n.name === 'layer' &&
+          n.params === 'theme, base, components, utilities' &&
+          !Array.isArray(n.nodes),
+      ),
+    ).toBe(true);
+    expect(scoped).toContain('@scope ([data-plugin-ui="true"])');
+    expect(scoped).toContain(':scope');
+    expect(scoped).not.toContain(':root');
+    expect(scoped).not.toContain(':host');
   });
 });
 

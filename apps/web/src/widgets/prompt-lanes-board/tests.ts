@@ -3448,19 +3448,19 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
       expect(toggleExplorerBtn?.getAttribute('aria-pressed')).toBe('true');
       expect(view.container.querySelector('[data-studio-explorer="true"]')).not.toBeNull();
 
-      // Toggle Left Layer Stack Workbench off & back on (and verify persistence)
+      // Toggle Left Layer Stack Workbench off & back on in-session without persisting closed flags
       if (toggleStackBtn instanceof HTMLElement) {
         fireEvent.click(toggleStackBtn);
       }
       expect(toggleStackBtn?.getAttribute('aria-pressed')).toBe('false');
       expect(view.container.querySelector('[data-stack-workbench-pane="true"]')).toBeNull();
-      expect(readPersistedWorkspace()?.stackWorkbenchOpen).toBe(false);
+      expect(readPersistedWorkspace()?.stackWorkbenchOpen).toBeUndefined();
       if (toggleStackBtn instanceof HTMLElement) {
         fireEvent.click(toggleStackBtn);
       }
       expect(toggleStackBtn?.getAttribute('aria-pressed')).toBe('true');
       expect(view.container.querySelector('[data-stack-workbench-pane="true"]')).not.toBeNull();
-      expect(readPersistedWorkspace()?.stackWorkbenchOpen).toBe(true);
+      expect(readPersistedWorkspace()?.stackWorkbenchOpen).toBeUndefined();
 
       // Toggle Right AI Copilot sidebar on & back off
       if (toggleAgentBtn instanceof HTMLElement) {
@@ -3475,6 +3475,55 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
       expect(view.container.querySelector('[data-studio-agent-pane="true"]')).toBeNull();
 
       view.unmount();
+
+      // Re-mounting even when stale `explorerOpen: false` & `stackWorkbenchOpen: false` exist in storage
+      // MUST still open BOTH 资源目录 (`[data-studio-explorer="true"]`) and 叠加层栈 (`[data-stack-workbench-pane="true"]`) by default
+      expect(WORKSPACE_STORAGE_KEY).toBe('virtualism.ide.workspace.v2');
+      writePersistedWorkspace({
+        activeRootId: projId,
+        focus: { kind: 'self' },
+        activeTab: 'sections',
+        explorerOpen: false,
+        stackWorkbenchOpen: false,
+      });
+
+      const remountedView = render(
+        createElement(LocalizationProvider, {
+          l10n: i18nCtrl.service.getSnapshot().l10n,
+          children: createElement(TavernShellProvider, {
+            value: shellValue,
+            children: createElement(PromptLanesBoardWidget, {
+              layers: [proj],
+              catalogLoaded: true,
+              initialRecipeId: projId,
+            }),
+          }),
+        }),
+      );
+
+      await waitFor(() => {
+        expect(
+          remountedView.container.querySelector('[data-studio-explorer="true"]'),
+        ).not.toBeNull();
+        expect(
+          remountedView.container.querySelector('[data-stack-workbench-pane="true"]'),
+        ).not.toBeNull();
+      });
+      const remountedBottomBar = remountedView.container.querySelector(
+        '[data-studio-bottom-bar="true"]',
+      );
+      expect(
+        remountedBottomBar
+          ?.querySelector('[data-toggle-studio-explorer="true"]')
+          ?.getAttribute('aria-pressed'),
+      ).toBe('true');
+      expect(
+        remountedBottomBar
+          ?.querySelector('[data-toggle-stack-workbench="true"]')
+          ?.getAttribute('aria-pressed'),
+      ).toBe('true');
+
+      remountedView.unmount();
     } finally {
       clearPersistedWorkspace();
       disposeAgentI18n();

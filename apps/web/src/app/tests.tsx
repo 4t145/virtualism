@@ -16,7 +16,7 @@ import * as UiSlotsNamespace from '@deepseek-ai/dsh-client-ui-slots/src/client/i
 import { SlotCore as RawSlotCore } from '@deepseek-ai/dsh-client-ui-slots/src/client/index.ts';
 import { LocalizationProvider } from '@fluent/react';
 import * as ReactVirtualNamespace from '@tanstack/react-virtual';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import {
   BUILTIN_CAPABILITY_IDS,
   foldLayerStack,
@@ -6779,7 +6779,10 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         ).toBeNull();
         expect(activeView.container.querySelector('aside')).toBeNull();
         expect(
-          activeView.container.querySelector('[data-immersive-pull-tab="true"]'),
+          activeView.container.querySelector('[data-immersive-floating-bar="true"]'),
+        ).not.toBeNull();
+        expect(
+          activeView.container.querySelector('[data-exit-immersive-stage="true"]'),
         ).not.toBeNull();
       });
 
@@ -6789,11 +6792,161 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         expect(
           activeView.container.querySelector('[data-story-stage="true"] > header'),
         ).not.toBeNull();
-        expect(activeView.container.querySelector('[data-immersive-pull-tab="true"]')).toBeNull();
+        expect(
+          activeView.container.querySelector('[data-immersive-floating-bar="true"]'),
+        ).toBeNull();
       });
 
       activeView.unmount();
     } finally {
+      disposeSlices();
+      i18nCtrl.dispose();
+      themeCtrl.dispose();
+    }
+  });
+
+  it('hides left NavRail in TavernRootProviders during immersive fullscreen, auto-resets on panel/session transitions, and treats pluginMarket 404 errors as optional', async () => {
+    const i18nCtrl = createTavernI18nService({ initialLocale: 'en-US' });
+    const disposeSlices = registerBuiltInSliceI18nResources(i18nCtrl.service);
+    const themeCtrl = createTavernThemeService({ initialPreference: 'dark' });
+    const a2ui = createTavernA2UIService();
+    const liveSession = createTavernLiveSessionBridge();
+    const navStore = createShellNavigationStore({ initialPanel: 'chat' });
+
+    // 1. ShellNavigationStore automatically resets immersiveFullscreen across panel/session transitions
+    expect(navStore.getSnapshot().immersiveFullscreen).toBe(false);
+    navStore.setImmersiveFullscreen(true);
+    expect(navStore.getSnapshot().immersiveFullscreen).toBe(true);
+    navStore.setActiveSessionId(SessionId('sess-nav-reset-1'));
+    expect(navStore.getSnapshot().immersiveFullscreen).toBe(false);
+
+    navStore.setImmersiveFullscreen(true);
+    navStore.openCanvasNewLayer();
+    expect(navStore.getSnapshot().immersiveFullscreen).toBe(false);
+
+    navStore.setActivePanel('chat');
+    navStore.setImmersiveFullscreen(true);
+    navStore.openSettings('plugins');
+    expect(navStore.getSnapshot().immersiveFullscreen).toBe(false);
+    navStore.exitSettings();
+    expect(navStore.getSnapshot().activePanel).toBe('chat');
+
+    // 2. TavernRootProviders hides NavRail while immersiveFullscreen is true and restores it on exit,
+    //    and Plugins & Extensions treats HTTP 404 / thrown listIndexes cleanly without rendering an error banner
+    const rpc = createTavernRpcClient({
+      call: async (_channel, endpoint) => {
+        if (endpoint === 'assets/list') {
+          return {
+            ok: true,
+            value: {
+              worlds: [],
+              characters: [],
+              scenarios: [],
+              pendingCodeTrust: [],
+            },
+          };
+        }
+        return { ok: false, error: { code: 'UNUSED', message: endpoint, details: {} } };
+      },
+    });
+
+    let throwListIndexes = false;
+    const remote = {
+      pluginManager: {
+        listBundles: async () => ({
+          ok: true,
+          value: [
+            {
+              name: '@virtualism/core-pack',
+              version: '1.0.0',
+              enabled: true,
+              official: true,
+              removable: false,
+            },
+          ],
+        }),
+      },
+      pluginMarket: {
+        listIndexes: async () => {
+          if (throwListIndexes) {
+            throw new Error('HTTP 404 Not Found');
+          }
+          return {
+            ok: false,
+            error: {
+              code: 'gateway/internal',
+              message: 'client api: pluginMarket/listIndexes failed: HTTP 404 Not Found',
+            },
+          };
+        },
+      },
+    } as unknown as TavernShellContextValue['remote'];
+
+    const renderSlot: TavernShellContextValue['renderSlot'] = (slotName, _props, options) => {
+      if (slotName === 'tavern.main.panel') {
+        return options?.entryKey === 'settings' ? (
+          <SettingsPage />
+        ) : (
+          <div data-test-chat-root="true">Chat Panel</div>
+        );
+      }
+      return null;
+    };
+
+    try {
+      const view = render(
+        <TavernRootProviders
+          theme={themeCtrl.service}
+          i18n={i18nCtrl.service}
+          a2ui={a2ui}
+          liveSession={liveSession}
+          rpc={rpc}
+          remote={remote}
+          navigationStore={navStore}
+          renderSlot={renderSlot}
+          SessionProvider={({ children }) => <>{children}</>}
+        />,
+      );
+
+      expect(screen.getByRole('navigation', { name: 'Primary navigation' })).toBeTruthy();
+
+      // Enter immersive fullscreen -> left NavRail disappears completely
+      act(() => {
+        navStore.setImmersiveFullscreen(true);
+      });
+      await waitFor(() => {
+        expect(screen.queryByRole('navigation', { name: 'Primary navigation' })).toBeNull();
+      });
+
+      // Exit immersive fullscreen -> left NavRail reappears
+      act(() => {
+        navStore.setImmersiveFullscreen(false);
+      });
+      await waitFor(() => {
+        expect(screen.getByRole('navigation', { name: 'Primary navigation' })).toBeTruthy();
+      });
+
+      // Open Plugins & Extensions with HTTP 404 result from pluginMarket.listIndexes -> no red error banner
+      act(() => {
+        navStore.openSettings('plugins');
+      });
+      await waitFor(() => {
+        expect(screen.getByText('@virtualism/core-pack')).toBeTruthy();
+      });
+      expect(screen.queryByRole('tab', { name: /Market Indexes/i })).toBeNull();
+      expect(screen.queryByText(/Extension market request failed/i)).toBeNull();
+
+      // Refresh with thrown 404 rejection from pluginMarket.listIndexes -> still clean, bundles preserved
+      throwListIndexes = true;
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+      await waitFor(() => {
+        expect(screen.getByText('@virtualism/core-pack')).toBeTruthy();
+      });
+      expect(screen.queryByText(/Extension market request failed/i)).toBeNull();
+
+      view.unmount();
+    } finally {
+      navStore.dispose();
       disposeSlices();
       i18nCtrl.dispose();
       themeCtrl.dispose();

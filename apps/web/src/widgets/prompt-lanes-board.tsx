@@ -243,12 +243,8 @@ export function PromptLanesBoardWidget({
     [rpc],
   );
 
-  const [explorerOpen, setExplorerOpen] = useState<boolean>(
-    () => readPersistedWorkspace()?.explorerOpen ?? true,
-  );
-  const [stackWorkbenchOpen, setStackWorkbenchOpen] = useState<boolean>(
-    () => readPersistedWorkspace()?.stackWorkbenchOpen ?? true,
-  );
+  const [explorerOpen, setExplorerOpen] = useState<boolean>(true);
+  const [stackWorkbenchOpen, setStackWorkbenchOpen] = useState<boolean>(true);
   const [studioAgentOpen, setStudioAgentOpen] = useState<boolean>(
     () => readPersistedWorkspace()?.studioAgentOpen ?? false,
   );
@@ -596,7 +592,8 @@ export function PromptLanesBoardWidget({
     store,
   ]);
 
-  // Persist workspace selection to localStorage so browser F5 refresh restores exact IDE state
+  // Persist workspace selection to localStorage so browser F5 refresh restores active work/focus,
+  // while intentionally omitting explorer/stack closed flags so Studio always opens both panes by default.
   useEffect(() => {
     if (!hydratedRef.current) {
       return;
@@ -605,8 +602,6 @@ export function PromptLanesBoardWidget({
       ...(!state.activeWork.isNew ? { activeRootId: state.activeWork.draft.id } : {}),
       focus: state.focus,
       activeTab: state.activePrimitiveTab,
-      explorerOpen,
-      stackWorkbenchOpen,
       studioAgentOpen,
       ...(studioAgentSessionId !== undefined ? { studioAgentSessionId } : {}),
     });
@@ -615,8 +610,6 @@ export function PromptLanesBoardWidget({
     state.activeWork.draft.id,
     state.focus,
     state.activePrimitiveTab,
-    explorerOpen,
-    stackWorkbenchOpen,
     studioAgentOpen,
     studioAgentSessionId,
   ]);

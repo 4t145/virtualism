@@ -69,8 +69,41 @@ const MARKET_UNAVAILABLE_CODES: ReadonlySet<string> = new Set([
   'gateway/method-unavailable',
   'gateway/service-unavailable',
   'gateway/definition-unavailable',
+  'gateway/lookup-not-found',
+  'gateway/lookup-unavailable',
+  'gateway/context-not-found',
+  'gateway/context-unavailable',
   'gateway/not-found',
+  'http/404',
+  'NOT_FOUND',
 ]);
+
+const MARKET_UNAVAILABLE_MESSAGE_PATTERN =
+  /\b404\b|not\s+found|no\s+active\s+remote\s+method|unmounted|unavailable/i;
+
+function isUnavailableMarketFailure(error: unknown, bundlesSucceeded: boolean): boolean {
+  if (typeof error === 'object' && error !== null) {
+    const code = Reflect.get(error, 'code');
+    if (typeof code === 'string' && MARKET_UNAVAILABLE_CODES.has(code)) {
+      return true;
+    }
+    const status = Reflect.get(error, 'status');
+    const statusCode = Reflect.get(error, 'statusCode');
+    if (status === 404 || statusCode === 404) {
+      return true;
+    }
+    const message = Reflect.get(error, 'message');
+    if (
+      typeof message === 'string' &&
+      (MARKET_UNAVAILABLE_MESSAGE_PATTERN.test(message) ||
+        (bundlesSucceeded && code === 'gateway/internal'))
+    ) {
+      return true;
+    }
+  }
+  const text = error instanceof Error ? error.message : String(error);
+  return MARKET_UNAVAILABLE_MESSAGE_PATTERN.test(text);
+}
 
 function isPluginMarketTabId(value: string): value is PluginMarketTabId {
   return value === 'installed' || value === 'discover' || value === 'feeds';
@@ -168,12 +201,20 @@ export function PluginMarketWorkspace({
         marketNs !== null &&
         typeof Reflect.get(marketNs, 'listIndexes') === 'function';
 
-      const [bundlesRes, indexesRes] = await Promise.all([
+      const [bundlesRes, indexesOutcome] = await Promise.all([
         hasListBundles ? remote.pluginManager.listBundles() : Promise.resolve(null),
-        hasListIndexes ? remote.pluginMarket.listIndexes() : Promise.resolve(null),
+        hasListIndexes
+          ? Promise.resolve()
+              .then(() => remote.pluginMarket.listIndexes())
+              .then(
+                (res) => ({ kind: 'result' as const, res }),
+                (err: unknown) => ({ kind: 'thrown' as const, err }),
+              )
+          : Promise.resolve(null),
       ]);
 
       let nextError: string | null = null;
+      const bundlesSucceeded = bundlesRes?.ok === true;
       if (bundlesRes !== null) {
         if (bundlesRes.ok) {
           setBundles(bundlesRes.value);
@@ -182,11 +223,23 @@ export function PluginMarketWorkspace({
         }
       }
 
-      if (!hasListIndexes) {
+      if (!hasListIndexes || indexesOutcome === null) {
         setMarketAvailable(false);
         setIndexes([]);
         setSelectedIndexUrl('');
-      } else if (indexesRes !== null) {
+      } else if (indexesOutcome.kind === 'thrown') {
+        if (bundlesSucceeded || isUnavailableMarketFailure(indexesOutcome.err, bundlesSucceeded)) {
+          setMarketAvailable(false);
+          setIndexes([]);
+          setSelectedIndexUrl('');
+        } else {
+          nextError ??=
+            indexesOutcome.err instanceof Error
+              ? indexesOutcome.err.message
+              : String(indexesOutcome.err);
+        }
+      } else {
+        const indexesRes = indexesOutcome.res;
         if (indexesRes.ok) {
           setMarketAvailable(true);
           setIndexes(indexesRes.value);
@@ -194,7 +247,7 @@ export function PluginMarketWorkspace({
           if (firstUrl !== undefined) {
             setSelectedIndexUrl((prev) => (prev.length === 0 ? firstUrl : prev));
           }
-        } else if (MARKET_UNAVAILABLE_CODES.has(indexesRes.error.code)) {
+        } else if (isUnavailableMarketFailure(indexesRes.error, bundlesSucceeded)) {
           setMarketAvailable(false);
           setIndexes([]);
           setSelectedIndexUrl('');

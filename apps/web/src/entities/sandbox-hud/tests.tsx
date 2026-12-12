@@ -130,6 +130,14 @@ describe('entities/sandbox-hud', () => {
       turn: 2,
     });
 
+    expect(
+      parseSandboxInboundMessage({
+        type: 'virtualism:escape',
+      }),
+    ).toEqual({
+      type: 'virtualism:escape',
+    });
+
     // Rejects unknown types, empty prompts, invalid regenerate turns, empty resolve-cas fields, or non-object stateMerge
     expect(parseSandboxInboundMessage({ type: 'unknown', prompt: 'hi' })).toBeUndefined();
     expect(
@@ -169,6 +177,8 @@ describe('entities/sandbox-hud', () => {
 
     const postedToParent: unknown[] = [];
     const messageListeners: Array<(event: { data: unknown }) => void> = [];
+    const keydownListeners: Array<(event: { key?: string; defaultPrevented?: boolean }) => void> =
+      [];
     const styleProps = new Map<string, string>();
     const rootEl = {
       dataset: {} as Record<string, string>,
@@ -186,12 +196,16 @@ describe('entities/sandbox-hud', () => {
         regenerateTurn: (turnNum: unknown) => void;
         resolveAsset: (uri: unknown) => Promise<unknown>;
       };
-      addEventListener: (name: string, fn: (event: { data: unknown }) => void) => void;
+      addEventListener: (name: string, fn: (event: Record<string, unknown>) => void) => void;
       parent: { postMessage: (payload: unknown, targetOrigin: string) => void };
     } = {
       addEventListener(name, fn) {
         if (name === 'message') {
-          messageListeners.push(fn);
+          messageListeners.push(fn as (event: { data: unknown }) => void);
+        } else if (name === 'keydown') {
+          keydownListeners.push(
+            fn as (event: { key?: string; defaultPrevented?: boolean }) => void,
+          );
         }
       },
       parent: {
@@ -317,6 +331,16 @@ describe('entities/sandbox-hud', () => {
       { type: 'virtualism:regenerate-turn', turn: 3 },
       { type: 'virtualism:regenerate-turn', turn: 4 },
     ]);
+
+    // Escape keydown inside iframe posts `virtualism:escape` unless already defaultPrevented
+    const postedBeforeKeys = postedToParent.length;
+    expect(keydownListeners.length).toBeGreaterThan(0);
+    for (const listener of keydownListeners) {
+      listener({ key: 'Enter', defaultPrevented: false });
+      listener({ key: 'Escape', defaultPrevented: true });
+      listener({ key: 'Escape', defaultPrevented: false });
+    }
+    expect(postedToParent.slice(postedBeforeKeys)).toEqual([{ type: 'virtualism:escape' }]);
   });
 
   it('extracts, fetches with same-origin credentials, caches, and substitutes CAS URIs in HTML and actors', async () => {
@@ -396,6 +420,7 @@ describe('entities/sandbox-hud', () => {
     const onSendPrompt = vi.fn();
     const onCancelTurn = vi.fn();
     const onRegenerateTurn = vi.fn();
+    const onEscape = vi.fn();
     const elenaId = parseCharacterId('elena');
 
     try {
@@ -422,6 +447,7 @@ describe('entities/sandbox-hud', () => {
             onSendPrompt={onSendPrompt}
             onCancelTurn={onCancelTurn}
             onRegenerateTurn={onRegenerateTurn}
+            onEscape={onEscape}
           />
         </LocalizationProvider>,
       );
@@ -523,6 +549,23 @@ describe('entities/sandbox-hud', () => {
         }),
       );
       expect(onRegenerateTurn).toHaveBeenCalledTimes(1);
+
+      // Escape forwarded from verified iframe triggers onEscape; untrusted source is ignored
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          source: window,
+          data: { type: 'virtualism:escape' },
+        }),
+      );
+      expect(onEscape).not.toHaveBeenCalled();
+
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          source: fakeIframeWindow,
+          data: { type: 'virtualism:escape' },
+        }),
+      );
+      expect(onEscape).toHaveBeenCalledTimes(1);
 
       // Collapsing unmounts the iframe cleanly
       const toggleBtn = container.querySelector('[data-sandbox-ui-toggle="true"]');

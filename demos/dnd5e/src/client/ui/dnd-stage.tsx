@@ -90,6 +90,7 @@ export function DndCrpgStageRenderer({ data, actions, parts }: StoryRendererProp
   return (
     <div
       data-dnd-crpg-stage="true"
+      data-dnd5e-ui="true"
       className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col justify-between overflow-hidden bg-surface-canvas"
     >
       <CombatEncounterBar
@@ -182,6 +183,7 @@ export function DndCrpgStageRenderer({ data, actions, parts }: StoryRendererProp
       <Dialog open={sheetModalOpen} onOpenChange={setSheetModalOpen}>
         <DialogContent
           data-dnd-sheet-dialog="true"
+          data-dnd5e-ui="true"
           className="max-h-[86vh] max-w-lg overflow-y-auto"
         >
           <DialogHeader>
@@ -209,6 +211,7 @@ export function DndCrpgStageRenderer({ data, actions, parts }: StoryRendererProp
       <Dialog open={backlogModalOpen} onOpenChange={setBacklogModalOpen}>
         <DialogContent
           data-dnd-backlog-dialog="true"
+          data-dnd5e-ui="true"
           className="flex max-h-[86vh] max-w-3xl flex-col overflow-hidden"
         >
           <DialogHeader>

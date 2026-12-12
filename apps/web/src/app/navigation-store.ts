@@ -14,6 +14,7 @@ export interface ShellNavigationSnapshot {
   readonly activeSettingsSection: TavernSettingsSectionId;
   readonly activeSessionId: SessionId | undefined;
   readonly activeSessionScopeTarget?: TavernSessionScopeTarget;
+  readonly immersiveFullscreen: boolean;
   readonly canvasIntent?: CanvasNavigationIntent;
   readonly canvasLayerStack?: readonly LayerId[];
   readonly canvasRecipeId?: LayerId;
@@ -21,6 +22,7 @@ export interface ShellNavigationSnapshot {
 
 export interface ShellNavigationStore extends ObservableSnapshot<ShellNavigationSnapshot> {
   setActivePanel(panel: TavernMainPanelId): void;
+  setImmersiveFullscreen(active: boolean): void;
   openCanvasNewLayer(): void;
   openCanvasEditLayer(layerId: LayerId): void;
   openCanvasPushLayer(layerId: LayerId): void;
@@ -67,6 +69,7 @@ export function createShellNavigationStore(
     previousWorkspacePanel: initialPreviousWorkspacePanel,
     activeSettingsSection: initialSettingsSection,
     activeSessionId: undefined,
+    immersiveFullscreen: false,
   });
 
   const releaseHeldScope = (): void => {
@@ -90,7 +93,7 @@ export function createShellNavigationStore(
       }
       const normalizedPanel = normalizePanelId(panel);
       const prev = store.getSnapshot();
-      if (prev.activePanel === normalizedPanel) {
+      if (prev.activePanel === normalizedPanel && !prev.immersiveFullscreen) {
         return;
       }
       const nextPreviousWorkspacePanel =
@@ -103,6 +106,21 @@ export function createShellNavigationStore(
         ...prev,
         activePanel: normalizedPanel,
         previousWorkspacePanel: nextPreviousWorkspacePanel,
+        immersiveFullscreen: false,
+      });
+    },
+
+    setImmersiveFullscreen(active: boolean): void {
+      if (disposed) {
+        return;
+      }
+      const prev = store.getSnapshot();
+      if (prev.immersiveFullscreen === active) {
+        return;
+      }
+      store.set({
+        ...prev,
+        immersiveFullscreen: active,
       });
     },
 
@@ -116,6 +134,7 @@ export function createShellNavigationStore(
         ...rest,
         activePanel: 'canvas',
         previousWorkspacePanel: 'canvas',
+        immersiveFullscreen: false,
         canvasIntent: { kind: 'create-layer', seq: intentSeq },
       });
     },
@@ -130,6 +149,7 @@ export function createShellNavigationStore(
         ...rest,
         activePanel: 'canvas',
         previousWorkspacePanel: 'canvas',
+        immersiveFullscreen: false,
         canvasIntent: { kind: 'edit-layer', layerId, seq: intentSeq },
       });
     },
@@ -144,6 +164,7 @@ export function createShellNavigationStore(
         ...rest,
         activePanel: 'canvas',
         previousWorkspacePanel: 'canvas',
+        immersiveFullscreen: false,
         canvasIntent: { kind: 'push-to-stack', layerId, seq: intentSeq },
       });
     },
@@ -159,6 +180,7 @@ export function createShellNavigationStore(
         ...rest,
         activePanel: 'canvas',
         previousWorkspacePanel: 'canvas',
+        immersiveFullscreen: false,
         canvasLayerStack: copied,
         canvasIntent: { kind: 'set-stack', layerIds: copied, seq: intentSeq },
       });
@@ -174,6 +196,7 @@ export function createShellNavigationStore(
         ...rest,
         activePanel: 'canvas',
         previousWorkspacePanel: 'canvas',
+        immersiveFullscreen: false,
         canvasRecipeId: recipeId,
         canvasIntent: { kind: 'edit-recipe', recipeId, seq: intentSeq },
       });
@@ -187,7 +210,11 @@ export function createShellNavigationStore(
       const nextSection = section ?? prev.activeSettingsSection;
       const nextPreviousWorkspacePanel =
         prev.activePanel !== 'settings' ? prev.activePanel : prev.previousWorkspacePanel;
-      if (prev.activePanel === 'settings' && prev.activeSettingsSection === nextSection) {
+      if (
+        prev.activePanel === 'settings' &&
+        prev.activeSettingsSection === nextSection &&
+        !prev.immersiveFullscreen
+      ) {
         return;
       }
       store.set({
@@ -195,6 +222,7 @@ export function createShellNavigationStore(
         activePanel: 'settings',
         previousWorkspacePanel: nextPreviousWorkspacePanel,
         activeSettingsSection: nextSection,
+        immersiveFullscreen: false,
       });
     },
 
@@ -223,6 +251,7 @@ export function createShellNavigationStore(
       store.set({
         ...prev,
         activePanel: prev.previousWorkspacePanel,
+        immersiveFullscreen: false,
       });
     },
 
@@ -244,6 +273,7 @@ export function createShellNavigationStore(
         previousWorkspacePanel: prev.previousWorkspacePanel,
         activeSettingsSection: prev.activeSettingsSection,
         activeSessionId: sessionId,
+        immersiveFullscreen: false,
         ...(target !== undefined ? { activeSessionScopeTarget: target } : {}),
         ...(prev.canvasIntent !== undefined ? { canvasIntent: prev.canvasIntent } : {}),
         ...(prev.canvasLayerStack !== undefined ? { canvasLayerStack: prev.canvasLayerStack } : {}),
@@ -262,6 +292,7 @@ export function createShellNavigationStore(
         previousWorkspacePanel: initialPreviousWorkspacePanel,
         activeSettingsSection: initialSettingsSection,
         activeSessionId: undefined,
+        immersiveFullscreen: false,
       });
     },
   };

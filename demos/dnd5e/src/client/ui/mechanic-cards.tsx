@@ -119,71 +119,77 @@ export function DndAbilityCheckCard({ invocation, className }: MechanicCardRende
   const IconComp = isSavingThrowSkill(skill) ? Shield : Dices;
 
   return (
-    <AIToolResultCard
-      title={formatFluentMessage(l10n, 'dnd-card-ability-title')}
-      status={invocation.status}
-      icon={<IconComp className="h-3.5 w-3.5" aria-hidden="true" />}
-      {...(className !== undefined ? { className } : {})}
-      summary={
-        total !== undefined ? (
-          <div className="flex flex-wrap items-center gap-2">
-            {abilityLabel !== undefined && (
-              <Badge variant="default">
-                {skill !== undefined
-                  ? formatFluentMessage(l10n, 'dnd-card-ability-skill', {
-                      ability: abilityLabel,
-                      skill,
-                    })
-                  : abilityLabel}
+    <div data-dnd5e-ui="true" className="w-full">
+      <AIToolResultCard
+        title={formatFluentMessage(l10n, 'dnd-card-ability-title')}
+        status={invocation.status}
+        icon={<IconComp className="h-3.5 w-3.5" aria-hidden="true" />}
+        {...(className !== undefined ? { className } : {})}
+        summary={
+          total !== undefined ? (
+            <div className="flex flex-wrap items-center gap-2">
+              {abilityLabel !== undefined && (
+                <Badge variant="default">
+                  {skill !== undefined
+                    ? formatFluentMessage(l10n, 'dnd-card-ability-skill', {
+                        ability: abilityLabel,
+                        skill,
+                      })
+                    : abilityLabel}
+                </Badge>
+              )}
+              {mode === 'advantage' && (
+                <Badge variant="accent">
+                  {formatFluentMessage(l10n, 'dnd-card-mode-advantage')}
+                </Badge>
+              )}
+              {mode === 'disadvantage' && (
+                <Badge variant="warning">
+                  {formatFluentMessage(l10n, 'dnd-card-mode-disadvantage')}
+                </Badge>
+              )}
+              <Badge variant="accent">
+                {formatFluentMessage(l10n, 'dnd-card-total', { total })}
               </Badge>
-            )}
-            {mode === 'advantage' && (
-              <Badge variant="accent">{formatFluentMessage(l10n, 'dnd-card-mode-advantage')}</Badge>
-            )}
-            {mode === 'disadvantage' && (
-              <Badge variant="warning">
-                {formatFluentMessage(l10n, 'dnd-card-mode-disadvantage')}
-              </Badge>
-            )}
-            <Badge variant="accent">{formatFluentMessage(l10n, 'dnd-card-total', { total })}</Badge>
-            {dc !== undefined && (
-              <Badge variant="muted">{formatFluentMessage(l10n, 'dnd-card-dc', { dc })}</Badge>
-            )}
-            {outcome !== undefined && (
-              <Badge
-                variant={outcomeVariant}
-                {...(outcome === 'critical_success'
-                  ? { className: 'ring-1 ring-accent-primary/50' }
-                  : {})}
-              >
-                {formatFluentMessage(l10n, dndAbilityOutcomeMessageId(outcome))}
-              </Badge>
-            )}
-            {keptD20 !== undefined && (
-              <span className="font-mono text-xs text-fg-muted">
-                {d20Rolls.length > 1
-                  ? formatFluentMessage(l10n, 'dnd-card-ability-breakdown-multi', {
-                      rolls: d20Rolls.join(', '),
-                      keptD20,
-                      modifier: formatSignedNumber(totalModifier),
-                      total,
-                    })
-                  : formatFluentMessage(l10n, 'dnd-card-ability-breakdown', {
-                      keptD20,
-                      modifier: formatSignedNumber(totalModifier),
-                      total,
-                    })}
-              </span>
-            )}
-          </div>
-        ) : undefined
-      }
-      details={
-        <pre className="overflow-x-auto font-mono text-xs text-fg-muted">
-          {invocation.resultText ?? invocation.argumentsRaw}
-        </pre>
-      }
-    />
+              {dc !== undefined && (
+                <Badge variant="muted">{formatFluentMessage(l10n, 'dnd-card-dc', { dc })}</Badge>
+              )}
+              {outcome !== undefined && (
+                <Badge
+                  variant={outcomeVariant}
+                  {...(outcome === 'critical_success'
+                    ? { className: 'ring-1 ring-accent-primary/50' }
+                    : {})}
+                >
+                  {formatFluentMessage(l10n, dndAbilityOutcomeMessageId(outcome))}
+                </Badge>
+              )}
+              {keptD20 !== undefined && (
+                <span className="font-mono text-xs text-fg-muted">
+                  {d20Rolls.length > 1
+                    ? formatFluentMessage(l10n, 'dnd-card-ability-breakdown-multi', {
+                        rolls: d20Rolls.join(', '),
+                        keptD20,
+                        modifier: formatSignedNumber(totalModifier),
+                        total,
+                      })
+                    : formatFluentMessage(l10n, 'dnd-card-ability-breakdown', {
+                        keptD20,
+                        modifier: formatSignedNumber(totalModifier),
+                        total,
+                      })}
+                </span>
+              )}
+            </div>
+          ) : undefined
+        }
+        details={
+          <pre className="overflow-x-auto font-mono text-xs text-fg-muted">
+            {invocation.resultText ?? invocation.argumentsRaw}
+          </pre>
+        }
+      />
+    </div>
   );
 }
 
@@ -216,85 +222,89 @@ export function DndAttackRollCard({ invocation, className }: MechanicCardRendere
   const hitBadge = hitOutcome !== undefined ? dndHitOutcomeBadgeProps(hitOutcome) : undefined;
 
   return (
-    <AIToolResultCard
-      title={formatFluentMessage(l10n, 'dnd-card-attack-title')}
-      status={invocation.status}
-      icon={<Swords className="h-3.5 w-3.5" aria-hidden="true" />}
-      {...(className !== undefined ? { className } : {})}
-      summary={
-        toHitTotal !== undefined && targetAc !== undefined ? (
-          <div className="flex flex-wrap items-center gap-2">
-            {attacker !== undefined && weapon !== undefined && (
-              <Badge variant="default">
-                {target !== undefined
-                  ? formatFluentMessage(l10n, 'dnd-card-attack-actor-vs-target', {
-                      attacker,
-                      weapon,
-                      target,
-                    })
-                  : formatFluentMessage(l10n, 'dnd-card-attack-actor', {
-                      attacker,
-                      weapon,
-                    })}
+    <div data-dnd5e-ui="true" className="w-full">
+      <AIToolResultCard
+        title={formatFluentMessage(l10n, 'dnd-card-attack-title')}
+        status={invocation.status}
+        icon={<Swords className="h-3.5 w-3.5" aria-hidden="true" />}
+        {...(className !== undefined ? { className } : {})}
+        summary={
+          toHitTotal !== undefined && targetAc !== undefined ? (
+            <div className="flex flex-wrap items-center gap-2">
+              {attacker !== undefined && weapon !== undefined && (
+                <Badge variant="default">
+                  {target !== undefined
+                    ? formatFluentMessage(l10n, 'dnd-card-attack-actor-vs-target', {
+                        attacker,
+                        weapon,
+                        target,
+                      })
+                    : formatFluentMessage(l10n, 'dnd-card-attack-actor', {
+                        attacker,
+                        weapon,
+                      })}
+                </Badge>
+              )}
+              {mode === 'advantage' && (
+                <Badge variant="accent">
+                  {formatFluentMessage(l10n, 'dnd-card-mode-advantage')}
+                </Badge>
+              )}
+              {mode === 'disadvantage' && (
+                <Badge variant="warning">
+                  {formatFluentMessage(l10n, 'dnd-card-mode-disadvantage')}
+                </Badge>
+              )}
+              <Badge variant="muted">
+                {formatFluentMessage(l10n, 'dnd-card-attack-to-hit', {
+                  toHit: toHitTotal,
+                  ac: targetAc,
+                })}
               </Badge>
-            )}
-            {mode === 'advantage' && (
-              <Badge variant="accent">{formatFluentMessage(l10n, 'dnd-card-mode-advantage')}</Badge>
-            )}
-            {mode === 'disadvantage' && (
-              <Badge variant="warning">
-                {formatFluentMessage(l10n, 'dnd-card-mode-disadvantage')}
-              </Badge>
-            )}
-            <Badge variant="muted">
-              {formatFluentMessage(l10n, 'dnd-card-attack-to-hit', {
-                toHit: toHitTotal,
-                ac: targetAc,
-              })}
-            </Badge>
-            {hitBadge !== undefined && (
-              <Badge
-                variant={hitBadge.variant}
-                {...(hitBadge.className !== undefined ? { className: hitBadge.className } : {})}
-              >
-                {formatFluentMessage(l10n, hitBadge.messageId)}
-              </Badge>
-            )}
-            {damageTotal > 0 && (
-              <Badge variant={hitOutcome === 'critical_hit' ? 'danger' : 'warning'}>
-                {damageType !== undefined
-                  ? formatFluentMessage(l10n, 'dnd-card-damage-typed', {
-                      damage: damageTotal,
-                      damageType,
-                    })
-                  : formatFluentMessage(l10n, 'dnd-card-damage-plain', {
-                      damage: damageTotal,
-                    })}
-              </Badge>
-            )}
-            {d20Rolls.length > 0 && (
-              <span className="font-mono text-xs text-fg-muted">
-                {damageRolls.length > 0
-                  ? formatFluentMessage(l10n, 'dnd-card-attack-breakdown-hit', {
-                      rolls: d20Rolls.join(', '),
-                      bonus: formatSignedNumber(attackBonus),
-                      formula: damageFormula,
-                      damageRolls: damageRolls.join(', '),
-                    })
-                  : formatFluentMessage(l10n, 'dnd-card-attack-breakdown-miss', {
-                      rolls: d20Rolls.join(', '),
-                      bonus: formatSignedNumber(attackBonus),
-                    })}
-              </span>
-            )}
-          </div>
-        ) : undefined
-      }
-      details={
-        <pre className="overflow-x-auto font-mono text-xs text-fg-muted">
-          {invocation.resultText ?? invocation.argumentsRaw}
-        </pre>
-      }
-    />
+              {hitBadge !== undefined && (
+                <Badge
+                  variant={hitBadge.variant}
+                  {...(hitBadge.className !== undefined ? { className: hitBadge.className } : {})}
+                >
+                  {formatFluentMessage(l10n, hitBadge.messageId)}
+                </Badge>
+              )}
+              {damageTotal > 0 && (
+                <Badge variant={hitOutcome === 'critical_hit' ? 'danger' : 'warning'}>
+                  {damageType !== undefined
+                    ? formatFluentMessage(l10n, 'dnd-card-damage-typed', {
+                        damage: damageTotal,
+                        damageType,
+                      })
+                    : formatFluentMessage(l10n, 'dnd-card-damage-plain', {
+                        damage: damageTotal,
+                      })}
+                </Badge>
+              )}
+              {d20Rolls.length > 0 && (
+                <span className="font-mono text-xs text-fg-muted">
+                  {damageRolls.length > 0
+                    ? formatFluentMessage(l10n, 'dnd-card-attack-breakdown-hit', {
+                        rolls: d20Rolls.join(', '),
+                        bonus: formatSignedNumber(attackBonus),
+                        formula: damageFormula,
+                        damageRolls: damageRolls.join(', '),
+                      })
+                    : formatFluentMessage(l10n, 'dnd-card-attack-breakdown-miss', {
+                        rolls: d20Rolls.join(', '),
+                        bonus: formatSignedNumber(attackBonus),
+                      })}
+                </span>
+              )}
+            </div>
+          ) : undefined
+        }
+        details={
+          <pre className="overflow-x-auto font-mono text-xs text-fg-muted">
+            {invocation.resultText ?? invocation.argumentsRaw}
+          </pre>
+        }
+      />
+    </div>
   );
 }
