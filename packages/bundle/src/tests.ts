@@ -95,6 +95,7 @@ describe('@virtualism/bundle DSH manifest and metadata contract', () => {
     const manifestPath = path.join(bundleDir, 'package.json');
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as {
       readonly name: string;
+      readonly dependencies?: Readonly<Record<string, string>>;
       readonly dsh: {
         readonly manifestVersion: number;
         readonly bundle: { readonly patch: string | readonly string[] };
@@ -102,6 +103,10 @@ describe('@virtualism/bundle DSH manifest and metadata contract', () => {
     };
 
     expect(manifest.name).toBe(BUNDLE_PACKAGE_NAME);
+    expect(manifest.dependencies?.['@virtualism/layer-frame']).toBe('workspace:*');
+    expect(
+      Object.keys(manifest.dependencies ?? {}).filter((dep) => dep.startsWith('@virtualism/demo-')),
+    ).toEqual([]);
     expect(manifest.dsh.manifestVersion).toBe(1);
     expect(appBoot.evaluatePluginCompatibility(manifest)).toBeUndefined();
 
@@ -115,8 +120,10 @@ describe('@virtualism/bundle DSH manifest and metadata contract', () => {
     const parsedPatches = appBoot.loadOverlayPatches('virtualism', patchPaths[0] ?? '');
     expect(parsedPatches.length).toBeGreaterThan(0);
 
-    // Ensure zero demo references exist inside @virtualism/bundle's patch layer
+    // Ensure @virtualism/layer-frame stdlib is bundled and zero demo references exist inside @virtualism/bundle's patch layer
     const patchRaw = fs.readFileSync(patchPaths[0] ?? '', 'utf8');
+    expect(patchRaw).toContain('id: virtualism-layer-frame');
+    expect(patchRaw).toContain("name: '@virtualism/layer-frame'");
     expect(patchRaw).not.toContain('@virtualism/demo-');
 
     // Verify readPluginMeta resolves localized title/description and base64 SVG icon with zero error
@@ -171,6 +178,25 @@ describe('initVirtualismProfile', () => {
       );
       expect(loaded.skippedBundles).toEqual([]);
       expect(loaded.layers.map((layer) => layer.packageName)).toEqual(DEFAULT_PROFILE_BUNDLES);
+
+      const composed = appBoot.composeEntries([
+        ...loaded.layers.map((layer) => layer.patches),
+        loaded.patches,
+      ]);
+      const activeRows = composed.filter((row) => row['disabled'] !== true);
+      expect(
+        activeRows.some(
+          (row) =>
+            row['id'] === 'virtualism-layer-frame' && row['name'] === '@virtualism/layer-frame',
+        ),
+      ).toBe(true);
+      expect(
+        activeRows.filter(
+          (row) =>
+            String(row['name'] ?? '').startsWith('@virtualism/demo-') ||
+            String(row['id'] ?? '').startsWith('virtualism-demo-'),
+        ),
+      ).toEqual([]);
 
       const resolution = await appBoot.createRuntimeResolution({
         installAnchor: runtime.installAnchor,

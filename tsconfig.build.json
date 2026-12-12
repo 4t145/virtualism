@@ -1,0 +1,14 @@
+{
+  "files": [],
+  "references": [
+    { "path": "./packages/shared" },
+    { "path": "./packages/assets" },
+    { "path": "./packages/prompt-composer" },
+    { "path": "./packages/state-mechanics" },
+    { "path": "./packages/multi-actor" },
+    { "path": "./packages/compaction-rp" },
+    { "path": "./packages/layer-frame" },
+    { "path": "./packages/bundle" },
+    { "path": "./apps/web" }
+  ]
+}

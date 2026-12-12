@@ -20,9 +20,10 @@ coverage
 .env.*
 profiles/*/cordis.yml
 
-# Documentation, scratchpad, and native desktop launcher
+# Documentation, scratchpad, demo test cases, tests, and native desktop launcher
 docs
 agent-workspace
 AGENTS.md
+demos
 launcher
 tests

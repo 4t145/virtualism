@@ -1,15 +1,4 @@
-# profiles/virtualism/cordis.patch.yml (Dev profile layered over @virtualism/bundle: optional demos + local defaults)
-- insert:
-    # Optional showcase/demo plugins (disable or remove these entries to boot a bare universal core)
-    - id: virtualism-demo-companion-lin-wan
-      name: '@virtualism/demo-companion-lin-wan'
-
-    - id: virtualism-demo-mistport-lantern
-      name: '@virtualism/demo-mistport-lantern'
-
-    - id: virtualism-demo-dnd5e
-      name: '@virtualism/demo-dnd5e'
-
+# profiles/virtualism/cordis.patch.yml (Default profile layered over @virtualism/bundle: local model/theme/locale defaults)
 - id: agent-default-model
   name: "@deepseek-ai/dsh-agent-default-model"
   config:

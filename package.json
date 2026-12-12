@@ -11,6 +11,7 @@
     "start:tunnel": "node ./scripts/start-web.mjs --host 127.0.0.1 --port 3180 --public-url https://vt.4t145.com/ --trusted-host vt.4t145.com --no-open",
     "start:build": "pnpm run build && node ./scripts/start-web.mjs",
     "build": "tsc -b && node ./scripts/build-client-bundle.mjs",
+    "build:dist": "tsc -b tsconfig.build.json && node ./scripts/build-client-bundle.mjs --exclude-demos",
     "typecheck": "tsc -b",
     "lint": "biome check . && node ./scripts/verify-architecture.mjs",
     "format": "biome format --write .",

@@ -626,15 +626,6 @@ importers:
       '@virtualism/compaction-rp':
         specifier: workspace:*
         version: link:../../packages/compaction-rp
-      '@virtualism/demo-companion-lin-wan':
-        specifier: workspace:*
-        version: link:../../demos/companion-lin-wan
-      '@virtualism/demo-dnd5e':
-        specifier: workspace:*
-        version: link:../../demos/dnd5e
-      '@virtualism/demo-mistport-lantern':
-        specifier: workspace:*
-        version: link:../../demos/mistport-lantern
       '@virtualism/layer-frame':
         specifier: workspace:*
         version: link:../../packages/layer-frame

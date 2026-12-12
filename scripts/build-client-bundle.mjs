@@ -324,12 +324,14 @@ export async function buildClientBundle(pkgDir) {
 }
 
 /**
- * Discovers all workspace packages under `packages/*`, `apps/*`, and `demos/*` declaring
- * `dsh.client` and builds each client bundle sequentially.
+ * Discovers workspace packages under `packages/*`, `apps/*`, and (unless `options.includeDemos === false`)
+ * `demos/*` declaring `dsh.client` and builds each client bundle sequentially.
  */
-export async function buildAllClientBundles(repoRoot) {
+export async function buildAllClientBundles(repoRoot, options = {}) {
+  const groups =
+    options.includeDemos === false ? ['packages', 'apps'] : ['packages', 'apps', 'demos'];
   const built = [];
-  for (const group of ['packages', 'apps', 'demos']) {
+  for (const group of groups) {
     const groupDir = path.join(repoRoot, group);
     if (!fs.existsSync(groupDir)) continue;
     const entries = fs
@@ -354,7 +356,9 @@ const isDirectExecution =
 
 if (isDirectExecution) {
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-  const results = await buildAllClientBundles(repoRoot);
+  const results = await buildAllClientBundles(repoRoot, {
+    includeDemos: !process.argv.includes('--exclude-demos'),
+  });
   for (const item of results) {
     console.log(
       `Built dsh.client bundle ${item.id} -> ${toPosix(path.relative(repoRoot, item.outPath))} (${item.stylesheetCount} stylesheet(s))`,

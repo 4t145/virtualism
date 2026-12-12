@@ -11,7 +11,11 @@ import {
   isIsolatedHostToolPluginName as runtimeIsIsolatedHostToolPluginName,
   VIRTUALISM_ISOLATED_HOST_ENTRY_IDS,
 } from '../packages/state-mechanics/src/index.ts';
-import { buildClientBundle, scopeCompiledCss } from '../scripts/build-client-bundle.mjs';
+import {
+  buildAllClientBundles,
+  buildClientBundle,
+  scopeCompiledCss,
+} from '../scripts/build-client-bundle.mjs';
 import {
   isIsolatedHostToolPluginName,
   ALLOWED_HOST_TOOL_INFRA_PACKAGES as SCRIPT_ALLOWED_HOST_TOOL_INFRA_PACKAGES,
@@ -528,7 +532,7 @@ describe('dsh.client bundle builder (scripts/build-client-bundle.mjs)', () => {
 });
 
 describe('Phase 1–4 full host & web profile (profiles/virtualism + @virtualism/bundle)', () => {
-  it('declares @virtualism/bundle in profiles/virtualism, validates packages/bundle/cordis.patch.yml, and composes all 7 core plugins + 3 demos + toolOrder with host coding/UI disabled', async () => {
+  it('declares @virtualism/bundle in profiles/virtualism, validates packages/bundle/cordis.patch.yml, and composes universal core + @virtualism/layer-frame stdlib with ZERO demos and host coding/UI disabled', async () => {
     const repoRoot = path.resolve(import.meta.dirname, '..');
     const pkgRaw = JSON.parse(
       fs.readFileSync(path.join(repoRoot, 'profiles/virtualism/package.json'), 'utf8'),
@@ -550,12 +554,13 @@ describe('Phase 1–4 full host & web profile (profiles/virtualism + @virtualism
       '@virtualism/compaction-rp',
       '@virtualism/layer-frame',
       '@virtualism/web',
-      '@virtualism/demo-companion-lin-wan',
-      '@virtualism/demo-mistport-lantern',
-      '@virtualism/demo-dnd5e',
     ]) {
       expect(pkgRaw.dependencies?.[workspacePkg]).toBe('workspace:*');
     }
+    const profileDemoDeps = Object.keys(pkgRaw.dependencies ?? {}).filter((dep) =>
+      dep.startsWith('@virtualism/demo-'),
+    );
+    expect(profileDemoDeps).toEqual([]);
 
     // 1. Validate universal demo-free bundle patch (packages/bundle/cordis.patch.yml)
     const bundlePatchYml = fs.readFileSync(
@@ -646,18 +651,13 @@ describe('Phase 1–4 full host & web profile (profiles/virtualism + @virtualism
       expect(bundlePatchYml).toContain(`name: '${corePluginName}'`);
     }
 
-    // 2. Validate slimmed profiles/virtualism/cordis.patch.yml only adds demos + local defaults
+    // 2. Validate slimmed profiles/virtualism/cordis.patch.yml contains ZERO demo test-case entries
     const profilePatchYml = fs.readFileSync(
       path.join(repoRoot, 'profiles/virtualism/cordis.patch.yml'),
       'utf8',
     );
-    for (const demoPluginName of [
-      '@virtualism/demo-companion-lin-wan',
-      '@virtualism/demo-mistport-lantern',
-      '@virtualism/demo-dnd5e',
-    ]) {
-      expect(profilePatchYml).toContain(`name: '${demoPluginName}'`);
-    }
+    expect(profilePatchYml).not.toContain('@virtualism/demo-');
+    expect(profilePatchYml).not.toContain('virtualism-demo-');
 
     // 3. Compose the real profile layers through @deepseek-ai/dsh-app-boot loadProfile + composeEntries
     const profilePkgPath = path.join(repoRoot, 'profiles/virtualism/package.json');
@@ -719,6 +719,8 @@ describe('Phase 1–4 full host & web profile (profiles/virtualism + @virtualism
     expect(activeIds.has('working-directory')).toBe(true);
     expect(activeIds.has('ui-settings')).toBe(true);
 
+    expect(activeIds.has('virtualism-layer-frame')).toBe(true);
+
     for (const requiredActiveName of [
       '@deepseek-ai/dsh-session-persistence-sqlite',
       '@virtualism/assets',
@@ -728,12 +730,16 @@ describe('Phase 1–4 full host & web profile (profiles/virtualism + @virtualism
       '@virtualism/compaction-rp',
       '@virtualism/layer-frame',
       '@virtualism/web',
-      '@virtualism/demo-companion-lin-wan',
-      '@virtualism/demo-mistport-lantern',
-      '@virtualism/demo-dnd5e',
     ]) {
       expect(activeNames.has(requiredActiveName)).toBe(true);
     }
+
+    const activeDemoRows = activeRows.filter(
+      (row) =>
+        String(row['name'] ?? '').startsWith('@virtualism/demo-') ||
+        String(row['id'] ?? '').startsWith('virtualism-demo-'),
+    );
+    expect(activeDemoRows).toEqual([]);
 
     const systemPromptRow = activeRows.find((row) => row['id'] === 'system-prompt');
     const systemPromptConfig = systemPromptRow?.['config'] as
@@ -870,5 +876,76 @@ describe('Phase 1–4 full host & web profile (profiles/virtualism + @virtualism
         model: 'gemini-2.5-pro',
       });
     });
+  });
+
+  it('enforces distribution purity across tsconfig.build.json, Dockerfile, .dockerignore, layer-frame manifest, and buildAllClientBundles({ includeDemos: false })', async () => {
+    const repoRoot = path.resolve(import.meta.dirname, '..');
+
+    // 1. @virtualism/layer-frame standard library manifest metadata
+    const layerFramePkg = JSON.parse(
+      fs.readFileSync(path.join(repoRoot, 'packages/layer-frame/package.json'), 'utf8'),
+    ) as {
+      readonly description?: string;
+      readonly files?: readonly string[];
+    };
+    expect(layerFramePkg.description).toBe('Virtualism standard library narrative frame layer');
+    expect(layerFramePkg.files).toEqual(['lib']);
+
+    // 2. Root package.json build:dist script
+    const rootPkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8')) as {
+      readonly scripts?: Readonly<Record<string, string>>;
+    };
+    expect(rootPkg.scripts?.['build:dist']).toBe(
+      'tsc -b tsconfig.build.json && node ./scripts/build-client-bundle.mjs --exclude-demos',
+    );
+
+    // 3. tsconfig.build.json references only universal platform + stdlib packages (zero demos/*)
+    const tsconfigBuildRaw = fs.readFileSync(path.join(repoRoot, 'tsconfig.build.json'), 'utf8');
+    expect(tsconfigBuildRaw).not.toContain('demos/');
+    expect(tsconfigBuildRaw).not.toContain('@virtualism/demo-');
+    const tsconfigBuild = JSON.parse(tsconfigBuildRaw) as {
+      readonly references?: readonly { readonly path: string }[];
+    };
+    expect(tsconfigBuild.references?.map((ref) => ref.path)).toEqual([
+      './packages/shared',
+      './packages/assets',
+      './packages/prompt-composer',
+      './packages/state-mechanics',
+      './packages/multi-actor',
+      './packages/compaction-rp',
+      './packages/layer-frame',
+      './packages/bundle',
+      './apps/web',
+    ]);
+
+    // 4. .dockerignore excludes demos, launcher, and tests
+    const dockerignoreEntries = new Set(
+      fs
+        .readFileSync(path.join(repoRoot, '.dockerignore'), 'utf8')
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter((line) => line.length > 0 && !line.startsWith('#')),
+    );
+    expect(dockerignoreEntries.has('demos')).toBe(true);
+    expect(dockerignoreEntries.has('launcher')).toBe(true);
+    expect(dockerignoreEntries.has('tests')).toBe(true);
+
+    // 5. Dockerfile copies tsconfig.build.json, filters out @virtualism/demo-*, builds via build:dist, and never copies demos/
+    const dockerfileRaw = fs.readFileSync(path.join(repoRoot, 'Dockerfile'), 'utf8');
+    expect(dockerfileRaw).toContain('tsconfig.build.json');
+    expect(dockerfileRaw).toContain(
+      'RUN pnpm install --filter "!@virtualism/demo-*" --ignore-scripts',
+    );
+    expect(dockerfileRaw).toContain('RUN pnpm run build:dist');
+    expect(dockerfileRaw).not.toContain('demos/');
+    expect(dockerfileRaw).not.toMatch(/COPY\s+.*demos\b/);
+    const dockerfileWithoutFilter = dockerfileRaw.replaceAll('--filter "!@virtualism/demo-*"', '');
+    expect(dockerfileWithoutFilter).not.toContain('@virtualism/demo-');
+
+    // 6. buildAllClientBundles with { includeDemos: false } builds @virtualism/web without any @virtualism/demo-*
+    const builtDist = await buildAllClientBundles(repoRoot, { includeDemos: false });
+    const builtIds = builtDist.map((item) => item.id);
+    expect(builtIds).toContain('@virtualism/web');
+    expect(builtIds.filter((id) => id.startsWith('@virtualism/demo-'))).toEqual([]);
   });
 });
