@@ -257,6 +257,9 @@
     - id: virtualism-compaction-rp
       name: '@virtualism/compaction-rp'
 
+    - id: virtualism-layer-frame
+      name: '@virtualism/layer-frame'
+
     - id: virtualism-web
       name: '@virtualism/web'
 
@@ -269,3 +272,26 @@
 
     - id: virtualism-demo-dnd5e
       name: '@virtualism/demo-dnd5e'
+- id: agent-default-model
+  name: "@deepseek-ai/dsh-agent-default-model"
+  config:
+    provider: google
+    model: gemini-4-neon
+- id: llm-pi-ai
+  name: "@deepseek-ai/dsh-llm-pi-ai"
+  config:
+    providers:
+      google:
+        apiKeyEnv: GEMINI_API_KEY
+        models:
+          - id: gemini-4-neon
+          - id: gemini-4-hydrogen
+          - id: gemini-3.8-flash
+- id: ui-theme
+  name: "@deepseek-ai/dsh-client-ui-theme"
+  config:
+    preference: system
+- id: locale
+  name: "@deepseek-ai/dsh-client-locale"
+  config:
+    preference: zh

@@ -22,6 +22,7 @@
     "@virtualism/demo-dnd5e": "workspace:*",
     "@virtualism/demo-mistport-lantern": "workspace:*",
     "@virtualism/multi-actor": "workspace:*",
+    "@virtualism/layer-frame": "workspace:*",
     "@virtualism/prompt-composer": "workspace:*",
     "@virtualism/state-mechanics": "workspace:*",
     "@virtualism/web": "workspace:*"

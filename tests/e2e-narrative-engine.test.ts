@@ -43,6 +43,11 @@ import {
 import LiteraryCompactionEngine, {
   RECALL_MEMORY_MECHANIC_ID,
 } from '../packages/compaction-rp/src/index.ts';
+import * as layerFramePlugin from '../packages/layer-frame/src/index.ts';
+import {
+  FRAME_LAYER_VERSION,
+  NARRATIVE_IMMUNITY_LAYER_ID,
+} from '../packages/layer-frame/src/index.ts';
 import VirtualismMultiActorService from '../packages/multi-actor/src/index.ts';
 import VirtualismPromptsService from '../packages/prompt-composer/src/index.ts';
 import {
@@ -2986,6 +2991,188 @@ describe('Virtualism full-stack Cordis + SQLite E2E narrative engine', () => {
           '<current_state>{"dossiers":{"alice":{"depth":45,"name":"Alice"}},"phase":"active"}</current_state>',
         );
         expect(tail2Text).toContain('<state_sync_directive>');
+      } finally {
+        await host.dispose();
+      }
+    });
+  });
+
+  it('mounts @virtualism/layer-frame plugin, auto-seeds frame-narrative-immunity, preserves 0-tool purity alone, and compiles all 9 preamble sections ahead of stateful scenario body sections and <world_state_contract>', async () => {
+    await withTempWorkspace('vt-e2e-layer-frame-', async (tempDir) => {
+      const host = await bootFullStackHost({
+        rootTempDir: tempDir,
+        responder: () => ({
+          text: 'She sets the brass lantern down on the cedar desk and looks up.',
+        }),
+      });
+      const signal = new AbortController().signal;
+
+      try {
+        const expectedFrameSectionIds = [
+          'frame:effort',
+          'frame:narrator',
+          'frame:contract',
+          'frame:referent',
+          'frame:consent',
+          'frame:precedent',
+          'frame:register',
+          'frame:example',
+          'frame:deliberation',
+        ] as const;
+
+        // Before mounting @virtualism/layer-frame, the frame layer is not seeded yet
+        expect(host.ctx.virtualismAssets.getLayer(NARRATIVE_IMMUNITY_LAYER_ID)).toBeUndefined();
+
+        // Mount the real Cordis plugin onto the booted full-stack host
+        await host.ctx.plugin(layerFramePlugin).await();
+
+        // 1. Verify automatic seeding into ctx.virtualismAssets & layers/list RPC
+        const seededLayer = host.ctx.virtualismAssets.getLayer(NARRATIVE_IMMUNITY_LAYER_ID);
+        expect(seededLayer).toBeDefined();
+        expect(seededLayer?.version).toBe(FRAME_LAYER_VERSION);
+        expect(seededLayer?.kind).toBe('vlayer');
+        expect(seededLayer?.folder).toBe('frame');
+        expect(seededLayer?.triggers).toBeUndefined();
+
+        const listed = await host.rpc('layers/list', {}, signal);
+        const listedFrame = listed.layers.find((l) => l.id === NARRATIVE_IMMUNITY_LAYER_ID);
+        expect(listedFrame?.version).toBe(FRAME_LAYER_VERSION);
+
+        // 2. Stacked alone: preserves strict 0-tool purity, 0 triggers, and all 9 preamble sections
+        const previewAlone = await host.rpc(
+          'layers/previewStack',
+          { entryLayerIds: [NARRATIVE_IMMUNITY_LAYER_ID] },
+          signal,
+        );
+        expect(previewAlone.folded.activeToolNames).toEqual([]);
+        expect(previewAlone.folded.hasStateTracking).toBe(false);
+        expect(previewAlone.folded.triggers).toEqual([]);
+        expect(previewAlone.folded.sections.map((section) => section.id)).toEqual([
+          ...expectedFrameSectionIds,
+        ]);
+        expect(previewAlone.folded.sections.every((section) => section.slot === 'preamble')).toBe(
+          true,
+        );
+        expect(previewAlone.compiledTier0).not.toContain('<world_state_contract>');
+        expect(previewAlone.compiledTier0).not.toContain('<narrative_protocol>');
+
+        const sessionAlone = await host.rpc(
+          'sessions/createFromLayers',
+          { entryLayerIds: [NARRATIVE_IMMUNITY_LAYER_ID] },
+          signal,
+        );
+        expect(sessionAlone.activeToolNames).toEqual([]);
+        const agentAlone = requireDefined(
+          host.ctx.agents.get(sessionAlone.sessionId),
+          'frame-only agent',
+        );
+        await host.sendUserTurn(agentAlone, '从窗边开始写吧。');
+        expect(host.calls).toHaveLength(1);
+        const aloneCall = requireDefined(host.calls[0], 'frame-only LLM call');
+        expect(aloneCall.toolNames).toEqual([]);
+        const aloneSystem = extractMessageText(host.mods, aloneCall.messages[0]);
+        expect(aloneSystem).not.toContain('<world_state_contract>');
+
+        // 3. Stacked under a stateful scenario layer: all 9 frame:* preamble sections compile in order
+        //    strictly ahead of scenario body sections and <world_state_contract>
+        const statefulScenarioId = parseLayerId('frame-e2e-stateful-scenario');
+        const statefulScenarioLayer: PromptLayerDef = {
+          id: statefulScenarioId,
+          version: '1.0.0',
+          title: 'Harbor Lantern Study',
+          kind: 'vrecipe',
+          sections: {
+            'persona:cast': {
+              slot: 'body',
+              title: 'Character Cast',
+              content: 'SCENARIO_CAST_SENTINEL: Lin holds the lantern beside the harbor chart.',
+            },
+            'scene:premise': {
+              slot: 'body',
+              after: ['persona:cast'],
+              title: 'Scene Premise',
+              content: 'SCENARIO_PREMISE_SENTINEL: Late rain taps against the study glass.',
+            },
+          },
+          state: {
+            fieldsPatch: {
+              tension: { kind: 'integer', min: 0, max: 100, description: 'Current scene tension' },
+              lanternLit: { kind: 'boolean', description: 'Whether the desk lantern is lit' },
+            },
+            initialStateMerge: {
+              tension: 25,
+              lanternLit: true,
+            },
+          },
+        };
+
+        await host.rpc('layers/save', { layer: statefulScenarioLayer }, signal);
+
+        const previewStacked = await host.rpc(
+          'layers/previewStack',
+          { entryLayerIds: [NARRATIVE_IMMUNITY_LAYER_ID, statefulScenarioId] },
+          signal,
+        );
+        expect(previewStacked.folded.layerOrder).toEqual([
+          NARRATIVE_IMMUNITY_LAYER_ID,
+          statefulScenarioId,
+        ]);
+        expect(previewStacked.folded.sections.map((section) => section.id)).toEqual([
+          ...expectedFrameSectionIds,
+          'persona:cast',
+          'scene:premise',
+        ]);
+        expect(
+          previewStacked.folded.sections
+            .slice(0, expectedFrameSectionIds.length)
+            .every((section) => section.slot === 'preamble'),
+        ).toBe(true);
+        expect(
+          previewStacked.folded.sections
+            .slice(expectedFrameSectionIds.length)
+            .map((section) => section.slot),
+        ).toEqual(['body', 'body']);
+        expect(previewStacked.folded.hasStateTracking).toBe(true);
+        expect(previewStacked.folded.activeToolNames).toEqual([COMMIT_TURN_EFFECTS_TOOL_NAME]);
+
+        const sessionStacked = await host.rpc(
+          'sessions/createFromLayers',
+          { entryLayerIds: [NARRATIVE_IMMUNITY_LAYER_ID, statefulScenarioId] },
+          signal,
+        );
+        expect(sessionStacked.layerOrder).toEqual([
+          NARRATIVE_IMMUNITY_LAYER_ID,
+          statefulScenarioId,
+        ]);
+        expect(sessionStacked.activeToolNames).toEqual([COMMIT_TURN_EFFECTS_TOOL_NAME]);
+
+        const agentStacked = requireDefined(
+          host.ctx.agents.get(sessionStacked.sessionId),
+          'frame+scenario agent',
+        );
+        await host.sendUserTurn(agentStacked, '把灯拨亮一点，继续往下写。');
+        expect(host.calls).toHaveLength(2);
+
+        const stackedCall = requireDefined(host.calls[1], 'frame+scenario LLM call');
+        expect(stackedCall.toolNames).toEqual([COMMIT_TURN_EFFECTS_TOOL_NAME]);
+        const stackedSystem = extractMessageText(host.mods, stackedCall.messages[0]);
+
+        const orderedMarkers = [
+          ...expectedFrameSectionIds.map((id) => `<section id="${id}"`),
+          '<section id="persona:cast"',
+          '<section id="scene:premise"',
+          '<world_state_contract>',
+        ];
+        let previousOffset = -1;
+        for (const marker of orderedMarkers) {
+          const offset = stackedSystem.indexOf(marker);
+          expect(offset, `expected Tier 0 system prompt to contain ${marker}`).toBeGreaterThan(-1);
+          expect(
+            offset,
+            `expected ${marker} to appear after previous section/contract`,
+          ).toBeGreaterThan(previousOffset);
+          previousOffset = offset;
+        }
       } finally {
         await host.dispose();
       }
