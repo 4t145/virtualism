@@ -1,0 +1,307 @@
+import { Image, Text, token, View } from 'nsh';
+import { Button } from 'nsh/base';
+import { t } from 'nsh/i18n';
+import appIcon from '../../assets/icon.png';
+import { assertNever } from '../model/host-adapter';
+import type { FeedbackNotice, LauncherStore } from '../model/launcher-store';
+import type { ProvisionPhase } from '../model/node-runtime';
+import type { ServiceState } from '../model/service-supervisor';
+
+export interface HomePanelProps {
+  readonly store: LauncherStore;
+}
+
+interface HomeStatusVisual {
+  readonly label: string;
+  readonly dotColor: string;
+  readonly bgColor: string;
+  readonly textColor: string;
+}
+
+function formatProvisionPhase(phase: ProvisionPhase, version?: string): string {
+  switch (phase) {
+    case 'fetching-metadata':
+      return t('provision.fetchingMetadata');
+    case 'downloading':
+      return t('provision.downloading', { version: version ?? '24.x' });
+    case 'verifying':
+      return t('provision.verifying');
+    case 'extracting':
+      return t('provision.extracting');
+    case 'verifying-binary':
+      return t('provision.verifyingBinary');
+    default:
+      return assertNever(phase);
+  }
+}
+
+function resolveStatusVisual(state: ServiceState): HomeStatusVisual {
+  switch (state.kind) {
+    case 'idle':
+      return {
+        label: t('status.idle'),
+        dotColor: token('muted-foreground'),
+        bgColor: token('surface-panel'),
+        textColor: token('fg-secondary'),
+      };
+    case 'provisioning-node':
+      return {
+        label: t('home.provisioningStatus', {
+          detail: formatProvisionPhase(state.phase, state.detail),
+        }),
+        dotColor: token('status-warning'),
+        bgColor: token('status-warning-soft'),
+        textColor: token('status-warning'),
+      };
+    case 'starting':
+      return {
+        label: t('status.starting'),
+        dotColor: token('status-warning'),
+        bgColor: token('status-warning-soft'),
+        textColor: token('status-warning'),
+      };
+    case 'running':
+      return {
+        label: t('status.running'),
+        dotColor: token('status-success'),
+        bgColor: token('status-success-soft'),
+        textColor: token('status-success'),
+      };
+    case 'stopping':
+      return {
+        label: t('status.stopping'),
+        dotColor: token('muted-foreground'),
+        bgColor: token('surface-panel'),
+        textColor: token('fg-secondary'),
+      };
+    case 'error':
+      return {
+        label: t('status.error'),
+        dotColor: token('status-danger'),
+        bgColor: token('status-danger-soft'),
+        textColor: token('status-danger'),
+      };
+    default:
+      return assertNever(state);
+  }
+}
+
+function resolveInlineNotice(notice: FeedbackNotice): {
+  readonly text: string;
+  readonly color: string;
+} | null {
+  switch (notice.kind) {
+    case 'copied-url':
+      return { text: t('home.copiedUrl'), color: token('status-success') };
+    case 'copy-failed':
+      return { text: t('home.copyFailed'), color: token('status-danger') };
+    case 'open-failed':
+      return { text: t('home.openFailed'), color: token('status-danger') };
+    default:
+      return null;
+  }
+}
+
+export function HomePanel(props: HomePanelProps) {
+  const serviceState = () => props.store.serviceState();
+  const runtimeState = () => props.store.runtimeState();
+  const statusVisual = () => resolveStatusVisual(serviceState());
+
+  const isRunning = () => serviceState().kind === 'running';
+  const isProvisioning = () => serviceState().kind === 'provisioning-node';
+  const isStarting = () => serviceState().kind === 'starting';
+  const isStopping = () => serviceState().kind === 'stopping';
+  const isError = () => serviceState().kind === 'error';
+  const needsAutoNodeInstall = () =>
+    serviceState().kind === 'idle' && runtimeState().kind === 'missing';
+
+  const nonRunningButtonLabel = (): string => {
+    const state = serviceState();
+    switch (state.kind) {
+      case 'idle':
+      case 'error':
+        return t('home.startService');
+      case 'provisioning-node':
+        return t('home.cancelProvision');
+      case 'starting':
+        return t('home.startingService');
+      case 'stopping':
+        return t('home.stoppingService');
+      case 'running':
+        return t('home.stopService');
+      default:
+        return assertNever(state);
+    }
+  };
+
+  const errorMessage = (): string => {
+    const state = serviceState();
+    return state.kind === 'error' ? `[${state.code}] ${state.message}` : '';
+  };
+
+  const runningEntryUrl = (): string => {
+    const state = serviceState();
+    return state.kind === 'running' ? state.entryUrl : '';
+  };
+
+  const handleNonRunningButtonPress = (): void => {
+    if (isProvisioning()) {
+      props.store.stopService();
+      return;
+    }
+    if (!isStarting() && !isStopping()) {
+      void props.store.startService();
+    }
+  };
+
+  return (
+    <View class="flex-1 items-center justify-center gap-4 px-8 pb-6 pt-2">
+      {/* Brand & Status Centerpiece */}
+      <View class="items-center gap-2.5">
+        <View class="overflow-hidden rounded-2xl border border-border bg-surface-elevated p-1.5">
+          <Image testID="home-brand-icon" src={appIcon} class="size-14 rounded-xl object-contain" />
+        </View>
+
+        <Text testID="app-title" class="text-xl font-semibold text-foreground">
+          {t('app.title')}
+        </Text>
+
+        <View
+          testID="service-status-line"
+          class="flex-row items-center gap-2 rounded-full border border-border px-3 py-1"
+          style={{ backgroundColor: statusVisual().bgColor }}
+        >
+          <View class="size-2 rounded-full" style={{ backgroundColor: statusVisual().dotColor }} />
+          <Text
+            testID="service-status-label"
+            class="text-xs font-medium"
+            style={{ color: statusVisual().textColor }}
+          >
+            {statusVisual().label}
+          </Text>
+        </View>
+
+        <If when={needsAutoNodeInstall()}>
+          <Text testID="home-runtime-hint" class="text-center text-xs text-muted-foreground">
+            {t('home.autoInstallNodeHint')}
+          </Text>
+        </If>
+      </View>
+
+      {/* Inline Error Banner (only on launch failure) */}
+      <If when={isError()}>
+        <View
+          testID="service-error-banner"
+          class="w-full max-w-md gap-2 rounded-xl border px-3.5 py-2.5"
+          style={{
+            backgroundColor: token('status-danger-soft'),
+            borderColor: token('status-danger'),
+          }}
+        >
+          <Text class="text-xs" style={{ color: token('status-danger') }}>
+            {errorMessage()}
+          </Text>
+          <Button
+            testID="btn-error-logs"
+            onPress={() => props.store.openSettings({ expandDiagnostics: true })}
+            class="self-start rounded-md border border-border bg-surface-elevated px-2.5 py-1 hover:bg-accent"
+          >
+            <Text class="text-xs font-medium text-foreground">{t('home.viewDiagnostics')}</Text>
+          </Button>
+        </View>
+      </If>
+
+      {/* Running State: Live Endpoint Card + Primary Open Action + Secondary Stop */}
+      <If
+        when={isRunning()}
+        else={
+          <Button
+            testID="btn-toggle-service"
+            disabled={isStarting() || isStopping()}
+            onPress={handleNonRunningButtonPress}
+            class={
+              isProvisioning()
+                ? 'mt-1 min-w-40 items-center justify-center rounded-xl border border-border-strong bg-surface-elevated px-6 py-2.5 hover:bg-accent'
+                : 'mt-1 min-w-44 items-center justify-center rounded-xl bg-primary px-8 py-3 active:bg-primary/90 disabled:opacity-55'
+            }
+          >
+            <Text
+              class={
+                isProvisioning()
+                  ? 'text-sm font-medium text-foreground'
+                  : 'text-sm font-semibold text-primary-foreground'
+              }
+            >
+              {nonRunningButtonLabel()}
+            </Text>
+          </Button>
+        }
+      >
+        <View class="w-full max-w-md items-center gap-3">
+          <View
+            testID="running-endpoint-card"
+            class="w-full gap-3 rounded-xl border border-border bg-card p-4"
+          >
+            <View class="flex-row items-center justify-between gap-2">
+              <Text class="text-xs font-medium text-muted-foreground">
+                {t('home.endpointLabel')}
+              </Text>
+              <If when={resolveInlineNotice(props.store.notice())}>
+                {(feedback) => (
+                  <Text
+                    testID="home-notice-banner"
+                    class="text-xs font-medium"
+                    style={{ color: feedback().color }}
+                  >
+                    {feedback().text}
+                  </Text>
+                )}
+              </If>
+            </View>
+
+            <View
+              selectable
+              class="overflow-hidden rounded-lg border border-border bg-surface-panel px-3 py-2"
+            >
+              <Text testID="endpoint-url" class="truncate font-mono text-xs text-foreground">
+                {runningEntryUrl()}
+              </Text>
+            </View>
+
+            <View class="flex-row items-center gap-2">
+              <Button
+                testID="btn-open-workspace"
+                onPress={() => {
+                  void props.store.openWorkspace();
+                }}
+                class="flex-1 items-center justify-center rounded-lg bg-primary px-4 py-2.5 active:bg-primary/90"
+              >
+                <Text class="text-sm font-semibold text-primary-foreground">
+                  {t('home.openWorkspace')}
+                </Text>
+              </Button>
+
+              <Button
+                testID="btn-copy-url"
+                onPress={() => {
+                  void props.store.copyEntryUrl();
+                }}
+                class="items-center justify-center rounded-lg border border-border-strong bg-surface-elevated px-3.5 py-2.5 hover:bg-accent"
+              >
+                <Text class="text-sm font-medium text-foreground">{t('home.copyUrl')}</Text>
+              </Button>
+            </View>
+          </View>
+
+          <Button
+            testID="btn-toggle-service"
+            onPress={() => props.store.stopService()}
+            class="rounded-lg border border-border px-4 py-1.5 hover:bg-accent"
+          >
+            <Text class="text-xs font-medium text-destructive">{t('home.stopService')}</Text>
+          </Button>
+        </View>
+      </If>
+    </View>
+  );
+}

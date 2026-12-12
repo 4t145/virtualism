@@ -11,12 +11,12 @@
   "window": {
     "title": "Virtualism",
     "defaultSize": {
-      "width": 760,
-      "height": 560
+      "width": 520,
+      "height": 420
     },
     "minSize": {
-      "width": 640,
-      "height": 480
+      "width": 440,
+      "height": 360
     }
   },
   "capabilities": {

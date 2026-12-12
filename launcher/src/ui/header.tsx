@@ -10,32 +10,47 @@ export interface LauncherHeaderProps {
 }
 
 export function LauncherHeader(props: LauncherHeaderProps) {
-  return (
-    <View class="flex-row items-center justify-between border-b border-border bg-surface-panel px-5 py-3.5">
-      <View class="flex-row items-center gap-3">
-        <View class="overflow-hidden rounded-lg border border-border bg-surface-elevated p-0.5">
-          <Image testID="brand-icon" src={appIcon} class="size-9 rounded-md object-contain" />
-        </View>
-        <View class="gap-0.5">
-          <Text testID="app-title" class="text-base font-semibold text-foreground">
-            {t('app.title')}
-          </Text>
-          <Text class="text-xs text-muted-foreground">{t('app.subtitle')}</Text>
-        </View>
-      </View>
+  const isSettingsView = () => props.store.activeView() === 'settings';
+  const isServiceRunning = () => props.store.serviceState().kind === 'running';
 
-      <View class="flex-row items-center gap-2.5">
-        <StatusBadge state={props.store.serviceState()} />
-        <Button
-          testID="locale-toggle"
-          onPress={() => {
-            void props.store.toggleLocale();
-          }}
-          class="rounded-md border border-border-strong bg-surface-elevated px-2.5 py-1.5 hover:bg-accent active:bg-accent"
-        >
-          <Text class="text-xs font-medium text-foreground">{t('app.localeToggle')}</Text>
-        </Button>
+  return (
+    <If
+      when={isSettingsView()}
+      else={
+        <View class="flex-row items-center justify-between px-4 py-3">
+          <View class="flex-row items-center gap-2">
+            <Image testID="header-brand-icon" src={appIcon} class="size-5 rounded object-contain" />
+            <Text class="text-xs font-medium text-muted-foreground">{t('app.title')}</Text>
+          </View>
+
+          <Button
+            testID="btn-open-settings"
+            onPress={() => props.store.openSettings()}
+            class="rounded-lg border border-border bg-surface-panel px-3 py-1.5 hover:bg-accent active:bg-accent"
+          >
+            <Text class="text-xs font-medium text-fg-secondary">{t('nav.settings')}</Text>
+          </Button>
+        </View>
+      }
+    >
+      <View class="flex-row items-center justify-between border-b border-border bg-surface-panel px-4 py-2.5">
+        <View class="flex-row items-center gap-2.5">
+          <Button
+            testID="btn-back-home"
+            onPress={() => props.store.closeSettings()}
+            class="rounded-lg border border-border bg-surface-elevated px-2.5 py-1.5 hover:bg-accent active:bg-accent"
+          >
+            <Text class="text-xs font-medium text-foreground">{t('nav.back')}</Text>
+          </Button>
+          <Text testID="settings-title" class="text-sm font-semibold text-foreground">
+            {t('nav.settings')}
+          </Text>
+        </View>
+
+        <If when={isServiceRunning()}>
+          <StatusBadge state={props.store.serviceState()} />
+        </If>
       </View>
-    </View>
+    </If>
   );
 }

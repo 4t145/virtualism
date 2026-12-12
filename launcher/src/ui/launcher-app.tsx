@@ -1,15 +1,13 @@
 import { cleanup, colorScheme, ErrorBoundary, effect, Text, View } from 'nsh';
-import { Tab, Tabs } from 'nsh/base';
 import { Application, isAvailable, Tray, Window } from 'nsh/desktop';
 import { t } from 'nsh/i18n';
 import appIcon from '../../assets/icon.png';
 import { assertNever, type LauncherHostAdapter } from '../model/host-adapter';
 import { createLauncherStore } from '../model/launcher-store';
 import type { ServiceState } from '../model/service-supervisor';
-import { ConfigurationPanel } from './configuration-panel';
 import { LauncherHeader } from './header';
-import { LogsPanel } from './logs-panel';
-import { OverviewPanel } from './overview-panel';
+import { HomePanel } from './home-panel';
+import { SettingsPanel } from './settings-panel';
 
 export interface LauncherAppProps {
   readonly adapter: LauncherHostAdapter;
@@ -52,6 +50,7 @@ export function LauncherApp(props: LauncherAppProps) {
 
     effect(() => {
       // Read reactive locale, colorScheme, and serviceState so the tray menu stays current.
+      void store.activeLocale();
       void colorScheme();
       const state = store.serviceState();
       const isActive = state.kind === 'starting' || state.kind === 'running';
@@ -115,9 +114,7 @@ export function LauncherApp(props: LauncherAppProps) {
             {error instanceof Error ? error.message : String(error)}
           </Text>
           <View role="button" onPress={reset} class="rounded-lg bg-primary px-4 py-2">
-            <Text class="text-xs font-semibold text-primary-foreground">
-              {t('overview.refreshRuntime')}
-            </Text>
+            <Text class="text-xs font-semibold text-primary-foreground">{t('app.retry')}</Text>
           </View>
         </View>
       )}
@@ -125,77 +122,12 @@ export function LauncherApp(props: LauncherAppProps) {
       <View class="flex-1 bg-background">
         <LauncherHeader store={store} />
 
-        {/* Navigation Tabs */}
-        <View class="border-b border-border bg-surface-panel px-5 py-2">
-          <Tabs
-            orientation="horizontal"
-            accessibilityLabel={t('app.title')}
-            class="flex-row gap-1 rounded-lg bg-muted p-1"
-            indicatorClass="inset-y-1 rounded-md border border-border bg-surface-elevated"
-          >
-            <Tab
-              testID="tab-overview"
-              selected={store.activeTab() === 'overview'}
-              onPress={() => store.setActiveTab('overview')}
-              class="flex-1 items-center justify-center rounded-md px-3 py-1.5"
-            >
-              <Text
-                class={
-                  store.activeTab() === 'overview'
-                    ? 'text-xs font-semibold text-foreground'
-                    : 'text-xs font-medium text-muted-foreground'
-                }
-              >
-                {t('tabs.overview')}
-              </Text>
-            </Tab>
-
-            <Tab
-              testID="tab-configuration"
-              selected={store.activeTab() === 'configuration'}
-              onPress={() => store.setActiveTab('configuration')}
-              class="flex-1 items-center justify-center rounded-md px-3 py-1.5"
-            >
-              <Text
-                class={
-                  store.activeTab() === 'configuration'
-                    ? 'text-xs font-semibold text-foreground'
-                    : 'text-xs font-medium text-muted-foreground'
-                }
-              >
-                {t('tabs.configuration')}
-              </Text>
-            </Tab>
-
-            <Tab
-              testID="tab-logs"
-              selected={store.activeTab() === 'logs'}
-              onPress={() => store.setActiveTab('logs')}
-              class="flex-1 items-center justify-center rounded-md px-3 py-1.5"
-            >
-              <Text
-                class={
-                  store.activeTab() === 'logs'
-                    ? 'text-xs font-semibold text-foreground'
-                    : 'text-xs font-medium text-muted-foreground'
-                }
-              >
-                {`${t('tabs.logs')}${store.logs().length > 0 ? ` (${store.logs().length})` : ''}`}
-              </Text>
-            </Tab>
-          </Tabs>
-        </View>
-
-        {/* Active View */}
         <View class="flex-1">
-          <If when={store.activeTab() === 'overview'}>
-            <OverviewPanel store={store} />
+          <If when={store.activeView() === 'home'}>
+            <HomePanel store={store} />
           </If>
-          <If when={store.activeTab() === 'configuration'}>
-            <ConfigurationPanel store={store} />
-          </If>
-          <If when={store.activeTab() === 'logs'}>
-            <LogsPanel store={store} />
+          <If when={store.activeView() === 'settings'}>
+            <SettingsPanel store={store} />
           </If>
         </View>
       </View>

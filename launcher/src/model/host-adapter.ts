@@ -243,21 +243,29 @@ async function readSymlinkSafely(linkPath: string): Promise<string | null> {
   }
 }
 
-function detectRepoAppRootFromModuleUrl(): string {
+function detectModuleDirFromUrl(): string {
   try {
     if (!import.meta.url.startsWith('file:')) {
       return '';
     }
-    const currentFile = fileURLToPath(import.meta.url);
-    // launcher/src/model/host-adapter.ts -> repo root is 4 levels up
-    return path.resolve(path.dirname(currentFile), '..', '..', '..');
+    return path.dirname(fileURLToPath(import.meta.url));
   } catch (error) {
-    console.debug('Could not infer app root from module URL', error);
+    console.debug('Could not infer module directory from module URL', error);
     return '';
   }
 }
 
+function detectRepoAppRootFromModuleUrl(): string {
+  const moduleDir = detectModuleDirFromUrl();
+  if (moduleDir.length === 0) {
+    return '';
+  }
+  // launcher/src/model/host-adapter.ts -> repo root is 3 parent levels above moduleDir
+  return path.resolve(moduleDir, '..', '..', '..');
+}
+
 export function createDesktopHostAdapter(): LauncherHostAdapter {
+  const moduleDir = detectModuleDirFromUrl();
   const inferredRoot = detectRepoAppRootFromModuleUrl();
 
   const adapter: LauncherHostAdapter = {
@@ -289,7 +297,7 @@ export function createDesktopHostAdapter(): LauncherHostAdapter {
       if (typeof fromEnv === 'string' && fromEnv.trim().length > 0) {
         return fromEnv.trim();
       }
-      return inferredRoot;
+      return '';
     },
     async discoverAppRootDir(): Promise<string> {
       const fromEnv = process.env['VIRTUALISM_APP_ROOT'];
@@ -319,6 +327,10 @@ export function createDesktopHostAdapter(): LauncherHostAdapter {
         seeds.push(procCwd);
       }
 
+      if (moduleDir.length > 0) {
+        seeds.push(moduleDir);
+      }
+
       if (inferredRoot.length > 0) {
         seeds.push(inferredRoot);
       }
@@ -329,8 +341,7 @@ export function createDesktopHostAdapter(): LauncherHostAdapter {
         seeds.push(path.join(home, 'virtualism'));
       }
 
-      const discovered = await findVirtualismRootFromSeeds(adapter, seeds);
-      return discovered.length > 0 ? discovered : inferredRoot;
+      return await findVirtualismRootFromSeeds(adapter, seeds);
     },
     pathJoin(...segments: readonly string[]): string {
       return path.join(...segments);

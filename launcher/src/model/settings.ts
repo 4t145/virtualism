@@ -202,15 +202,3 @@ export async function saveSettings(
 ): Promise<void> {
   await hostAdapter.storageSet(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
 }
-
-export function formatConfiguredEndpointPreview(settings: Readonly<LauncherSettings>): string {
-  const publicParsed = parsePublicUrl(settings.publicUrl);
-  if (publicParsed !== null) {
-    return publicParsed.href;
-  }
-  const displayHost =
-    settings.host === '0.0.0.0' || settings.host === '::' || settings.host === '[::]'
-      ? '127.0.0.1'
-      : settings.host;
-  return `http://${displayHost}:${settings.port}/`;
-}

@@ -2,10 +2,14 @@ import { locale as deviceLocale, signal } from 'nsh';
 import { setLocale } from 'nsh/i18n';
 import type { LauncherHostAdapter } from './host-adapter';
 import { createNodeRuntimeManager, type NodeRuntimeState } from './node-runtime';
-import { createServiceSupervisor, type LogEntry, type ServiceState } from './service-supervisor';
+import {
+  createServiceSupervisor,
+  type LogEntry,
+  resolveLaunchScript,
+  type ServiceState,
+} from './service-supervisor';
 import {
   createDefaultSettings,
-  formatConfiguredEndpointPreview,
   type LauncherLocale,
   type LauncherSettings,
   loadSettings,
@@ -18,7 +22,11 @@ import {
   validateSettingsDraft,
 } from './settings';
 
-export type LauncherTab = 'overview' | 'configuration' | 'logs';
+export type LauncherView = 'home' | 'settings';
+
+export interface OpenSettingsOptions {
+  readonly expandDiagnostics?: boolean;
+}
 
 export type FeedbackNotice =
   | { readonly kind: 'none' }
@@ -30,8 +38,11 @@ export type FeedbackNotice =
   | { readonly kind: 'settings-reset' };
 
 export interface LauncherStore {
-  readonly activeTab: () => LauncherTab;
-  readonly setActiveTab: (tab: LauncherTab) => void;
+  readonly activeView: () => LauncherView;
+  readonly openSettings: (options?: Readonly<OpenSettingsOptions>) => void;
+  readonly closeSettings: () => void;
+  readonly diagnosticsOpen: () => boolean;
+  readonly setDiagnosticsOpen: (open: boolean) => void;
   readonly activeLocale: () => LauncherLocale;
   readonly toggleLocale: () => Promise<void>;
   readonly settings: () => LauncherSettings;
@@ -44,7 +55,6 @@ export interface LauncherStore {
   readonly serviceState: () => ServiceState;
   readonly logs: () => readonly LogEntry[];
   readonly lastScriptPath: () => string | null;
-  readonly endpointPreview: () => string;
   readonly notice: () => FeedbackNotice;
   readonly refreshRuntime: () => Promise<void>;
   readonly installManagedNode: () => Promise<void>;
@@ -62,7 +72,8 @@ export function createLauncherStore(hostAdapter: LauncherHostAdapter): LauncherS
   const initialLocale = resolveInitialLocale(deviceLocale());
   const defaultSettings = createDefaultSettings(hostAdapter.defaultAppRootDir(), initialLocale);
 
-  const activeTab = signal<LauncherTab>('overview');
+  const activeView = signal<LauncherView>('home');
+  const diagnosticsOpen = signal<boolean>(false);
   const activeLocale = signal<LauncherLocale>(initialLocale);
   const currentSettings = signal<LauncherSettings>(defaultSettings);
   const draft = signal<SettingsDraft>(settingsToDraft(defaultSettings));
@@ -89,12 +100,46 @@ export function createLauncherStore(hostAdapter: LauncherHostAdapter): LauncherS
     }
   }
 
+  async function resolveVerifiedAppRoot(candidateRoot: string): Promise<{
+    readonly appRootDir: string;
+    readonly changed: boolean;
+  }> {
+    const trimmed = candidateRoot.trim();
+    if (trimmed.length > 0 && (await resolveLaunchScript(hostAdapter, trimmed)) !== null) {
+      return { appRootDir: trimmed, changed: false };
+    }
+    const discovered = (await hostAdapter.discoverAppRootDir()).trim();
+    if (discovered.length > 0) {
+      return { appRootDir: discovered, changed: discovered !== trimmed };
+    }
+    return { appRootDir: trimmed, changed: false };
+  }
+
+  function openSettings(options?: Readonly<OpenSettingsOptions>): void {
+    if (options?.expandDiagnostics === true) {
+      diagnosticsOpen.set(true);
+    }
+    activeView.set('settings');
+  }
+
+  function closeSettings(): void {
+    draftError.set(null);
+    draft.set(settingsToDraft(currentSettings()));
+    activeView.set('home');
+  }
+
   async function initialize(): Promise<void> {
     let loaded = await loadSettings(hostAdapter, defaultSettings);
-    if (loaded.appRootDir.trim().length === 0) {
-      const discovered = (await hostAdapter.discoverAppRootDir()).trim();
-      if (discovered.length > 0) {
-        loaded = { ...loaded, appRootDir: discovered };
+    const resolved = await resolveVerifiedAppRoot(loaded.appRootDir);
+    if (resolved.changed) {
+      loaded = { ...loaded, appRootDir: resolved.appRootDir };
+      try {
+        await saveSettings(hostAdapter, loaded);
+      } catch (error) {
+        supervisor.appendLog(
+          'stderr',
+          `Failed to persist healed application directory: ${String(error)}`,
+        );
       }
     }
     currentSettings.set(loaded);
@@ -147,10 +192,8 @@ export function createLauncherStore(hostAdapter: LauncherHostAdapter): LauncherS
   }
 
   async function resetSettings(): Promise<void> {
-    const defaultRoot = hostAdapter.defaultAppRootDir().trim();
-    const resolvedRoot =
-      defaultRoot.length > 0 ? defaultRoot : (await hostAdapter.discoverAppRootDir()).trim();
-    const resetValues = createDefaultSettings(resolvedRoot, activeLocale());
+    const resolved = await resolveVerifiedAppRoot(hostAdapter.defaultAppRootDir());
+    const resetValues = createDefaultSettings(resolved.appRootDir, activeLocale());
     draftError.set(null);
     currentSettings.set(resetValues);
     draft.set(settingsToDraft(resetValues));
@@ -170,7 +213,24 @@ export function createLauncherStore(hostAdapter: LauncherHostAdapter): LauncherS
   }
 
   async function startService(): Promise<void> {
-    await supervisor.start(currentSettings());
+    let effectiveSettings = currentSettings();
+    if ((await resolveLaunchScript(hostAdapter, effectiveSettings.appRootDir)) === null) {
+      const discovered = (await hostAdapter.discoverAppRootDir()).trim();
+      if (discovered.length > 0 && (await resolveLaunchScript(hostAdapter, discovered)) !== null) {
+        effectiveSettings = { ...effectiveSettings, appRootDir: discovered };
+        currentSettings.set(effectiveSettings);
+        draft.update((previous) => ({ ...previous, appRootDir: discovered }));
+        try {
+          await saveSettings(hostAdapter, effectiveSettings);
+        } catch (error) {
+          supervisor.appendLog(
+            'stderr',
+            `Failed to persist healed application directory: ${String(error)}`,
+          );
+        }
+      }
+    }
+    await supervisor.start(effectiveSettings);
   }
 
   function stopService(): void {
@@ -234,8 +294,11 @@ export function createLauncherStore(hostAdapter: LauncherHostAdapter): LauncherS
   }
 
   return {
-    activeTab: () => activeTab(),
-    setActiveTab: (tab) => activeTab.set(tab),
+    activeView: () => activeView(),
+    openSettings,
+    closeSettings,
+    diagnosticsOpen: () => diagnosticsOpen(),
+    setDiagnosticsOpen: (open) => diagnosticsOpen.set(open),
     activeLocale: () => activeLocale(),
     toggleLocale,
     settings: () => currentSettings(),
@@ -248,7 +311,6 @@ export function createLauncherStore(hostAdapter: LauncherHostAdapter): LauncherS
     serviceState: () => supervisor.state(),
     logs: () => supervisor.logs(),
     lastScriptPath: () => supervisor.lastScriptPath(),
-    endpointPreview: () => formatConfiguredEndpointPreview(currentSettings()),
     notice: () => notice(),
     refreshRuntime,
     installManagedNode,

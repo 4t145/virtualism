@@ -8,6 +8,7 @@ import {
   LauncherDomainError,
   type LauncherHostAdapter,
   type ProcessHandle,
+  resolveGrantedCommandInvocation,
 } from './src/model/host-adapter';
 import { createLauncherStore } from './src/model/launcher-store';
 import {
@@ -40,6 +41,7 @@ interface MemoryHostOptions {
   readonly appRootDir?: string;
   readonly discoveredAppRootDir?: string;
   readonly initialFiles?: Readonly<Record<string, string>>;
+  readonly initialStorage?: Readonly<Record<string, string>>;
   readonly httpResponses?: Readonly<Record<string, HttpTextResponse>>;
   readonly onRunCommand?: (command: string, args: readonly string[]) => Promise<CommandRunOutput>;
   readonly onSpawnProcess?: (
@@ -76,7 +78,7 @@ function createMemoryHostAdapter(options: MemoryHostOptions = {}): {
   const spawned: Array<{ readonly command: string; readonly args: readonly string[] }> = [];
   const openedUrls: string[] = [];
   const copiedTexts: string[] = [];
-  const storage = new Map<string, string>();
+  const storage = new Map<string, string>(Object.entries(options.initialStorage ?? {}));
   let nextPid = 9000;
 
   const joinPosix = (...segments: readonly string[]): string =>
@@ -296,7 +298,38 @@ describe('node-runtime pure helpers', () => {
   });
 });
 
-describe('service-supervisor and settings pure helpers', () => {
+describe('service-supervisor, settings, and host-adapter pure helpers', () => {
+  test('resolveGrantedCommandInvocation preserves bare commands and wraps path-qualified binaries', () => {
+    expect(resolveGrantedCommandInvocation('linux', 'node', ['--version'])).toEqual({
+      command: 'node',
+      args: ['--version'],
+    });
+    expect(
+      resolveGrantedCommandInvocation('linux', '/nix/store/abc/bin/node', ['script.mjs']),
+    ).toEqual({
+      command: 'env',
+      args: ['/nix/store/abc/bin/node', 'script.mjs'],
+    });
+    expect(
+      resolveGrantedCommandInvocation('macos', '/opt/homebrew/bin/node', ['--version']),
+    ).toEqual({
+      command: 'env',
+      args: ['/opt/homebrew/bin/node', '--version'],
+    });
+    expect(
+      resolveGrantedCommandInvocation('windows', 'C:\\Program Files\\nodejs\\node.exe', [
+        'script.mjs',
+      ]),
+    ).toEqual({
+      command: 'cmd.exe',
+      args: ['/d', '/c', 'C:\\Program Files\\nodejs\\node.exe', 'script.mjs'],
+    });
+    expect(resolveGrantedCommandInvocation('win32', 'cmd.exe', ['/c', 'echo'])).toEqual({
+      command: 'cmd.exe',
+      args: ['/c', 'echo'],
+    });
+  });
+
   test('extractAnnouncedEntryUrl parses DSH WebApp URLs and ignores unrelated lines', () => {
     expect(extractAnnouncedEntryUrl('http://127.0.0.1:3180/?token=abc123', '127.0.0.1', 3180)).toBe(
       'http://127.0.0.1:3180/?token=abc123',
@@ -568,8 +601,8 @@ describe('managed Node 24 installer and supervisor workflows', () => {
   });
 });
 
-describe('packaged app-root discovery', () => {
-  test('findVirtualismRootFromSeeds walks upward from dist/linux/Virtualism to find workspace root', async () => {
+describe('packaged app-root discovery and self-healing', () => {
+  test('findVirtualismRootFromSeeds walks upward from dist/linux/Virtualism/nsh to workspace root', async () => {
     const bundleEnv = createMemoryHostAdapter({
       appRootDir: '',
       initialFiles: {
@@ -578,7 +611,7 @@ describe('packaged app-root discovery', () => {
     });
     expect(
       await findVirtualismRootFromSeeds(bundleEnv.adapter, [
-        '/workspace/virtualism/dist/linux/Virtualism',
+        '/workspace/virtualism/dist/linux/Virtualism/nsh',
       ]),
     ).toBe('/workspace/virtualism');
 
@@ -637,14 +670,20 @@ describe('packaged app-root discovery', () => {
     ).toBe('/workspace/virtualism/dist/linux/Virtualism/resources/app');
   });
 
-  test('createLauncherStore populates empty defaultAppRootDir via discoverAppRootDir and launches cleanly', async () => {
-    const discoveredRoot = '/discovered/virtualism';
-    const expectedScript = `${discoveredRoot}/packages/bundle/bin/virtualism.mjs`;
+  test('createLauncherStore heals stale invalid appRootDir persisted in Storage and launches cleanly', async () => {
+    const staleBrokenDir = '/home/atlas/Github/4t145/virtualism/dist/linux/Virtualism';
+    const realWorkspaceRoot = '/home/atlas/Github/4t145/virtualism';
+    const expectedScript = `${realWorkspaceRoot}/packages/bundle/bin/virtualism.mjs`;
+
+    const staleSettings = createDefaultSettings(staleBrokenDir, 'zh-CN');
     const env = createMemoryHostAdapter({
       appRootDir: '',
-      discoveredAppRootDir: discoveredRoot,
+      discoveredAppRootDir: realWorkspaceRoot,
       initialFiles: {
         [expectedScript]: '#!/usr/bin/env node',
+      },
+      initialStorage: {
+        [SETTINGS_STORAGE_KEY]: JSON.stringify(staleSettings),
       },
       onRunCommand: async (command, args) => {
         if (command === 'node' && args[0] === '--version') {
@@ -658,30 +697,44 @@ describe('packaged app-root discovery', () => {
     });
 
     const store = createLauncherStore(env.adapter);
-    expect(store.settings().appRootDir).toBe('');
-
     await store.initialize();
-    expect(store.settings().appRootDir).toBe(discoveredRoot);
-    expect(store.draft().appRootDir).toBe(discoveredRoot);
+
+    expect(store.settings().appRootDir).toBe(realWorkspaceRoot);
+    expect(store.draft().appRootDir).toBe(realWorkspaceRoot);
+    expect(JSON.parse(env.storage.get(SETTINGS_STORAGE_KEY) ?? '{}')).toMatchObject({
+      appRootDir: realWorkspaceRoot,
+    });
 
     await store.startService();
     expect(store.serviceState().kind).toBe('starting');
     expect(env.spawned[0]?.args[0]).toBe(expectedScript);
 
     store.stopService();
+
+    // Even if appRootDir is manually corrupted before startService(), startService() self-heals once.
+    store.updateDraft({ appRootDir: staleBrokenDir });
+    expect(await store.saveDraft()).toBe(true);
+    expect(store.settings().appRootDir).toBe(staleBrokenDir);
+
+    await store.startService();
+    expect(store.serviceState().kind).toBe('starting');
+    expect(store.settings().appRootDir).toBe(realWorkspaceRoot);
+    expect(env.spawned[1]?.args[0]).toBe(expectedScript);
+
+    store.stopService();
     await store.resetSettings();
-    expect(store.settings().appRootDir).toBe(discoveredRoot);
-    expect(store.draft().appRootDir).toBe(discoveredRoot);
+    expect(store.settings().appRootDir).toBe(realWorkspaceRoot);
+    expect(store.draft().appRootDir).toBe(realWorkspaceRoot);
 
     store.dispose();
   });
 });
 
-describe('Launcher UI headless interaction flows', () => {
-  test('renders bilingual dashboard and toggles locale between zh-CN and en-US', async () => {
+describe('Launcher minimal Home and unified Settings UI flows', () => {
+  test('renders distraction-free Home when idle and navigates to unified bilingual Settings', async () => {
     const app = await open('./App.tsx', {
-      width: 760,
-      height: 560,
+      width: 520,
+      height: 420,
       platform: 'linux',
       locale: 'zh-CN',
       host: {
@@ -694,34 +747,125 @@ describe('Launcher UI headless interaction flows', () => {
       },
     });
 
-    await app.waitFor('text:控制台');
-    expect(app.texts()).toContain('Virtualism');
-    expect(app.texts()).toContain('启动服务');
-    expect(app.texts()).toContain('已停止');
-    expect(app.texts()).toContain('系统运行时');
+    await app.waitFor('text:启动服务');
+    const homeTexts = app.texts();
+    expect(homeTexts).toContain('Virtualism');
+    expect(homeTexts).toContain('服务未启动');
+    expect(homeTexts).toContain('启动服务');
+    expect(homeTexts).toContain('设置');
 
+    // Home strictly hides endpoint preview, workspace actions, Node runtime details, and tab bar.
+    expect(homeTexts.some((text) => text.includes('http://127.0.0.1:3180'))).toBe(false);
+    expect(homeTexts).not.toContain('打开工作台');
+    expect(homeTexts).not.toContain('复制地址');
+    expect(homeTexts.some((text) => text.includes('Node.js 24'))).toBe(false);
+    expect(homeTexts).not.toContain('控制台');
+    expect(homeTexts).not.toContain('启动配置');
+    expect(homeTexts).not.toContain('运行日志');
+    expect(app.shows('id:running-endpoint-card')).toBe(false);
+    expect(app.shows('id:btn-open-workspace')).toBe(false);
+    expect(app.shows('id:btn-copy-url')).toBe(false);
+
+    // Navigate to Secondary Settings page (unified config + runtime + collapsed diagnostics).
+    await app.press('id:btn-open-settings');
+    await app.waitFor('text:监听与偏好');
+    expect(app.texts()).toContain('运行环境');
+    expect(app.texts()).toContain('系统运行时');
+    expect(app.texts()).toContain('诊断日志');
+    expect(app.shows('id:logs-scroll')).toBe(false);
+
+    // Toggle locale inside Settings and verify persistence + dark mode + back navigation.
     await app.press('id:locale-toggle');
-    await app.waitFor('text:Overview');
-    expect(app.texts()).toContain('Start Service');
-    expect(app.texts()).toContain('Stopped');
-    expect(app.texts()).toContain('System Runtime');
+    await app.waitFor('text:Server & Preferences');
+    expect(app.texts()).toContain('Runtime Environment');
+    expect(app.texts()).toContain('System');
+    expect(app.texts()).toContain('Diagnostics');
 
     const storedAfterEnglish = app.storage()[SETTINGS_STORAGE_KEY];
     expect(storedAfterEnglish).toBeDefined();
     expect(JSON.parse(storedAfterEnglish ?? '{}')).toMatchObject({ locale: 'en-US' });
 
     await app.setColorScheme('dark');
-    expect(app.shows('text:Overview')).toBe(true);
+    expect(app.shows('text:Server & Preferences')).toBe(true);
 
-    await app.press('id:locale-toggle');
-    await app.waitFor('text:控制台');
-    expect(app.texts()).toContain('启动服务');
+    await app.press('id:btn-back-home');
+    await app.waitFor('text:Start Service');
+    expect(app.texts()).toContain('Service stopped');
+    expect(app.texts()).toContain('Settings');
   });
 
-  test('edits and persists host, port, publicUrl, autoOpen, and nodeMode in Configuration tab', async () => {
+  test('reveals service address only while running and hides it again after stop', async () => {
     const app = await open('./App.tsx', {
-      width: 760,
-      height: 560,
+      width: 520,
+      height: 420,
+      platform: 'linux',
+      locale: 'en-US',
+      host: {
+        params: {
+          testHarness: 'stub',
+          nodeSource: 'system',
+          nodeVersion: 'v24.12.0',
+          appRootDir: '/virtualism-test-app',
+          entryScript: 'bundle',
+        },
+      },
+    });
+
+    await app.waitFor('text:Start Service');
+    expect(app.shows('id:running-endpoint-card')).toBe(false);
+    expect(app.shows('id:btn-open-workspace')).toBe(false);
+    expect(app.shows('id:btn-copy-url')).toBe(false);
+
+    await app.press('id:btn-toggle-service');
+    await app.waitFor('text:Starting service...');
+    expect(app.shows('id:running-endpoint-card')).toBe(false);
+
+    const announcedUrl = 'http://127.0.0.1:3180/?token=live-token-99';
+    await app.host.send('test.process.stdout', `WebApp listening at ${announcedUrl}`);
+    await app.waitFor('text:Service running');
+    await app.waitFor('id:running-endpoint-card');
+    await app.waitFor(`text:${announcedUrl}`);
+
+    expect(app.shows('id:btn-open-workspace')).toBe(true);
+    expect(app.shows('id:btn-copy-url')).toBe(true);
+    expect(app.openedUrls()).toEqual([announcedUrl]);
+
+    await app.press('id:btn-copy-url');
+    await app.waitFor('id:home-notice-banner');
+    expect(app.clipboard()).toBe(announcedUrl);
+
+    await app.press('id:btn-open-workspace');
+    expect(app.openedUrls()).toEqual([announcedUrl, announcedUrl]);
+
+    // Inspect diagnostics inside Settings collapsible, then return home and stop.
+    await app.press('id:btn-open-settings');
+    await app.waitFor('id:btn-toggle-diagnostics');
+    expect(app.shows('id:logs-scroll')).toBe(false);
+
+    await app.press('id:btn-toggle-diagnostics');
+    await app.waitFor('id:logs-scroll');
+    expect(app.texts().some((line) => line.includes(announcedUrl))).toBe(true);
+
+    await app.press('id:btn-copy-logs');
+    expect(app.clipboard()).toContain(announcedUrl);
+
+    await app.press('id:btn-clear-logs');
+    await app.waitFor('id:logs-empty');
+
+    await app.press('id:btn-back-home');
+    await app.waitFor('text:Stop Service');
+    await app.press('id:btn-toggle-service');
+    await app.waitFor('text:Service stopped');
+    expect(app.shows('id:running-endpoint-card')).toBe(false);
+    expect(app.shows('id:btn-open-workspace')).toBe(false);
+    expect(app.shows('id:btn-copy-url')).toBe(false);
+    expect(app.texts().some((text) => text.includes(announcedUrl))).toBe(false);
+  });
+
+  test('edits and persists host, port, publicUrl, autoOpen, and nodeMode in unified Settings', async () => {
+    const app = await open('./App.tsx', {
+      width: 520,
+      height: 420,
       platform: 'linux',
       locale: 'en-US',
       host: {
@@ -734,8 +878,8 @@ describe('Launcher UI headless interaction flows', () => {
       },
     });
 
-    await app.waitFor('text:Configuration');
-    await app.press('id:tab-configuration');
+    await app.waitFor('id:btn-open-settings');
+    await app.press('id:btn-open-settings');
     await app.waitFor('id:input-port');
 
     // Invalid port shows validation error and does not persist.
@@ -767,91 +911,76 @@ describe('Launcher UI headless interaction flows', () => {
     });
   });
 
-  test('drives supervisor start -> running -> copy URL -> open workspace -> logs -> stop flow', async () => {
+  test('jumps from Home error banner straight into Settings with Diagnostics expanded', async () => {
     const app = await open('./App.tsx', {
-      width: 760,
-      height: 560,
+      width: 520,
+      height: 420,
       platform: 'linux',
-      locale: 'en-US',
+      locale: 'zh-CN',
       host: {
         params: {
           testHarness: 'stub',
           nodeSource: 'system',
           nodeVersion: 'v24.12.0',
-          appRootDir: '/virtualism-test-app',
-          entryScript: 'bundle',
+          appRootDir: '/broken/no-script',
+          discoveredAppRoot: '',
+          entryScript: 'none',
         },
       },
     });
 
-    await app.waitFor('text:Start Service');
-    expect(app.enabled('id:btn-copy-url')).toBe(false);
-    expect(app.enabled('id:btn-open-workspace')).toBe(false);
-
+    await app.waitFor('text:启动服务');
     await app.press('id:btn-toggle-service');
-    await app.waitFor('text:Starting');
+    await app.waitFor('id:service-error-banner');
+    expect(app.shows('id:btn-error-logs')).toBe(true);
 
-    const announcedUrl = 'http://127.0.0.1:3180/?token=live-token-99';
-    await app.host.send('test.process.stdout', `WebApp listening at ${announcedUrl}`);
-    await app.waitFor('text:Running');
-    await app.waitFor(`text:${announcedUrl}`);
-
-    expect(app.enabled('id:btn-copy-url')).toBe(true);
-    expect(app.enabled('id:btn-open-workspace')).toBe(true);
-    expect(app.openedUrls()).toEqual([announcedUrl]);
-
-    await app.press('id:btn-copy-url');
-    await app.waitFor('id:overview-notice-banner');
-    expect(app.clipboard()).toBe(announcedUrl);
-
-    await app.press('id:btn-open-workspace');
-    expect(app.openedUrls()).toEqual([announcedUrl, announcedUrl]);
-
-    await app.press('id:tab-logs');
+    await app.press('id:btn-error-logs');
     await app.waitFor('id:logs-scroll');
-    expect(app.texts().some((line) => line.includes(announcedUrl))).toBe(true);
-
-    await app.press('id:btn-copy-logs');
-    expect(app.clipboard()).toContain(announcedUrl);
-
-    await app.press('id:btn-clear-logs');
-    await app.waitFor('id:logs-empty');
-
-    await app.press('id:tab-overview');
-    await app.waitFor('text:Stop Service');
-    await app.press('id:btn-toggle-service');
-    await app.waitFor('text:Stopped');
-    expect(app.enabled('id:btn-copy-url')).toBe(false);
+    expect(app.texts()).toContain('诊断日志 (1)');
+    expect(app.texts().some((line) => line.includes('/broken/no-script'))).toBe(true);
   });
 
-  test('discovers appRootDir when defaultAppRootDir is empty (packaged binary) and starts cleanly', async () => {
+  test('auto-heals stale broken appRootDir in Storage on packaged binary startup and launches cleanly', async () => {
+    const staleDistDir = '/home/atlas/Github/4t145/virtualism/dist/linux/Virtualism';
+    const realRoot = '/home/atlas/Github/4t145/virtualism';
+
     const app = await open('./App.tsx', {
-      width: 760,
-      height: 560,
+      width: 520,
+      height: 420,
       platform: 'linux',
-      locale: 'en-US',
+      locale: 'zh-CN',
+      storage: {
+        [SETTINGS_STORAGE_KEY]: JSON.stringify(createDefaultSettings(staleDistDir, 'zh-CN')),
+      },
       host: {
         params: {
           testHarness: 'stub',
           nodeSource: 'system',
           nodeVersion: 'v24.12.0',
           appRootDir: '',
-          discoveredAppRoot: '/packaged/virtualism-workspace',
+          discoveredAppRoot: realRoot,
           entryScript: 'bundle',
         },
       },
     });
 
-    await app.waitFor('text:Start Service');
-    await app.press('id:btn-toggle-service');
-    await app.waitFor('text:Starting');
+    await app.waitFor('text:启动服务');
+    const healedRaw = app.storage()[SETTINGS_STORAGE_KEY];
+    expect(healedRaw).toBeDefined();
+    expect(JSON.parse(healedRaw ?? '{}')).toMatchObject({
+      appRootDir: realRoot,
+    });
 
-    const announcedUrl = 'http://127.0.0.1:3180/?token=pkg-discovery-token';
+    await app.press('id:btn-toggle-service');
+    await app.waitFor('text:正在启动服务...');
+
+    const announcedUrl = 'http://127.0.0.1:3180/?token=pkg-healed-token';
     await app.host.send('test.process.stdout', `WebApp listening at ${announcedUrl}`);
-    await app.waitFor('text:Running');
+    await app.waitFor('text:服务运行中');
     await app.waitFor(`text:${announcedUrl}`);
 
     await app.press('id:btn-toggle-service');
-    await app.waitFor('text:Stopped');
+    await app.waitFor('text:服务未启动');
+    expect(app.shows('id:running-endpoint-card')).toBe(false);
   });
 });
