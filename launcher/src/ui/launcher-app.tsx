@@ -42,11 +42,22 @@ export function LauncherApp(props: LauncherAppProps) {
   });
 
   if (isAvailable) {
+    Application.setQuitMode('explicit');
+
+    const showMainWindow = () => {
+      const mainWin = Window.get('main');
+      mainWin?.show();
+      mainWin?.focus();
+    };
+
     const stopQuitListener = Application.on('quit', () => {
       store.dispose();
     });
     const stopReopenListener = Application.on('reopen', () => {
-      Window.get('main')?.focus();
+      showMainWindow();
+    });
+    const stopSecondInstanceListener = Application.on('secondInstance', () => {
+      showMainWindow();
     });
 
     effect(() => {
@@ -61,7 +72,13 @@ export function LauncherApp(props: LauncherAppProps) {
         icon: appIcon,
         tooltip: t('tray.tooltip', { status: statusLabelForTray(state) }),
         onClick: () => {
-          Window.get('main')?.focus();
+          const mainWin = Window.get('main');
+          const winState = mainWin?.state();
+          if (winState?.visible && winState.focused) {
+            mainWin?.hide();
+          } else {
+            showMainWindow();
+          }
         },
         menu: [
           {
@@ -86,7 +103,7 @@ export function LauncherApp(props: LauncherAppProps) {
           {
             label: t('tray.showWindow'),
             onSelect: () => {
-              Window.get('main')?.focus();
+              showMainWindow();
             },
           },
           {
@@ -103,6 +120,7 @@ export function LauncherApp(props: LauncherAppProps) {
     cleanup(() => {
       stopQuitListener();
       stopReopenListener();
+      stopSecondInstanceListener();
       Tray.set(null);
     });
   }

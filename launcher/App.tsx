@@ -13,7 +13,14 @@ function createLauncherHostAdapter() {
 const adapter = createLauncherHostAdapter();
 
 mount(() => (
-  <Window id="main" title="Virtualism">
+  <Window
+    id="main"
+    title="Virtualism"
+    closeOnPress={false}
+    onClosePress={() => {
+      Window.get('main')?.hide();
+    }}
+  >
     <LauncherApp adapter={adapter} />
   </Window>
 ));

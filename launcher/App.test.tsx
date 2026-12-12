@@ -1025,4 +1025,42 @@ describe('Launcher minimal Home, Settings, and dedicated Logs UI flows', () => {
     await app.waitFor('text:服务未启动');
     expect(app.shows('id:running-endpoint-card')).toBe(false);
   });
+
+  test('hides main window to system tray on close button press while keeping running service alive', async () => {
+    const app = await open('./App.tsx', {
+      width: 520,
+      height: 420,
+      platform: 'linux',
+      locale: 'zh-CN',
+      host: {
+        params: {
+          testHarness: 'stub',
+          nodeSource: 'system',
+          nodeVersion: 'v24.12.0',
+          appRootDir: '/virtualism-test-app',
+        },
+      },
+    });
+
+    await app.waitFor('text:启动服务');
+    await app.press('id:btn-toggle-service');
+    const announcedUrl = 'http://127.0.0.1:3180/?token=tray-alive-token';
+    await app.host.send('test.process.stdout', `WebApp listening at ${announcedUrl}`);
+    await app.waitFor('text:服务运行中');
+
+    const mainWin = app.window('main');
+    expect(mainWin.state()?.visible).toBe(true);
+
+    // Pressing the window's close button hides to tray instead of quitting or killing the server.
+    await mainWin.pressClose();
+    expect(app.quit()).toBe(false);
+    expect(mainWin.state()).not.toBeNull();
+    expect(mainWin.state()?.visible).toBe(false);
+
+    // Reopening from tray / dock restores the window with the running service intact.
+    await app.reopen();
+    expect(mainWin.state()?.visible).toBe(true);
+    expect(app.texts()).toContain('服务运行中');
+    expect(app.texts()).toContain(announcedUrl);
+  });
 });

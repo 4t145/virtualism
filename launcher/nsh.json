@@ -6,6 +6,9 @@
   "nsh": ">=0.9",
   "icon": "assets/icon.png",
   "singleInstance": true,
+  "application": {
+    "quitMode": "explicit"
+  },
   "locales": ["zh-CN", "en-US"],
   "theme": "theme.json",
   "window": {
