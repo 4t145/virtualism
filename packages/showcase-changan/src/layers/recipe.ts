@@ -1,5 +1,6 @@
 import { NARRATIVE_IMMUNITY_LAYER_ID } from '@virtualism/layer-frame';
 import { BUILTIN_CAPABILITY_IDS, type JsonObject, type PromptLayerDef } from '@virtualism/shared';
+import type { StageArtUris } from './art.ts';
 import {
   ALOU_ID,
   CAST_LAYER_ID,
@@ -10,7 +11,7 @@ import {
   SHOWCASE_VERSION,
   WORLD_LAYER_ID,
 } from './manifest.ts';
-import { STAGE_HTML } from './stage-html.ts';
+import { buildStageHtml, STAGE_HTML } from './stage-html.ts';
 
 const OPENING_JINGANSI: JsonObject = {
   id: 'opening_jingansi_urgent',
@@ -90,7 +91,7 @@ const OPENING_XISHI: JsonObject = {
  * The playable flagship: three showcase modules stacked on the stdlib narrative
  * frame, two openings, and the full-viewport case-board stage.
  */
-export function buildRecipeLayer(): PromptLayerDef {
+export function buildRecipeLayer(stageArt?: Readonly<StageArtUris>): PromptLayerDef {
   return {
     id: RECIPE_LAYER_ID,
     version: SHOWCASE_VERSION,
@@ -120,7 +121,7 @@ export function buildRecipeLayer(): PromptLayerDef {
     sandboxUi: {
       mode: 'stage',
       title: '靖安司案牍沙盘',
-      html: STAGE_HTML,
+      html: stageArt !== undefined ? buildStageHtml(stageArt) : STAGE_HTML,
     },
   };
 }

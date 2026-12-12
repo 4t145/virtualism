@@ -8,7 +8,7 @@ import { type CharacterId, type LayerId, parseCharacterId, parseLayerId } from '
  * profile can never hold an engine from one edition beside a recipe from another.
  */
 export const SHOWCASE_PACKAGE_NAME = '@virtualism/showcase-changan';
-export const SHOWCASE_VERSION = '1.0.0';
+export const SHOWCASE_VERSION = '2.0.0';
 
 export const SHOWCASE_MODULE_FOLDER = '长安十二刻';
 export const SHOWCASE_RECIPE_FOLDER = '经典示例';

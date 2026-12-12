@@ -37,16 +37,21 @@ import { describe, expect, it } from 'vitest';
 import * as showcasePlugin from './index.ts';
 import {
   buildShowcaseLayers,
+  buildStageHtml,
   CAST_LAYER_ID,
   ENGINE_LAYER_ID,
+  loadShowcaseArtBytes,
   MECHANIC_IDS,
   type PortraitUris,
   RECIPE_LAYER_ID,
   SHOWCASE_LAYER_IDS,
   SHOWCASE_MODULE_FOLDER,
+  SHOWCASE_PORTRAITS,
   SHOWCASE_RECIPE_FOLDER,
+  SHOWCASE_STAGE_ART,
   SHOWCASE_VERSION,
   STAGE_HTML,
+  type StageArtUris,
   seedShowcase,
   WORLD_LAYER_ID,
 } from './index.ts';
@@ -56,6 +61,23 @@ const FAKE_PORTRAITS: PortraitUris = {
   alou: parseCasAssetUri(`cas://sha256/${'b'.repeat(64)}`),
   xieyun: parseCasAssetUri(`cas://sha256/${'c'.repeat(64)}`),
 };
+
+const FAKE_STAGE_ART: StageArtUris = {
+  changanMap: parseCasAssetUri(`cas://sha256/${'d'.repeat(64)}`),
+  lanternScroll: parseCasAssetUri(`cas://sha256/${'e'.repeat(64)}`),
+};
+
+function assertWebpMagicBytes(bytes: Uint8Array | undefined): void {
+  expect(bytes).toBeDefined();
+  if (bytes === undefined) {
+    return;
+  }
+  expect(bytes.byteLength).toBeGreaterThan(12);
+  const riff = new TextDecoder().decode(bytes.subarray(0, 4));
+  const webp = new TextDecoder().decode(bytes.subarray(8, 12));
+  expect(riff).toBe('RIFF');
+  expect(webp).toBe('WEBP');
+}
 
 function at(value: JsonValue | undefined, ...path: readonly string[]): JsonValue | undefined {
   let cursor = value;
@@ -77,7 +99,10 @@ function requireContract(folded: FoldedLayerComposition): StateContractDef {
 
 function foldInMemory(): FoldedLayerComposition {
   const byId = new Map<LayerId, PromptLayerDef>();
-  for (const layer of [buildNarrativeImmunityLayer(), ...buildShowcaseLayers(FAKE_PORTRAITS)]) {
+  for (const layer of [
+    buildNarrativeImmunityLayer(),
+    ...buildShowcaseLayers(FAKE_PORTRAITS, FAKE_STAGE_ART),
+  ]) {
     byId.set(layer.id, layer);
   }
   return foldLayerStack(linearizeLayerIncludes([RECIPE_LAYER_ID], (id) => byId.get(id)));
@@ -100,11 +125,30 @@ async function withAssets(
 }
 
 describe('@virtualism/showcase-changan seeding & composition', () => {
-  it('seeds 3 vlayer modules, 1 vrecipe, and 3 CAS SVG portraits idempotently', async () => {
+  it('loads all 5 bundled WebP assets from disk with valid RIFF/WEBP magic headers', async () => {
+    const signal = new AbortController().signal;
+    const allSources = [
+      SHOWCASE_PORTRAITS.peizhao,
+      SHOWCASE_PORTRAITS.alou,
+      SHOWCASE_PORTRAITS.xieyun,
+      SHOWCASE_STAGE_ART.changanMap,
+      SHOWCASE_STAGE_ART.lanternScroll,
+    ];
+    for (const source of allSources) {
+      const bytes = await loadShowcaseArtBytes(source, signal);
+      assertWebpMagicBytes(bytes);
+    }
+  });
+
+  it('seeds 3 vlayer modules, 1 vrecipe, and 5 CAS WebP assets idempotently and upgrades 1.0.0 seeds', async () => {
+    expect(SHOWCASE_VERSION).toBe('2.0.0');
     await withAssets(async (assets, _ctx, signal) => {
       seedFrameLayer(assets);
       const first = await seedShowcase(assets, signal);
       expect(first.kind).toBe('seeded');
+      if (first.kind !== 'seeded') {
+        return;
+      }
 
       for (const id of [ENGINE_LAYER_ID, WORLD_LAYER_ID, CAST_LAYER_ID]) {
         const layer = assets.getLayer(id);
@@ -124,6 +168,8 @@ describe('@virtualism/showcase-changan seeding & composition', () => {
         CAST_LAYER_ID,
       ]);
       expect(recipe !== undefined && isPlayableLayer(recipe)).toBe(true);
+      expect(recipe?.sandboxUi?.html).toContain(first.stageArt.changanMap);
+      expect(recipe?.sandboxUi?.html).toContain(first.stageArt.lanternScroll);
 
       const cast = readCastCapability(assets.getLayer(CAST_LAYER_ID)?.capabilities);
       expect(Object.keys(cast.actors).sort()).toEqual(['alou', 'peizhao', 'xieyun']);
@@ -132,25 +178,39 @@ describe('@virtualism/showcase-changan seeding & composition', () => {
         expect(avatar).toMatch(/^cas:\/\/sha256\/[a-f0-9]{64}$/);
         if (avatar !== undefined) {
           const stored = await assets.readCasAsset(extractCasSha256(avatar), signal);
-          expect(stored?.mimeType).toBe('image/svg+xml');
-          expect(new TextDecoder().decode(stored?.bytes)).toContain('<path');
+          expect(stored?.mimeType).toBe('image/webp');
+          assertWebpMagicBytes(stored?.bytes);
         }
       }
+      for (const stageUri of [first.stageArt.changanMap, first.stageArt.lanternScroll]) {
+        expect(stageUri).toMatch(/^cas:\/\/sha256\/[a-f0-9]{64}$/);
+        const stored = await assets.readCasAsset(extractCasSha256(stageUri), signal);
+        expect(stored?.mimeType).toBe('image/webp');
+        assertWebpMagicBytes(stored?.bytes);
+      }
+
       const media = await assets.listMediaAssets(signal);
-      expect(media.filter((m) => m.mimeType === 'image/svg+xml')).toHaveLength(3);
+      expect(media.filter((m) => m.mimeType === 'image/webp')).toHaveLength(5);
 
       expect(await seedShowcase(assets, signal)).toEqual({ kind: 'current' });
       const forced = await seedShowcase(assets, signal, { force: true });
       expect(forced.kind).toBe('seeded');
-      expect(await assets.listMediaAssets(signal)).toHaveLength(3);
+      expect(await assets.listMediaAssets(signal)).toHaveLength(5);
 
-      // A stale edition anywhere in the set re-seeds the whole set.
-      const world = assets.getLayer(WORLD_LAYER_ID);
-      if (world !== undefined) {
-        assets.saveLayer({ ...world, version: '0.0.1' });
+      // Upgrading an older 1.0.0 seed re-seeds all 4 layers to 2.0.0 idempotently.
+      for (const id of SHOWCASE_LAYER_IDS) {
+        const existing = assets.getLayer(id);
+        if (existing !== undefined) {
+          assets.saveLayer({ ...existing, version: '1.0.0' });
+        }
       }
-      expect((await seedShowcase(assets, signal)).kind).toBe('seeded');
-      expect(assets.getLayer(WORLD_LAYER_ID)?.version).toBe(SHOWCASE_VERSION);
+      const upgraded = await seedShowcase(assets, signal);
+      expect(upgraded.kind).toBe('seeded');
+      for (const id of SHOWCASE_LAYER_IDS) {
+        expect(assets.getLayer(id)?.version).toBe('2.0.0');
+      }
+      expect(await seedShowcase(assets, signal)).toEqual({ kind: 'current' });
+      expect(await assets.listMediaAssets(signal)).toHaveLength(5);
 
       // The stored stack folds cleanly on top of the stdlib narrative frame.
       const folded = foldLayerStack(
@@ -206,6 +266,7 @@ describe('@virtualism/showcase-changan seeding & composition', () => {
         await new Promise((resolve) => setTimeout(resolve, 25));
       }
       expect(assets.getLayer(RECIPE_LAYER_ID)?.kind).toBe('vrecipe');
+      expect(assets.getLayer(RECIPE_LAYER_ID)?.version).toBe(SHOWCASE_VERSION);
       await fork.dispose();
     });
   });
@@ -430,6 +491,7 @@ interface BridgeCalls {
   readonly localActions: JsonValue[];
   cancels: number;
   readonly regenerated: number[];
+  readonly resolvedAssets: string[];
   listener: ((snap: unknown) => void) | undefined;
 }
 
@@ -442,32 +504,39 @@ function extractInlineScript(html: string): string {
 
 describe('@virtualism/showcase-changan stage', () => {
   it('declares a self-contained light palette and the full window.Virtualism bridge', () => {
-    expect(STAGE_HTML).toMatch(/:root\s*\{\s*color-scheme:\s*light;/);
-    expect(STAGE_HTML).not.toContain('data-vt-theme-sync');
-    expect(STAGE_HTML).toMatch(/button, input, textarea, select \{/);
-    expect(STAGE_HTML).not.toMatch(/<(?:script|link)[^>]+(?:src|href)=["']https?:/);
-    for (const api of [
-      'V.onState(',
-      'V.sendPrompt(',
-      'V.commitLocalAction(',
-      'V.cancelTurn(',
-      'V.regenerateTurn(',
-      'V.resolveAsset(',
-    ]) {
-      expect(STAGE_HTML).toContain(api);
+    const htmlWithArt = buildStageHtml(FAKE_STAGE_ART);
+    for (const html of [STAGE_HTML, htmlWithArt]) {
+      expect(html).toMatch(/:root\s*\{\s*color-scheme:\s*light;/);
+      expect(html).not.toContain('data-vt-theme-sync');
+      expect(html).toMatch(/button, input, textarea, select \{/);
+      expect(html).not.toMatch(/<(?:script|link)[^>]+(?:src|href)=["']https?:/);
+      for (const api of [
+        'V.onState(',
+        'V.sendPrompt(',
+        'V.commitLocalAction(',
+        'V.cancelTurn(',
+        'V.regenerateTurn(',
+        'V.resolveAsset(',
+      ]) {
+        expect(html).toContain(api);
+      }
+      expect(hasStageNarrativeBridge(html)).toBe(true);
+      expect(() => new Script(extractInlineScript(html))).not.toThrow();
     }
-    expect(hasStageNarrativeBridge(STAGE_HTML)).toBe(true);
-    expect(() => new Script(extractInlineScript(STAGE_HTML))).not.toThrow();
+    expect(htmlWithArt).toContain(FAKE_STAGE_ART.changanMap);
+    expect(htmlWithArt).toContain(FAKE_STAGE_ART.lanternScroll);
   });
 
-  it('renders the case board from live snapshots and drives every bridge call', async () => {
+  it('hydrates map and lantern art via resolveAsset, localizes speaker emotions, and drives every bridge call', async () => {
     const folded = foldInMemory();
     const publicWorldState = projectPublicStateView(folded.initialWorldState, folded.stateContract);
+    const stageHtml = folded.sandboxUi?.html ?? buildStageHtml(FAKE_STAGE_ART);
     const calls: BridgeCalls = {
       prompts: [],
       localActions: [],
       cancels: 0,
       regenerated: [],
+      resolvedAssets: [],
       listener: undefined,
     };
     const window = new Window({
@@ -497,12 +566,13 @@ describe('@virtualism/showcase-changan stage', () => {
           calls.regenerated.push(turn);
         },
         resolveAsset(uri: string) {
-          return Promise.resolve(uri);
+          calls.resolvedAssets.push(uri);
+          return Promise.resolve(`data:image/webp;base64,${btoa(uri)}`);
         },
       },
     });
     try {
-      window.document.write(STAGE_HTML);
+      window.document.write(stageHtml);
       await window.happyDOM.waitUntilComplete();
       const doc = window.document;
       const fire = (selector: string): void => {
@@ -517,7 +587,16 @@ describe('@virtualism/showcase-changan stage', () => {
       if (listener === undefined) {
         return;
       }
-      const avatar = (uri: CasAssetUri) => `data:image/svg+xml;base64,${btoa(uri)}`;
+
+      // Stage art CAS URIs resolve immediately via window.Virtualism.resolveAsset.
+      expect(calls.resolvedAssets).toContain(FAKE_STAGE_ART.changanMap);
+      expect(calls.resolvedAssets).toContain(FAKE_STAGE_ART.lanternScroll);
+      expect(doc.getElementById('map-art')?.getAttribute('href')).toMatch(/^data:image\/webp/);
+      expect(doc.getElementById('map')?.classList.contains('has-art')).toBe(true);
+      expect(doc.getElementById('lantern-art')?.getAttribute('src')).toMatch(/^data:image\/webp/);
+      expect(doc.getElementById('lantern-art')?.classList.contains('is-loaded')).toBe(true);
+
+      const avatar = (uri: CasAssetUri) => `data:image/webp;base64,${btoa(uri)}`;
       const actors = {
         peizhao: {
           id: 'peizhao',
@@ -551,7 +630,17 @@ describe('@virtualism/showcase-changan stage', () => {
         turn: 1,
         status: 'completed',
         userText: '〔质证｜alou｜clue_manifest〕我将残页置于案上。',
-        segments: [{ kind: 'narration', id: 'n2', markdown: '阿罗憾面色煞白。', closed: true }],
+        segments: [
+          { kind: 'narration', id: 'n2', markdown: '阿罗憾面色煞白。', closed: true },
+          {
+            kind: 'speech',
+            id: 's2',
+            characterId: 'alou',
+            attributes: { emotion: 'nervous' },
+            markdown: '大人明鉴！',
+            closed: true,
+          },
+        ],
       };
       listener({
         publicWorldState,
@@ -563,13 +652,21 @@ describe('@virtualism/showcase-changan stage', () => {
       });
 
       expect(doc.querySelectorAll('.tick.on')).toHaveLength(12);
+      expect(doc.querySelectorAll('.tick.is-pointer')).toHaveLength(1);
       expect(doc.getElementById('quarter-name')?.textContent).toBe('酉正二刻');
       expect(doc.querySelectorAll('.suspect')).toHaveLength(3);
       expect(doc.querySelectorAll('.clue')).toHaveLength(2);
       expect(doc.querySelector('.opening-title')?.textContent).toContain('酉正急递');
-      expect(doc.querySelector('.speech img')?.getAttribute('src')).toMatch(
-        /^data:image\/svg\+xml/,
+      expect(doc.querySelector('.speech img')?.getAttribute('src')).toMatch(/^data:image\/webp/);
+      const speakers = Array.from(doc.querySelectorAll('.speech .speaker')).map(
+        (el) => el.textContent ?? '',
       );
+      expect(speakers[0]).toContain('裴昭');
+      expect(speakers[0]).toContain('冷峻');
+      expect(speakers[0]).not.toContain('cold');
+      expect(speakers[1]).toContain('阿罗憾');
+      expect(speakers[1]).toContain('惊惶');
+      expect(speakers[1]).not.toContain('nervous');
       expect(doc.querySelector('.marker')?.textContent).toContain('质证 · 阿罗憾');
 
       fire('[data-clue="clue_manifest"]');
