@@ -19,6 +19,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { createBundleImportApi, createBundleImportFlowStore } from '../features/bundle-import.ts';
 import {
   createStudioAgentStore,
+  isStudioAgentBusy,
   type StudioAgentComposerInject,
   StudioAgentPane,
 } from '../features/studio-agent.ts';
@@ -330,6 +331,7 @@ export function PromptLanesBoardWidget({
     studioAgentController.getSnapshot,
     studioAgentController.getSnapshot,
   );
+  const studioAgentBusy = isStudioAgentBusy(studioAgentSnapshot);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -1810,6 +1812,7 @@ export function PromptLanesBoardWidget({
         explorerOpen={explorerOpen}
         stackWorkbenchOpen={stackWorkbenchOpen}
         studioAgentOpen={studioAgentOpen}
+        studioAgentBusy={studioAgentBusy}
         autoSaveStatus={state.autoSaveStatus}
         hasPendingDirty={state.dirtyLayerIds.length > 0}
         {...(state.autoSaveError !== undefined ? { autoSaveError: state.autoSaveError } : {})}

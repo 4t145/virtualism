@@ -4,6 +4,8 @@ import type {
   SessionSummary,
 } from '@deepseek-ai/dsh-api-remotes/client';
 import {
+  type CasAssetUri,
+  casAssetUriSchema,
   extractStudioAssetMentions,
   formatCasMention,
   type ImageGenConfigSnapshot,
@@ -48,6 +50,39 @@ export function isStudioAgentSessionSummary(
 
 export type StudioAgentTurnStatus = 'streaming' | 'completed' | 'aborted' | 'error' | 'interrupted';
 
+export type StudioAgentLiveActivity =
+  | { readonly kind: 'idle' }
+  | { readonly kind: 'creating-session'; readonly startedAtMs: number }
+  | { readonly kind: 'submitting'; readonly startedAtMs: number }
+  | { readonly kind: 'waiting-model'; readonly startedAtMs: number; readonly step: number }
+  | {
+      readonly kind: 'reasoning';
+      readonly startedAtMs: number;
+      readonly step: number;
+      readonly reasoningChars: number;
+    }
+  | {
+      readonly kind: 'streaming-tool-args';
+      readonly startedAtMs: number;
+      readonly step: number;
+      readonly toolName: string;
+      readonly streamedChars: number;
+      readonly targetLayerId?: LayerId;
+    }
+  | {
+      readonly kind: 'executing-tool';
+      readonly startedAtMs: number;
+      readonly step: number;
+      readonly toolName: string;
+      readonly targetLayerId?: LayerId;
+    }
+  | {
+      readonly kind: 'streaming-reply';
+      readonly startedAtMs: number;
+      readonly step: number;
+      readonly replyChars: number;
+    };
+
 export interface StudioReasoningEntry {
   readonly id: string;
   readonly step: number;
@@ -68,6 +103,12 @@ export interface StudioToolCallView {
   readonly deletedLayerIds: readonly LayerId[];
   readonly designedFrontendMode?: SandboxUiLayoutMode | null;
   readonly targetLayerId?: LayerId;
+  readonly promptPreview?: string;
+  readonly scriptId?: string;
+  readonly generatedAssetUri?: CasAssetUri;
+  readonly generatedImageModel?: string;
+  readonly generatedAspectRatio?: string;
+  readonly generatedImageRouteId?: string;
 }
 
 export interface StudioAgentTurn {
@@ -102,6 +143,9 @@ export interface StudioAgentSnapshot {
   readonly activeSessionId?: SessionId;
   readonly turns: readonly StudioAgentTurn[];
   readonly isStreaming: boolean;
+  readonly sendingPrompt: boolean;
+  readonly pendingPromptText: string | null;
+  readonly liveActivity: StudioAgentLiveActivity;
   readonly creatingSession: boolean;
   readonly uploadingMedia: boolean;
   readonly mediaAssets: readonly MediaAssetSummary[];
@@ -111,6 +155,24 @@ export interface StudioAgentSnapshot {
   readonly workspaceFocus: StudioWorkspaceFocus;
   readonly lastError: string | null;
   readonly revision: number;
+}
+
+/**
+ * Unified busy predicate covering session initialization, prompt submission,
+ * active turn streaming, and any non-idle live activity phase.
+ */
+export function isStudioAgentBusy(
+  snapshot: Pick<
+    StudioAgentSnapshot,
+    'isStreaming' | 'sendingPrompt' | 'creatingSession' | 'liveActivity'
+  >,
+): boolean {
+  return (
+    snapshot.isStreaming ||
+    snapshot.sendingPrompt ||
+    snapshot.creatingSession ||
+    snapshot.liveActivity.kind !== 'idle'
+  );
 }
 
 export type StudioAgentActionOutcome =
@@ -194,6 +256,11 @@ interface MutableTurnState {
 
 const EMPTY_MENTIONS: StudioAssetMentions = { layerIds: [], casSha256s: [], elements: [] };
 const MAX_FALLBACK_SESSION_TITLE_CHARS = 48;
+const MAX_TOOL_PROMPT_PREVIEW_CHARS = 96;
+const MAX_TOOL_SCRIPT_ID_CHARS = 64;
+const MAX_PARTIAL_JSON_SCAN_CHARS = 1024;
+const STUDIO_GENERATE_IMAGE_TOOL_NAME = 'studio_generate_image';
+const STUDIO_TEST_MECHANIC_TOOL_NAME = 'studio_test_mechanic';
 
 interface LocalSessionTitleEntry {
   readonly title: string;
@@ -325,14 +392,203 @@ function tryParseJson(raw: string): unknown {
   }
 }
 
-function tryParseLayerIdFromArgs(argumentsRaw: string): LayerId | undefined {
-  const parsed = tryParseJson(argumentsRaw);
-  if (!isPlainObject(parsed)) {
+function extractJsonStringProperty(
+  raw: string,
+  fieldName: string,
+  requireClosedQuote: boolean,
+): string | undefined {
+  if (raw.trim().length === 0) {
     return undefined;
   }
-  const rawId = parsed['layerId'] ?? parsed['id'];
+  const parsed = tryParseJson(raw);
+  if (isPlainObject(parsed)) {
+    const value = parsed[fieldName];
+    return typeof value === 'string' ? value : undefined;
+  }
+
+  // Bounded fallback scan for incomplete streaming JSON payloads before the closing `}`.
+  const keyToken = `"${fieldName}"`;
+  let searchFrom = 0;
+  while (searchFrom < raw.length) {
+    const keyIdx = raw.indexOf(keyToken, searchFrom);
+    if (keyIdx === -1) {
+      return undefined;
+    }
+
+    let prevIdx = keyIdx - 1;
+    while (prevIdx >= 0 && /\s/.test(raw[prevIdx] ?? '')) {
+      prevIdx -= 1;
+    }
+    const prevChar = prevIdx >= 0 ? raw[prevIdx] : undefined;
+    if (prevChar !== undefined && prevChar !== '{' && prevChar !== ',') {
+      searchFrom = keyIdx + keyToken.length;
+      continue;
+    }
+
+    let cursor = keyIdx + keyToken.length;
+    while (cursor < raw.length && /\s/.test(raw[cursor] ?? '')) {
+      cursor += 1;
+    }
+    if (raw[cursor] !== ':') {
+      searchFrom = keyIdx + keyToken.length;
+      continue;
+    }
+    cursor += 1;
+    while (cursor < raw.length && /\s/.test(raw[cursor] ?? '')) {
+      cursor += 1;
+    }
+    if (raw[cursor] !== '"') {
+      searchFrom = keyIdx + keyToken.length;
+      continue;
+    }
+    cursor += 1;
+
+    let result = '';
+    let closed = false;
+    while (cursor < raw.length && result.length < MAX_PARTIAL_JSON_SCAN_CHARS) {
+      const ch = raw[cursor];
+      if (ch === undefined) {
+        break;
+      }
+      if (ch === '"') {
+        closed = true;
+        break;
+      }
+      if (ch === '\\') {
+        const next = raw[cursor + 1];
+        if (next === undefined) {
+          break;
+        }
+        switch (next) {
+          case '"':
+            result += '"';
+            cursor += 2;
+            break;
+          case '\\':
+            result += '\\';
+            cursor += 2;
+            break;
+          case '/':
+            result += '/';
+            cursor += 2;
+            break;
+          case 'n':
+            result += '\n';
+            cursor += 2;
+            break;
+          case 'r':
+            result += '\r';
+            cursor += 2;
+            break;
+          case 't':
+            result += '\t';
+            cursor += 2;
+            break;
+          case 'u': {
+            const hex = raw.slice(cursor + 2, cursor + 6);
+            if (/^[0-9a-fA-F]{4}$/.test(hex)) {
+              result += String.fromCharCode(Number.parseInt(hex, 16));
+              cursor += 6;
+            } else {
+              return requireClosedQuote ? undefined : result;
+            }
+            break;
+          }
+          default:
+            result += next;
+            cursor += 2;
+            break;
+        }
+      } else {
+        result += ch;
+        cursor += 1;
+      }
+    }
+
+    if (requireClosedQuote && !closed) {
+      return undefined;
+    }
+    return result;
+  }
+
+  return undefined;
+}
+
+function tryParseLayerIdFromArgs(argumentsRaw: string): LayerId | undefined {
+  const rawId =
+    extractJsonStringProperty(argumentsRaw, 'layerId', true) ??
+    extractJsonStringProperty(argumentsRaw, 'id', true);
+  if (rawId === undefined) {
+    return undefined;
+  }
   const res = layerIdSchema.safeParse(rawId);
   return res.success ? res.data : undefined;
+}
+
+function tryParsePromptPreviewFromArgs(argumentsRaw: string): string | undefined {
+  const rawPrompt = extractJsonStringProperty(argumentsRaw, 'prompt', false);
+  if (rawPrompt === undefined) {
+    return undefined;
+  }
+  const collapsed = rawPrompt.replace(/\s+/g, ' ').trim();
+  if (collapsed.length === 0) {
+    return undefined;
+  }
+  return collapsed.length > MAX_TOOL_PROMPT_PREVIEW_CHARS
+    ? `${collapsed.slice(0, MAX_TOOL_PROMPT_PREVIEW_CHARS - 1)}…`
+    : collapsed;
+}
+
+function tryParseScriptIdFromArgs(argumentsRaw: string): string | undefined {
+  const rawScriptId = extractJsonStringProperty(argumentsRaw, 'scriptId', true);
+  if (rawScriptId === undefined) {
+    return undefined;
+  }
+  const trimmed = rawScriptId.trim();
+  if (trimmed.length === 0) {
+    return undefined;
+  }
+  return trimmed.slice(0, MAX_TOOL_SCRIPT_ID_CHARS);
+}
+
+function extractToolArgMetadata(
+  toolName: string,
+  argumentsRaw: string,
+  prev?: Readonly<StudioToolCallView>,
+): {
+  readonly targetLayerId?: LayerId;
+  readonly promptPreview?: string;
+  readonly scriptId?: string;
+} {
+  const targetLayerId = prev?.targetLayerId ?? tryParseLayerIdFromArgs(argumentsRaw);
+  const promptPreview =
+    toolName === STUDIO_GENERATE_IMAGE_TOOL_NAME
+      ? (tryParsePromptPreviewFromArgs(argumentsRaw) ?? prev?.promptPreview)
+      : prev?.promptPreview;
+  const scriptId =
+    toolName === STUDIO_TEST_MECHANIC_TOOL_NAME
+      ? (prev?.scriptId ?? tryParseScriptIdFromArgs(argumentsRaw))
+      : prev?.scriptId;
+  return {
+    ...(targetLayerId !== undefined ? { targetLayerId } : {}),
+    ...(promptPreview !== undefined ? { promptPreview } : {}),
+    ...(scriptId !== undefined ? { scriptId } : {}),
+  };
+}
+
+function findRunningToolCall(
+  turnState: Readonly<MutableTurnState> | undefined,
+): StudioToolCallView | undefined {
+  if (turnState === undefined) {
+    return undefined;
+  }
+  for (const callId of turnState.toolCallOrder) {
+    const entry = turnState.toolCallsMap.get(callId);
+    if (entry?.status === 'running') {
+      return entry;
+    }
+  }
+  return undefined;
 }
 
 function buildTurnMarkdownText(state: Readonly<MutableTurnState>): string {
@@ -376,6 +632,10 @@ function parseToolResultMutations(resultJson: unknown): {
   readonly deletedLayerIds: readonly LayerId[];
   readonly designedFrontendMode?: SandboxUiLayoutMode | null;
   readonly targetLayerId?: LayerId;
+  readonly generatedAssetUri?: CasAssetUri;
+  readonly generatedImageModel?: string;
+  readonly generatedAspectRatio?: string;
+  readonly generatedImageRouteId?: string;
 } {
   if (!isPlainObject(resultJson)) {
     return { mutatedLayers: [], deletedLayerIds: [] };
@@ -432,6 +692,16 @@ function parseToolResultMutations(resultJson: unknown): {
     }
   }
 
+  const parsedUri = casAssetUriSchema.safeParse(resultJson['uri']);
+  const generatedAssetUri = parsedUri.success ? parsedUri.data : undefined;
+  const rawModel = typeof resultJson['model'] === 'string' ? resultJson['model'].trim() : '';
+  const generatedImageModel = rawModel.length > 0 ? rawModel : undefined;
+  const rawAspectRatio =
+    typeof resultJson['aspectRatio'] === 'string' ? resultJson['aspectRatio'].trim() : '';
+  const generatedAspectRatio = rawAspectRatio.length > 0 ? rawAspectRatio : undefined;
+  const rawRouteId = typeof resultJson['routeId'] === 'string' ? resultJson['routeId'].trim() : '';
+  const generatedImageRouteId = rawRouteId.length > 0 ? rawRouteId : undefined;
+
   return {
     ...(ok !== undefined ? { ok } : {}),
     ...(errorCode !== undefined ? { errorCode } : {}),
@@ -440,6 +710,10 @@ function parseToolResultMutations(resultJson: unknown): {
     deletedLayerIds,
     ...(designedFrontendMode !== undefined ? { designedFrontendMode } : {}),
     ...(targetLayerId !== undefined ? { targetLayerId } : {}),
+    ...(generatedAssetUri !== undefined ? { generatedAssetUri } : {}),
+    ...(generatedImageModel !== undefined ? { generatedImageModel } : {}),
+    ...(generatedAspectRatio !== undefined ? { generatedAspectRatio } : {}),
+    ...(generatedImageRouteId !== undefined ? { generatedImageRouteId } : {}),
   };
 }
 
@@ -475,6 +749,11 @@ export function createStudioAgentStore(
   let turnsByNumber = new Map<number, MutableTurnState>();
   let currentTurnNumber = 0;
   let isStreaming = false;
+  let sendingPrompt = false;
+  let pendingPromptText: string | null = null;
+  let liveActivity: StudioAgentLiveActivity = { kind: 'idle' };
+  let activeTurnStartedAtMs: number | undefined;
+  let preSendTurnCount = 0;
   let creatingSession = false;
   let uploadingMedia = false;
   let mediaAssets: readonly MediaAssetSummary[] = [];
@@ -594,6 +873,20 @@ export function createStudioAgentStore(
     rebuildSessionsList();
   };
 
+  const ensureTurnStartedAtMs = (): number => {
+    if (activeTurnStartedAtMs === undefined) {
+      activeTurnStartedAtMs = Date.now();
+    }
+    return activeTurnStartedAtMs;
+  };
+
+  const resetLiveActivity = (): void => {
+    liveActivity = { kind: 'idle' };
+    sendingPrompt = false;
+    pendingPromptText = null;
+    activeTurnStartedAtMs = undefined;
+  };
+
   const buildSnapshot = (): StudioAgentSnapshot => {
     const orderedTurns = [...turnsByNumber.keys()]
       .sort((a, b) => a - b)
@@ -609,6 +902,9 @@ export function createStudioAgentStore(
       ...(activeSessionId !== undefined ? { activeSessionId } : {}),
       turns: orderedTurns,
       isStreaming,
+      sendingPrompt,
+      pendingPromptText,
+      liveActivity,
       creatingSession,
       uploadingMedia,
       mediaAssets,
@@ -658,21 +954,35 @@ export function createStudioAgentStore(
     readonly mutated: boolean;
     readonly mutatedLayers: readonly PromptLayerDef[];
     readonly deletedLayerIds: readonly LayerId[];
+    readonly shouldRefreshMediaAssets: boolean;
   } => {
+    const NO_CHANGE = {
+      mutated: false,
+      mutatedLayers: [],
+      deletedLayerIds: [],
+      shouldRefreshMediaAssets: false,
+    } as const;
+    const MUTATED_ONLY = {
+      mutated: true,
+      mutatedLayers: [],
+      deletedLayerIds: [],
+      shouldRefreshMediaAssets: false,
+    } as const;
+
     const data = isPlainObject(event.data) ? event.data : undefined;
     if (data === undefined) {
-      return { mutated: false, mutatedLayers: [], deletedLayerIds: [] };
+      return NO_CHANGE;
     }
 
     switch (event.type) {
       case 'session/title': {
         const rawTitle = data['title'];
         if (typeof rawTitle !== 'string') {
-          return { mutated: false, mutatedLayers: [], deletedLayerIds: [] };
+          return NO_CHANGE;
         }
         const trimmedTitle = rawTitle.trim();
         if (trimmedTitle.length === 0) {
-          return { mutated: false, mutatedLayers: [], deletedLayerIds: [] };
+          return NO_CHANGE;
         }
         sessionTitleEntries.set(targetSessionId, {
           title: trimmedTitle,
@@ -680,7 +990,7 @@ export function createStudioAgentStore(
         });
         ensureKnownSession(targetSessionId);
         rebuildSessionsList();
-        return { mutated: true, mutatedLayers: [], deletedLayerIds: [] };
+        return MUTATED_ONLY;
       }
 
       case 'model/selection': {
@@ -693,14 +1003,14 @@ export function createStudioAgentStore(
           typeof model !== 'string' ||
           model.length === 0
         ) {
-          return { mutated: false, mutatedLayers: [], deletedLayerIds: [] };
+          return NO_CHANGE;
         }
         selectedModel = {
           provider,
           model,
           ...(typeof effort === 'string' && effort.length > 0 ? { reasoningEffort: effort } : {}),
         };
-        return { mutated: true, mutatedLayers: [], deletedLayerIds: [] };
+        return MUTATED_ONLY;
       }
 
       case 'request/header': {
@@ -716,25 +1026,32 @@ export function createStudioAgentStore(
           typeof model !== 'string' ||
           model.length === 0
         ) {
-          return { mutated: false, mutatedLayers: [], deletedLayerIds: [] };
+          return NO_CHANGE;
         }
         selectedModel = {
           provider,
           model,
           ...(typeof effort === 'string' && effort.length > 0 ? { reasoningEffort: effort } : {}),
         };
-        return { mutated: true, mutatedLayers: [], deletedLayerIds: [] };
+        return MUTATED_ONLY;
       }
 
       case 'turn/start': {
         const turn = data['turn'];
         if (typeof turn !== 'number' || !Number.isInteger(turn) || turn < 0) {
-          return { mutated: false, mutatedLayers: [], deletedLayerIds: [] };
+          return NO_CHANGE;
         }
         currentTurnNumber = turn;
         const turnState = ensureTurn(turn);
         turnState.status = 'streaming';
-        return { mutated: true, mutatedLayers: [], deletedLayerIds: [] };
+        if (isLive) {
+          liveActivity = {
+            kind: 'waiting-model',
+            startedAtMs: ensureTurnStartedAtMs(),
+            step: 1,
+          };
+        }
+        return MUTATED_ONLY;
       }
 
       case 'user/message': {
@@ -742,12 +1059,12 @@ export function createStudioAgentStore(
         const sourceKind = source?.['kind'];
         if (typeof sourceKind === 'string') {
           if (STUDIO_CONTEXT_SOURCE_KINDS.has(sourceKind) || sourceKind !== 'user') {
-            return { mutated: false, mutatedLayers: [], deletedLayerIds: [] };
+            return NO_CHANGE;
           }
         }
         const text = extractTextFromContentBlocks(data['content']);
         if (text.trim().length === 0) {
-          return { mutated: false, mutatedLayers: [], deletedLayerIds: [] };
+          return NO_CHANGE;
         }
         const targetTurn = currentTurnNumber > 0 ? currentTurnNumber : 1;
         currentTurnNumber = targetTurn;
@@ -758,6 +1075,20 @@ export function createStudioAgentStore(
             : text;
         turnState.userText = combined;
         turnState.mentions = extractStudioAssetMentions(combined);
+        if (isLive) {
+          pendingPromptText = null;
+          if (
+            liveActivity.kind === 'idle' ||
+            liveActivity.kind === 'creating-session' ||
+            liveActivity.kind === 'submitting'
+          ) {
+            liveActivity = {
+              kind: 'waiting-model',
+              startedAtMs: ensureTurnStartedAtMs(),
+              step: 1,
+            };
+          }
+        }
         if (
           targetTurn === 1 &&
           !sessionTitleEntries.has(targetSessionId) &&
@@ -773,7 +1104,7 @@ export function createStudioAgentStore(
             rebuildSessionsList();
           }
         }
-        return { mutated: true, mutatedLayers: [], deletedLayerIds: [] };
+        return MUTATED_ONLY;
       }
 
       case 'assistant/live-chunk': {
@@ -781,7 +1112,7 @@ export function createStudioAgentStore(
         const step = data['step'];
         const chunk = isPlainObject(data['chunk']) ? data['chunk'] : undefined;
         if (typeof turn !== 'number' || typeof step !== 'number' || chunk === undefined) {
-          return { mutated: false, mutatedLayers: [], deletedLayerIds: [] };
+          return NO_CHANGE;
         }
         currentTurnNumber = Math.max(currentTurnNumber, turn);
         const turnState = ensureTurn(turn);
@@ -790,21 +1121,39 @@ export function createStudioAgentStore(
         const chunkType = chunk['type'];
         if (chunkType === 'text-delta' && typeof chunk['text'] === 'string') {
           const prevText = turnState.liveStepText.get(step) ?? '';
-          turnState.liveStepText.set(step, `${prevText}${chunk['text']}`);
-          return { mutated: true, mutatedLayers: [], deletedLayerIds: [] };
+          const nextText = `${prevText}${chunk['text']}`;
+          turnState.liveStepText.set(step, nextText);
+          if (isLive) {
+            liveActivity = {
+              kind: 'streaming-reply',
+              startedAtMs: ensureTurnStartedAtMs(),
+              step,
+              replyChars: nextText.length,
+            };
+          }
+          return MUTATED_ONLY;
         }
 
         if (chunkType === 'reasoning-delta' && typeof chunk['text'] === 'string') {
           const index = typeof chunk['index'] === 'number' ? chunk['index'] : 0;
           const rKey = `${step}:${index}`;
           const prev = turnState.reasoningMap.get(rKey);
-          turnState.reasoningMap.set(rKey, {
+          const updatedEntry: StudioReasoningEntry = {
             id: `sr-${turn}-${step}-${index}`,
             step,
             text: `${prev?.text ?? ''}${chunk['text']}`,
             streaming: true,
-          });
-          return { mutated: true, mutatedLayers: [], deletedLayerIds: [] };
+          };
+          turnState.reasoningMap.set(rKey, updatedEntry);
+          if (isLive) {
+            liveActivity = {
+              kind: 'reasoning',
+              startedAtMs: ensureTurnStartedAtMs(),
+              step,
+              reasoningChars: updatedEntry.text.length,
+            };
+          }
+          return MUTATED_ONLY;
         }
 
         if (chunkType === 'tool-call-delta' && typeof chunk['id'] === 'string') {
@@ -813,7 +1162,7 @@ export function createStudioAgentStore(
           const name = typeof chunk['name'] === 'string' ? chunk['name'] : (prev?.name ?? '');
           const delta = typeof chunk['argumentsDelta'] === 'string' ? chunk['argumentsDelta'] : '';
           const nextArgs = `${prev?.argumentsRaw ?? ''}${delta}`;
-          const parsedTarget = prev?.targetLayerId ?? tryParseLayerIdFromArgs(nextArgs);
+          const argMeta = extractToolArgMetadata(name, nextArgs, prev);
           if (prev === undefined) {
             turnState.toolCallOrder.push(callId);
           }
@@ -831,12 +1180,42 @@ export function createStudioAgentStore(
             ...(prev?.designedFrontendMode !== undefined
               ? { designedFrontendMode: prev.designedFrontendMode }
               : {}),
-            ...(parsedTarget !== undefined ? { targetLayerId: parsedTarget } : {}),
+            ...(argMeta.targetLayerId !== undefined
+              ? { targetLayerId: argMeta.targetLayerId }
+              : {}),
+            ...(argMeta.promptPreview !== undefined
+              ? { promptPreview: argMeta.promptPreview }
+              : {}),
+            ...(argMeta.scriptId !== undefined ? { scriptId: argMeta.scriptId } : {}),
+            ...(prev?.generatedAssetUri !== undefined
+              ? { generatedAssetUri: prev.generatedAssetUri }
+              : {}),
+            ...(prev?.generatedImageModel !== undefined
+              ? { generatedImageModel: prev.generatedImageModel }
+              : {}),
+            ...(prev?.generatedAspectRatio !== undefined
+              ? { generatedAspectRatio: prev.generatedAspectRatio }
+              : {}),
+            ...(prev?.generatedImageRouteId !== undefined
+              ? { generatedImageRouteId: prev.generatedImageRouteId }
+              : {}),
           });
-          return { mutated: true, mutatedLayers: [], deletedLayerIds: [] };
+          if (isLive) {
+            liveActivity = {
+              kind: 'streaming-tool-args',
+              startedAtMs: ensureTurnStartedAtMs(),
+              step,
+              toolName: name,
+              streamedChars: nextArgs.length,
+              ...(argMeta.targetLayerId !== undefined
+                ? { targetLayerId: argMeta.targetLayerId }
+                : {}),
+            };
+          }
+          return MUTATED_ONLY;
         }
 
-        return { mutated: false, mutatedLayers: [], deletedLayerIds: [] };
+        return NO_CHANGE;
       }
 
       case 'assistant/message': {
@@ -844,7 +1223,7 @@ export function createStudioAgentStore(
         const step = data['step'];
         const message = isPlainObject(data['message']) ? data['message'] : undefined;
         if (typeof turn !== 'number' || typeof step !== 'number' || message === undefined) {
-          return { mutated: false, mutatedLayers: [], deletedLayerIds: [] };
+          return NO_CHANGE;
         }
         currentTurnNumber = Math.max(currentTurnNumber, turn);
         const turnState = ensureTurn(turn);
@@ -870,6 +1249,7 @@ export function createStudioAgentStore(
           });
         });
 
+        let runningToolInMessage: StudioToolCallView | undefined;
         if (Array.isArray(message['content'])) {
           for (const block of message['content']) {
             if (
@@ -884,11 +1264,11 @@ export function createStudioAgentStore(
                 typeof block['arguments'] === 'string'
                   ? block['arguments']
                   : (prev?.argumentsRaw ?? '');
-              const parsedTarget = prev?.targetLayerId ?? tryParseLayerIdFromArgs(argumentsRaw);
+              const argMeta = extractToolArgMetadata(block['name'], argumentsRaw, prev);
               if (prev === undefined) {
                 turnState.toolCallOrder.push(callId);
               }
-              turnState.toolCallsMap.set(callId, {
+              const nextCall: StudioToolCallView = {
                 callId,
                 step,
                 name: block['name'],
@@ -902,16 +1282,48 @@ export function createStudioAgentStore(
                 ...(prev?.designedFrontendMode !== undefined
                   ? { designedFrontendMode: prev.designedFrontendMode }
                   : {}),
-                ...(parsedTarget !== undefined ? { targetLayerId: parsedTarget } : {}),
-              });
+                ...(argMeta.targetLayerId !== undefined
+                  ? { targetLayerId: argMeta.targetLayerId }
+                  : {}),
+                ...(argMeta.promptPreview !== undefined
+                  ? { promptPreview: argMeta.promptPreview }
+                  : {}),
+                ...(argMeta.scriptId !== undefined ? { scriptId: argMeta.scriptId } : {}),
+                ...(prev?.generatedAssetUri !== undefined
+                  ? { generatedAssetUri: prev.generatedAssetUri }
+                  : {}),
+                ...(prev?.generatedImageModel !== undefined
+                  ? { generatedImageModel: prev.generatedImageModel }
+                  : {}),
+                ...(prev?.generatedAspectRatio !== undefined
+                  ? { generatedAspectRatio: prev.generatedAspectRatio }
+                  : {}),
+                ...(prev?.generatedImageRouteId !== undefined
+                  ? { generatedImageRouteId: prev.generatedImageRouteId }
+                  : {}),
+              };
+              turnState.toolCallsMap.set(callId, nextCall);
+              if (nextCall.status === 'running') {
+                runningToolInMessage = nextCall;
+              }
             }
           }
         }
 
         if (data['interrupted'] === true) {
           turnState.status = 'interrupted';
+        } else if (isLive && runningToolInMessage !== undefined) {
+          liveActivity = {
+            kind: 'executing-tool',
+            startedAtMs: ensureTurnStartedAtMs(),
+            step,
+            toolName: runningToolInMessage.name,
+            ...(runningToolInMessage.targetLayerId !== undefined
+              ? { targetLayerId: runningToolInMessage.targetLayerId }
+              : {}),
+          };
         }
-        return { mutated: true, mutatedLayers: [], deletedLayerIds: [] };
+        return MUTATED_ONLY;
       }
 
       case 'tool/call': {
@@ -926,16 +1338,16 @@ export function createStudioAgentStore(
           typeof callId !== 'string' ||
           typeof name !== 'string'
         ) {
-          return { mutated: false, mutatedLayers: [], deletedLayerIds: [] };
+          return NO_CHANGE;
         }
         const turnState = ensureTurn(turn);
         const prev = turnState.toolCallsMap.get(callId);
         const argumentsRaw = typeof args === 'string' ? args : (prev?.argumentsRaw ?? '');
-        const parsedTarget = prev?.targetLayerId ?? tryParseLayerIdFromArgs(argumentsRaw);
+        const argMeta = extractToolArgMetadata(name, argumentsRaw, prev);
         if (prev === undefined) {
           turnState.toolCallOrder.push(callId);
         }
-        turnState.toolCallsMap.set(callId, {
+        const nextCall: StudioToolCallView = {
           callId,
           step,
           name,
@@ -949,9 +1361,35 @@ export function createStudioAgentStore(
           ...(prev?.designedFrontendMode !== undefined
             ? { designedFrontendMode: prev.designedFrontendMode }
             : {}),
-          ...(parsedTarget !== undefined ? { targetLayerId: parsedTarget } : {}),
-        });
-        return { mutated: true, mutatedLayers: [], deletedLayerIds: [] };
+          ...(argMeta.targetLayerId !== undefined ? { targetLayerId: argMeta.targetLayerId } : {}),
+          ...(argMeta.promptPreview !== undefined ? { promptPreview: argMeta.promptPreview } : {}),
+          ...(argMeta.scriptId !== undefined ? { scriptId: argMeta.scriptId } : {}),
+          ...(prev?.generatedAssetUri !== undefined
+            ? { generatedAssetUri: prev.generatedAssetUri }
+            : {}),
+          ...(prev?.generatedImageModel !== undefined
+            ? { generatedImageModel: prev.generatedImageModel }
+            : {}),
+          ...(prev?.generatedAspectRatio !== undefined
+            ? { generatedAspectRatio: prev.generatedAspectRatio }
+            : {}),
+          ...(prev?.generatedImageRouteId !== undefined
+            ? { generatedImageRouteId: prev.generatedImageRouteId }
+            : {}),
+        };
+        turnState.toolCallsMap.set(callId, nextCall);
+        if (isLive && nextCall.status === 'running') {
+          liveActivity = {
+            kind: 'executing-tool',
+            startedAtMs: ensureTurnStartedAtMs(),
+            step,
+            toolName: name,
+            ...(argMeta.targetLayerId !== undefined
+              ? { targetLayerId: argMeta.targetLayerId }
+              : {}),
+          };
+        }
+        return MUTATED_ONLY;
       }
 
       case 'tool/result': {
@@ -959,7 +1397,7 @@ export function createStudioAgentStore(
         const step = data['step'];
         const message = isPlainObject(data['message']) ? data['message'] : undefined;
         if (typeof turn !== 'number' || typeof step !== 'number' || message === undefined) {
-          return { mutated: false, mutatedLayers: [], deletedLayerIds: [] };
+          return NO_CHANGE;
         }
         const source = isPlainObject(message['source']) ? message['source'] : undefined;
         const callId =
@@ -971,7 +1409,7 @@ export function createStudioAgentStore(
                 ? data['callId']
                 : undefined;
         if (callId === undefined) {
-          return { mutated: false, mutatedLayers: [], deletedLayerIds: [] };
+          return NO_CHANGE;
         }
 
         const turnState = ensureTurn(turn);
@@ -1011,10 +1449,8 @@ export function createStudioAgentStore(
               ? data['name']
               : 'tool');
 
-        const targetLayerId =
-          parsed.targetLayerId ??
-          prev?.targetLayerId ??
-          tryParseLayerIdFromArgs(prev?.argumentsRaw ?? '');
+        const argMeta = extractToolArgMetadata(resolvedName, prev?.argumentsRaw ?? '', prev);
+        const targetLayerId = parsed.targetLayerId ?? argMeta.targetLayerId;
 
         turnState.toolCallsMap.set(callId, {
           callId,
@@ -1031,10 +1467,25 @@ export function createStudioAgentStore(
             ? { designedFrontendMode: parsed.designedFrontendMode }
             : {}),
           ...(targetLayerId !== undefined ? { targetLayerId } : {}),
+          ...(argMeta.promptPreview !== undefined ? { promptPreview: argMeta.promptPreview } : {}),
+          ...(argMeta.scriptId !== undefined ? { scriptId: argMeta.scriptId } : {}),
+          ...(parsed.generatedAssetUri !== undefined
+            ? { generatedAssetUri: parsed.generatedAssetUri }
+            : {}),
+          ...(parsed.generatedImageModel !== undefined
+            ? { generatedImageModel: parsed.generatedImageModel }
+            : {}),
+          ...(parsed.generatedAspectRatio !== undefined
+            ? { generatedAspectRatio: parsed.generatedAspectRatio }
+            : {}),
+          ...(parsed.generatedImageRouteId !== undefined
+            ? { generatedImageRouteId: parsed.generatedImageRouteId }
+            : {}),
         });
 
         let liveMutatedLayers: readonly PromptLayerDef[] = [];
         let liveDeletedLayerIds: readonly LayerId[] = [];
+        let shouldRefreshMediaAssets = false;
         if (!isLive) {
           // Record historical call IDs so reconnects never replay stale tool mutations over live edits.
           seenAppliedToolCallIds.add(callId);
@@ -1043,6 +1494,30 @@ export function createStudioAgentStore(
           if (effectiveOk) {
             liveMutatedLayers = parsed.mutatedLayers;
             liveDeletedLayerIds = parsed.deletedLayerIds;
+            if (resolvedName === STUDIO_GENERATE_IMAGE_TOOL_NAME) {
+              shouldRefreshMediaAssets = true;
+            }
+          }
+        }
+
+        if (isLive) {
+          const remainingRunning = findRunningToolCall(turnState);
+          if (remainingRunning !== undefined) {
+            liveActivity = {
+              kind: 'executing-tool',
+              startedAtMs: ensureTurnStartedAtMs(),
+              step: remainingRunning.step,
+              toolName: remainingRunning.name,
+              ...(remainingRunning.targetLayerId !== undefined
+                ? { targetLayerId: remainingRunning.targetLayerId }
+                : {}),
+            };
+          } else if (turnState.status === 'streaming') {
+            liveActivity = {
+              kind: 'waiting-model',
+              startedAtMs: ensureTurnStartedAtMs(),
+              step: step + 1,
+            };
           }
         }
 
@@ -1050,6 +1525,7 @@ export function createStudioAgentStore(
           mutated: true,
           mutatedLayers: liveMutatedLayers,
           deletedLayerIds: liveDeletedLayerIds,
+          shouldRefreshMediaAssets,
         };
       }
 
@@ -1057,7 +1533,7 @@ export function createStudioAgentStore(
         const turn = data['turn'];
         const reason = isPlainObject(data['reason']) ? data['reason'] : undefined;
         if (typeof turn !== 'number' || reason === undefined) {
-          return { mutated: false, mutatedLayers: [], deletedLayerIds: [] };
+          return NO_CHANGE;
         }
         const turnState = ensureTurn(turn);
 
@@ -1088,11 +1564,14 @@ export function createStudioAgentStore(
             turnState.errorMessage = errPayload['message'];
           }
         }
-        return { mutated: true, mutatedLayers: [], deletedLayerIds: [] };
+        if (isLive) {
+          resetLiveActivity();
+        }
+        return MUTATED_ONLY;
       }
 
       default:
-        return { mutated: false, mutatedLayers: [], deletedLayerIds: [] };
+        return NO_CHANGE;
     }
   };
 
@@ -1147,18 +1626,24 @@ export function createStudioAgentStore(
                 turn: activeAttempt.turn,
                 step: activeAttempt.step,
               });
+              let lastStreamKind: 'none' | 'reasoning' | 'text' = 'none';
+              let earliestTime: number | undefined;
               for (const rec of activeAttempt.stream) {
                 if (!isPlainObject(rec)) {
                   continue;
                 }
                 const recType = rec['type'];
                 const time0 = typeof rec['time0'] === 'number' ? rec['time0'] : Date.now();
+                if (earliestTime === undefined || time0 < earliestTime) {
+                  earliestTime = time0;
+                }
                 const index = typeof rec['index'] === 'number' ? rec['index'] : 0;
                 const texts = Array.isArray(rec['texts'])
                   ? rec['texts'].filter((t): t is string => typeof t === 'string')
                   : [];
 
                 if (recType === 'text-chunks' && texts.length > 0) {
+                  lastStreamKind = 'text';
                   foldEvent(
                     {
                       type: 'assistant/live-chunk',
@@ -1174,6 +1659,9 @@ export function createStudioAgentStore(
                     sessionId,
                   );
                 } else if (recType === 'reasoning-chunks' && texts.length > 0) {
+                  if (lastStreamKind !== 'text') {
+                    lastStreamKind = 'reasoning';
+                  }
                   foldEvent(
                     {
                       type: 'assistant/live-chunk',
@@ -1191,8 +1679,63 @@ export function createStudioAgentStore(
                 }
               }
               isStreaming = true;
+              if (turnsByNumber.size > preSendTurnCount) {
+                pendingPromptText = null;
+              }
+              const startedAtMs = activeTurnStartedAtMs ?? earliestTime ?? Date.now();
+              activeTurnStartedAtMs = startedAtMs;
+              const activeTurn = turnsByNumber.get(activeAttempt.turn);
+              if (lastStreamKind === 'text') {
+                const replyChars = activeTurn?.liveStepText.get(activeAttempt.step)?.length ?? 0;
+                liveActivity = {
+                  kind: 'streaming-reply',
+                  startedAtMs,
+                  step: activeAttempt.step,
+                  replyChars,
+                };
+              } else if (lastStreamKind === 'reasoning') {
+                let reasoningChars = 0;
+                if (activeTurn !== undefined) {
+                  for (const entry of activeTurn.reasoningMap.values()) {
+                    if (entry.step === activeAttempt.step) {
+                      reasoningChars = entry.text.length;
+                    }
+                  }
+                }
+                liveActivity = {
+                  kind: 'reasoning',
+                  startedAtMs,
+                  step: activeAttempt.step,
+                  reasoningChars,
+                };
+              } else {
+                const runningCall = findRunningToolCall(activeTurn);
+                if (runningCall !== undefined) {
+                  liveActivity = {
+                    kind: 'executing-tool',
+                    startedAtMs,
+                    step: runningCall.step,
+                    toolName: runningCall.name,
+                    ...(runningCall.targetLayerId !== undefined
+                      ? { targetLayerId: runningCall.targetLayerId }
+                      : {}),
+                  };
+                } else {
+                  liveActivity = {
+                    kind: 'waiting-model',
+                    startedAtMs,
+                    step: activeAttempt.step,
+                  };
+                }
+              }
             } else {
               isStreaming = false;
+              const awaitingOptimisticTurn =
+                sendingPrompt ||
+                (pendingPromptText !== null && turnsByNumber.size <= preSendTurnCount);
+              if (!awaitingOptimisticTurn) {
+                resetLiveActivity();
+              }
             }
             publish();
           } else if (frame.type === 'event') {
@@ -1214,6 +1757,9 @@ export function createStudioAgentStore(
             if (outcome.deletedLayerIds.length > 0) {
               deps.onLayersDeleted?.(outcome.deletedLayerIds);
             }
+            if (outcome.shouldRefreshMediaAssets) {
+              void refreshMediaAssets();
+            }
             if (frame.event.type === 'turn/end') {
               void refreshSessions();
             }
@@ -1221,8 +1767,28 @@ export function createStudioAgentStore(
             const inner = frame.frame;
             if (inner.type === 'start') {
               attemptTurnStep.set(inner.attemptId, { turn: inner.turn, step: inner.step });
+              const alreadyStreamingThisStep =
+                (liveActivity.kind === 'reasoning' ||
+                  liveActivity.kind === 'streaming-tool-args' ||
+                  liveActivity.kind === 'streaming-reply') &&
+                liveActivity.step === inner.step;
+              let changed = false;
               if (!isStreaming) {
                 isStreaming = true;
+                changed = true;
+              }
+              if (
+                !alreadyStreamingThisStep &&
+                (liveActivity.kind !== 'waiting-model' || liveActivity.step !== inner.step)
+              ) {
+                liveActivity = {
+                  kind: 'waiting-model',
+                  startedAtMs: ensureTurnStartedAtMs(),
+                  step: inner.step,
+                };
+                changed = true;
+              }
+              if (changed) {
                 publish();
               }
             } else if (inner.type === 'chunk') {
@@ -1261,6 +1827,7 @@ export function createStudioAgentStore(
           return;
         }
         isStreaming = false;
+        resetLiveActivity();
         lastError = err instanceof Error ? err.message : String(err);
         publish();
       }
@@ -1439,6 +2006,10 @@ export function createStudioAgentStore(
       turnsByNumber = new Map();
       currentTurnNumber = 0;
       isStreaming = false;
+      if (!sendingPrompt) {
+        resetLiveActivity();
+        preSendTurnCount = 0;
+      }
       rebuildSessionsList();
       deps.onSessionChange?.(nextSessionId);
       publish();
@@ -1455,7 +2026,13 @@ export function createStudioAgentStore(
   };
 
   const startNewConversation = (): void => {
-    if (disposed || (activeSessionId === undefined && turnsByNumber.size === 0)) {
+    if (
+      disposed ||
+      (activeSessionId === undefined &&
+        turnsByNumber.size === 0 &&
+        pendingPromptText === null &&
+        liveActivity.kind === 'idle')
+    ) {
       return;
     }
     retainActiveSessionBeforeSwitch();
@@ -1464,6 +2041,8 @@ export function createStudioAgentStore(
     turnsByNumber = new Map();
     currentTurnNumber = 0;
     isStreaming = false;
+    preSendTurnCount = 0;
+    resetLiveActivity();
     lastError = null;
     deps.onSessionChange?.(undefined);
     publish();
@@ -1511,6 +2090,8 @@ export function createStudioAgentStore(
       turnsByNumber = new Map();
       currentTurnNumber = 0;
       isStreaming = false;
+      preSendTurnCount = 0;
+      resetLiveActivity();
       lastError = null;
       deps.onSessionChange?.(sessionId);
       publish();
@@ -1534,67 +2115,102 @@ export function createStudioAgentStore(
         return { ok: false, code: 'EMPTY_PROMPT', message: 'Prompt cannot be empty' };
       }
       signal?.throwIfAborted();
+
+      const startedAtMs = Date.now();
+      activeTurnStartedAtMs = startedAtMs;
+      let targetSessionId = activeSessionId;
+      preSendTurnCount = targetSessionId === undefined ? 0 : turnsByNumber.size;
       lastError = null;
+      sendingPrompt = true;
+      pendingPromptText = trimmed;
+      liveActivity =
+        targetSessionId === undefined
+          ? { kind: 'creating-session', startedAtMs }
+          : { kind: 'submitting', startedAtMs };
       publish();
 
-      let targetSessionId = activeSessionId;
-      if (targetSessionId === undefined) {
-        targetSessionId = await createNewSession(signal !== undefined ? { signal } : undefined);
+      try {
         if (targetSessionId === undefined) {
-          return {
-            ok: false,
-            code: 'CREATE_SESSION_FAILED',
-            message: lastError ?? 'Failed to create Studio session',
+          targetSessionId = await createNewSession(signal !== undefined ? { signal } : undefined);
+          if (targetSessionId === undefined) {
+            resetLiveActivity();
+            publish();
+            return {
+              ok: false,
+              code: 'CREATE_SESSION_FAILED',
+              message: lastError ?? 'Failed to create Studio session',
+            };
+          }
+          if (liveActivity.kind === 'creating-session') {
+            liveActivity = { kind: 'submitting', startedAtMs };
+          }
+        } else if (followAbortController === null) {
+          attachFollow(targetSessionId);
+        }
+
+        if (
+          !sessionTitleEntries.has(targetSessionId) &&
+          readSummaryTitle(knownSessionsById.get(targetSessionId)) === undefined
+        ) {
+          const promptSnippet = derivePromptTitleSnippet(trimmed);
+          if (promptSnippet !== undefined) {
+            sessionTitleEntries.set(targetSessionId, {
+              title: promptSnippet,
+              source: 'fallback',
+            });
+          }
+        }
+        ensureKnownSession(targetSessionId, { blank: false, touchUpdatedAt: true });
+        rebuildSessionsList();
+        publish();
+
+        const promptFn = deps.remote.session?.prompt;
+        if (typeof promptFn !== 'function') {
+          const message = 'Session prompt remote is unavailable';
+          lastError = message;
+          resetLiveActivity();
+          publish();
+          return { ok: false, code: 'PROMPT_UNAVAILABLE', message };
+        }
+
+        const tz = readClientTimeZone();
+        const res = await promptFn(
+          {
+            requestId: mintRequestId(),
+            sessionId: targetSessionId,
+            mode: 'queue',
+            content: [{ type: 'text', text: trimmed }],
+            ...(tz !== undefined ? { clientTimeZone: tz } : {}),
+          },
+          signal,
+        );
+
+        if (!res.ok) {
+          lastError = res.error.message;
+          resetLiveActivity();
+          publish();
+          return { ok: false, code: res.error.code, message: res.error.message };
+        }
+
+        sendingPrompt = false;
+        if (liveActivity.kind === 'creating-session' || liveActivity.kind === 'submitting') {
+          liveActivity = {
+            kind: 'waiting-model',
+            startedAtMs: ensureTurnStartedAtMs(),
+            step: 1,
           };
         }
-      } else if (followAbortController === null) {
-        attachFollow(targetSessionId);
-      }
+        publish();
 
-      if (
-        !sessionTitleEntries.has(targetSessionId) &&
-        readSummaryTitle(knownSessionsById.get(targetSessionId)) === undefined
-      ) {
-        const promptSnippet = derivePromptTitleSnippet(trimmed);
-        if (promptSnippet !== undefined) {
-          sessionTitleEntries.set(targetSessionId, {
-            title: promptSnippet,
-            source: 'fallback',
-          });
+        void refreshSessions(signal);
+        return { ok: true };
+      } catch (err: unknown) {
+        if (sendingPrompt) {
+          resetLiveActivity();
+          publish();
         }
+        throw err;
       }
-      ensureKnownSession(targetSessionId, { blank: false, touchUpdatedAt: true });
-      rebuildSessionsList();
-      publish();
-
-      const promptFn = deps.remote.session?.prompt;
-      if (typeof promptFn !== 'function') {
-        const message = 'Session prompt remote is unavailable';
-        lastError = message;
-        publish();
-        return { ok: false, code: 'PROMPT_UNAVAILABLE', message };
-      }
-
-      const tz = readClientTimeZone();
-      const res = await promptFn(
-        {
-          requestId: mintRequestId(),
-          sessionId: targetSessionId,
-          mode: 'queue',
-          content: [{ type: 'text', text: trimmed }],
-          ...(tz !== undefined ? { clientTimeZone: tz } : {}),
-        },
-        signal,
-      );
-
-      if (!res.ok) {
-        lastError = res.error.message;
-        publish();
-        return { ok: false, code: res.error.code, message: res.error.message };
-      }
-
-      void refreshSessions(signal);
-      return { ok: true };
     },
 
     async cancelTurn(): Promise<StudioAgentActionOutcome> {

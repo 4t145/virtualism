@@ -8,6 +8,7 @@ export interface StudioBottomBarProps {
   readonly explorerOpen: boolean;
   readonly stackWorkbenchOpen: boolean;
   readonly studioAgentOpen: boolean;
+  readonly studioAgentBusy?: boolean;
   readonly autoSaveStatus: AutoSaveStatus;
   readonly hasPendingDirty: boolean;
   readonly autoSaveError?: string;
@@ -28,6 +29,7 @@ export function StudioBottomBar({
   explorerOpen,
   stackWorkbenchOpen,
   studioAgentOpen,
+  studioAgentBusy = false,
   autoSaveStatus,
   hasPendingDirty,
   autoSaveError,
@@ -150,25 +152,41 @@ export function StudioBottomBar({
         <button
           type="button"
           data-toggle-studio-agent="true"
+          data-studio-agent-busy={studioAgentBusy ? 'true' : 'false'}
           aria-pressed={studioAgentOpen}
           aria-label={formatFluentAttribute(l10n, 'lanes-studio-agent-toggle', 'aria-label')}
           title={formatFluentAttribute(l10n, 'lanes-studio-agent-toggle', 'title')}
           onClick={onToggleStudioAgent}
           className={cn(
             'inline-flex h-6 shrink-0 items-center gap-1.5 rounded-md border px-2 text-[11px] font-medium transition-colors cursor-pointer',
-            studioAgentOpen
-              ? 'border-border-strong bg-surface-canvas text-fg-primary shadow-2xs'
-              : 'border-transparent text-fg-secondary hover:bg-surface-elevated/70 hover:text-fg-primary',
+            studioAgentBusy
+              ? 'border-accent-primary/50 bg-accent-primary/10 text-fg-primary shadow-2xs'
+              : studioAgentOpen
+                ? 'border-border-strong bg-surface-canvas text-fg-primary shadow-2xs'
+                : 'border-transparent text-fg-secondary hover:bg-surface-elevated/70 hover:text-fg-primary',
           )}
         >
-          <Sparkles
-            className={cn(
-              'h-3.5 w-3.5 shrink-0',
-              studioAgentOpen ? 'text-accent-primary' : 'text-fg-secondary',
-            )}
-            aria-hidden="true"
-          />
+          {studioAgentBusy ? (
+            <Loader2
+              className="h-3.5 w-3.5 shrink-0 animate-spin text-accent-primary"
+              aria-hidden="true"
+            />
+          ) : (
+            <Sparkles
+              className={cn(
+                'h-3.5 w-3.5 shrink-0',
+                studioAgentOpen ? 'text-accent-primary' : 'text-fg-secondary',
+              )}
+              aria-hidden="true"
+            />
+          )}
           <span>{formatFluentMessage(l10n, 'lanes-studio-agent-toggle')}</span>
+          {studioAgentBusy && (
+            <span
+              aria-hidden="true"
+              className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent-primary animate-pulse"
+            />
+          )}
         </button>
       </div>
     </div>

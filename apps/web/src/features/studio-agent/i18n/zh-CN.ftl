@@ -1,5 +1,6 @@
 # Studio AI Copilot localization (zh-CN)
 studio-agent-title = AI 助手
+studio-agent-status-working = 生成中
 studio-agent-new-session =
     .aria-label = 新建 AI 助手对话
     .title = 新建对话
@@ -43,6 +44,8 @@ studio-agent-tool-upsert-layer = 编辑项目/图层
 studio-agent-tool-design-frontend = 编辑自定义界面
 studio-agent-tool-test-mechanic = 测试沙箱脚本
 studio-agent-tool-delete-layer = 删除图层
+studio-agent-tool-generate-image = 生成图像素材
+studio-agent-tool-stream-chars = 已接收 { $count } 字符
 studio-agent-tool-mode-stage = 全屏界面
 studio-agent-tool-mode-sidebar = 侧边分屏
 studio-agent-tool-mode-hud = 顶部面板
@@ -53,6 +56,18 @@ studio-agent-tool-error = [{ $code }] { $message }
 
 studio-agent-turn-aborted = 已停止生成
 studio-agent-turn-interrupted = 本轮已中断
+
+studio-agent-elapsed-seconds = { $seconds }s
+studio-agent-elapsed-minutes = { $minutes }m { $seconds }s
+studio-agent-activity-creating-session = 正在创建工坊会话…
+studio-agent-activity-submitting = 正在提交指令并同步工作区上下文…
+studio-agent-activity-waiting-model = AI 正在分析上下文并思考…
+studio-agent-activity-waiting-model-step = 第 { $step } 步 · 正在结合工具结果继续推理…
+studio-agent-activity-reasoning = AI 正在深度思考（已推理 { $chars } 字）…
+studio-agent-activity-streaming-tool = 正在生成「{ $tool }」参数（已传输 { $chars } 字符）…
+studio-agent-activity-executing-tool = 正在执行「{ $tool }」…
+studio-agent-activity-executing-image = 正在调用生图模型绘制素材…
+studio-agent-activity-streaming-reply = AI 正在输出回复（{ $chars } 字）…
 
 studio-agent-input =
     .placeholder = 输入指令，使用 @ 引用提示词/状态/角色/前端/素材，Enter 发送…

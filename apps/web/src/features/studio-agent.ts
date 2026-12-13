@@ -28,10 +28,12 @@ export {
 } from './studio-agent/model/mention-candidates.ts';
 export {
   createStudioAgentStore,
+  isStudioAgentBusy,
   isStudioAgentSessionSummary,
   STUDIO_SESSION_ID_PREFIX,
   type StudioAgentActionOutcome,
   type StudioAgentControllerDeps,
+  type StudioAgentLiveActivity,
   type StudioAgentRemoteFace,
   type StudioAgentSnapshot,
   type StudioAgentStore,

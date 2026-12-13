@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import type { ClientRemote, SessionSummary } from '@deepseek-ai/dsh-api-remotes/client';
 import { LocalizationProvider } from '@fluent/react';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import {
   BUILTIN_CAPABILITY_IDS,
   foldLayerStack,
@@ -24,6 +24,7 @@ import {
   appendMentionTokenToComposer,
   buildAssetMentionCandidates,
   createStudioAgentStore,
+  isStudioAgentBusy,
   isStudioAgentSessionSummary,
   resolveMentionChipMeta,
   STUDIO_MENTION_CATEGORY_ORDER,
@@ -2377,6 +2378,698 @@ describe('features/studio-agent', () => {
       controller.dispose();
       disposeI18n();
       i18nCtrl.dispose();
+    }
+  });
+
+  it('emits optimistic pending prompt and creating-session/submitting/waiting-model liveActivity immediately before RPCs resolve and recovers draft on error', async () => {
+    const i18nCtrl = createTavernI18nService({ initialLocale: 'zh-CN' });
+    const disposeI18n = i18nCtrl.service.registerResources({
+      namespace: 'features.studio-agent',
+      resources: { 'zh-CN': studioAgentZhCn, 'en-US': studioAgentEnUs },
+    });
+
+    const projId = parseLayerId('proj-optimistic');
+    const projLayer = makeLayer('proj-optimistic', '晨曦工坊');
+    const sessionId = SessionId('vt-studio-opt-1');
+    const queue = createManualAsyncQueue<FollowFrame>();
+
+    let resolveCreateSession!: () => void;
+    const createSessionGate = new Promise<void>((resolve) => {
+      resolveCreateSession = resolve;
+    });
+    let resolvePrompt!: (outcome: { ok: true } | { ok: false }) => void;
+    let promptGate = new Promise<{ ok: true } | { ok: false }>((resolve) => {
+      resolvePrompt = resolve;
+    });
+
+    const rpc = createTavernRpcClient({
+      async call(_channel, endpoint) {
+        if (endpoint === 'assets/listMedia') {
+          return { ok: true, value: { media: [] } };
+        }
+        if (endpoint === 'studio/createSession') {
+          await createSessionGate;
+          return { ok: true, value: { sessionId, title: 'Studio: 晨曦工坊' } };
+        }
+        if (endpoint === 'studio/setWorkspaceContext') {
+          return { ok: true, value: { updated: true } };
+        }
+        return { ok: false, error: { code: 'UNKNOWN', message: endpoint, details: {} } };
+      },
+    });
+
+    const remote: StudioAgentRemoteFace = {
+      session: {
+        list: async () => ({ ok: true, value: { items: [], hasMore: false } }),
+        follow: () => queue.iterable as unknown as FollowStream,
+        prompt: async () => {
+          const outcome = await promptGate;
+          if (!outcome.ok) {
+            return {
+              ok: false,
+              error: { code: 'UPSTREAM_TIMEOUT', message: 'Gateway timeout' },
+            } as unknown as Awaited<ReturnType<ClientRemote['session']['prompt']>>;
+          }
+          return { ok: true, value: { accepted: true } } as unknown as Awaited<
+            ReturnType<ClientRemote['session']['prompt']>
+          >;
+        },
+      },
+    };
+
+    const controller = createStudioAgentStore({
+      rpc,
+      remote,
+      initialWorkspaceFocus: { activeProjectId: projId, focusedLayerId: projId },
+    });
+
+    try {
+      const view = render(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <StudioAgentPane
+            controller={controller}
+            catalog={[projLayer]}
+            activeRootDraft={projLayer}
+            onFocusLayer={() => undefined}
+            onPreviewFrontend={() => undefined}
+            onClose={() => undefined}
+          />
+        </LocalizationProvider>,
+      );
+
+      expect(view.container.querySelector('[data-studio-agent-empty="true"]')).not.toBeNull();
+      expect(view.container.querySelector('[data-studio-live-activity]')).toBeNull();
+
+      const textarea = view.container.querySelector(
+        '[data-studio-agent-input="true"]',
+      ) as HTMLTextAreaElement;
+      const sendBtn = view.container.querySelector(
+        '[data-studio-agent-send="true"]',
+      ) as HTMLButtonElement;
+      const draftText = `帮我升级 @project:${projId} 的状态栏`;
+
+      fireEvent.change(textarea, {
+        target: { value: draftText, selectionStart: draftText.length },
+      });
+      fireEvent.click(sendBtn);
+
+      // Immediately synchronous BEFORE studio/createSession resolves:
+      const snapWhileCreating = controller.getSnapshot();
+      expect(snapWhileCreating.sendingPrompt).toBe(true);
+      expect(snapWhileCreating.pendingPromptText).toBe(draftText);
+      expect(snapWhileCreating.liveActivity.kind).toBe('creating-session');
+      expect(isStudioAgentBusy(snapWhileCreating)).toBe(true);
+      expect(textarea.value).toBe('');
+      expect(view.container.querySelector('[data-studio-agent-empty="true"]')).toBeNull();
+      expect(view.container.querySelector('[data-studio-optimistic-user="true"]')).not.toBeNull();
+      expect(
+        view.container.querySelector('[data-studio-live-activity="creating-session"]')?.textContent,
+      ).toContain('正在创建工坊会话');
+      expect(view.container.querySelector('[data-studio-agent-busy-badge="true"]')).not.toBeNull();
+
+      // Resolve session creation -> transitions to 'submitting', even if follow sends an empty initial snapshot
+      resolveCreateSession();
+      await waitFor(() => {
+        expect(controller.getSnapshot().liveActivity.kind).toBe('submitting');
+      });
+
+      queue.push({ type: 'snapshot', records: [] } as unknown as FollowFrame);
+      await waitFor(() => {
+        expect(controller.getSnapshot().activeSessionId).toBe(sessionId);
+      });
+      // Empty initial snapshot MUST NOT wipe optimistic prompt or liveActivity while submitting!
+      expect(controller.getSnapshot().pendingPromptText).toBe(draftText);
+      expect(
+        view.container.querySelector('[data-studio-live-activity="submitting"]')?.textContent,
+      ).toContain('正在提交指令');
+
+      // Resolve prompt RPC -> transitions seamlessly into 'waiting-model' (step 1) with zero dead gap
+      resolvePrompt({ ok: true });
+      await waitFor(() => {
+        const snap = controller.getSnapshot();
+        expect(snap.sendingPrompt).toBe(false);
+        expect(snap.liveActivity.kind).toBe('waiting-model');
+      });
+      expect(
+        view.container.querySelector('[data-studio-live-activity="waiting-model"]')?.textContent,
+      ).toContain('AI 正在分析上下文并思考');
+
+      // Once live user/message arrives on follow -> pendingPromptText clears without duplicate user bubbles
+      queue.push({
+        type: 'event',
+        event: { type: 'turn/start', data: { turn: 1 } },
+      } as unknown as FollowFrame);
+      queue.push({
+        type: 'event',
+        event: {
+          type: 'user/message',
+          data: {
+            source: { kind: 'user' },
+            content: [{ type: 'text', text: draftText }],
+          },
+        },
+      } as unknown as FollowFrame);
+
+      await waitFor(() => {
+        expect(controller.getSnapshot().pendingPromptText).toBeNull();
+        expect(view.container.querySelector('[data-studio-optimistic-user="true"]')).toBeNull();
+        expect(view.container.querySelector('[data-studio-turn-user="1"]')).not.toBeNull();
+      });
+
+      queue.push({
+        type: 'event',
+        event: { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+      } as unknown as FollowFrame);
+      await waitFor(() => {
+        expect(controller.getSnapshot().liveActivity.kind).toBe('idle');
+      });
+
+      // Now verify failed prompt restores draft and resets liveActivity cleanly
+      promptGate = new Promise<{ ok: true } | { ok: false }>((resolve) => {
+        resolvePrompt = resolve;
+      });
+      const retryDraft = '再补充一组暗黑主题配色';
+      fireEvent.change(textarea, {
+        target: { value: retryDraft, selectionStart: retryDraft.length },
+      });
+      const currentSendBtn = view.container.querySelector(
+        '[data-studio-agent-send="true"]',
+      ) as HTMLButtonElement;
+      fireEvent.click(currentSendBtn);
+
+      expect(textarea.value).toBe('');
+      expect(controller.getSnapshot().liveActivity.kind).toBe('submitting');
+
+      resolvePrompt({ ok: false });
+      await waitFor(() => {
+        const snap = controller.getSnapshot();
+        expect(snap.sendingPrompt).toBe(false);
+        expect(snap.pendingPromptText).toBeNull();
+        expect(snap.liveActivity.kind).toBe('idle');
+        expect(textarea.value).toBe(retryDraft);
+      });
+
+      view.unmount();
+    } finally {
+      queue.close();
+      controller.dispose();
+      disposeI18n();
+      i18nCtrl.dispose();
+    }
+  });
+
+  it('tracks live phases across reasoning preview, streaming tool-call-delta char counter, executing tool, step-2 waiting, reply streaming, and turn end', async () => {
+    const i18nCtrl = createTavernI18nService({ initialLocale: 'zh-CN' });
+    const disposeI18n = i18nCtrl.service.registerResources({
+      namespace: 'features.studio-agent',
+      resources: { 'zh-CN': studioAgentZhCn, 'en-US': studioAgentEnUs },
+    });
+
+    const projId = parseLayerId('proj-live-ui');
+    const projLayer = makeLayer('proj-live-ui', '星海剧场');
+    const sessionId = SessionId('vt-studio-phases-1');
+    const queue = createManualAsyncQueue<FollowFrame>();
+
+    const rpc = createTavernRpcClient({
+      async call(_channel, endpoint) {
+        if (endpoint === 'assets/listMedia') {
+          return { ok: true, value: { media: [] } };
+        }
+        if (endpoint === 'studio/setWorkspaceContext') {
+          return { ok: true, value: { updated: true } };
+        }
+        return { ok: false, error: { code: 'UNKNOWN', message: endpoint, details: {} } };
+      },
+    });
+
+    const remote: StudioAgentRemoteFace = {
+      session: {
+        list: async () => ({ ok: true, value: { items: [], hasMore: false } }),
+        follow: () => queue.iterable as unknown as FollowStream,
+      },
+    };
+
+    const controller = createStudioAgentStore({
+      rpc,
+      remote,
+      initialSessionId: sessionId,
+      initialWorkspaceFocus: { activeProjectId: projId, focusedLayerId: projId },
+    });
+
+    try {
+      await controller.bootstrap();
+      const view = render(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <StudioAgentPane
+            controller={controller}
+            catalog={[projLayer]}
+            activeRootDraft={projLayer}
+            onFocusLayer={() => undefined}
+            onPreviewFrontend={() => undefined}
+            onClose={() => undefined}
+          />
+        </LocalizationProvider>,
+      );
+
+      // 1. turn/start -> waiting-model (step 1)
+      queue.push({
+        type: 'event',
+        event: { type: 'turn/start', data: { turn: 1 } },
+      } as unknown as FollowFrame);
+      queue.push({
+        type: 'event',
+        event: {
+          type: 'user/message',
+          data: {
+            source: { kind: 'user' },
+            content: [{ type: 'text', text: '设计全屏舞台界面' }],
+          },
+        },
+      } as unknown as FollowFrame);
+      queue.push({
+        type: 'assistant-stream',
+        frame: { type: 'start', attemptId: 'att-1', turn: 1, step: 1 },
+      } as unknown as FollowFrame);
+
+      await waitFor(() => {
+        expect(
+          view.container.querySelector('[data-studio-live-activity="waiting-model"]'),
+        ).not.toBeNull();
+      });
+
+      // 2. reasoning-delta -> reasoning activity + collapsed live tail preview
+      queue.push({
+        type: 'assistant-stream',
+        frame: {
+          type: 'chunk',
+          attemptId: 'att-1',
+          time: 1000,
+          chunk: {
+            type: 'reasoning-delta',
+            index: 0,
+            text: '第一步：分析角色状态。\n第二步：布局右侧指令面板。',
+          },
+        },
+      } as unknown as FollowFrame);
+
+      await waitFor(() => {
+        const activityEl = view.container.querySelector('[data-studio-live-activity="reasoning"]');
+        expect(activityEl).not.toBeNull();
+        expect(activityEl?.textContent).toContain('AI 正在深度思考');
+        const streamingBadge = view.container.querySelector('[data-ai-reasoning-streaming="true"]');
+        expect(streamingBadge?.textContent).toContain('思考中…');
+        const previewEl = view.container.querySelector('[data-ai-reasoning-preview="true"]');
+        expect(previewEl?.textContent).toContain('第二步：布局右侧指令面板。');
+      });
+
+      // 3. tool-call-delta streaming a long partial JSON payload for studio_design_frontend
+      const htmlChunk = '<div>'.repeat(240);
+      queue.push({
+        type: 'assistant-stream',
+        frame: {
+          type: 'chunk',
+          attemptId: 'att-1',
+          time: 1100,
+          chunk: {
+            type: 'tool-call-delta',
+            id: 'call-ui-stream',
+            name: 'studio_design_frontend',
+            argumentsDelta: `{"layerId":"${projId}","mode":"stage","html":"${htmlChunk}`,
+          },
+        },
+      } as unknown as FollowFrame);
+
+      await waitFor(() => {
+        const snap = controller.getSnapshot();
+        expect(snap.liveActivity.kind).toBe('streaming-tool-args');
+        if (snap.liveActivity.kind === 'streaming-tool-args') {
+          expect(snap.liveActivity.targetLayerId).toBe(projId);
+          expect(snap.liveActivity.streamedChars).toBeGreaterThan(1200);
+        }
+        const activityEl = view.container.querySelector(
+          '[data-studio-live-activity="streaming-tool-args"]',
+        );
+        expect(activityEl?.textContent).toContain('编辑自定义界面');
+        const card = view.container.querySelector(
+          '[data-studio-tool-card="studio_design_frontend"]',
+        );
+        const charBadge = card?.querySelector('[data-studio-tool-stream-chars]');
+        expect(charBadge).not.toBeNull();
+        expect(charBadge?.textContent).toContain('1.2k');
+        expect(card?.textContent).toContain('星海剧场');
+      });
+
+      // 4. tool/call -> executing-tool
+      queue.push({
+        type: 'event',
+        event: {
+          type: 'tool/call',
+          data: {
+            turn: 1,
+            step: 1,
+            callId: 'call-ui-stream',
+            name: 'studio_design_frontend',
+            arguments: JSON.stringify({ layerId: projId, mode: 'stage', html: '<main />' }),
+          },
+        },
+      } as unknown as FollowFrame);
+
+      await waitFor(() => {
+        const activityEl = view.container.querySelector(
+          '[data-studio-live-activity="executing-tool"]',
+        );
+        expect(activityEl?.textContent).toContain('正在执行「编辑自定义界面」');
+      });
+
+      // 5. tool/result -> waiting-model Step 2!
+      queue.push({
+        type: 'event',
+        event: {
+          type: 'tool/result',
+          data: {
+            turn: 1,
+            step: 1,
+            message: {
+              source: { callId: 'call-ui-stream' },
+              content: [
+                {
+                  type: 'text',
+                  text: JSON.stringify({
+                    ok: true,
+                    layerId: projId,
+                    mode: 'stage',
+                    mutatedLayers: [projLayer],
+                  }),
+                },
+              ],
+            },
+          },
+        },
+      } as unknown as FollowFrame);
+
+      await waitFor(() => {
+        const snap = controller.getSnapshot();
+        expect(snap.liveActivity.kind).toBe('waiting-model');
+        if (snap.liveActivity.kind === 'waiting-model') {
+          expect(snap.liveActivity.step).toBe(2);
+        }
+        const activityEl = view.container.querySelector(
+          '[data-studio-live-activity="waiting-model"]',
+        );
+        expect(activityEl?.textContent).toContain('第 2 步');
+      });
+
+      // 6. Step 2 text-delta -> streaming-reply
+      queue.push({
+        type: 'assistant-stream',
+        frame: { type: 'start', attemptId: 'att-2', turn: 1, step: 2 },
+      } as unknown as FollowFrame);
+      queue.push({
+        type: 'assistant-stream',
+        frame: {
+          type: 'chunk',
+          attemptId: 'att-2',
+          time: 2000,
+          chunk: { type: 'text-delta', index: 0, text: '全屏舞台界面已经构建完成！' },
+        },
+      } as unknown as FollowFrame);
+
+      await waitFor(() => {
+        const activityEl = view.container.querySelector(
+          '[data-studio-live-activity="streaming-reply"]',
+        );
+        expect(activityEl?.textContent).toContain('AI 正在输出回复');
+      });
+
+      // 7. turn/end -> idle, status card and streaming preview clear
+      queue.push({
+        type: 'event',
+        event: { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+      } as unknown as FollowFrame);
+
+      await waitFor(() => {
+        expect(controller.getSnapshot().liveActivity.kind).toBe('idle');
+        expect(view.container.querySelector('[data-studio-live-activity]')).toBeNull();
+        expect(view.container.querySelector('[data-studio-agent-busy-badge="true"]')).toBeNull();
+        expect(view.container.querySelector('[data-ai-reasoning-streaming="true"]')).toBeNull();
+        expect(view.container.querySelector('[data-ai-reasoning-preview="true"]')).toBeNull();
+      });
+
+      view.unmount();
+    } finally {
+      queue.close();
+      controller.dispose();
+      disposeI18n();
+      i18nCtrl.dispose();
+    }
+  });
+
+  it('renders studio_generate_image localized label, live prompt preview, image thumbnail on completion, and triggers media refresh', async () => {
+    const i18nCtrl = createTavernI18nService({ initialLocale: 'zh-CN' });
+    const disposeI18n = i18nCtrl.service.registerResources({
+      namespace: 'features.studio-agent',
+      resources: { 'zh-CN': studioAgentZhCn, 'en-US': studioAgentEnUs },
+    });
+
+    const sessionId = SessionId('vt-studio-img-1');
+    const queue = createManualAsyncQueue<FollowFrame>();
+    const generatedSha = parseCasSha256('d'.repeat(64));
+    const generatedUri = formatCasAssetUri(generatedSha);
+    let listMediaCalls = 0;
+
+    const rpc = createTavernRpcClient({
+      async call(_channel, endpoint) {
+        if (endpoint === 'assets/listMedia') {
+          listMediaCalls += 1;
+          return { ok: true, value: { media: [] } };
+        }
+        return { ok: false, error: { code: 'UNKNOWN', message: endpoint, details: {} } };
+      },
+    });
+
+    const remote: StudioAgentRemoteFace = {
+      session: {
+        list: async () => ({ ok: true, value: { items: [], hasMore: false } }),
+        follow: () => queue.iterable as unknown as FollowStream,
+      },
+    };
+
+    const controller = createStudioAgentStore({
+      rpc,
+      remote,
+      initialSessionId: sessionId,
+    });
+
+    try {
+      await controller.bootstrap();
+      const initialListMediaCalls = listMediaCalls;
+
+      const view = render(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <StudioAgentPane
+            controller={controller}
+            catalog={[]}
+            onFocusLayer={() => undefined}
+            onPreviewFrontend={() => undefined}
+            onClose={() => undefined}
+          />
+        </LocalizationProvider>,
+      );
+
+      queue.push({
+        type: 'event',
+        event: { type: 'turn/start', data: { turn: 1 } },
+      } as unknown as FollowFrame);
+      queue.push({
+        type: 'assistant-stream',
+        frame: { type: 'start', attemptId: 'att-img', turn: 1, step: 1 },
+      } as unknown as FollowFrame);
+      queue.push({
+        type: 'assistant-stream',
+        frame: {
+          type: 'chunk',
+          attemptId: 'att-img',
+          time: 1000,
+          chunk: {
+            type: 'tool-call-delta',
+            id: 'call-img-1',
+            name: 'studio_generate_image',
+            argumentsDelta: '{"prompt":"月夜下的蒸汽朋克港湾酒馆外观',
+          },
+        },
+      } as unknown as FollowFrame);
+
+      await waitFor(() => {
+        const card = view.container.querySelector(
+          '[data-studio-tool-card="studio_generate_image"]',
+        );
+        expect(card?.textContent).toContain('生成图像素材');
+        expect(card?.textContent).toContain('月夜下的蒸汽朋克港湾酒馆外观');
+      });
+
+      queue.push({
+        type: 'event',
+        event: {
+          type: 'tool/call',
+          data: {
+            turn: 1,
+            step: 1,
+            callId: 'call-img-1',
+            name: 'studio_generate_image',
+            arguments: JSON.stringify({
+              prompt: '月夜下的蒸汽朋克港湾酒馆外观',
+              aspectRatio: '16:9',
+            }),
+          },
+        },
+      } as unknown as FollowFrame);
+
+      await waitFor(() => {
+        expect(
+          view.container.querySelector('[data-studio-live-activity="executing-tool"]')?.textContent,
+        ).toContain('正在调用生图模型绘制素材');
+      });
+
+      queue.push({
+        type: 'event',
+        event: {
+          type: 'tool/result',
+          data: {
+            turn: 1,
+            step: 1,
+            message: {
+              source: { callId: 'call-img-1' },
+              content: [
+                {
+                  type: 'text',
+                  text: JSON.stringify({
+                    ok: true,
+                    uri: generatedUri,
+                    sha256: generatedSha,
+                    mimeType: 'image/png',
+                    byteLength: 4096,
+                    aspectRatio: '16:9',
+                    routeId: 'google-gemini',
+                    model: 'gemini-2.5-flash-image',
+                  }),
+                },
+              ],
+            },
+          },
+        },
+      } as unknown as FollowFrame);
+
+      await waitFor(() => {
+        const preview = view.container.querySelector(
+          `[data-studio-tool-image-preview="${generatedUri}"]`,
+        );
+        expect(preview).not.toBeNull();
+        const img = preview?.querySelector('img');
+        expect(img?.getAttribute('src')).toContain(generatedSha);
+        expect(
+          preview?.querySelector('[data-studio-tool-image-model="gemini-2.5-flash-image"]'),
+        ).not.toBeNull();
+        expect(listMediaCalls).toBe(initialListMediaCalls + 1);
+      });
+
+      view.unmount();
+    } finally {
+      queue.close();
+      controller.dispose();
+      disposeI18n();
+      i18nCtrl.dispose();
+    }
+  });
+
+  it('ticks live activity elapsed clock every second during silent waiting windows', async () => {
+    vi.useFakeTimers();
+    const i18nCtrl = createTavernI18nService({ initialLocale: 'en-US' });
+    const disposeI18n = i18nCtrl.service.registerResources({
+      namespace: 'features.studio-agent',
+      resources: { 'zh-CN': studioAgentZhCn, 'en-US': studioAgentEnUs },
+    });
+
+    const sessionId = SessionId('vt-studio-timer-1');
+    const queue = createManualAsyncQueue<FollowFrame>();
+    let resolvePrompt!: () => void;
+    const promptPending = new Promise<void>((resolve) => {
+      resolvePrompt = resolve;
+    });
+
+    const rpc = createTavernRpcClient({
+      async call(_channel, endpoint) {
+        if (endpoint === 'assets/listMedia') {
+          return { ok: true, value: { media: [] } };
+        }
+        return { ok: false, error: { code: 'UNKNOWN', message: endpoint, details: {} } };
+      },
+    });
+
+    const remote: StudioAgentRemoteFace = {
+      session: {
+        list: async () => ({ ok: true, value: { items: [], hasMore: false } }),
+        follow: () => queue.iterable as unknown as FollowStream,
+        prompt: async () => {
+          await promptPending;
+          return { ok: true, value: { accepted: true } } as unknown as Awaited<
+            ReturnType<ClientRemote['session']['prompt']>
+          >;
+        },
+      },
+    };
+
+    const controller = createStudioAgentStore({
+      rpc,
+      remote,
+      initialSessionId: sessionId,
+    });
+
+    try {
+      vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+
+      const view = render(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <StudioAgentPane
+            controller={controller}
+            catalog={[]}
+            onFocusLayer={() => undefined}
+            onPreviewFrontend={() => undefined}
+            onClose={() => undefined}
+          />
+        </LocalizationProvider>,
+      );
+
+      // Start submitting prompt while prompt RPC stays pending (silent waiting window)
+      act(() => {
+        void controller.sendPrompt('Analyze the entire prompt stack');
+      });
+
+      const elapsedEl = view.container.querySelector('[data-studio-activity-elapsed="true"]');
+      expect(elapsedEl).not.toBeNull();
+      expect(elapsedEl?.textContent).toBe('0s');
+
+      act(() => {
+        vi.advanceTimersByTime(5000);
+      });
+      expect(
+        view.container.querySelector('[data-studio-activity-elapsed="true"]')?.textContent,
+      ).toBe('5s');
+
+      act(() => {
+        vi.advanceTimersByTime(67000);
+      });
+      expect(
+        view.container.querySelector('[data-studio-activity-elapsed="true"]')?.textContent,
+      ).toBe('1m 12s');
+
+      resolvePrompt();
+      view.unmount();
+    } finally {
+      queue.close();
+      controller.dispose();
+      disposeI18n();
+      i18nCtrl.dispose();
+      vi.useRealTimers();
     }
   });
 });

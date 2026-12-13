@@ -1,5 +1,6 @@
 # Studio AI Copilot localization (en-US)
 studio-agent-title = AI Copilot
+studio-agent-status-working = Working
 studio-agent-new-session =
     .aria-label = Start a new AI Copilot conversation
     .title = New Conversation
@@ -43,6 +44,8 @@ studio-agent-tool-upsert-layer = Edit Project / Layer
 studio-agent-tool-design-frontend = Edit Custom UI
 studio-agent-tool-test-mechanic = Test Sandbox Script
 studio-agent-tool-delete-layer = Delete Layer
+studio-agent-tool-generate-image = Generate Image Asset
+studio-agent-tool-stream-chars = { $count } chars
 studio-agent-tool-mode-stage = Fullscreen UI
 studio-agent-tool-mode-sidebar = Sidebar Split
 studio-agent-tool-mode-hud = Top Panel
@@ -57,6 +60,18 @@ studio-agent-tool-error = [{ $code }] { $message }
 
 studio-agent-turn-aborted = Generation stopped
 studio-agent-turn-interrupted = Turn interrupted
+
+studio-agent-elapsed-seconds = { $seconds }s
+studio-agent-elapsed-minutes = { $minutes }m { $seconds }s
+studio-agent-activity-creating-session = Initializing Studio session…
+studio-agent-activity-submitting = Submitting prompt & workspace context…
+studio-agent-activity-waiting-model = Analyzing context & thinking…
+studio-agent-activity-waiting-model-step = Step { $step } · Continuing from tool results…
+studio-agent-activity-reasoning = Reasoning ({ $chars } chars)…
+studio-agent-activity-streaming-tool = Streaming { $tool } payload ({ $chars } chars)…
+studio-agent-activity-executing-tool = Running { $tool }…
+studio-agent-activity-executing-image = Generating image asset…
+studio-agent-activity-streaming-reply = Writing response ({ $chars } chars)…
 
 studio-agent-input =
     .placeholder = Ask Copilot to edit layers or UI, type @ to reference prompts/state/characters/UI/media, Enter to send…

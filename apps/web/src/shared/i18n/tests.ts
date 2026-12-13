@@ -7,6 +7,19 @@ import {
   fromDshLocaleCode,
   toDshLocaleCode,
 } from '../i18n.ts';
+import commonEnUs from './common/en-US.ftl';
+import commonZhCn from './common/zh-CN.ftl';
+
+function extractFtlMessageIds(ftlSource: string): readonly string[] {
+  const ids: string[] = [];
+  for (const line of ftlSource.split('\n')) {
+    const match = /^([a-z][a-z0-9-]*)\s*=/.exec(line);
+    if (match?.[1] !== undefined) {
+      ids.push(match[1]);
+    }
+  }
+  return ids.sort();
+}
 
 function createFakeDshLocale(initial: 'zh' | 'en' = 'zh') {
   let active: 'zh' | 'en' = initial;
@@ -45,6 +58,10 @@ function createFakeDshLocale(initial: 'zh' | 'en' = 'zh') {
 }
 
 describe('shared/i18n', () => {
+  it('maintains 100% Fluent message key parity between common zh-CN.ftl and en-US.ftl', () => {
+    expect(extractFtlMessageIds(commonZhCn)).toEqual(extractFtlMessageIds(commonEnUs));
+  });
+
   it('maps between Fluent locales and DSH short codes deterministically', () => {
     expect(toDshLocaleCode('zh-CN')).toBe('zh');
     expect(toDshLocaleCode('zh-TW')).toBe('zh');

@@ -31,6 +31,8 @@ theme-preset-obsidian = 黑曜石
 theme-preset-parchment = 羊皮纸
 
 ai-reasoning-title = 思考过程
+ai-reasoning-streaming-badge = 思考中…
+ai-reasoning-chars = { $chars } 字
 ai-reasoning-toggle =
     .aria-label = 展开或收起思考过程
 ai-tool-status-running = 执行中

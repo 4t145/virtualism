@@ -31,6 +31,12 @@ theme-preset-obsidian = Obsidian
 theme-preset-parchment = Parchment
 
 ai-reasoning-title = Reasoning
+ai-reasoning-streaming-badge = Thinking…
+ai-reasoning-chars =
+    { $chars ->
+        [one] 1 char
+       *[other] { $chars } chars
+    }
 ai-reasoning-toggle =
     .aria-label = Toggle reasoning details
 ai-tool-status-running = Running

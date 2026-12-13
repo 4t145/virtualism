@@ -1,4 +1,4 @@
-import { useLocalization } from '@fluent/react';
+import { type ReactLocalization, useLocalization } from '@fluent/react';
 import {
   assertNever,
   detectActiveStudioAtQuery,
@@ -78,10 +78,12 @@ import {
   type StudioMentionWorkspaceContext,
   summarizeMentionCategories,
 } from '../model/mention-candidates.ts';
-import type {
-  StudioAgentStore,
-  StudioAgentTurn,
-  StudioToolCallView,
+import {
+  isStudioAgentBusy,
+  type StudioAgentLiveActivity,
+  type StudioAgentStore,
+  type StudioAgentTurn,
+  type StudioToolCallView,
 } from '../model/studio-agent-store.ts';
 import { AssetMentionPopover } from './asset-mention-popover.tsx';
 
@@ -98,6 +100,25 @@ const ACCEPTED_MEDIA_FILE_ATTR =
 
 const MODEL_VALUE_DELIMITER = '::';
 const NEW_DRAFT_SESSION_VALUE = '__new_draft__' as const;
+const LIVE_ACTIVITY_TICK_INTERVAL_MS = 1000;
+const AUTO_SCROLL_NEAR_BOTTOM_PX = 80;
+
+function formatCompactCharCount(chars: number): string {
+  if (chars >= 1000) {
+    return `${(chars / 1000).toFixed(1)}k`;
+  }
+  return String(chars);
+}
+
+function formatElapsedLabel(elapsedSeconds: number, l10n: ReactLocalization): string {
+  const safeSeconds = Math.max(0, elapsedSeconds);
+  if (safeSeconds >= 60) {
+    const minutes = Math.floor(safeSeconds / 60);
+    const seconds = safeSeconds % 60;
+    return formatFluentMessage(l10n, 'studio-agent-elapsed-minutes', { minutes, seconds });
+  }
+  return formatFluentMessage(l10n, 'studio-agent-elapsed-seconds', { seconds: safeSeconds });
+}
 
 function isSupportedMediaFile(file: File): boolean {
   const mime = file.type.trim().toLowerCase();
@@ -161,8 +182,58 @@ function resolveToolLabelMessageId(toolName: string): string | undefined {
       return 'studio-agent-tool-test-mechanic';
     case 'studio_delete_layer':
       return 'studio-agent-tool-delete-layer';
+    case 'studio_generate_image':
+      return 'studio-agent-tool-generate-image';
     default:
       return undefined;
+  }
+}
+
+function resolveLiveActivityMessage(
+  activity: Exclude<StudioAgentLiveActivity, { readonly kind: 'idle' }>,
+  l10n: ReactLocalization,
+): string {
+  switch (activity.kind) {
+    case 'creating-session':
+      return formatFluentMessage(l10n, 'studio-agent-activity-creating-session');
+    case 'submitting':
+      return formatFluentMessage(l10n, 'studio-agent-activity-submitting');
+    case 'waiting-model':
+      return activity.step > 1
+        ? formatFluentMessage(l10n, 'studio-agent-activity-waiting-model-step', {
+            step: activity.step,
+          })
+        : formatFluentMessage(l10n, 'studio-agent-activity-waiting-model');
+    case 'reasoning':
+      return formatFluentMessage(l10n, 'studio-agent-activity-reasoning', {
+        chars: formatCompactCharCount(activity.reasoningChars),
+      });
+    case 'streaming-tool-args': {
+      const labelId = resolveToolLabelMessageId(activity.toolName);
+      const toolLabel =
+        labelId !== undefined ? formatFluentMessage(l10n, labelId) : activity.toolName;
+      return formatFluentMessage(l10n, 'studio-agent-activity-streaming-tool', {
+        tool: toolLabel,
+        chars: formatCompactCharCount(activity.streamedChars),
+      });
+    }
+    case 'executing-tool': {
+      if (activity.toolName === 'studio_generate_image') {
+        return formatFluentMessage(l10n, 'studio-agent-activity-executing-image');
+      }
+      const labelId = resolveToolLabelMessageId(activity.toolName);
+      const toolLabel =
+        labelId !== undefined ? formatFluentMessage(l10n, labelId) : activity.toolName;
+      return formatFluentMessage(l10n, 'studio-agent-activity-executing-tool', {
+        tool: toolLabel,
+      });
+    }
+    case 'streaming-reply':
+      return formatFluentMessage(l10n, 'studio-agent-activity-streaming-reply', {
+        chars: formatCompactCharCount(activity.replyChars),
+      });
+    default:
+      return assertNever(activity);
   }
 }
 
@@ -309,9 +380,29 @@ export function StudioAgentPane({
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const isNearBottomRef = useRef(true);
+  const lastPendingPromptRef = useRef<string | null>(null);
   const lastAppliedInjectNonceRef = useRef<number | null>(null);
   const composerTextRef = useRef(composerText);
   composerTextRef.current = composerText;
+
+  const isBusy = isStudioAgentBusy(snapshot);
+  const activeActivityStartedAtMs =
+    snapshot.liveActivity.kind !== 'idle' ? snapshot.liveActivity.startedAtMs : null;
+  const [clockNowMs, setClockNowMs] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    if (activeActivityStartedAtMs === null) {
+      return undefined;
+    }
+    setClockNowMs(Date.now());
+    const timer = setInterval(() => {
+      setClockNowMs(Date.now());
+    }, LIVE_ACTIVITY_TICK_INTERVAL_MS);
+    return () => {
+      clearInterval(timer);
+    };
+  }, [activeActivityStartedAtMs]);
 
   const populateComposerAndFocus = useCallback((nextText: string): void => {
     composerTextRef.current = nextText;
@@ -433,14 +524,41 @@ export function StudioAgentPane({
     setMentionActiveIndex(0);
   }, [activeAtQuery?.query, activeAtQuery?.startOffset, effectiveMentionCategory]);
 
-  // Keep conversation scrolled to the newest turn updates when turns or streaming content grow.
-  const scrollTrigger = `${snapshot.turns.length}:${snapshot.revision}`;
+  const handleScrollContainerScroll = (): void => {
+    const el = scrollContainerRef.current;
+    if (el === null) {
+      return;
+    }
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    isNearBottomRef.current = distanceFromBottom <= AUTO_SCROLL_NEAR_BOTTOM_PX;
+  };
+
+  // Follow newest turn updates & live activity progress without hijacking manual upward scroll.
+  const activityCharMilestone =
+    snapshot.liveActivity.kind === 'reasoning'
+      ? Math.floor(snapshot.liveActivity.reasoningChars / 120)
+      : snapshot.liveActivity.kind === 'streaming-tool-args'
+        ? Math.floor(snapshot.liveActivity.streamedChars / 400)
+        : snapshot.liveActivity.kind === 'streaming-reply'
+          ? Math.floor(snapshot.liveActivity.replyChars / 120)
+          : 0;
+  const scrollTrigger = `${snapshot.turns.length}:${snapshot.pendingPromptText ?? ''}:${snapshot.liveActivity.kind}:${activityCharMilestone}:${snapshot.revision}`;
   useEffect(() => {
     const el = scrollContainerRef.current;
-    if (el !== null && typeof el.scrollHeight === 'number') {
+    if (el === null || typeof el.scrollHeight !== 'number') {
+      return;
+    }
+    const pendingPromptAppeared =
+      snapshot.pendingPromptText !== null &&
+      snapshot.pendingPromptText !== lastPendingPromptRef.current;
+    lastPendingPromptRef.current = snapshot.pendingPromptText;
+    if (pendingPromptAppeared) {
+      isNearBottomRef.current = true;
+    }
+    if (isNearBottomRef.current) {
       el.scrollTop = el.scrollHeight;
     }
-  }, [scrollTrigger]);
+  }, [scrollTrigger, snapshot.pendingPromptText]);
 
   const activeProject =
     snapshot.workspaceFocus.activeProjectId !== undefined
@@ -664,15 +782,20 @@ export function StudioAgentPane({
   const handleSendText = useCallback(
     async (rawText: string): Promise<void> => {
       const trimmed = rawText.trim();
-      if (trimmed.length === 0) {
+      if (trimmed.length === 0 || isStudioAgentBusy(controller.getSnapshot())) {
         return;
       }
       setLocalUploadNotice(null);
+      const previousDraft = trimmed;
+      composerTextRef.current = '';
+      setComposerText('');
+      setCaretOffset(0);
+      setDismissedAtOffset(null);
       const res = await controller.sendPrompt(trimmed);
-      if (res.ok) {
-        setComposerText('');
-        setCaretOffset(0);
-        setDismissedAtOffset(null);
+      if (!res.ok && composerTextRef.current.length === 0) {
+        composerTextRef.current = previousDraft;
+        setComposerText(previousDraft);
+        setCaretOffset(previousDraft.length);
       }
     },
     [controller],
@@ -814,87 +937,89 @@ export function StudioAgentPane({
     [l10n, starterTargetMention],
   );
 
+  const renderUserPromptSegments = (text: string, keyPrefix: string) => {
+    const segments = tokenizeStudioMentions(text);
+    return segments.map((segment, index) => {
+      const key = `${keyPrefix}-${index}`;
+      if (segment.kind === 'text') {
+        return <span key={key}>{segment.text}</span>;
+      }
+
+      const { mention } = segment;
+      const meta = resolveMentionChipMeta(mention, workspaceMentionContext);
+      const kindLabel = formatFluentMessage(l10n, resolveChipKindMessageId(mention.kind));
+      const chipDisplayText = formatFluentMessage(l10n, 'studio-agent-chip-label', {
+        kind: kindLabel,
+        label: meta.label,
+      });
+      const imageUrl = tryResolveSafeCasUrl(meta.imageUri);
+
+      const chipLeadingVisual =
+        imageUrl !== undefined ? (
+          <img
+            src={imageUrl}
+            alt={meta.label}
+            className={cn(
+              'h-4 w-4 shrink-0 object-cover',
+              mention.kind === 'actor' ? 'rounded-full' : 'rounded-xs',
+            )}
+          />
+        ) : (
+          renderChipIcon(mention.kind)
+        );
+
+      if (meta.interactive) {
+        const legacyLayerAttr =
+          mention.kind === 'layer' || mention.kind === 'project'
+            ? { 'data-studio-user-mention-layer': mention.layerId }
+            : {};
+        return (
+          <button
+            key={key}
+            type="button"
+            data-studio-mention-chip={mention.canonical}
+            data-studio-mention-kind={mention.kind}
+            {...legacyLayerAttr}
+            title={mention.canonical}
+            aria-label={formatFluentMessage(l10n, 'studio-agent-chip-jump-aria', {
+              kind: kindLabel,
+              label: meta.label,
+              canonical: mention.canonical,
+            })}
+            onClick={() => handleNavigateMentionChip(mention)}
+            className="mx-0.5 inline-flex max-w-full items-center gap-1 rounded-md border border-border-strong/50 bg-surface-panel/90 px-1.5 py-0.5 align-middle text-[11px] font-medium leading-snug text-fg-primary transition-colors hover:border-accent-primary/60 hover:bg-surface-elevated cursor-pointer"
+          >
+            {chipLeadingVisual}
+            <span className="max-w-[168px] truncate">{chipDisplayText}</span>
+          </button>
+        );
+      }
+
+      return (
+        <span
+          key={key}
+          data-studio-mention-chip={mention.canonical}
+          data-studio-mention-kind="cas"
+          {...(mention.kind === 'cas' ? { 'data-studio-user-mention-cas': mention.sha256 } : {})}
+          title={mention.canonical}
+          className="mx-0.5 inline-flex max-w-full items-center gap-1 rounded-md border border-border-strong/50 bg-surface-panel/90 px-1.5 py-0.5 align-middle text-[11px] font-medium leading-snug text-fg-primary"
+        >
+          {chipLeadingVisual}
+          <span className="max-w-[168px] truncate">{chipDisplayText}</span>
+        </span>
+      );
+    });
+  };
+
   const renderUserPromptBubble = (turn: Readonly<StudioAgentTurn>) => {
     if (turn.userText === undefined || turn.userText.trim().length === 0) {
       return null;
     }
-    const segments = tokenizeStudioMentions(turn.userText);
     return (
       <div className="flex justify-end" data-studio-turn-user={turn.turn}>
         <div className="max-w-[90%] rounded-2xl rounded-tr-sm bg-bubble-user px-3 py-2 text-xs leading-relaxed text-bubble-user-fg shadow-xs">
           <div className="whitespace-pre-wrap break-words">
-            {segments.map((segment, index) => {
-              const key = `${turn.turn}-${index}`;
-              if (segment.kind === 'text') {
-                return <span key={key}>{segment.text}</span>;
-              }
-
-              const { mention } = segment;
-              const meta = resolveMentionChipMeta(mention, workspaceMentionContext);
-              const kindLabel = formatFluentMessage(l10n, resolveChipKindMessageId(mention.kind));
-              const chipDisplayText = formatFluentMessage(l10n, 'studio-agent-chip-label', {
-                kind: kindLabel,
-                label: meta.label,
-              });
-              const imageUrl = tryResolveSafeCasUrl(meta.imageUri);
-
-              const chipLeadingVisual =
-                imageUrl !== undefined ? (
-                  <img
-                    src={imageUrl}
-                    alt={meta.label}
-                    className={cn(
-                      'h-4 w-4 shrink-0 object-cover',
-                      mention.kind === 'actor' ? 'rounded-full' : 'rounded-xs',
-                    )}
-                  />
-                ) : (
-                  renderChipIcon(mention.kind)
-                );
-
-              if (meta.interactive) {
-                const legacyLayerAttr =
-                  mention.kind === 'layer' || mention.kind === 'project'
-                    ? { 'data-studio-user-mention-layer': mention.layerId }
-                    : {};
-                return (
-                  <button
-                    key={key}
-                    type="button"
-                    data-studio-mention-chip={mention.canonical}
-                    data-studio-mention-kind={mention.kind}
-                    {...legacyLayerAttr}
-                    title={mention.canonical}
-                    aria-label={formatFluentMessage(l10n, 'studio-agent-chip-jump-aria', {
-                      kind: kindLabel,
-                      label: meta.label,
-                      canonical: mention.canonical,
-                    })}
-                    onClick={() => handleNavigateMentionChip(mention)}
-                    className="mx-0.5 inline-flex max-w-full items-center gap-1 rounded-md border border-border-strong/50 bg-surface-panel/90 px-1.5 py-0.5 align-middle text-[11px] font-medium leading-snug text-fg-primary transition-colors hover:border-accent-primary/60 hover:bg-surface-elevated cursor-pointer"
-                  >
-                    {chipLeadingVisual}
-                    <span className="max-w-[168px] truncate">{chipDisplayText}</span>
-                  </button>
-                );
-              }
-
-              return (
-                <span
-                  key={key}
-                  data-studio-mention-chip={mention.canonical}
-                  data-studio-mention-kind="cas"
-                  {...(mention.kind === 'cas'
-                    ? { 'data-studio-user-mention-cas': mention.sha256 }
-                    : {})}
-                  title={mention.canonical}
-                  className="mx-0.5 inline-flex max-w-full items-center gap-1 rounded-md border border-border-strong/50 bg-surface-panel/90 px-1.5 py-0.5 align-middle text-[11px] font-medium leading-snug text-fg-primary"
-                >
-                  {chipLeadingVisual}
-                  <span className="max-w-[168px] truncate">{chipDisplayText}</span>
-                </span>
-              );
-            })}
+            {renderUserPromptSegments(turn.userText, String(turn.turn))}
           </div>
         </div>
       </div>
@@ -916,40 +1041,82 @@ export function StudioAgentPane({
       call.designedFrontendMode !== null &&
       primaryLayerId !== undefined &&
       !isDeletedPrimary;
+    const generatedImageUrl =
+      call.name === 'studio_generate_image' && call.status === 'success'
+        ? tryResolveSafeCasUrl(call.generatedAssetUri)
+        : undefined;
+
+    const toolIcon =
+      call.name === 'studio_design_frontend' ? (
+        <LayoutPanelTop className="h-3.5 w-3.5 shrink-0 text-accent-primary" aria-hidden="true" />
+      ) : call.name === 'studio_generate_image' ? (
+        <ImageIcon className="h-3.5 w-3.5 shrink-0 text-accent-primary" aria-hidden="true" />
+      ) : call.name === 'studio_test_mechanic' ? (
+        <Code2 className="h-3.5 w-3.5 shrink-0 text-accent-primary" aria-hidden="true" />
+      ) : (
+        <Wrench className="h-3.5 w-3.5 shrink-0 text-accent-primary" aria-hidden="true" />
+      );
 
     return (
       <div
         key={call.callId}
         data-studio-tool-card={call.name}
         data-studio-tool-status={call.status}
-        className="rounded-xl border border-border-subtle bg-surface-canvas p-2.5 text-xs shadow-xs"
+        className={cn(
+          'rounded-xl border p-2.5 text-xs shadow-xs transition-colors',
+          call.status === 'running'
+            ? 'border-accent-primary/45 bg-accent-primary/5'
+            : 'border-border-subtle bg-surface-canvas',
+        )}
       >
         <div className="flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-1.5">
-            {call.name === 'studio_design_frontend' ? (
-              <LayoutPanelTop
-                className="h-3.5 w-3.5 shrink-0 text-accent-primary"
-                aria-hidden="true"
-              />
-            ) : (
-              <Wrench className="h-3.5 w-3.5 shrink-0 text-accent-primary" aria-hidden="true" />
-            )}
+            {toolIcon}
             <span className="truncate font-medium text-fg-primary">{toolLabel}</span>
+            {call.name === 'studio_test_mechanic' && call.scriptId !== undefined && (
+              <Badge
+                variant="muted"
+                className="max-w-[120px] truncate px-1.5 py-0.5 font-mono text-[10px] leading-none"
+              >
+                {call.scriptId}
+              </Badge>
+            )}
           </div>
 
-          <span className="shrink-0">
-            {call.status === 'running' ? (
-              <Loader2
-                className="h-3.5 w-3.5 animate-spin text-accent-primary"
-                aria-hidden="true"
-              />
-            ) : call.status === 'success' ? (
-              <CheckCircle2 className="h-3.5 w-3.5 text-status-success" aria-hidden="true" />
-            ) : (
-              <AlertCircle className="h-3.5 w-3.5 text-status-danger" aria-hidden="true" />
+          <div className="flex shrink-0 items-center gap-1.5">
+            {call.status === 'running' && call.argumentsRaw.length > 0 && (
+              <Badge
+                variant="accent"
+                data-studio-tool-stream-chars={call.argumentsRaw.length}
+                className="px-1.5 py-0.5 font-mono text-[10px] leading-none tabular-nums"
+              >
+                {formatFluentMessage(l10n, 'studio-agent-tool-stream-chars', {
+                  count: formatCompactCharCount(call.argumentsRaw.length),
+                })}
+              </Badge>
             )}
-          </span>
+            <span className="shrink-0">
+              {call.status === 'running' ? (
+                <Loader2
+                  className="h-3.5 w-3.5 animate-spin text-accent-primary"
+                  aria-hidden="true"
+                />
+              ) : call.status === 'success' ? (
+                <CheckCircle2 className="h-3.5 w-3.5 text-status-success" aria-hidden="true" />
+              ) : (
+                <AlertCircle className="h-3.5 w-3.5 text-status-danger" aria-hidden="true" />
+              )}
+            </span>
+          </div>
         </div>
+
+        {call.name === 'studio_generate_image' &&
+          call.status === 'running' &&
+          call.promptPreview !== undefined && (
+            <p className="mt-1.5 line-clamp-2 text-[11px] leading-snug text-fg-secondary">
+              {call.promptPreview}
+            </p>
+          )}
 
         {call.status === 'error' &&
           (call.errorMessage !== undefined || call.errorCode !== undefined) && (
@@ -960,6 +1127,51 @@ export function StudioAgentPane({
                     message: call.errorMessage,
                   })
                 : (call.errorMessage ?? call.errorCode)}
+            </div>
+          )}
+
+        {call.name === 'studio_generate_image' &&
+          call.status === 'success' &&
+          call.generatedAssetUri !== undefined &&
+          generatedImageUrl !== undefined && (
+            <div
+              data-studio-tool-image-preview={call.generatedAssetUri}
+              className="mt-2 flex items-center gap-2.5 border-t border-border-subtle pt-2"
+            >
+              <img
+                src={generatedImageUrl}
+                alt={
+                  call.promptPreview ??
+                  formatFluentMessage(l10n, 'studio-agent-tool-generate-image')
+                }
+                className="h-14 w-14 shrink-0 rounded-lg border border-border-subtle bg-surface-panel object-cover"
+              />
+              <div className="min-w-0 flex-1 space-y-1">
+                {call.promptPreview !== undefined && (
+                  <p className="line-clamp-2 text-[11px] leading-snug text-fg-secondary">
+                    {call.promptPreview}
+                  </p>
+                )}
+                <div className="flex flex-wrap items-center gap-1">
+                  {call.generatedImageModel !== undefined && (
+                    <Badge
+                      variant="muted"
+                      data-studio-tool-image-model={call.generatedImageModel}
+                      className="max-w-full truncate px-1.5 py-0.5 font-mono text-[10px] leading-none"
+                    >
+                      {call.generatedImageModel}
+                    </Badge>
+                  )}
+                  {call.generatedAspectRatio !== undefined && (
+                    <Badge
+                      variant="muted"
+                      className="shrink-0 px-1.5 py-0.5 font-mono text-[10px] leading-none"
+                    >
+                      {call.generatedAspectRatio}
+                    </Badge>
+                  )}
+                </div>
+              </div>
             </div>
           )}
 
@@ -1102,6 +1314,16 @@ export function StudioAgentPane({
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
+          {isBusy && (
+            <Badge
+              variant="accent"
+              data-studio-agent-busy-badge="true"
+              className="shrink-0 gap-1 px-1.5 py-0.5 text-[10px] leading-none animate-pulse"
+            >
+              <Loader2 className="h-2.5 w-2.5 animate-spin" aria-hidden="true" />
+              <span>{formatFluentMessage(l10n, 'studio-agent-status-working')}</span>
+            </Badge>
+          )}
           <Button
             type="button"
             variant="ghost"
@@ -1109,7 +1331,10 @@ export function StudioAgentPane({
             className="h-7 w-7"
             disabled={
               snapshot.creatingSession ||
-              (snapshot.activeSessionId === undefined && snapshot.turns.length === 0)
+              snapshot.sendingPrompt ||
+              (snapshot.activeSessionId === undefined &&
+                snapshot.turns.length === 0 &&
+                snapshot.pendingPromptText === null)
             }
             data-studio-agent-new-session="true"
             aria-label={formatFluentAttribute(l10n, 'studio-agent-new-session', 'aria-label')}
@@ -1165,7 +1390,11 @@ export function StudioAgentPane({
       </div>
 
       {/* Conversation Body */}
-      <div ref={scrollContainerRef} className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
+      <div
+        ref={scrollContainerRef}
+        onScroll={handleScrollContainerScroll}
+        className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3"
+      >
         {snapshot.lastError !== null && (
           <div
             role="alert"
@@ -1186,7 +1415,9 @@ export function StudioAgentPane({
           </div>
         )}
 
-        {snapshot.turns.length === 0 ? (
+        {snapshot.turns.length === 0 &&
+        snapshot.pendingPromptText === null &&
+        snapshot.liveActivity.kind === 'idle' ? (
           <div
             data-studio-agent-empty="true"
             className="space-y-3 rounded-xl border border-border-subtle bg-surface-canvas p-3.5"
@@ -1205,7 +1436,7 @@ export function StudioAgentPane({
               <button
                 type="button"
                 data-copilot-quick-full-stage="true"
-                disabled={snapshot.creatingSession || snapshot.isStreaming}
+                disabled={isBusy}
                 onClick={() => populateComposerAndFocus(quickFullStagePrompt)}
                 className="flex w-full items-center justify-between gap-2 rounded-lg border border-accent-primary/45 bg-accent-primary/10 px-2.5 py-2 text-left text-xs font-medium text-fg-primary transition-colors hover:border-accent-primary hover:bg-accent-primary/15 disabled:opacity-50 cursor-pointer"
               >
@@ -1224,7 +1455,7 @@ export function StudioAgentPane({
                   key={starter.id}
                   type="button"
                   data-studio-starter-prompt={starter.id}
-                  disabled={snapshot.creatingSession || snapshot.isStreaming}
+                  disabled={isBusy}
                   onClick={() => {
                     void handleSendText(starter.prompt);
                   }}
@@ -1240,57 +1471,105 @@ export function StudioAgentPane({
             </div>
           </div>
         ) : (
-          snapshot.turns.map((turn) => (
-            <div key={turn.turn} data-studio-agent-turn={turn.turn} className="space-y-2">
-              {renderUserPromptBubble(turn)}
+          <>
+            {snapshot.turns.map((turn) => (
+              <div key={turn.turn} data-studio-agent-turn={turn.turn} className="space-y-2">
+                {renderUserPromptBubble(turn)}
 
-              {turn.reasoning.map((entry) => (
-                <AIReasoningCollapsible
-                  key={entry.id}
-                  text={entry.text}
-                  streaming={entry.streaming}
-                />
-              ))}
-
-              {turn.toolCalls.length > 0 && (
-                <div className="space-y-1.5">{turn.toolCalls.map(renderToolCallCard)}</div>
-              )}
-
-              {turn.markdownText.trim().length > 0 && (
-                <div
-                  data-studio-turn-assistant={turn.turn}
-                  className="rounded-xl border border-border-subtle bg-surface-canvas px-3 py-2.5 text-xs text-fg-primary"
-                >
-                  <SafeMarkdown
-                    content={turn.markdownText}
-                    streaming={turn.status === 'streaming'}
-                    variant="compact"
+                {turn.reasoning.map((entry) => (
+                  <AIReasoningCollapsible
+                    key={entry.id}
+                    text={entry.text}
+                    streaming={entry.streaming}
                   />
-                </div>
-              )}
+                ))}
 
-              {turn.status === 'aborted' && (
-                <div className="text-[11px] text-fg-muted">
-                  {formatFluentMessage(l10n, 'studio-agent-turn-aborted')}
-                </div>
-              )}
+                {turn.toolCalls.length > 0 && (
+                  <div className="space-y-1.5">{turn.toolCalls.map(renderToolCallCard)}</div>
+                )}
 
-              {turn.status === 'interrupted' && (
-                <div className="text-[11px] text-fg-muted">
-                  {formatFluentMessage(l10n, 'studio-agent-turn-interrupted')}
-                </div>
-              )}
+                {turn.markdownText.trim().length > 0 && (
+                  <div
+                    data-studio-turn-assistant={turn.turn}
+                    className="rounded-xl border border-border-subtle bg-surface-canvas px-3 py-2.5 text-xs text-fg-primary"
+                  >
+                    <SafeMarkdown
+                      content={turn.markdownText}
+                      streaming={turn.status === 'streaming'}
+                      variant="compact"
+                    />
+                  </div>
+                )}
 
-              {turn.errorMessage !== undefined && (
-                <div
-                  role="alert"
-                  className="rounded-lg border border-status-danger/40 bg-status-danger/10 px-2.5 py-1.5 text-xs text-status-danger"
+                {turn.status === 'aborted' && (
+                  <div className="text-[11px] text-fg-muted">
+                    {formatFluentMessage(l10n, 'studio-agent-turn-aborted')}
+                  </div>
+                )}
+
+                {turn.status === 'interrupted' && (
+                  <div className="text-[11px] text-fg-muted">
+                    {formatFluentMessage(l10n, 'studio-agent-turn-interrupted')}
+                  </div>
+                )}
+
+                {turn.errorMessage !== undefined && (
+                  <div
+                    role="alert"
+                    className="rounded-lg border border-status-danger/40 bg-status-danger/10 px-2.5 py-1.5 text-xs text-status-danger"
+                  >
+                    {turn.errorMessage}
+                  </div>
+                )}
+              </div>
+            ))}
+
+            {snapshot.pendingPromptText !== null && (
+              <div className="flex justify-end" data-studio-optimistic-user="true">
+                <div className="max-w-[90%] rounded-2xl rounded-tr-sm bg-bubble-user px-3 py-2 text-xs leading-relaxed text-bubble-user-fg shadow-xs">
+                  <div className="whitespace-pre-wrap break-words">
+                    {renderUserPromptSegments(snapshot.pendingPromptText, 'optimistic')}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {snapshot.liveActivity.kind !== 'idle' && (
+              <div
+                role="status"
+                aria-live="polite"
+                data-studio-live-activity={snapshot.liveActivity.kind}
+                className="flex items-center justify-between gap-2 rounded-xl border border-accent-primary/35 bg-accent-primary/10 px-3 py-2 text-xs text-fg-primary shadow-2xs"
+              >
+                <div className="flex min-w-0 items-center gap-2">
+                  <Loader2
+                    className="h-3.5 w-3.5 shrink-0 animate-spin text-accent-primary"
+                    aria-hidden="true"
+                  />
+                  <span className="min-w-0 truncate font-medium text-fg-primary">
+                    {resolveLiveActivityMessage(snapshot.liveActivity, l10n)}
+                  </span>
+                  <span className="inline-flex shrink-0 items-center gap-0.5" aria-hidden="true">
+                    <span className="h-1 w-1 rounded-full bg-accent-primary animate-pulse" />
+                    <span className="h-1 w-1 rounded-full bg-accent-primary animate-pulse [animation-delay:150ms]" />
+                    <span className="h-1 w-1 rounded-full bg-accent-primary animate-pulse [animation-delay:300ms]" />
+                  </span>
+                </div>
+                <span
+                  data-studio-activity-elapsed="true"
+                  className="shrink-0 rounded-md bg-surface-canvas/70 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-fg-secondary"
                 >
-                  {turn.errorMessage}
-                </div>
-              )}
-            </div>
-          ))
+                  {formatElapsedLabel(
+                    Math.max(
+                      0,
+                      Math.floor((clockNowMs - snapshot.liveActivity.startedAtMs) / 1000),
+                    ),
+                    l10n,
+                  )}
+                </span>
+              </div>
+            )}
+          </>
         )}
       </div>
 
@@ -1489,7 +1768,7 @@ export function StudioAgentPane({
                   type="button"
                   variant="default"
                   size="icon"
-                  disabled={composerText.trim().length === 0 || snapshot.creatingSession}
+                  disabled={composerText.trim().length === 0 || isBusy}
                   className="h-7 w-7 shrink-0 rounded-lg"
                   data-studio-agent-send="true"
                   aria-label={formatFluentAttribute(l10n, 'studio-agent-send-btn', 'aria-label')}
@@ -1498,7 +1777,11 @@ export function StudioAgentPane({
                     void handleSendText(composerText);
                   }}
                 >
-                  <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
+                  {isBusy ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
                 </Button>
               )}
             </div>

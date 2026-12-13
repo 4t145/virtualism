@@ -22,6 +22,7 @@ import { createTavernI18nService } from '../../../shared/i18n.ts';
 import { createTavernRpcClient } from '../../../shared/rpc-client.ts';
 import lanesEnUs from '../i18n/en-US.ftl';
 import lanesZhCn from '../i18n/zh-CN.ftl';
+import { StudioBottomBar } from './studio-bottom-bar.tsx';
 import { StudioExplorerPane } from './studio-explorer-pane.tsx';
 
 const REF_SHA = parseCasSha256('4'.repeat(64));
@@ -213,6 +214,68 @@ describe('widgets/prompt-lanes-board StudioExplorerPane AI Image Generation', ()
     } finally {
       disposeImport();
       disposeImg();
+      disposeLanes();
+      i18nCtrl.dispose();
+    }
+  });
+
+  it('renders a live spinning indicator on the StudioBottomBar AI Copilot toggle while studioAgentBusy is true even when collapsed', () => {
+    const i18nCtrl = createTavernI18nService({ initialLocale: 'zh-CN' });
+    const disposeLanes = i18nCtrl.service.registerResources({
+      namespace: 'widgets.prompt-lanes-board',
+      resources: { 'zh-CN': lanesZhCn, 'en-US': lanesEnUs },
+    });
+
+    try {
+      const { container, rerender } = render(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <StudioBottomBar
+            explorerOpen={true}
+            stackWorkbenchOpen={true}
+            studioAgentOpen={false}
+            studioAgentBusy={false}
+            autoSaveStatus="saved"
+            hasPendingDirty={false}
+            totalLayerCount={2}
+            estimatedPrefixTokens={420}
+            onToggleExplorer={() => undefined}
+            onToggleStackWorkbench={() => undefined}
+            onToggleStudioAgent={() => undefined}
+            onRetryAutoSave={() => undefined}
+            onOpenCompilePreview={() => undefined}
+          />
+        </LocalizationProvider>,
+      );
+
+      const idleToggle = container.querySelector('[data-toggle-studio-agent="true"]');
+      expect(idleToggle?.getAttribute('data-studio-agent-busy')).toBe('false');
+      expect(idleToggle?.querySelector('.animate-spin')).toBeNull();
+
+      rerender(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <StudioBottomBar
+            explorerOpen={true}
+            stackWorkbenchOpen={true}
+            studioAgentOpen={false}
+            studioAgentBusy={true}
+            autoSaveStatus="saved"
+            hasPendingDirty={false}
+            totalLayerCount={2}
+            estimatedPrefixTokens={420}
+            onToggleExplorer={() => undefined}
+            onToggleStackWorkbench={() => undefined}
+            onToggleStudioAgent={() => undefined}
+            onRetryAutoSave={() => undefined}
+            onOpenCompilePreview={() => undefined}
+          />
+        </LocalizationProvider>,
+      );
+
+      const busyToggle = container.querySelector('[data-toggle-studio-agent="true"]');
+      expect(busyToggle?.getAttribute('data-studio-agent-busy')).toBe('true');
+      expect(busyToggle?.querySelector('.animate-spin')).not.toBeNull();
+      expect(busyToggle?.querySelector('.animate-pulse')).not.toBeNull();
+    } finally {
       disposeLanes();
       i18nCtrl.dispose();
     }
