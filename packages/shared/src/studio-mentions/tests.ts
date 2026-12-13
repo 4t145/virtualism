@@ -5,6 +5,7 @@ import {
   foldLayerStack,
   formatActorMention,
   formatCasMention,
+  formatImageModelMention,
   formatLayerMention,
   formatOpeningMention,
   formatProjectMention,
@@ -17,6 +18,7 @@ import {
   parseCasSha256,
   parseLayerId,
   parsePromptLayerDef,
+  STUDIO_IMAGE_MODEL_MENTION_PREFIX,
   sandboxUiLayoutModeSchema,
   sandboxUiSurfaceDefSchema,
   tokenizeStudioMentions,
@@ -54,6 +56,9 @@ describe('studio-mentions grammar and helpers', () => {
       '@opening:skyship-odyssey/opening-harbor',
     );
     expect(formatCasMention(SHA_A)).toBe(`@cas:${SHA_A}`);
+    expect(STUDIO_IMAGE_MODEL_MENTION_PREFIX).toBe('@image-model:');
+    expect(formatImageModelMention('google-gemini')).toBe('@image-model:google-gemini');
+    expect(formatImageModelMention('  auto  ')).toBe('@image-model:auto');
   });
 
   it('extracts and deduplicates @layer, @cas, and cas://sha256 references in appearance order', () => {
@@ -442,6 +447,142 @@ describe('studio-mentions grammar and helpers', () => {
     expect(detectActiveStudioAtQuery('hello @@', 8)).toBeUndefined();
     expect(detectActiveStudioAtQuery('@layer:el next', 10)).toBeUndefined();
     expect(detectActiveStudioAtQuery('plain text without mention', 10)).toBeUndefined();
+  });
+
+  it('formats, extracts, deduplicates, validates, and tokenizes @image-model:<routeId> mentions', () => {
+    expect(formatImageModelMention('siliconflow-images')).toBe('@image-model:siliconflow-images');
+    expect(formatImageModelMention(' local-comfyui ')).toBe('@image-model:local-comfyui');
+
+    const prompt = [
+      'Use @image-model:google-gemini, (@image-model:openai-images), and @image-model:auto.',
+      '中文场景：请用@image-model:siliconflow-images，帮我生成角色立绘（备选@image-model:dashscope-wanx）。',
+      'Local routes: @image-model:local-sd-webui and @image-model:local-comfyui.',
+      'Duplicate @image-model:google-gemini and @image-model:auto should deduplicate.',
+      `Invalid slugs: @image-model:UpperCase @image-model:-leading @image-model:.leading @image-model:foo/bar @image-model:__proto__ @image-model: @image-model:${'a'.repeat(65)} user@image-model:google-gemini`,
+    ].join('\n');
+
+    const extracted = extractStudioAssetMentions(prompt);
+    expect(extracted.layerIds).toEqual([]);
+    expect(extracted.casSha256s).toEqual([]);
+    expect(extracted.elements).toEqual([
+      {
+        kind: 'image-model',
+        category: 'image-models',
+        routeId: 'google-gemini',
+        canonical: '@image-model:google-gemini',
+      },
+      {
+        kind: 'image-model',
+        category: 'image-models',
+        routeId: 'openai-images',
+        canonical: '@image-model:openai-images',
+      },
+      {
+        kind: 'image-model',
+        category: 'image-models',
+        routeId: 'auto',
+        canonical: '@image-model:auto',
+      },
+      {
+        kind: 'image-model',
+        category: 'image-models',
+        routeId: 'siliconflow-images',
+        canonical: '@image-model:siliconflow-images',
+      },
+      {
+        kind: 'image-model',
+        category: 'image-models',
+        routeId: 'dashscope-wanx',
+        canonical: '@image-model:dashscope-wanx',
+      },
+      {
+        kind: 'image-model',
+        category: 'image-models',
+        routeId: 'local-sd-webui',
+        canonical: '@image-model:local-sd-webui',
+      },
+      {
+        kind: 'image-model',
+        category: 'image-models',
+        routeId: 'local-comfyui',
+        canonical: '@image-model:local-comfyui',
+      },
+    ]);
+
+    const cjkInput =
+      '@image-model:siliconflow-images，帮我生成角色立绘（也可回退到 @image-model:auto）。';
+    const cjkSegments = tokenizeStudioMentions(cjkInput);
+    expect(cjkSegments).toEqual([
+      {
+        kind: 'mention',
+        raw: '@image-model:siliconflow-images',
+        mention: {
+          kind: 'image-model',
+          category: 'image-models',
+          routeId: 'siliconflow-images',
+          canonical: '@image-model:siliconflow-images',
+        },
+      },
+      { kind: 'text', text: '，帮我生成角色立绘（也可回退到 ' },
+      {
+        kind: 'mention',
+        raw: '@image-model:auto',
+        mention: {
+          kind: 'image-model',
+          category: 'image-models',
+          routeId: 'auto',
+          canonical: '@image-model:auto',
+        },
+      },
+      { kind: 'text', text: '）。' },
+    ]);
+    expect(cjkSegments.map((s) => (s.kind === 'text' ? s.text : s.raw)).join('')).toBe(cjkInput);
+
+    const asciiPunct =
+      'Try (@image-model:google-gemini), @image-model:flux.v1., or @image-model:local-comfyui: ok.';
+    const asciiSegments = tokenizeStudioMentions(asciiPunct);
+    expect(asciiSegments).toEqual([
+      { kind: 'text', text: 'Try (' },
+      {
+        kind: 'mention',
+        raw: '@image-model:google-gemini',
+        mention: {
+          kind: 'image-model',
+          category: 'image-models',
+          routeId: 'google-gemini',
+          canonical: '@image-model:google-gemini',
+        },
+      },
+      { kind: 'text', text: '), ' },
+      {
+        kind: 'mention',
+        raw: '@image-model:flux.v1',
+        mention: {
+          kind: 'image-model',
+          category: 'image-models',
+          routeId: 'flux.v1',
+          canonical: '@image-model:flux.v1',
+        },
+      },
+      { kind: 'text', text: '., or ' },
+      {
+        kind: 'mention',
+        raw: '@image-model:local-comfyui',
+        mention: {
+          kind: 'image-model',
+          category: 'image-models',
+          routeId: 'local-comfyui',
+          canonical: '@image-model:local-comfyui',
+        },
+      },
+      { kind: 'text', text: ': ok.' },
+    ]);
+    expect(asciiSegments.map((s) => (s.kind === 'text' ? s.text : s.raw)).join('')).toBe(
+      asciiPunct,
+    );
+
+    const invalidOnly = 'Ignore @image-model:UpperCase and @image-model:foo/bar.';
+    expect(tokenizeStudioMentions(invalidOnly)).toEqual([{ kind: 'text', text: invalidOnly }]);
   });
 });
 

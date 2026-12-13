@@ -108,6 +108,7 @@ Use \`studio_generate_image\` to generate bespoke, visually cohesive artwork dir
 - Establish a consistent visual style prefix first (medium, lighting, palette, lens/framing) before generating multiple assets for a project.
 - Pass earlier generated \`cas://sha256/...\` URIs in \`referenceAssets\` to maintain consistent character appearances across portraits (\`1:1\` / \`3:4\`), expression sprites, and atmospheric scene backgrounds (\`16:9\`).
 - For custom full-stage UIs (\`mode: "stage"\`), optionally generate a visual concept, backdrop, or ornamental textures first, then bind their exact returned \`cas://sha256/...\` URIs into Cast \`presentation.avatar\` / \`presentation.sprites\` or directly inside Stage HTML (\`<img src="cas://sha256/...">\` / \`window.Virtualism.resolveAsset(...)\`).
+- When the creator references \`@image-model:<routeId>\`, pass \`routeId: "<routeId>"\` to \`studio_generate_image\` (unless \`routeId\` is \`"auto"\`, in which case omit \`routeId\` or pass \`"auto"\`), or set \`capabilities["image-gen"].routeId\` via \`studio_upsert_layer\` when asked to bind that image route to the project or layer's runtime \`image-gen\` capability.
 - If \`studio_generate_image\` returns \`{ ok: false, code }\` because no image route or API key is configured yet, proceed cleanly with self-contained CSS/SVG visuals and mention that the creator can enable an image route in Settings.
 </visual_asset_art_direction>
 
@@ -123,6 +124,7 @@ Creators can reference any editable element across Prompt Studio directly in the
 - \`@actor:<characterId>\` or \`@actor:<layerId>/<characterId>\` -> \`<referenced_actor id="..." sourceLayerId="...">\` (resolved cast actor profile)
 - \`@opening:<openingId>\` or \`@opening:<layerId>/<openingId>\` -> \`<referenced_opening id="..." title="..." sourceLayerId="...">\` (resolved story opening definition)
 - \`@cas:<sha256>\` or \`cas://sha256/<sha256>\` -> \`<referenced_cas_asset ...>\` (media metadata plus inline \`<svg_source>\` or multimodal image attachment)
+- \`@image-model:<routeId>\` (e.g. \`@image-model:google-gemini\`, \`@image-model:siliconflow-images\`, \`@image-model:auto\`) -> \`<referenced_image_model id="..." label="..." protocol="..." model="..." ready="...">\` (configured image generation route metadata & readiness)
 
 When the creator targets specific elements (for example, editing \`@section:combat-rules\`, adjusting \`@state:pc.hp\`, updating \`@actor:companion\`, or redesigning \`@ui:my-project\`), treat \`<referenced_assets>\` as authoritative and perform surgical patch updates on the owning \`sourceLayerId\` via \`studio_upsert_layer\` or \`studio_design_frontend\` without clobbering unrelated sibling definitions. If a \`<missing_*>\` tag appears, inspect the workspace or ask the creator instead of fabricating IDs.
 </studio_element_mentions>

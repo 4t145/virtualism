@@ -24,6 +24,7 @@ import type {
   VirtualismPromptsService,
 } from '@virtualism/prompt-composer';
 import {
+  AUTO_IMAGE_ROUTE_ID,
   assertNever,
   type CapabilityConfigValue,
   type CasSha256,
@@ -33,6 +34,7 @@ import {
   type FoldedLayerComposition,
   foldLayerStack,
   formatCasAssetUri,
+  type ImageGenConfigSnapshot,
   inferSectionSlotFromLegacyOrder,
   inspectLayerPrimitives,
   isTopLevelProject,
@@ -942,6 +944,33 @@ function hydrateLayerOrProjectMention(
   return `  <referenced_layer id="${escapeXmlAttr(layer.id)}" kind="${escapeXmlAttr(kind)}">${escapeXmlText(JSON.stringify(layer))}</referenced_layer>`;
 }
 
+function hydrateImageModelMention(
+  imageGenConfig: Readonly<ImageGenConfigSnapshot> | undefined,
+  mention: Extract<ParsedStudioElementMention, { readonly kind: 'image-model' }>,
+): string {
+  if (mention.routeId === AUTO_IMAGE_ROUTE_ID) {
+    if (imageGenConfig === undefined) {
+      return `  <missing_image_model id="${AUTO_IMAGE_ROUTE_ID}" reason="service_unavailable" />`;
+    }
+    const attrs = [
+      `id="${AUTO_IMAGE_ROUTE_ID}"`,
+      `defaultRouteId="${escapeXmlAttr(imageGenConfig.defaultRouteId)}"`,
+      ...(imageGenConfig.effectiveRouteId !== undefined
+        ? [`effectiveRouteId="${escapeXmlAttr(imageGenConfig.effectiveRouteId)}"`]
+        : []),
+      `ready="${String(imageGenConfig.effectiveRouteId !== undefined)}"`,
+    ];
+    return `  <referenced_image_model ${attrs.join(' ')} />`;
+  }
+
+  const status = imageGenConfig?.routes.find((r) => r.route.id === mention.routeId);
+  if (status === undefined) {
+    return `  <missing_image_model id="${escapeXmlAttr(mention.routeId)}" />`;
+  }
+
+  return `  <referenced_image_model id="${escapeXmlAttr(status.route.id)}" label="${escapeXmlAttr(status.route.label)}" protocol="${escapeXmlAttr(status.route.protocol)}" model="${escapeXmlAttr(status.route.model)}" enabled="${String(status.route.enabled)}" credentialConfigured="${String(status.credentialConfigured)}" ready="${String(status.ready)}" isDefault="${String(imageGenConfig?.defaultRouteId === status.route.id)}" />`;
+}
+
 /**
  * Orchestrates Virtualism Studio Agent sessions (`studio/createSession`,
  * `studio/setWorkspaceContext`), scoped Studio tools, and multimodal `@layer` / `@cas`
@@ -1172,8 +1201,8 @@ export class VirtualismStudioAgent {
   /**
    * Pre-step hydration hook appending `<studio_workspace_focus>` plus fine-grained hydrated
    * editable-element references (`@project`, `@layer`, `@section`, `@trigger`, `@state`, `@table`,
-   * `@script`, `@ui`, `@actor`, `@opening`) and `@cas:<sha256>` / `cas://sha256/<sha256>` media
-   * metadata + raster `ImageBlock`s.
+   * `@script`, `@ui`, `@actor`, `@opening`, `@image-model`) and `@cas:<sha256>` / `cas://sha256/<sha256>`
+   * media metadata + raster `ImageBlock`s.
    */
   async augmentPreStepMessages(
     input: Readonly<StudioAgentPreStepInput>,
@@ -1281,6 +1310,22 @@ export class VirtualismStudioAgent {
 
     const hasNonCasMentions = mentions.elements.some((m) => m.kind !== 'cas');
     if (hasNonCasMentions) {
+      let imageGenConfig: ImageGenConfigSnapshot | undefined;
+      if (mentions.elements.some((m) => m.kind === 'image-model')) {
+        const imageGen = this.deps.getImageGen?.() ?? this.deps.imageGen;
+        if (imageGen !== undefined) {
+          try {
+            imageGenConfig = await imageGen.getConfig(input.signal);
+          } catch (err: unknown) {
+            if (input.signal.aborted) {
+              throw err;
+            }
+            // Fall back to missing_image_model tags when image-gen config lookup fails.
+          }
+          input.signal.throwIfAborted();
+        }
+      }
+
       const activeFolded =
         studioLock?.activeProjectId !== undefined
           ? resolveFoldedForLayer(studioLock.activeProjectId)
@@ -1361,6 +1406,10 @@ export class VirtualismStudioAgent {
           }
           case 'opening': {
             assetLines.push(hydrateOpeningMention(scope, mention));
+            break;
+          }
+          case 'image-model': {
+            assetLines.push(hydrateImageModelMention(imageGenConfig, mention));
             break;
           }
           default:

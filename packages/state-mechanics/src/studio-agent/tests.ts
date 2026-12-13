@@ -29,6 +29,7 @@ import {
   type CasSha256,
   DomainError,
   formatCasAssetUri,
+  type ImageGenConfigSnapshot,
   type ImageGenGenerateInput,
   type LayerId,
   type MediaAssetSummary,
@@ -1536,6 +1537,240 @@ describe('VirtualismStudioAgent, scoped Studio tools, and multimodal hydration',
     expect(prompt).toContain('<visual_asset_art_direction>');
     expect(prompt).toContain('studio_generate_image');
     expect(prompt).toContain('"image-gen"');
+    expect(prompt).toContain('@image-model:<routeId>');
+    expect(prompt).toContain('<referenced_image_model');
+    expect(prompt).toContain('capabilities["image-gen"].routeId');
+  });
+
+  it('hydrates @image-model:<routeId> mentions lazily with route metadata, auto routing, and missing fallbacks', async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), 'vt-studio-img-mention-test-'));
+    const { ctx } = await bootBaseContext();
+    const fakeAgents = createFakeAgentRegistry(ctx);
+
+    try {
+      const assets = createInMemoryAssets();
+      let configCalls = 0;
+      let currentSnapshot: ImageGenConfigSnapshot = {
+        defaultRouteId: 'google-gemini',
+        effectiveRouteId: 'google-gemini',
+        routes: [
+          {
+            route: {
+              id: 'google-gemini',
+              label: 'Google Gemini Image',
+              protocol: 'google-gemini',
+              enabled: true,
+              baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+              model: 'gemini-2.5-flash-image',
+              apiKeyEnv: 'GEMINI_API_KEY',
+            },
+            builtin: true,
+            credentialConfigured: true,
+            ready: true,
+          },
+          {
+            route: {
+              id: 'siliconflow-images',
+              label: 'SiliconFlow Flux',
+              protocol: 'openai-images',
+              enabled: true,
+              baseUrl: 'https://api.siliconflow.cn/v1',
+              model: 'black-forest-labs/FLUX.1-schnell',
+              apiKeyEnv: 'SILICONFLOW_API_KEY',
+            },
+            builtin: true,
+            credentialConfigured: false,
+            ready: false,
+          },
+        ],
+      };
+      let shouldThrowConfig = false;
+
+      const mockImageGen: VirtualismImageGenFace = {
+        async getConfig(signal) {
+          signal?.throwIfAborted();
+          configCalls += 1;
+          if (shouldThrowConfig) {
+            throw new Error('config store unavailable');
+          }
+          return currentSnapshot;
+        },
+        async saveRoute() {
+          return currentSnapshot;
+        },
+        async deleteRoute() {
+          return currentSnapshot;
+        },
+        async setDefaultRoute() {
+          return currentSnapshot;
+        },
+        async generate() {
+          throw new Error('not called in hydration test');
+        },
+      };
+
+      let imageGenRef: VirtualismImageGenFace | undefined = mockImageGen;
+
+      const studioAgent = new VirtualismStudioAgent({
+        assets: assets.service,
+        prompts: ctx.virtualismPrompts,
+        sessions: ctx.sessions,
+        agents: fakeAgents.registry,
+        sandboxRunner: new SandboxScriptRunner(),
+        getImageGen: () => imageGenRef,
+        sessionCwd: join(tempDir, 'studio-cwd'),
+      });
+
+      const created = await studioAgent.createSession({}, new AbortController().signal);
+      const studioSession = ctx.sessions.get(created.sessionId);
+      if (studioSession === undefined) {
+        throw new Error('Expected studio session');
+      }
+
+      // 1. Prompts without @image-model: never call imageGen.getConfig
+      await studioAgent.augmentPreStepMessages({
+        session: studioSession,
+        turn: 1,
+        step: 1,
+        messages: [
+          createUserMessage({
+            content: [{ type: 'text', text: 'Inspect @layer:missing-layer without image models.' }],
+            source: { kind: 'user' },
+          }),
+        ],
+        signal: new AbortController().signal,
+      });
+      expect(configCalls).toBe(0);
+
+      // 2. Multiple @image-model mentions fetch getConfig exactly once and hydrate configured, auto, and missing routes
+      const multiMentionAug = await studioAgent.augmentPreStepMessages({
+        session: studioSession,
+        turn: 2,
+        step: 1,
+        messages: [
+          createUserMessage({
+            content: [
+              {
+                type: 'text',
+                text: 'Generate with @image-model:google-gemini, fallback @image-model:siliconflow-images，也检查 @image-model:auto 和 @image-model:nonexistent-route。',
+              },
+            ],
+            source: { kind: 'user' },
+          }),
+        ],
+        signal: new AbortController().signal,
+      });
+      expect(configCalls).toBe(1);
+
+      const multiText = extractTextContent(multiMentionAug[1]?.content ?? []);
+      expect(multiText).toContain(
+        '<referenced_image_model id="google-gemini" label="Google Gemini Image" protocol="google-gemini" model="gemini-2.5-flash-image" enabled="true" credentialConfigured="true" ready="true" isDefault="true" />',
+      );
+      expect(multiText).toContain(
+        '<referenced_image_model id="siliconflow-images" label="SiliconFlow Flux" protocol="openai-images" model="black-forest-labs/FLUX.1-schnell" enabled="true" credentialConfigured="false" ready="false" isDefault="false" />',
+      );
+      expect(multiText).toContain(
+        '<referenced_image_model id="auto" defaultRouteId="google-gemini" effectiveRouteId="google-gemini" ready="true" />',
+      );
+      expect(multiText).toContain('<missing_image_model id="nonexistent-route" />');
+
+      // 3. @image-model:auto without an effectiveRouteId omits effectiveRouteId and sets ready="false"
+      currentSnapshot = {
+        defaultRouteId: 'auto',
+        routes: [],
+      };
+      const autoNotReadyAug = await studioAgent.augmentPreStepMessages({
+        session: studioSession,
+        turn: 3,
+        step: 1,
+        messages: [
+          createUserMessage({
+            content: [{ type: 'text', text: 'Check @image-model:auto readiness.' }],
+            source: { kind: 'user' },
+          }),
+        ],
+        signal: new AbortController().signal,
+      });
+      expect(configCalls).toBe(2);
+      const autoNotReadyText = extractTextContent(autoNotReadyAug[1]?.content ?? []);
+      expect(autoNotReadyText).toContain(
+        '<referenced_image_model id="auto" defaultRouteId="auto" ready="false" />',
+      );
+      expect(autoNotReadyText).not.toContain('effectiveRouteId=');
+
+      // 4. Non-abort getConfig errors degrade gracefully to missing_image_model tags
+      shouldThrowConfig = true;
+      const errFallbackAug = await studioAgent.augmentPreStepMessages({
+        session: studioSession,
+        turn: 4,
+        step: 1,
+        messages: [
+          createUserMessage({
+            content: [
+              { type: 'text', text: 'Use @image-model:auto and @image-model:google-gemini.' },
+            ],
+            source: { kind: 'user' },
+          }),
+        ],
+        signal: new AbortController().signal,
+      });
+      const errFallbackText = extractTextContent(errFallbackAug[1]?.content ?? []);
+      expect(errFallbackText).toContain(
+        '<missing_image_model id="auto" reason="service_unavailable" />',
+      );
+      expect(errFallbackText).toContain('<missing_image_model id="google-gemini" />');
+
+      // 5. Absent imageGen service emits service_unavailable for auto and missing_image_model for explicit route
+      shouldThrowConfig = false;
+      imageGenRef = undefined;
+      const unavailableAug = await studioAgent.augmentPreStepMessages({
+        session: studioSession,
+        turn: 5,
+        step: 1,
+        messages: [
+          createUserMessage({
+            content: [
+              { type: 'text', text: 'Try @image-model:auto or @image-model:google-gemini.' },
+            ],
+            source: { kind: 'user' },
+          }),
+        ],
+        signal: new AbortController().signal,
+      });
+      const unavailableText = extractTextContent(unavailableAug[1]?.content ?? []);
+      expect(unavailableText).toContain(
+        '<missing_image_model id="auto" reason="service_unavailable" />',
+      );
+      expect(unavailableText).toContain('<missing_image_model id="google-gemini" />');
+
+      // 6. Abort errors during getConfig propagate rather than being swallowed
+      const abortController = new AbortController();
+      imageGenRef = {
+        ...mockImageGen,
+        async getConfig() {
+          abortController.abort(new Error('turn aborted'));
+          throw abortController.signal.reason;
+        },
+      };
+      await expect(
+        studioAgent.augmentPreStepMessages({
+          session: studioSession,
+          turn: 6,
+          step: 1,
+          messages: [
+            createUserMessage({
+              content: [{ type: 'text', text: 'Use @image-model:google-gemini.' }],
+              source: { kind: 'user' },
+            }),
+          ],
+          signal: abortController.signal,
+        }),
+      ).rejects.toThrow('turn aborted');
+    } finally {
+      fakeAgents.detachAll();
+      await ctx.fiber.dispose();
+      rmSync(tempDir, { recursive: true, force: true });
+    }
   });
 
   it('executes studio_generate_image cleanly for configured and unconfigured imageGen services', async () => {

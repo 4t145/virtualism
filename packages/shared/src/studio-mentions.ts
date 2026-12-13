@@ -20,6 +20,7 @@ export const STUDIO_UI_MENTION_PREFIX = '@ui:' as const;
 export const STUDIO_ACTOR_MENTION_PREFIX = '@actor:' as const;
 export const STUDIO_OPENING_MENTION_PREFIX = '@opening:' as const;
 export const STUDIO_CAS_MENTION_PREFIX = '@cas:' as const;
+export const STUDIO_IMAGE_MODEL_MENTION_PREFIX = '@image-model:' as const;
 
 export type StudioMentionCategory =
   | 'sections'
@@ -28,7 +29,8 @@ export type StudioMentionCategory =
   | 'scripts'
   | 'capabilities'
   | 'layers'
-  | 'media';
+  | 'media'
+  | 'image-models';
 
 export type StudioElementMentionKind =
   | 'project'
@@ -41,7 +43,8 @@ export type StudioElementMentionKind =
   | 'ui'
   | 'actor'
   | 'opening'
-  | 'cas';
+  | 'cas'
+  | 'image-model';
 
 export type ParsedStudioElementMention =
   | {
@@ -116,6 +119,12 @@ export type ParsedStudioElementMention =
       readonly category: 'media';
       readonly sha256: CasSha256;
       readonly canonical: string;
+    }
+  | {
+      readonly kind: 'image-model';
+      readonly category: 'image-models';
+      readonly routeId: string;
+      readonly canonical: string;
     };
 
 export type StudioPromptSegment =
@@ -170,7 +179,7 @@ const FORBIDDEN_ELEMENT_KEYS: ReadonlySet<string> = new Set([
 // matching a truncated prefix, while stopping before CJK chars, whitespace, and enclosing
 // punctuation such as `,`, `;`, `)`, `]`, `"`, `'`, or `` ` ``.
 const STUDIO_MENTION_TOKEN_PATTERN =
-  /(?<![A-Za-z0-9_])(?:@(project|layer|section|trigger|state|table|script|ui|actor|opening|cas):|cas:\/\/sha256\/)([#$%&+\-./0-9:=@A-Z\\^_a-z|~]+)/g;
+  /(?<![A-Za-z0-9_])(?:@(project|layer|section|trigger|state|table|script|ui|actor|opening|cas|image-model):|cas:\/\/sha256\/)([#$%&+\-./0-9:=@A-Z\\^_a-z|~]+)/g;
 
 const TRAILING_PUNCTUATION_PATTERN = /[.:]+$/;
 const WHITESPACE_CHAR_PATTERN = /\s/;
@@ -221,6 +230,10 @@ export function formatOpeningMention(openingId: string, layerId?: LayerId): stri
 
 export function formatCasMention(sha256: CasSha256): string {
   return `${STUDIO_CAS_MENTION_PREFIX}${sha256}`;
+}
+
+export function formatImageModelMention(routeId: string): string {
+  return `${STUDIO_IMAGE_MODEL_MENTION_PREFIX}${routeId.trim()}`;
 }
 
 function isValidElementId(value: string): boolean {
@@ -283,6 +296,7 @@ function parseMentionKind(raw: string | undefined): StudioElementMentionKind | u
     case 'actor':
     case 'opening':
     case 'cas':
+    case 'image-model':
       return raw;
     default:
       return undefined;
@@ -347,6 +361,18 @@ function parseMentionBody(
         category: 'media',
         sha256,
         canonical: formatCasMention(sha256),
+      };
+    }
+
+    case 'image-model': {
+      if (!SLUG_ID_PATTERN.test(body)) {
+        return undefined;
+      }
+      return {
+        kind: 'image-model',
+        category: 'image-models',
+        routeId: body,
+        canonical: formatImageModelMention(body),
       };
     }
 
@@ -509,7 +535,7 @@ export function tokenizeStudioMentions(text: string): readonly StudioPromptSegme
 /**
  * Extracts canonical Studio editable-element references (`@project:`, `@layer:`, `@section:`,
  * `@trigger:`, `@state:`, `@table:`, `@script:`, `@ui:`, `@actor:`, `@opening:`, `@cas:`,
- * and `cas://sha256/...`) deduplicated in appearance order while ignoring invalid tokens.
+ * `@image-model:`, and `cas://sha256/...`) deduplicated in appearance order while ignoring invalid tokens.
  */
 export function extractStudioAssetMentions(text: string): StudioAssetMentions {
   const elements: ParsedStudioElementMention[] = [];
