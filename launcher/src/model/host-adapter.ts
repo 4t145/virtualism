@@ -90,6 +90,7 @@ export interface LauncherHostAdapter {
   readSymlink(filePath: string): Promise<string | null>;
   isDirectory(filePath: string): Promise<boolean>;
   mkdir(dirPath: string): Promise<void>;
+  rmdir(dirPath: string): Promise<void>;
   unlink(filePath: string): Promise<void>;
   readTextFile(filePath: string): Promise<string>;
   writeTextFile(filePath: string, content: string): Promise<void>;
@@ -760,6 +761,16 @@ export function createDesktopHostAdapter(): LauncherHostAdapter {
     async mkdir(dirPath: string): Promise<void> {
       await fs.mkdir(dirPath, { recursive: true });
     },
+    async rmdir(dirPath: string): Promise<void> {
+      try {
+        await fs.rmdir(dirPath);
+      } catch (error) {
+        if (getErrorCode(error) === 'ENOENT') {
+          return;
+        }
+        throw error;
+      }
+    },
     async unlink(filePath: string): Promise<void> {
       try {
         await fs.unlink(filePath);
@@ -1058,6 +1069,14 @@ export function createTestBridgeHostAdapter(): LauncherHostAdapter {
   const appRootReadOnly = params['appRootReadOnly'] === 'true';
   const autoAnnounceUrl =
     typeof params['autoAnnounceUrl'] === 'string' ? params['autoAnnounceUrl'] : null;
+  const localBundleMetaJson =
+    typeof params['localBundleMetaJson'] === 'string' ? params['localBundleMetaJson'] : null;
+  const updateManifestJson =
+    typeof params['updateManifestJson'] === 'string' ? params['updateManifestJson'] : null;
+  const updateBundleContent =
+    typeof params['updateBundleContent'] === 'string'
+      ? params['updateBundleContent']
+      : 'virtualism-test-update-archive';
   const probeLatencies = parseTestProbeLatencies(params['probeLatenciesJson']);
 
   const effectiveAppRoot = discoveredAppRootPath.length > 0 ? discoveredAppRootPath : appRootPath;
@@ -1115,6 +1134,22 @@ export function createTestBridgeHostAdapter(): LauncherHostAdapter {
         joinPosix(effectiveAppRoot, 'node_modules', '@deepseek-ai', 'dsh', 'package.json'),
         '{}',
       );
+    }
+    if (localBundleMetaJson !== null && localBundleMetaJson.trim().length > 0) {
+      files.set(joinPosix(effectiveAppRoot, 'virtualism-bundle.json'), localBundleMetaJson);
+      if (depsInstalled) {
+        try {
+          const parsedMeta = JSON.parse(localBundleMetaJson) as Record<string, unknown>;
+          if (typeof parsedMeta['depsHash'] === 'string' && parsedMeta['depsHash'].length > 0) {
+            files.set(
+              joinPosix(effectiveAppRoot, '.vt-installed-deps-hash'),
+              parsedMeta['depsHash'],
+            );
+          }
+        } catch (error) {
+          console.debug('Ignoring invalid test localBundleMetaJson', error);
+        }
+      }
     }
   }
 
@@ -1236,6 +1271,10 @@ export function createTestBridgeHostAdapter(): LauncherHostAdapter {
       assertWritablePath(dirPath);
       dirs.add(dirPath);
     },
+    async rmdir(dirPath: string): Promise<void> {
+      assertWritablePath(dirPath);
+      dirs.delete(dirPath);
+    },
     async unlink(filePath: string): Promise<void> {
       assertWritablePath(filePath);
       files.delete(filePath);
@@ -1298,13 +1337,18 @@ export function createTestBridgeHostAdapter(): LauncherHostAdapter {
       }
       return [...names].sort();
     },
-    async fetchText(url: string): Promise<HttpTextResponse> {
-      const response = await fetch(url);
-      const text = await response.text();
+    async fetchText(_url: string): Promise<HttpTextResponse> {
+      if (updateManifestJson !== null && updateManifestJson.trim().length > 0) {
+        return {
+          ok: true,
+          status: 200,
+          text: updateManifestJson,
+        };
+      }
       return {
-        ok: response.ok,
-        status: response.status,
-        text,
+        ok: false,
+        status: 404,
+        text: 'Not Found',
       };
     },
     async probeUrlHead(url: string): Promise<HttpProbeResult> {
@@ -1315,6 +1359,17 @@ export function createTestBridgeHostAdapter(): LauncherHostAdapter {
         : { ok: false, status: 0, latencyMs: DEFAULT_HTTP_PROBE_TIMEOUT_MS };
     },
     async runCommand(command: string, args: readonly string[]): Promise<CommandRunOutput> {
+      if (command === 'curl' || command === 'curl.exe') {
+        if (updateManifestJson !== null && updateManifestJson.trim().length > 0) {
+          return { code: 0, signal: null, stdout: updateManifestJson, stderr: '' };
+        }
+        return {
+          code: 22,
+          signal: null,
+          stdout: '',
+          stderr: 'curl: (22) The requested URL returned error: 404',
+        };
+      }
       if (args[0] === '--version') {
         if (nodeSource === 'none') {
           throw new LauncherDomainError('ENOENT', `Command not found: ${command}`);
@@ -1342,6 +1397,8 @@ export function createTestBridgeHostAdapter(): LauncherHostAdapter {
     ): ProcessHandle {
       const pid = nextPid;
       nextPid += 1;
+      const isUtilityCmd =
+        command === 'curl' || command === 'curl.exe' || command === 'tar' || command === 'tar.exe';
       const { handle, controller } = createFakeProcessHandle(
         {
           pid,
@@ -1358,8 +1415,56 @@ export function createTestBridgeHostAdapter(): LauncherHostAdapter {
           }
         },
       );
+      if (command === 'curl' || command === 'curl.exe') {
+        const outIdx = args.indexOf('-o');
+        const outputPath = outIdx >= 0 ? args[outIdx + 1] : undefined;
+        if (outputPath !== undefined) {
+          const encoded = textEncoder.encode(updateBundleContent);
+          binaryFiles.set(outputPath, encoded);
+          files.set(outputPath, updateBundleContent);
+        }
+        queueMicrotask(() => {
+          controller.emitExit({ code: 0, signal: null });
+        });
+        return handle;
+      }
+      if (command === 'tar' || command === 'tar.exe') {
+        const destIdx = args.indexOf('-C');
+        const destDir = destIdx >= 0 ? args[destIdx + 1] : undefined;
+        if (destDir !== undefined) {
+          dirs.add(destDir);
+          files.set(
+            joinPosix(destDir, 'package.json'),
+            JSON.stringify({ name: 'virtualism-standalone-runtime', private: true }),
+          );
+          files.set(
+            joinPosix(destDir, 'packages', 'bundle', 'bin', 'virtualism.mjs'),
+            '#!/usr/bin/env node',
+          );
+          if (updateManifestJson !== null && updateManifestJson.trim().length > 0) {
+            try {
+              const parsedManifest = JSON.parse(updateManifestJson) as Record<string, unknown>;
+              files.set(
+                joinPosix(destDir, 'virtualism-bundle.json'),
+                JSON.stringify({
+                  schemaVersion: 1,
+                  version: parsedManifest['version'],
+                  buildId: parsedManifest['buildId'],
+                  depsHash: parsedManifest['depsHash'],
+                }),
+              );
+            } catch (error) {
+              console.debug('Ignoring invalid test updateManifestJson during tar stub', error);
+            }
+          }
+        }
+        queueMicrotask(() => {
+          controller.emitExit({ code: 0, signal: null });
+        });
+        return handle;
+      }
       activeProcess = controller;
-      if (autoAnnounceUrl !== null && !isNpmInstallCommand(command, args)) {
+      if (autoAnnounceUrl !== null && !isUtilityCmd && !isNpmInstallCommand(command, args)) {
         queueMicrotask(() => {
           if (!controller.killed) {
             controller.emitStdout(`Virtualism WebApp ready at ${autoAnnounceUrl}`);

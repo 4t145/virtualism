@@ -1,19 +1,27 @@
 import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { crc32, deflateRawSync, inflateRawSync } from 'node:zlib';
+import { crc32, deflateRawSync, gzipSync, inflateRawSync } from 'node:zlib';
 import { Data, NtExecutable, NtExecutableResource, Resource } from 'resedit';
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(SCRIPT_DIR, '..');
 const DIST_WINDOWS_DIR = path.join(REPO_ROOT, 'dist', 'windows');
+const DIST_RELEASE_DIR = path.join(REPO_ROOT, 'dist', 'release');
 const RELEASE_DIR = path.join(DIST_WINDOWS_DIR, 'Virtualism');
 const RELEASE_EXE_PATH = path.join(RELEASE_DIR, 'Virtualism.exe');
 const RELEASE_APP_DIR = path.join(RELEASE_DIR, 'app');
 const RELEASE_ZIP_PATH = path.join(DIST_WINDOWS_DIR, 'Virtualism-windows-x64.zip');
+const RELEASE_BUNDLE_FILENAME = 'virtualism-app-bundle.tar.gz';
+const RELEASE_BUNDLE_PATH = path.join(DIST_RELEASE_DIR, RELEASE_BUNDLE_FILENAME);
+const RELEASE_MANIFEST_FILENAME = 'virtualism-update-manifest.json';
+const RELEASE_MANIFEST_PATH = path.join(DIST_RELEASE_DIR, RELEASE_MANIFEST_FILENAME);
+const BUNDLE_META_FILENAME = 'virtualism-bundle.json';
+const GITHUB_RELEASES_LATEST_URL = 'https://github.com/4t145/virtualism/releases/latest';
 const LAUNCHER_DIR = path.join(REPO_ROOT, 'launcher');
 const LAUNCHER_ICON_PNG = path.join(LAUNCHER_DIR, 'assets', 'icon.png');
 const LAUNCHER_MANIFEST_PATH = path.join(LAUNCHER_DIR, 'nsh.json');
@@ -107,13 +115,20 @@ function parseLauncherVersion() {
   const raw = typeof manifest.version === 'string' ? manifest.version.trim() : '0.1.0';
   const match = /^(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?/.exec(raw);
   if (match === null) {
-    return { major: 0, minor: 1, patch: 0, build: 0, text: '0.1.0.0' };
+    return { major: 0, minor: 1, patch: 0, build: 0, semver: '0.1.0', text: '0.1.0.0' };
   }
   const major = Number.parseInt(match[1] ?? '0', 10);
   const minor = Number.parseInt(match[2] ?? '1', 10);
   const patch = Number.parseInt(match[3] ?? '0', 10);
   const build = Number.parseInt(match[4] ?? '0', 10);
-  return { major, minor, patch, build, text: `${major}.${minor}.${patch}.${build}` };
+  return {
+    major,
+    minor,
+    patch,
+    build,
+    semver: `${major}.${minor}.${patch}`,
+    text: `${major}.${minor}.${patch}.${build}`,
+  };
 }
 
 /**
@@ -731,6 +746,76 @@ async function stageWindowsAppPayload() {
   }
 }
 
+function canonicalizeJsonValue(value) {
+  if (Array.isArray(value)) {
+    return value.map((item) => canonicalizeJsonValue(item));
+  }
+  if (typeof value === 'object' && value !== null) {
+    const sorted = {};
+    for (const key of Object.keys(value).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) {
+      sorted[key] = canonicalizeJsonValue(value[key]);
+    }
+    return sorted;
+  }
+  return value;
+}
+
+/**
+ * Computes deterministic `virtualism-bundle.json` identity metadata over all staged files in
+ * `appDir` (excluding `virtualism-bundle.json` itself): `buildId` covers sorted relative paths
+ * and bytes, while `depsHash` covers root and workspace `package.json` dependency graphs.
+ */
+export async function computeBundleMetadata(appDir, version, builtAt = new Date().toISOString()) {
+  const files = await collectFilesSorted(appDir);
+  const buildHash = createHash('sha256');
+  const depsHash = createHash('sha256');
+
+  for (const { fullPath } of files) {
+    const relPosix = path.relative(appDir, fullPath).split(path.sep).join('/');
+    if (relPosix === BUNDLE_META_FILENAME) {
+      continue;
+    }
+    const rawBytes = await fsp.readFile(fullPath);
+    buildHash.update(relPosix, 'utf8');
+    buildHash.update('\0');
+    buildHash.update(rawBytes);
+    buildHash.update('\0');
+
+    if (path.basename(fullPath) === 'package.json') {
+      const parsed = JSON.parse(rawBytes.toString('utf8'));
+      const depSlice = canonicalizeJsonValue({
+        dependencies: parsed.dependencies ?? {},
+        optionalDependencies: parsed.optionalDependencies ?? {},
+        peerDependencies: parsed.peerDependencies ?? {},
+        overrides: parsed.overrides ?? {},
+        workspaces: parsed.workspaces ?? [],
+      });
+      depsHash.update(relPosix, 'utf8');
+      depsHash.update('\0');
+      depsHash.update(JSON.stringify(depSlice), 'utf8');
+      depsHash.update('\0');
+    }
+  }
+
+  return {
+    schemaVersion: 1,
+    version,
+    buildId: buildHash.digest('hex').slice(0, 16).toLowerCase(),
+    depsHash: depsHash.digest('hex').slice(0, 16).toLowerCase(),
+    builtAt,
+  };
+}
+
+async function writeBundleMetadata(appDir, version) {
+  const metadata = await computeBundleMetadata(appDir, version);
+  await fsp.writeFile(
+    path.join(appDir, BUNDLE_META_FILENAME),
+    `${JSON.stringify(metadata, null, 2)}\n`,
+    'utf8',
+  );
+  return metadata;
+}
+
 function locateCoLocatedNpmCli() {
   const realNode = fs.realpathSync(process.execPath);
   const candidateNodePaths = [realNode, process.execPath];
@@ -1069,6 +1154,194 @@ async function verifyZipArchive(zipPath, requiredEntries) {
   }
 }
 
+function writeOctalField(header, offset, length, value) {
+  const octal = Math.max(0, value)
+    .toString(8)
+    .padStart(length - 1, '0');
+  header.write(`${octal}\0`, offset, length, 'ascii');
+}
+
+function formatPaxRecord(key, value) {
+  const body = ` ${key}=${value}\n`;
+  const bodyBytes = Buffer.byteLength(body, 'utf8');
+  let total = bodyBytes + 1;
+  while (total !== bodyBytes + String(total).length) {
+    total = bodyBytes + String(total).length;
+  }
+  return Buffer.from(`${total}${body}`, 'utf8');
+}
+
+function splitUstarName(entryName) {
+  if (/[^\x20-\x7e]/.test(entryName)) {
+    return null;
+  }
+  if (entryName.length <= 100) {
+    return { prefix: '', name: entryName };
+  }
+  if (entryName.length > 256) {
+    return null;
+  }
+  // Find the rightmost slash that keeps prefix <= 155 and suffix <= 100.
+  for (let idx = Math.min(155, entryName.length - 1); idx > 0; idx -= 1) {
+    if (entryName[idx] === '/') {
+      const prefix = entryName.slice(0, idx);
+      const name = entryName.slice(idx + 1);
+      if (prefix.length <= 155 && name.length > 0 && name.length <= 100) {
+        return { prefix, name };
+      }
+    }
+  }
+  return null;
+}
+
+function buildTarHeaderBlock(name, prefix, size, mode, typeflag) {
+  const header = Buffer.alloc(512, 0);
+  header.write(name, 0, Math.min(100, Buffer.byteLength(name, 'utf8')), 'utf8');
+  writeOctalField(header, 100, 8, mode);
+  writeOctalField(header, 108, 8, 0); // uid
+  writeOctalField(header, 116, 8, 0); // gid
+  writeOctalField(header, 124, 12, size);
+  writeOctalField(header, 136, 12, 0); // deterministic mtime = Unix epoch 0
+  header.fill(0x20, 148, 156); // checksum placeholder spaces
+  header.write(typeflag, 156, 1, 'ascii');
+  header.write('ustar\0', 257, 6, 'ascii');
+  header.write('00', 263, 2, 'ascii');
+  if (prefix.length > 0) {
+    header.write(prefix, 345, Math.min(155, Buffer.byteLength(prefix, 'utf8')), 'utf8');
+  }
+
+  let checksum = 0;
+  for (let i = 0; i < 512; i += 1) {
+    checksum += header[i] ?? 0;
+  }
+  const chksumStr = `${checksum.toString(8).padStart(6, '0')}\0 `;
+  header.write(chksumStr, 148, 8, 'ascii');
+  return header;
+}
+
+function padTarBlock(buf) {
+  const rem = buf.length % 512;
+  if (rem === 0) {
+    return buf;
+  }
+  return Buffer.concat([buf, Buffer.alloc(512 - rem, 0)]);
+}
+
+function appendTarEntry(chunks, entryName, payload, mode, typeflag) {
+  const ustarParts = splitUstarName(entryName);
+  if (ustarParts !== null) {
+    chunks.push(
+      buildTarHeaderBlock(ustarParts.name, ustarParts.prefix, payload.length, mode, typeflag),
+    );
+  } else {
+    const paxData = formatPaxRecord('path', entryName);
+    const paxShortName = `PaxHeader/${createHash('sha256').update(entryName).digest('hex').slice(0, 16)}`;
+    chunks.push(buildTarHeaderBlock(paxShortName, '', paxData.length, 0o644, 'x'));
+    chunks.push(padTarBlock(paxData));
+    const fallbackName = entryName.replace(/[^\x20-\x7e]/g, '_').slice(-100);
+    chunks.push(buildTarHeaderBlock(fallbackName, '', payload.length, mode, typeflag));
+  }
+
+  if (payload.length > 0) {
+    chunks.push(padTarBlock(payload));
+  }
+}
+
+/**
+ * Creates a deterministic POSIX USTAR/PAX `.tar.gz` archive of `sourceDir` at root level
+ * (relative paths like `package.json`, `virtualism-bundle.json`, `packages/...`) with fixed
+ * epoch mtime and zero uid/gid so repeated builds over identical inputs yield identical SHA-256.
+ */
+export async function createDeterministicTarGz(sourceDir, outputTarGzPath) {
+  const files = await collectFilesSorted(sourceDir);
+  const dirSet = new Set();
+  for (const { fullPath } of files) {
+    const relPosix = path.relative(sourceDir, fullPath).split(path.sep).join('/');
+    const parts = relPosix.split('/');
+    for (let i = 1; i < parts.length; i += 1) {
+      dirSet.add(parts.slice(0, i).join('/'));
+    }
+  }
+  const sortedDirs = [...dirSet].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+
+  const chunks = [];
+  for (const dirPosix of sortedDirs) {
+    appendTarEntry(chunks, `${dirPosix}/`, Buffer.alloc(0), 0o755, '5');
+  }
+  for (const { fullPath } of files) {
+    const relPosix = path.relative(sourceDir, fullPath).split(path.sep).join('/');
+    const rawData = await fsp.readFile(fullPath);
+    const mode = relPosix.startsWith('packages/bundle/bin/') ? 0o755 : 0o644;
+    appendTarEntry(chunks, relPosix, rawData, mode, '0');
+  }
+  // Standard POSIX tar end-of-archive marker: two 512-byte zero blocks.
+  chunks.push(Buffer.alloc(1024, 0));
+
+  const tarBuffer = Buffer.concat(chunks);
+  const gzBuffer = gzipSync(tarBuffer, { level: 9 });
+  await fsp.mkdir(path.dirname(outputTarGzPath), { recursive: true });
+  await fsp.writeFile(outputTarGzPath, gzBuffer);
+
+  const sha256 = createHash('sha256').update(gzBuffer).digest('hex').toLowerCase();
+  return {
+    entryCount: files.length,
+    archiveSize: gzBuffer.length,
+    sha256,
+  };
+}
+
+function verifyTarGzArchive(tarGzPath, requiredEntries) {
+  const listOut = runCommandOrThrow('tar', ['-tzf', tarGzPath], { capture: true });
+  const entries = new Set(
+    listOut.stdout
+      .split(/\r?\n/)
+      .map((line) => line.trim().replace(/^\.\//, ''))
+      .filter((line) => line.length > 0),
+  );
+  for (const required of requiredEntries) {
+    if (!entries.has(required)) {
+      throw new Error(`tar.gz verification failed: missing required entry "${required}"`);
+    }
+  }
+  return entries.size;
+}
+
+async function generateGitHubReleaseArtifacts(versionInfo, bundleMeta) {
+  await fsp.mkdir(DIST_RELEASE_DIR, { recursive: true });
+  const tarResult = await createDeterministicTarGz(RELEASE_APP_DIR, RELEASE_BUNDLE_PATH);
+  const verifiedTarEntries = verifyTarGzArchive(RELEASE_BUNDLE_PATH, [
+    'package.json',
+    BUNDLE_META_FILENAME,
+    'packages/bundle/bin/virtualism.mjs',
+    'packages/bundle/cordis.patch.yml',
+    'apps/web/lib/index.js',
+    'apps/web/lib/client.js',
+    'profiles/virtualism/cordis.patch.yml',
+    'scripts/start-web.mjs',
+  ]);
+
+  const manifest = {
+    schemaVersion: 1,
+    version: versionInfo.semver,
+    buildId: bundleMeta.buildId,
+    depsHash: bundleMeta.depsHash,
+    minLauncherVersion: versionInfo.semver,
+    bundleFileName: RELEASE_BUNDLE_FILENAME,
+    bundleUrl: `${GITHUB_RELEASES_LATEST_URL}/download/${RELEASE_BUNDLE_FILENAME}`,
+    bundleSha256: tarResult.sha256,
+    bundleSizeBytes: tarResult.archiveSize,
+    releasePageUrl: GITHUB_RELEASES_LATEST_URL,
+    publishedAt: new Date().toISOString(),
+  };
+  await fsp.writeFile(RELEASE_MANIFEST_PATH, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
+
+  return {
+    tarResult,
+    verifiedTarEntries,
+    manifest,
+  };
+}
+
 async function main() {
   const skipNpmSmoke = process.argv.includes('--skip-npm-smoke');
   const versionInfo = parseLauncherVersion();
@@ -1097,6 +1370,10 @@ async function main() {
 
   console.log('Step D: Staging slim online-bootstrap app skeleton (0 node_modules, 0 symlinks)...');
   await stageWindowsAppPayload();
+  const bundleMeta = await writeBundleMetadata(RELEASE_APP_DIR, versionInfo.semver);
+  console.log(
+    `Wrote app/${BUNDLE_META_FILENAME}: v${bundleMeta.version} (buildId=${bundleMeta.buildId}, depsHash=${bundleMeta.depsHash}).`,
+  );
   await writeReleaseReadme();
   const treeStats = await assertSlimReleaseInvariants(RELEASE_DIR);
   console.log(
@@ -1116,6 +1393,7 @@ async function main() {
     'Virtualism/nsh/bundle.nshc',
     'Virtualism/nsh/capabilities.json',
     'Virtualism/app/package.json',
+    `Virtualism/app/${BUNDLE_META_FILENAME}`,
     'Virtualism/app/stubs/empty/package.json',
     'Virtualism/app/stubs/empty/index.js',
     'Virtualism/app/packages/bundle/bin/virtualism.mjs',
@@ -1129,17 +1407,26 @@ async function main() {
     );
   }
 
+  console.log('Step F: Generating GitHub Releases hot-update bundle and manifest...');
+  const releaseResult = await generateGitHubReleaseArtifacts(versionInfo, bundleMeta);
+
   const finalExeSize = (await fsp.stat(RELEASE_EXE_PATH)).size;
   console.log('');
   console.log('Windows x64 Release Package complete:');
   console.log(
-    `  Folder:  ${path.relative(REPO_ROOT, RELEASE_DIR)} (${treeStats.fileCount} files, ${formatBytes(treeStats.totalBytes)}, 0 symlinks, 0 node_modules)`,
+    `  Folder:   ${path.relative(REPO_ROOT, RELEASE_DIR)} (${treeStats.fileCount} files, ${formatBytes(treeStats.totalBytes)}, 0 symlinks, 0 node_modules)`,
   );
   console.log(
-    `  Exe:     ${path.relative(REPO_ROOT, RELEASE_EXE_PATH)} (${formatBytes(finalExeSize)})`,
+    `  Exe:      ${path.relative(REPO_ROOT, RELEASE_EXE_PATH)} (${formatBytes(finalExeSize)})`,
   );
   console.log(
-    `  Archive: ${path.relative(REPO_ROOT, RELEASE_ZIP_PATH)} (${formatBytes(zipResult.archiveSize)}, ${verifiedEntries} entries verified)`,
+    `  Archive:  ${path.relative(REPO_ROOT, RELEASE_ZIP_PATH)} (${formatBytes(zipResult.archiveSize)}, ${verifiedEntries} entries verified)`,
+  );
+  console.log(
+    `  Bundle:   ${path.relative(REPO_ROOT, RELEASE_BUNDLE_PATH)} (${formatBytes(releaseResult.tarResult.archiveSize)}, sha256=${releaseResult.tarResult.sha256}, ${releaseResult.verifiedTarEntries} entries verified)`,
+  );
+  console.log(
+    `  Manifest: ${path.relative(REPO_ROOT, RELEASE_MANIFEST_PATH)} (v${releaseResult.manifest.version}, buildId=${releaseResult.manifest.buildId}, depsHash=${releaseResult.manifest.depsHash})`,
   );
 }
 

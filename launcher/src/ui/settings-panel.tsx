@@ -1,6 +1,7 @@
 import { Scroll, Text, token, View } from 'nsh';
 import { Button, Input, Switch } from 'nsh/base';
 import { t } from 'nsh/i18n';
+import { type AppUpdateState, LAUNCHER_VERSION, type UpdateApplyPhase } from '../model/app-updater';
 import { assertNever } from '../model/host-adapter';
 import type { FeedbackNotice, LauncherStore } from '../model/launcher-store';
 import type {
@@ -13,6 +14,7 @@ import type {
   ProxyMode,
 } from '../model/network-probe';
 import type { NodeRuntimeState, ProvisionPhase } from '../model/node-runtime';
+import type { BundleMeta } from '../model/service-supervisor';
 import type { SettingsValidationErrorCode } from '../model/settings';
 
 export interface SettingsPanelProps {
@@ -169,8 +171,84 @@ function formatValidationError(code: SettingsValidationErrorCode): string {
       return t('settings.errorPublicUrlInvalid');
     case 'INVALID_PROXY_URL':
       return t('settings.errorProxyUrlInvalid');
+    case 'INVALID_UPDATE_MANIFEST_URL':
+      return t('settings.errorUpdateManifestUrlInvalid');
     default:
       return assertNever(code);
+  }
+}
+
+function formatUpdatePhaseForSettings(phase: UpdateApplyPhase): string {
+  switch (phase) {
+    case 'stopping-service':
+      return t('update.phaseStopping');
+    case 'downloading':
+      return t('update.phaseDownloading');
+    case 'verifying':
+      return t('update.phaseVerifying');
+    case 'extracting':
+      return t('update.phaseExtracting');
+    case 'syncing':
+      return t('update.phaseSyncing');
+    case 'restarting':
+      return t('update.phaseRestarting');
+    default:
+      return assertNever(phase);
+  }
+}
+
+function formatBundleVersionLine(localMeta: BundleMeta | null): string {
+  if (localMeta !== null) {
+    return t('update.versionWithBuild', {
+      launcherVersion: LAUNCHER_VERSION,
+      bundleVersion: localMeta.version,
+      buildId: localMeta.buildId,
+    });
+  }
+  return t('update.versionDevOnly', { launcherVersion: LAUNCHER_VERSION });
+}
+
+function formatUpdateStatusLine(state: AppUpdateState): {
+  readonly text: string;
+  readonly color: string;
+} {
+  switch (state.kind) {
+    case 'idle':
+      return { text: t('update.statusIdle'), color: token('muted-foreground') };
+    case 'checking':
+      return { text: t('update.statusChecking'), color: token('fg-secondary') };
+    case 'up-to-date':
+      return { text: t('update.statusUpToDate'), color: token('status-success') };
+    case 'available':
+      return {
+        text: state.requiresLauncherUpgrade
+          ? t('update.statusLauncherUpgradeRequired', {
+              version: state.manifest.version,
+              minLauncher: state.manifest.minLauncherVersion,
+            })
+          : t('update.statusAvailable', {
+              version: state.manifest.version,
+              buildId: state.manifest.buildId,
+            }),
+        color: token('primary'),
+      };
+    case 'updating':
+      return {
+        text: formatUpdatePhaseForSettings(state.phase),
+        color: token('status-warning'),
+      };
+    case 'updated':
+      return {
+        text: t('update.updatedNotice', { version: state.version }),
+        color: token('status-success'),
+      };
+    case 'error':
+      return {
+        text: t('update.statusError', { code: state.code, message: state.message }),
+        color: token('status-danger'),
+      };
+    default:
+      return assertNever(state);
   }
 }
 
@@ -279,6 +357,16 @@ export function SettingsPanel(props: SettingsPanelProps) {
   };
   const isChinese = () => props.store.activeLocale() === 'zh-CN';
   const networkProbe = () => props.store.networkProbeState();
+  const updateState = () => props.store.updateState();
+  const updateStatus = () => formatUpdateStatusLine(updateState());
+  const isUpdateBusy = () => {
+    const kind = updateState().kind;
+    return kind === 'checking' || kind === 'updating';
+  };
+  const availableUpdate = () => {
+    const state = updateState();
+    return state.kind === 'available' ? state : null;
+  };
 
   return (
     <View class="flex-1">
@@ -610,6 +698,77 @@ export function SettingsPanel(props: SettingsPanelProps) {
                 class="rounded-lg border border-input bg-surface-elevated px-3 py-1.5 font-mono text-xs text-foreground"
               />
               <Text class="text-xs text-muted-foreground">{t('settings.appRootHint')}</Text>
+            </View>
+          </View>
+
+          {/* Section 4: Version & Automatic Updates */}
+          <View class="gap-3.5 rounded-xl border border-border bg-card p-4">
+            <Text class="text-xs font-semibold text-muted-foreground">
+              {t('settings.sectionUpdates')}
+            </Text>
+
+            <View class="gap-1 rounded-lg border border-border bg-surface-panel px-3 py-2.5">
+              <Text testID="bundle-version-summary" class="text-xs font-semibold text-foreground">
+                {formatBundleVersionLine(props.store.localBundleMeta())}
+              </Text>
+              <Text
+                testID="update-status-text"
+                class="text-xs font-medium"
+                style={{ color: updateStatus().color }}
+              >
+                {updateStatus().text}
+              </Text>
+            </View>
+
+            <View class="flex-row flex-wrap items-center gap-2">
+              <Button
+                testID="btn-check-updates"
+                disabled={isUpdateBusy()}
+                onPress={() => {
+                  void props.store.checkForUpdates({ silent: false });
+                }}
+                class="rounded-lg border border-border-strong bg-surface-elevated px-3 py-1.5 hover:bg-accent disabled:opacity-45"
+              >
+                <Text class="text-xs font-medium text-foreground">
+                  {updateState().kind === 'checking'
+                    ? t('settings.checkingUpdates')
+                    : t('settings.checkUpdates')}
+                </Text>
+              </Button>
+
+              <If when={availableUpdate()}>
+                {(info) => (
+                  <Button
+                    testID="btn-settings-apply-update"
+                    onPress={() => {
+                      void props.store.applyUpdate();
+                    }}
+                    class="rounded-lg bg-primary px-3 py-1.5 active:bg-primary/90"
+                  >
+                    <Text class="text-xs font-semibold text-primary-foreground">
+                      {info().requiresLauncherUpgrade
+                        ? t('update.downloadLauncherAction')
+                        : t('update.applyAction')}
+                    </Text>
+                  </Button>
+                )}
+              </If>
+            </View>
+
+            <View class="gap-1 border-t border-border pt-3">
+              <Text class="text-xs font-medium text-fg-secondary">
+                {t('settings.updateManifestUrlLabel')}
+              </Text>
+              <Input
+                testID="input-update-manifest-url"
+                value={props.store.draft().updateManifestUrl}
+                placeholder={t('settings.updateManifestUrlPlaceholder')}
+                onChange={({ value }) => props.store.updateDraft({ updateManifestUrl: value })}
+                class="rounded-lg border border-input bg-surface-elevated px-3 py-1.5 font-mono text-xs text-foreground"
+              />
+              <Text class="text-xs text-muted-foreground">
+                {t('settings.updateManifestUrlHint')}
+              </Text>
             </View>
           </View>
         </View>

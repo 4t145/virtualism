@@ -39,10 +39,31 @@
     "extracting": "解压运行环境",
     "verifyingBinary": "验证可执行文件"
   },
+  "update": {
+    "availableTitle": "发现新版本 v%{version}",
+    "applyAction": "一键更新",
+    "downloadLauncherAction": "下载新版启动器",
+    "phaseStopping": "正在停止服务...",
+    "phaseDownloading": "正在下载更新...",
+    "phaseVerifying": "正在校验完整性...",
+    "phaseExtracting": "正在解压更新包...",
+    "phaseSyncing": "正在应用更新...",
+    "phaseRestarting": "正在重启服务...",
+    "updatedNotice": "已更新至 v%{version}",
+    "statusIdle": "尚未检查更新",
+    "statusChecking": "正在检查更新...",
+    "statusUpToDate": "当前已是最新版本",
+    "statusAvailable": "发现新版本 v%{version}（%{buildId}）",
+    "statusLauncherUpgradeRequired": "v%{version} 需要新版启动器（>= v%{minLauncher}）",
+    "statusError": "更新失败：[%{code}] %{message}",
+    "versionWithBuild": "启动器 v%{launcherVersion} · 应用包 v%{bundleVersion}（%{buildId}）",
+    "versionDevOnly": "启动器 v%{launcherVersion} · 本地运行模式"
+  },
   "settings": {
     "sectionNetwork": "监听与偏好",
     "sectionMirrors": "网络与国内加速",
     "sectionRuntime": "运行环境",
+    "sectionUpdates": "版本与自动更新",
     "hostLabel": "监听地址",
     "hostPlaceholder": "127.0.0.1",
     "portLabel": "端口",
@@ -96,6 +117,11 @@
     "appRootLabel": "应用目录",
     "appRootPlaceholder": "/path/to/virtualism",
     "appRootHint": "包含 packages/bundle/bin/virtualism.mjs 或 scripts/start-web.mjs",
+    "checkUpdates": "检查更新",
+    "checkingUpdates": "检查中...",
+    "updateManifestUrlLabel": "更新清单 URL（留空使用官方 GitHub Releases）",
+    "updateManifestUrlPlaceholder": "https://github.com/4t145/virtualism/releases/latest/download/virtualism-update-manifest.json",
+    "updateManifestUrlHint": "留空将自动从官方 GitHub Releases 检查更新",
     "save": "保存设置",
     "reset": "恢复默认",
     "savedNotice": "设置已保存",
@@ -103,7 +129,8 @@
     "errorHostRequired": "监听地址不能为空，且不能包含空白字符",
     "errorPortInvalid": "端口必须为 1 至 65535 之间的整数",
     "errorPublicUrlInvalid": "公网地址必须为有效的 http:// 或 https:// 链接",
-    "errorProxyUrlInvalid": "代理地址必须为有效的 http://、https://、socks5:// 或 socks5h:// 链接"
+    "errorProxyUrlInvalid": "代理地址必须为有效的 http://、https://、socks5:// 或 socks5h:// 链接",
+    "errorUpdateManifestUrlInvalid": "更新清单地址必须为有效的 http:// 或 https:// 链接"
   },
   "logs": {
     "title": "运行日志",

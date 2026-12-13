@@ -2,6 +2,7 @@ import { Image, Text, token, View } from 'nsh';
 import { Button } from 'nsh/base';
 import { t } from 'nsh/i18n';
 import appIcon from '../../assets/icon.png';
+import type { UpdateApplyPhase } from '../model/app-updater';
 import { assertNever } from '../model/host-adapter';
 import type { FeedbackNotice, LauncherStore } from '../model/launcher-store';
 import type { ProvisionPhase } from '../model/node-runtime';
@@ -109,9 +110,29 @@ function resolveInlineNotice(notice: FeedbackNotice): {
   }
 }
 
+function formatUpdatePhase(phase: UpdateApplyPhase): string {
+  switch (phase) {
+    case 'stopping-service':
+      return t('update.phaseStopping');
+    case 'downloading':
+      return t('update.phaseDownloading');
+    case 'verifying':
+      return t('update.phaseVerifying');
+    case 'extracting':
+      return t('update.phaseExtracting');
+    case 'syncing':
+      return t('update.phaseSyncing');
+    case 'restarting':
+      return t('update.phaseRestarting');
+    default:
+      return assertNever(phase);
+  }
+}
+
 export function HomePanel(props: HomePanelProps) {
   const serviceState = () => props.store.serviceState();
   const runtimeState = () => props.store.runtimeState();
+  const updateState = () => props.store.updateState();
   const statusVisual = () => resolveStatusVisual(serviceState());
 
   const isRunning = () => serviceState().kind === 'running';
@@ -120,6 +141,23 @@ export function HomePanel(props: HomePanelProps) {
   const isStarting = () => serviceState().kind === 'starting';
   const isStopping = () => serviceState().kind === 'stopping';
   const isError = () => serviceState().kind === 'error';
+  const isUpdating = () => updateState().kind === 'updating';
+  const availableUpdate = () => {
+    const state = updateState();
+    return state.kind === 'available' ? state : null;
+  };
+  const updatingInfo = () => {
+    const state = updateState();
+    return state.kind === 'updating' ? state : null;
+  };
+  const updatedInfo = () => {
+    const state = updateState();
+    return state.kind === 'updated' ? state : null;
+  };
+  const updateErrorInfo = () => {
+    const state = updateState();
+    return state.kind === 'error' ? state : null;
+  };
   const needsAutoNodeInstall = () =>
     serviceState().kind === 'idle' && runtimeState().kind === 'missing';
   const showSubtleLogsEntry = (): boolean => {
@@ -164,6 +202,9 @@ export function HomePanel(props: HomePanelProps) {
   };
 
   const handleNonRunningButtonPress = (): void => {
+    if (isUpdating()) {
+      return;
+    }
     if (isCancellableSetup()) {
       props.store.stopService();
       return;
@@ -267,11 +308,11 @@ export function HomePanel(props: HomePanelProps) {
           else={
             <Button
               testID="btn-toggle-service"
-              disabled={isStarting() || isStopping()}
+              disabled={isStarting() || isStopping() || isUpdating()}
               onPress={handleNonRunningButtonPress}
               class={
                 isCancellableSetup()
-                  ? 'mt-1 min-w-40 items-center justify-center rounded-xl border border-border-strong bg-surface-elevated px-6 py-2.5 hover:bg-accent'
+                  ? 'mt-1 min-w-40 items-center justify-center rounded-xl border border-border-strong bg-surface-elevated px-6 py-2.5 hover:bg-accent disabled:opacity-55'
                   : 'mt-1 min-w-44 items-center justify-center rounded-xl bg-primary px-8 py-3 active:bg-primary/90 disabled:opacity-55'
               }
             >
@@ -329,10 +370,11 @@ export function HomePanel(props: HomePanelProps) {
             <View class="flex-row items-center gap-2.5">
               <Button
                 testID="btn-open-workspace"
+                disabled={isUpdating()}
                 onPress={() => {
                   void props.store.openWorkspace();
                 }}
-                class="flex-1 items-center justify-center rounded-lg bg-primary px-4 py-2.5 active:bg-primary/90"
+                class="flex-1 items-center justify-center rounded-lg bg-primary px-4 py-2.5 active:bg-primary/90 disabled:opacity-55"
               >
                 <Text class="text-sm font-semibold text-primary-foreground">
                   {t('home.openWorkspace')}
@@ -341,13 +383,94 @@ export function HomePanel(props: HomePanelProps) {
 
               <Button
                 testID="btn-toggle-service"
+                disabled={isUpdating()}
                 onPress={() => props.store.stopService()}
-                class="items-center justify-center rounded-lg border border-border-strong bg-surface-elevated px-4 py-2.5 hover:bg-accent"
+                class="items-center justify-center rounded-lg border border-border-strong bg-surface-elevated px-4 py-2.5 hover:bg-accent disabled:opacity-55"
               >
                 <Text class="text-sm font-medium text-foreground">{t('home.stopService')}</Text>
               </Button>
             </View>
           </View>
+        </If>
+
+        {/* Minimalist Update Notification Pill (zero DOM rendered when idle/checking/up-to-date) */}
+        <If when={availableUpdate()}>
+          {(info) => (
+            <View
+              testID="home-update-available-bar"
+              class="flex-row items-center gap-2.5 rounded-full border border-border bg-surface-panel py-1 pl-3.5 pr-1.5"
+            >
+              <Text class="text-xs font-medium text-fg-secondary">
+                {t('update.availableTitle', { version: info().manifest.version })}
+              </Text>
+              <Button
+                testID="btn-apply-update"
+                onPress={() => {
+                  void props.store.applyUpdate();
+                }}
+                class="rounded-full bg-primary px-3 py-1 active:bg-primary/90"
+              >
+                <Text class="text-xs font-semibold text-primary-foreground">
+                  {info().requiresLauncherUpgrade
+                    ? t('update.downloadLauncherAction')
+                    : t('update.applyAction')}
+                </Text>
+              </Button>
+            </View>
+          )}
+        </If>
+
+        <If when={updatingInfo()}>
+          {(info) => (
+            <View
+              testID="home-update-progress-pill"
+              class="flex-row items-center gap-2 rounded-full border border-border px-3.5 py-1"
+              style={{ backgroundColor: token('status-warning-soft') }}
+            >
+              <View
+                class="size-2 rounded-full"
+                style={{ backgroundColor: token('status-warning') }}
+              />
+              <Text class="text-xs font-medium" style={{ color: token('status-warning') }}>
+                {formatUpdatePhase(info().phase)}
+              </Text>
+            </View>
+          )}
+        </If>
+
+        <If when={updatedInfo()}>
+          {(info) => (
+            <View
+              testID="home-update-done-pill"
+              class="flex-row items-center gap-2 rounded-full border border-border px-3.5 py-1"
+              style={{ backgroundColor: token('status-success-soft') }}
+            >
+              <View
+                class="size-2 rounded-full"
+                style={{ backgroundColor: token('status-success') }}
+              />
+              <Text class="text-xs font-medium" style={{ color: token('status-success') }}>
+                {t('update.updatedNotice', { version: info().version })}
+              </Text>
+            </View>
+          )}
+        </If>
+
+        <If when={updateErrorInfo()}>
+          {(info) => (
+            <View
+              testID="home-update-error-pill"
+              class="w-full max-w-md rounded-xl border px-3.5 py-2"
+              style={{
+                backgroundColor: token('status-danger-soft'),
+                borderColor: token('status-danger'),
+              }}
+            >
+              <Text class="text-xs font-medium" style={{ color: token('status-danger') }}>
+                {t('update.statusError', { code: info().code, message: info().message })}
+              </Text>
+            </View>
+          )}
         </If>
       </View>
 
