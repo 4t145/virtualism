@@ -13,20 +13,25 @@ import { CanvasPage } from '../pages/canvas.tsx';
 import { ChatPage } from '../pages/chat.tsx';
 import { MarketPage } from '../pages/market.tsx';
 import { SettingsPage } from '../pages/settings.tsx';
-import { createTavernI18nService } from '../shared/i18n.ts';
+import {
+  createTavernI18nService,
+  formatFluentMessage,
+  type TavernI18nService,
+} from '../shared/i18n.ts';
 import { createTavernLiveSessionBridge } from '../shared/live-session.ts';
 import { createTavernRpcClient } from '../shared/rpc-client.ts';
 import { TAVERN_CHILD_SLOT_SPECS } from '../shared/slots.ts';
 import { createTavernStoryUIService } from '../shared/story-ui.ts';
 import { createTavernStudioService } from '../shared/studio-extensions.ts';
 import { createTavernThemeService } from '../shared/theme.ts';
-import type { TavernSessionScopeTarget } from '../shared/ui.ts';
+import { buildBrandFaviconDataUrl, type TavernSessionScopeTarget } from '../shared/ui.ts';
 import { A2UISurfaceHost } from '../widgets/a2ui-surface-host.tsx';
 import { DefaultStoryRenderer } from '../widgets/story-stage.tsx';
 import { registerBuiltInSliceI18nResources } from './i18n-bootstrap.ts';
 import { createShellNavigationStore, type RetainedSessionScopeHandle } from './navigation-store.ts';
 import { TavernRootProviders } from './providers.tsx';
 import './styles/themes/obsidian.css';
+import './styles/themes/oscilloscope.css';
 import './styles/themes/parchment.css';
 import './styles/tokens.css';
 
@@ -96,6 +101,44 @@ function readClientConnectionRpc(ctx: Context): ClientConnectionRpc {
   throw new DomainError('MISSING_CONNECTION_RPC', 'Client ctx.connection.rpc is unavailable');
 }
 
+function mountDocumentBranding(i18n: TavernI18nService): () => void {
+  if (typeof document === 'undefined' || document.head === null) {
+    return () => {
+      // Headless environment without DOM document.head requires no cleanup.
+    };
+  }
+  const previousTitle = document.title;
+  const existingIcons = Array.from(document.head.querySelectorAll('link[rel~="icon"]'));
+  for (const node of existingIcons) {
+    node.remove();
+  }
+
+  const faviconLink = document.createElement('link');
+  faviconLink.setAttribute('rel', 'icon');
+  faviconLink.setAttribute('type', 'image/png');
+  faviconLink.setAttribute('href', buildBrandFaviconDataUrl());
+  faviconLink.setAttribute('data-vt-brand-favicon', 'true');
+  document.head.appendChild(faviconLink);
+
+  const syncTitle = (): void => {
+    const title = formatFluentMessage(i18n.getSnapshot().l10n, 'app-brand-name');
+    if (title.length > 0) {
+      document.title = title;
+    }
+  };
+  syncTitle();
+  const unsubscribeI18n = i18n.subscribe(syncTitle);
+
+  return () => {
+    unsubscribeI18n();
+    faviconLink.remove();
+    for (const node of existingIcons) {
+      document.head.appendChild(node);
+    }
+    document.title = previousTitle;
+  };
+}
+
 /**
  * Browser `dsh.client` shell plugin:
  * - Provides `ctx.tavernTheme` and `ctx.tavernI18n` with reversible Cordis fiber cleanup
@@ -138,6 +181,7 @@ export function apply(ctx: Context): void {
 
   ctx.effect(() => {
     const disposeSliceI18n = registerBuiltInSliceI18nResources(i18nController.service);
+    const disposeDocumentBrand = mountDocumentBranding(i18nController.service);
     const disposeBuiltInA2UI = registerBuiltInA2UICatalog(a2uiService);
     const disposeRpCapabilities = registerBuiltInRpCapabilities(
       studioService,
@@ -147,6 +191,7 @@ export function apply(ctx: Context): void {
       navigationStore.dispose();
       disposeRpCapabilities();
       disposeBuiltInA2UI();
+      disposeDocumentBrand();
       disposeSliceI18n();
       liveSession.reset();
       i18nController.dispose();

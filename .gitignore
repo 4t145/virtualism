@@ -36,3 +36,8 @@ scripts/*.local.*
 *.vlayer
 *.vtavern
 
+# Unreferenced High-Resolution Raw Brand Design Masters (keep compact SVG + 128px PNG in git)
+assets/brand/virtualism-logo-bw.png
+assets/brand/virtualism-logo-bw-inverted.png
+assets/brand/virtualism-logo-tactile.png
+

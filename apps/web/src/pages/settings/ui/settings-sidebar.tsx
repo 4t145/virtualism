@@ -2,7 +2,7 @@ import { useLocalization } from '@fluent/react';
 import { ArrowLeft, Cpu, KeyRound, Palette, Puzzle } from 'lucide-react';
 import { formatFluentAttribute, formatFluentMessage } from '../../../shared/i18n.ts';
 import type { TavernSettingsSectionId } from '../../../shared/slots.ts';
-import { Badge, Button, cn, Separator } from '../../../shared/ui.ts';
+import { Badge, BrandMark, Button, cn, Separator } from '../../../shared/ui.ts';
 
 export interface SettingsSidebarItem {
   readonly id: TavernSettingsSectionId;
@@ -69,11 +69,16 @@ export function SettingsSidebar({
           <span className="truncate">{backLabel}</span>
         </Button>
 
-        <div className="hidden space-y-0.5 px-2.5 md:block">
-          <div className="text-base font-semibold tracking-tight text-fg-primary">
-            {formatFluentMessage(l10n, 'settings-title')}
+        <div className="hidden items-center gap-2.5 px-2.5 md:flex">
+          <BrandMark className="h-8 w-8" />
+          <div className="min-w-0 space-y-0.5">
+            <div className="truncate text-base font-semibold tracking-tight text-fg-primary">
+              {formatFluentMessage(l10n, 'settings-title')}
+            </div>
+            <p className="truncate text-xs text-fg-muted">
+              {formatFluentMessage(l10n, 'app-brand-name')}
+            </p>
           </div>
-          <p className="text-xs text-fg-muted">{formatFluentMessage(l10n, 'app-brand-name')}</p>
         </div>
       </div>
 

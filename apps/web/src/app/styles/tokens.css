@@ -83,3 +83,15 @@ body[data-ds-dark-theme][data-vt-theme] {
   background-color: var(--vt-surface-canvas);
   color: var(--vt-fg-primary);
 }
+
+/* Monochrome oscilloscope brand emblem semantic aliases (light faceplate + dark CRT across schemes) */
+:root,
+[data-vt-scheme="dark"] {
+  --vt-brand-plate: var(--vt-fg-primary);
+  --vt-brand-ink: var(--vt-surface-canvas);
+}
+
+[data-vt-scheme="light"] {
+  --vt-brand-plate: var(--vt-surface-elevated);
+  --vt-brand-ink: var(--vt-fg-primary);
+}

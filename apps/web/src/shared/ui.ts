@@ -24,6 +24,13 @@ export {
   type AIToolResultCardProps,
   type AIToolStatus,
 } from './ui/ai-tool.tsx';
+export {
+  type BrandFaviconOptions,
+  BrandMark,
+  type BrandMarkProps,
+  type BrandMarkVariant,
+  buildBrandFaviconDataUrl,
+} from './ui/brand-mark.tsx';
 export { Button, type ButtonProps, buttonVariants } from './ui/button.tsx';
 export {
   Card,
