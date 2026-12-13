@@ -40,11 +40,13 @@
         "sha256sum",
         "shasum",
         "certutil",
-        "cmd.exe"
+        "cmd.exe",
+        "powershell.exe"
       ],
       "env": [
         "VIRTUALISM_APP_ROOT",
         "DSH_HOME",
+        "LOCALAPPDATA",
         "APPIMAGE",
         "OWD",
         "HTTP_PROXY",

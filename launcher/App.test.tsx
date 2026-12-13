@@ -2,6 +2,7 @@ import { describe, expect, open, test } from 'nsh/test';
 import {
   type CommandRunOutput,
   createFakeProcessHandle,
+  encodeUtf16LeBase64,
   type FakeProcessController,
   findVirtualismRootFromSeeds,
   type HttpProbeResult,
@@ -339,6 +340,32 @@ describe('node-runtime pure helpers', () => {
   });
 });
 
+function decodeUtf16LeBase64(encoded: string): string {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  const bytes: number[] = [];
+  for (let i = 0; i < encoded.length; i += 4) {
+    const c0 = alphabet.indexOf(encoded[i] ?? '');
+    const c1 = alphabet.indexOf(encoded[i + 1] ?? '');
+    const c2Char = encoded[i + 2] ?? '=';
+    const c3Char = encoded[i + 3] ?? '=';
+    const c2 = c2Char === '=' ? 0 : alphabet.indexOf(c2Char);
+    const c3 = c3Char === '=' ? 0 : alphabet.indexOf(c3Char);
+    const triple = (c0 << 18) | (c1 << 12) | (c2 << 6) | c3;
+    bytes.push((triple >> 16) & 0xff);
+    if (c2Char !== '=') {
+      bytes.push((triple >> 8) & 0xff);
+    }
+    if (c3Char !== '=') {
+      bytes.push(triple & 0xff);
+    }
+  }
+  let out = '';
+  for (let i = 0; i + 1 < bytes.length; i += 2) {
+    out += String.fromCharCode((bytes[i] ?? 0) | ((bytes[i + 1] ?? 0) << 8));
+  }
+  return out;
+}
+
 describe('service-supervisor, settings, and host-adapter pure helpers', () => {
   test('resolveGrantedCommandInvocation preserves bare commands and wraps path-qualified binaries', () => {
     expect(resolveGrantedCommandInvocation('linux', 'node', ['--version'])).toEqual({
@@ -357,21 +384,43 @@ describe('service-supervisor, settings, and host-adapter pure helpers', () => {
       command: 'env',
       args: ['/opt/homebrew/bin/node', '--version'],
     });
-    expect(
-      resolveGrantedCommandInvocation('windows', 'C:\\Program Files\\nodejs\\node.exe', [
-        'script.mjs',
-      ]),
-    ).toEqual({
-      command: 'cmd.exe',
-      args: ['/d', '/c', 'C:\\Program Files\\nodejs\\node.exe', 'script.mjs'],
+    expect(resolveGrantedCommandInvocation('win32', 'powershell.exe', ['-NoLogo'])).toEqual({
+      command: 'powershell.exe',
+      args: ['-NoLogo'],
     });
     expect(resolveGrantedCommandInvocation('win32', 'cmd.exe', ['/c', 'echo'])).toEqual({
       command: 'cmd.exe',
       args: ['/c', 'echo'],
     });
+
+    const winNodePath = 'C:\\Program Files\\nodejs\\node.exe';
+    const winScriptPath = 'D:\\Users\\Alice Smith\\测试目录\\Virtualism\\app\\script.mjs';
+    const winWrapped = resolveGrantedCommandInvocation('windows', winNodePath, [winScriptPath]);
+    expect(winWrapped.command).toBe('powershell.exe');
+    expect(winWrapped.args.slice(0, 8)).toEqual([
+      '-NoLogo',
+      '-NoProfile',
+      '-NonInteractive',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-WindowStyle',
+      'Hidden',
+      '-EncodedCommand',
+    ]);
+    expect(winWrapped.args).toHaveLength(9);
+    const decodedScript = decodeUtf16LeBase64(winWrapped.args[8] ?? '');
+    expect(decodedScript).toContain(
+      `$__exe = $__u.GetString([System.Convert]::FromBase64String('${encodeUtf16LeBase64(winNodePath)}'))`,
+    );
+    expect(decodedScript).toContain(
+      `$__args = @($__u.GetString([System.Convert]::FromBase64String('${encodeUtf16LeBase64(winScriptPath)}')))`,
+    );
+    expect(decodedScript).toContain('& $__exe @__args; exit [int]$LASTEXITCODE');
+    // Encoded command carries zero unescaped whitespace or shell metacharacters.
+    expect(/^[A-Za-z0-9+/=]+$/.test(winWrapped.args[8] ?? '')).toBe(true);
   });
 
-  test('resolveGrantedCommandInvocation injects and unsets child env via env / cmd.exe wrappers', () => {
+  test('resolveGrantedCommandInvocation injects and unsets child env safely on POSIX and Windows', () => {
     const envOptions = {
       env: { NPM_CONFIG_REGISTRY: 'https://registry.npmmirror.com', NODE_USE_ENV_PROXY: '1' },
       unsetEnv: ['HTTP_PROXY', 'https_proxy'],
@@ -395,29 +444,41 @@ describe('service-supervisor, settings, and host-adapter pure helpers', () => {
         unsetEnv: [],
       }),
     ).toEqual({ command: 'env', args: ['/opt/homebrew/bin/node', '--version'] });
-    expect(
-      resolveGrantedCommandInvocation('windows', 'C:\\node\\node.exe', ['app.mjs'], envOptions),
-    ).toEqual({
-      command: 'cmd.exe',
-      args: [
-        '/d',
-        '/c',
-        'set',
-        '"HTTP_PROXY="',
-        '&&',
-        'set',
-        '"https_proxy="',
-        '&&',
-        'set',
-        '"NPM_CONFIG_REGISTRY=https://registry.npmmirror.com"',
-        '&&',
-        'set',
-        '"NODE_USE_ENV_PROXY=1"',
-        '&&',
-        'C:\\node\\node.exe',
-        'app.mjs',
-      ],
-    });
+
+    const trickyEnvValue = 'a"&calc %TEMP% $env:PATH (1) 中文\r\nline2';
+    const winEnvInvocation = resolveGrantedCommandInvocation(
+      'windows',
+      'C:\\Users\\Alice Smith\\node (24)\\node.exe',
+      [],
+      {
+        env: {
+          ...envOptions.env,
+          TRICKY_VAL: trickyEnvValue,
+        },
+        unsetEnv: envOptions.unsetEnv,
+      },
+    );
+    expect(winEnvInvocation.command).toBe('powershell.exe');
+    expect(winEnvInvocation.args).toHaveLength(9);
+    const decodedEnvScript = decodeUtf16LeBase64(winEnvInvocation.args[8] ?? '');
+    const unsetIdx = decodedEnvScript.indexOf(
+      "[System.Environment]::SetEnvironmentVariable('HTTP_PROXY', $null)",
+    );
+    const setIdx = decodedEnvScript.indexOf(
+      "[System.Environment]::SetEnvironmentVariable('NPM_CONFIG_REGISTRY',",
+    );
+    expect(unsetIdx).toBeGreaterThan(-1);
+    expect(setIdx).toBeGreaterThan(unsetIdx);
+    expect(decodedEnvScript).toContain(
+      "[System.Environment]::SetEnvironmentVariable('https_proxy', $null)",
+    );
+    expect(decodedEnvScript).toContain(
+      `[System.Environment]::SetEnvironmentVariable('TRICKY_VAL', $__u.GetString([System.Convert]::FromBase64String('${encodeUtf16LeBase64(trickyEnvValue)}')))`,
+    );
+    expect(decodedEnvScript).toContain('& $__exe; exit [int]$LASTEXITCODE');
+    // Raw untrusted env value must never be interpolated directly into PowerShell syntax.
+    expect(decodedEnvScript).not.toContain('calc');
+
     expect(() =>
       resolveGrantedCommandInvocation('linux', 'node', [], { env: { 'BAD-KEY': 'x' } }),
     ).toThrow('Invalid environment variable name');
@@ -425,8 +486,8 @@ describe('service-supervisor, settings, and host-adapter pure helpers', () => {
       resolveGrantedCommandInvocation('linux', 'node', [], { unsetEnv: ['A=B'] }),
     ).toThrow('Invalid environment variable name');
     expect(() =>
-      resolveGrantedCommandInvocation('windows', 'node', [], { env: { KEY: 'a"&calc' } }),
-    ).toThrow('cmd.exe cannot pass safely');
+      resolveGrantedCommandInvocation('windows', 'node', [], { env: { 'BAD-KEY': 'x' } }),
+    ).toThrow('Invalid environment variable name');
   });
 
   test('extractAnnouncedEntryUrl parses DSH WebApp URLs and ignores unrelated lines', () => {
@@ -1357,6 +1418,43 @@ describe('packaged app-root discovery and self-healing', () => {
         '/workspace/virtualism/dist/linux/Virtualism',
       ]),
     ).toBe('/workspace/virtualism/dist/linux/Virtualism/resources/app');
+  });
+
+  test('findVirtualismRootFromSeeds walks Windows drive backslash paths cleanly and stops at drive root', async () => {
+    const winFiles = new Set<string>([
+      'C:\\Users\\Alice Smith\\Desktop\\Virtualism\\app\\packages\\bundle\\bin\\virtualism.mjs',
+    ]);
+    const checkedPaths: string[] = [];
+    const winDiscoveryHost = {
+      pathJoin: (...segments: readonly string[]): string =>
+        segments
+          .filter((segment) => segment.length > 0)
+          .map((segment, index) =>
+            index === 0 ? segment.replace(/[\\/]+$/, '') : segment.replace(/^[\\/]+|[\\/]+$/g, ''),
+          )
+          .join('\\'),
+      // Intentionally POSIX-only pathDirname to verify Windows backslash walking on Linux hosts.
+      pathDirname: (filePath: string): string => {
+        const idx = filePath.lastIndexOf('/');
+        return idx <= 0 ? '/' : filePath.slice(0, idx);
+      },
+      fileExists: async (filePath: string): Promise<boolean> => {
+        checkedPaths.push(filePath);
+        return winFiles.has(filePath);
+      },
+    };
+
+    expect(
+      await findVirtualismRootFromSeeds(winDiscoveryHost, [
+        'C:\\Users\\Alice Smith\\Desktop\\Virtualism\\nsh\\',
+      ]),
+    ).toBe('C:\\Users\\Alice Smith\\Desktop\\Virtualism\\app');
+
+    // Missing app root terminates cleanly at C:\ without looping or falling back to POSIX '/'.
+    checkedPaths.length = 0;
+    expect(await findVirtualismRootFromSeeds(winDiscoveryHost, ['D:\\Empty\\Subdir'])).toBe('');
+    expect(checkedPaths.some((p) => p.startsWith('D:\\app\\'))).toBe(true);
+    expect(checkedPaths.some((p) => p.startsWith('/'))).toBe(false);
   });
 
   test('createLauncherStore heals stale invalid appRootDir persisted in Storage and launches cleanly', async () => {

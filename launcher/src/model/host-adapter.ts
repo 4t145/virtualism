@@ -21,8 +21,8 @@ export class LauncherDomainError extends Error {
 
 /**
  * Per-child environment overrides. NSH `process.run` / `process.spawn` take no `env`, so these are
- * applied by the invocation wrapper (`env` on POSIX, `cmd.exe` on Windows); see
- * {@link resolveGrantedCommandInvocation}.
+ * applied by the invocation wrapper (`env` on POSIX, `-EncodedCommand` `powershell.exe` on
+ * Windows); see {@link resolveGrantedCommandInvocation}.
  */
 export interface ChildEnvOverrides {
   readonly env?: Readonly<Record<string, string>>;
@@ -130,8 +130,55 @@ export interface GrantedCommandInvocation {
 }
 
 const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
-// Characters cmd.exe would interpret inside `set "KEY=VALUE"` despite the quotes.
-const WINDOWS_UNSAFE_ENV_VALUE_RE = /["%\r\n]/;
+const BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+/**
+ * Encodes a JS string as UTF-16LE Base64, matching PowerShell `-EncodedCommand` and
+ * `[System.Text.Encoding]::Unicode.GetString([System.Convert]::FromBase64String(...))`.
+ */
+export function encodeUtf16LeBase64(text: string): string {
+  const bytes = new Uint8Array(text.length * 2);
+  for (let i = 0; i < text.length; i += 1) {
+    const codeUnit = text.charCodeAt(i);
+    bytes[i * 2] = codeUnit & 0xff;
+    bytes[i * 2 + 1] = (codeUnit >> 8) & 0xff;
+  }
+
+  let encoded = '';
+  for (let i = 0; i < bytes.length; i += 3) {
+    const b0 = bytes[i] ?? 0;
+    const hasB1 = i + 1 < bytes.length;
+    const hasB2 = i + 2 < bytes.length;
+    const b1 = hasB1 ? (bytes[i + 1] ?? 0) : 0;
+    const b2 = hasB2 ? (bytes[i + 2] ?? 0) : 0;
+
+    const triple = (b0 << 16) | (b1 << 8) | b2;
+    encoded += BASE64_ALPHABET[(triple >> 18) & 0x3f];
+    encoded += BASE64_ALPHABET[(triple >> 12) & 0x3f];
+    encoded += hasB1 ? BASE64_ALPHABET[(triple >> 6) & 0x3f] : '=';
+    encoded += hasB2 ? BASE64_ALPHABET[triple & 0x3f] : '=';
+  }
+  return encoded;
+}
+
+function psDecodedStringExpr(value: string): string {
+  return `$__u.GetString([System.Convert]::FromBase64String('${encodeUtf16LeBase64(value)}'))`;
+}
+
+// Writes the parent launcher executable directory as raw UTF-8 to stdout so non-ASCII Windows
+// folder paths survive even when the GUI launcher has no attached console (where setting
+// `[Console]::OutputEncoding` throws IOException).
+const WINDOWS_PARENT_EXE_DIR_SCRIPT = [
+  '$ppid = (Get-CimInstance Win32_Process -Filter "ProcessId=$PID").ParentProcessId',
+  '$p = Get-Process -Id $ppid -ErrorAction SilentlyContinue',
+  'if ($p -and $p.Path) {',
+  '  $dir = [System.IO.Path]::GetDirectoryName($p.Path)',
+  '  $bytes = [System.Text.Encoding]::UTF8.GetBytes($dir + "`n")',
+  '  $out = [System.Console]::OpenStandardOutput()',
+  '  $out.Write($bytes, 0, $bytes.Length)',
+  '  $out.Flush()',
+  '}',
+].join('; ');
 
 function assertValidEnvKey(key: string): void {
   if (!ENV_KEY_RE.test(key)) {
@@ -144,10 +191,11 @@ function assertValidEnvKey(key: string): void {
  * Nix/Homebrew system `node` paths) and per-child environment overrides onto exact commands granted
  * by `nsh.json#capabilities.process.execute`.
  * On POSIX, `env [-u KEY]... [KEY=VALUE]... command` execvp-replaces itself in-place with identical
- * PID and argument vector and no shell parsing. On Windows, a `cmd.exe /d /c` chain of
- * `set "KEY=VALUE" &&` prefixes applies the overrides.
- * @throws {LauncherDomainError} `INVALID_ENV_KEY` for names outside `[A-Za-z_][A-Za-z0-9_]*`;
- *   `INVALID_ENV_VALUE` for Windows values containing `"`, `%` or line breaks.
+ * PID and argument vector and no shell parsing. On Windows, `powershell.exe -EncodedCommand`
+ * decodes every env value, executable path, and argument from UTF-16LE Base64 so spaces, quotes,
+ * `%`, `$`, newlines, and Unicode paths pass with zero shell interpolation or `CommandLineToArgvW`
+ * corruption.
+ * @throws {LauncherDomainError} `INVALID_ENV_KEY` for names outside `[A-Za-z_][A-Za-z0-9_]*`.
  */
 export function resolveGrantedCommandInvocation(
   platformName: string,
@@ -168,25 +216,45 @@ export function resolveGrantedCommandInvocation(
 
   const normalizedPlatform = platformName.trim().toLowerCase();
   if (normalizedPlatform === 'windows' || normalizedPlatform === 'win32') {
-    if (!hasEnvOverrides && command.toLowerCase() === 'cmd.exe') {
-      return { command: 'cmd.exe', args };
-    }
-    const setPrefix: string[] = [];
+    const scriptParts: string[] = [
+      '$__u = [System.Text.Encoding]::Unicode',
+      '$__utf8 = New-Object System.Text.UTF8Encoding $false',
+      '$OutputEncoding = $__utf8',
+      'try { [System.Console]::OutputEncoding = $__utf8 } catch {}',
+    ];
+    // Unset before setting so case-insensitive Windows keys (e.g. unset `http_proxy` + set
+    // `HTTP_PROXY`) never clobber the newly assigned value.
     for (const key of unsetKeys) {
-      setPrefix.push('set', `"${key}="`, '&&');
+      scriptParts.push(`[System.Environment]::SetEnvironmentVariable('${key}', $null)`);
     }
     for (const [key, value] of envEntries) {
-      if (WINDOWS_UNSAFE_ENV_VALUE_RE.test(value)) {
-        throw new LauncherDomainError(
-          'INVALID_ENV_VALUE',
-          `Environment value for ${key} contains characters cmd.exe cannot pass safely`,
-        );
-      }
-      setPrefix.push('set', `"${key}=${value}"`, '&&');
+      scriptParts.push(
+        `[System.Environment]::SetEnvironmentVariable('${key}', ${psDecodedStringExpr(value)})`,
+      );
     }
+    scriptParts.push(`$__exe = ${psDecodedStringExpr(command)}`);
+    if (args.length > 0) {
+      const decodedArgs = args.map((arg) => psDecodedStringExpr(arg)).join(', ');
+      scriptParts.push(`$__args = @(${decodedArgs})`);
+      scriptParts.push('& $__exe @__args');
+    } else {
+      scriptParts.push('& $__exe');
+    }
+    scriptParts.push('exit [int]$LASTEXITCODE');
+
     return {
-      command: 'cmd.exe',
-      args: ['/d', '/c', ...setPrefix, command, ...args],
+      command: 'powershell.exe',
+      args: [
+        '-NoLogo',
+        '-NoProfile',
+        '-NonInteractive',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-WindowStyle',
+        'Hidden',
+        '-EncodedCommand',
+        encodeUtf16LeBase64(scriptParts.join('; ')),
+      ],
     };
   }
 
@@ -221,9 +289,27 @@ function normalizeSeedDir(rawDir: string): string {
     return trimmed[0] ?? '/';
   }
   if (/^[A-Za-z]:$/.test(stripped)) {
-    return `${stripped}${trimmed[stripped.length] ?? '/'}`;
+    return `${stripped}${trimmed[stripped.length] ?? '\\'}`;
   }
   return stripped;
+}
+
+function parentDirOf(hostAdapter: AppRootDiscoveryHost, normalizedDir: string): string {
+  if (/^[A-Za-z]:/.test(normalizedDir) || normalizedDir.includes('\\')) {
+    if (/^[A-Za-z]:[\\/]?$/.test(normalizedDir)) {
+      return normalizedDir;
+    }
+    const lastSep = Math.max(normalizedDir.lastIndexOf('\\'), normalizedDir.lastIndexOf('/'));
+    if (lastSep < 0) {
+      return normalizedDir;
+    }
+    const rawParent = normalizedDir.slice(0, lastSep);
+    if (/^[A-Za-z]:$/.test(rawParent)) {
+      return `${rawParent}${normalizedDir[lastSep] ?? '\\'}`;
+    }
+    return normalizeSeedDir(rawParent);
+  }
+  return normalizeSeedDir(hostAdapter.pathDirname(normalizedDir));
 }
 
 async function hasVirtualismLaunchEntry(
@@ -275,7 +361,7 @@ export async function findVirtualismRootFromSeeds(
         }
       }
 
-      const parent = normalizeSeedDir(hostAdapter.pathDirname(cur));
+      const parent = parentDirOf(hostAdapter, cur);
       if (parent.length === 0 || parent === cur) {
         break;
       }
@@ -371,15 +457,45 @@ export function createDesktopHostAdapter(): LauncherHostAdapter {
       }
 
       const seeds: string[] = [];
+      const normalizedPlatform = os.platform().trim().toLowerCase();
+      const isWindows = normalizedPlatform === 'windows' || normalizedPlatform === 'win32';
+
+      if (isWindows) {
+        try {
+          const exeDirOut = await adapter.runCommand(
+            'powershell.exe',
+            [
+              '-NoLogo',
+              '-NoProfile',
+              '-NonInteractive',
+              '-WindowStyle',
+              'Hidden',
+              '-EncodedCommand',
+              encodeUtf16LeBase64(WINDOWS_PARENT_EXE_DIR_SCRIPT),
+            ],
+            { timeoutMs: 3000 },
+          );
+          if (exeDirOut.code === 0) {
+            const exeDir = exeDirOut.stdout.trim().split(/\r?\n/)[0]?.trim() ?? '';
+            if (exeDir.length > 0) {
+              seeds.push(exeDir);
+            }
+          }
+        } catch (error) {
+          console.debug('Could not determine Windows launcher executable directory', error);
+        }
+      }
 
       const appImage = process.env['APPIMAGE'];
       if (typeof appImage === 'string' && appImage.trim().length > 0) {
         seeds.push(path.dirname(appImage.trim()));
       }
 
-      const exePath = await readSymlinkSafely('/proc/self/exe');
-      if (exePath !== null) {
-        seeds.push(path.dirname(exePath));
+      if (!isWindows) {
+        const exePath = await readSymlinkSafely('/proc/self/exe');
+        if (exePath !== null) {
+          seeds.push(path.dirname(exePath));
+        }
       }
 
       const owd = process.env['OWD'];
@@ -387,9 +503,11 @@ export function createDesktopHostAdapter(): LauncherHostAdapter {
         seeds.push(owd.trim());
       }
 
-      const procCwd = await readSymlinkSafely('/proc/self/cwd');
-      if (procCwd !== null) {
-        seeds.push(procCwd);
+      if (!isWindows) {
+        const procCwd = await readSymlinkSafely('/proc/self/cwd');
+        if (procCwd !== null) {
+          seeds.push(procCwd);
+        }
       }
 
       if (moduleDir.length > 0) {
@@ -398,6 +516,13 @@ export function createDesktopHostAdapter(): LauncherHostAdapter {
 
       if (inferredRoot.length > 0) {
         seeds.push(inferredRoot);
+      }
+
+      if (isWindows) {
+        const localAppData = process.env['LOCALAPPDATA'];
+        if (typeof localAppData === 'string' && localAppData.trim().length > 0) {
+          seeds.push(path.join(localAppData.trim(), 'Programs', 'Virtualism'));
+        }
       }
 
       const home = adapter.homeDir();
