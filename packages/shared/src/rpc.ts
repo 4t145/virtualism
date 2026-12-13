@@ -1,7 +1,6 @@
 import { z } from 'zod';
 import type { A2UISurfaceSnapshot } from './a2ui.ts';
 import {
-  casAssetUriSchema,
   casSha256Schema,
   characterIdSchema,
   jsonObjectSchema,
@@ -19,22 +18,33 @@ import type {
   SessionSeq,
 } from './ids.ts';
 import {
+  imageGenConfigSnapshotSchema,
+  imageGenGenerateInputSchema,
+  imageGenGenerateOutputSchema,
+  imageGenRouteConfigSchema,
+  type VirtualismImageGenFace,
+} from './image-gen.ts';
+import {
   foldedLayerCompositionSchema,
   promptLayerDefSchema,
   resolvedLayerTriggerSchema,
   sandboxPermissionsDefSchema,
 } from './layer/schemas.ts';
-import type {
-  PromptLayerDef,
-  ResolvedLayerTrigger,
-  SandboxMechanicScriptDef,
-  SandboxPermissionsDef,
-  SandboxUiSurfaceDef,
-  VirtualismCoreToolName,
+import {
+  type PromptLayerDef,
+  type ResolvedLayerTrigger,
+  type SandboxMechanicScriptDef,
+  type SandboxPermissionsDef,
+  type SandboxUiSurfaceDef,
+  VIRTUALISM_CORE_TOOL_NAMES,
+  type VirtualismCoreToolName,
 } from './layer.ts';
 import { type CharacterDef, type StateContractDef, stateContractDefSchema } from './manifest.ts';
 import type { NarrativeSegment } from './narrative-xml.ts';
+import { mediaAssetSummarySchema } from './studio-mentions/schemas.ts';
 import type { MediaAssetSummary, UploadMediaAssetInput } from './studio-mentions.ts';
+
+export { mediaAssetSummarySchema };
 
 export const VIRTUALISM_RPC_CHANNEL = '/virtualism' as const;
 export const VIRTUALISM_FETCH_CAS_PATH = '/api/virtualism/cas' as const;
@@ -375,6 +385,7 @@ export interface VirtualismAssetsServiceFace {
   moveFolder?(layerIds: readonly LayerId[], folder: string): MoveLayersFolderResponse;
   readCasAsset(
     sha256: CasSha256,
+    signal?: AbortSignal,
   ): Promise<{ readonly bytes: Uint8Array; readonly mimeType: string } | undefined>;
   listMediaAssets?(signal?: AbortSignal): Promise<readonly MediaAssetSummary[]>;
   uploadMediaAsset?(
@@ -562,16 +573,6 @@ export const sessionCatalogMetaSchema: z.ZodType<SessionCatalogMeta> = z
       updatedAtMs: raw.updatedAtMs,
     }),
   );
-
-export const mediaAssetSummarySchema: z.ZodType<MediaAssetSummary> = z.object({
-  sha256: casSha256Schema,
-  uri: casAssetUriSchema,
-  mimeType: z.string().min(1),
-  sizeBytes: z.number().int().nonnegative(),
-  label: z.string().min(1),
-  tags: z.array(z.string()),
-  createdAtMs: z.number().int().nonnegative(),
-});
 
 const emptyRequestSchema = z.object({}).default({});
 
@@ -821,7 +822,7 @@ export const VIRTUALISM_RPC_SCHEMAS = {
       primaryLayerId: layerIdSchema,
       layerOrder: z.array(layerIdSchema),
       mode: z.enum(['dm', 'multi-agent']),
-      activeToolNames: z.array(z.enum(['commit_turn_effects', 'render_a2ui', 'resolve_mechanic'])),
+      activeToolNames: z.array(z.enum(VIRTUALISM_CORE_TOOL_NAMES)),
     }),
   },
   'sessions/submitLocalAction': {
@@ -1070,6 +1071,43 @@ export const VIRTUALISM_RPC_SCHEMAS = {
       updated: z.literal(true),
     }),
   },
+  'imageGen/getConfig': {
+    request: z.object({}).strict(),
+    response: imageGenConfigSnapshotSchema,
+  },
+  'imageGen/saveRoute': {
+    request: z
+      .object({
+        route: imageGenRouteConfigSchema,
+        setAsDefault: z.boolean().optional(),
+      })
+      .strict()
+      .transform((raw) => ({
+        route: raw.route,
+        ...(raw.setAsDefault !== undefined ? { setAsDefault: raw.setAsDefault } : {}),
+      })),
+    response: imageGenConfigSnapshotSchema,
+  },
+  'imageGen/deleteRoute': {
+    request: z
+      .object({
+        routeId: z.string().trim().min(1).max(64),
+      })
+      .strict(),
+    response: imageGenConfigSnapshotSchema,
+  },
+  'imageGen/setDefaultRoute': {
+    request: z
+      .object({
+        defaultRouteId: z.string().trim().min(1).max(64),
+      })
+      .strict(),
+    response: imageGenConfigSnapshotSchema,
+  },
+  'imageGen/generate': {
+    request: imageGenGenerateInputSchema,
+    response: imageGenGenerateOutputSchema,
+  },
 } as const;
 
 export type VirtualismRpcEndpoint = keyof typeof VIRTUALISM_RPC_SCHEMAS;
@@ -1095,6 +1133,7 @@ declare module '@deepseek-ai/cordis' {
     virtualismDb: VirtualismDbServiceFace;
     virtualismRpc: VirtualismRpcRegistryFace;
     virtualismAssets: VirtualismAssetsServiceFace;
+    virtualismImageGen: VirtualismImageGenFace;
   }
 }
 

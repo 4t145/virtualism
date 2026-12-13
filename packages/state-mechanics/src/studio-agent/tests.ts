@@ -29,6 +29,7 @@ import {
   type CasSha256,
   DomainError,
   formatCasAssetUri,
+  type ImageGenGenerateInput,
   type LayerId,
   type MediaAssetSummary,
   PLUGIN_RECORD_TYPES,
@@ -39,6 +40,7 @@ import {
   parseScenarioId,
   VIRTUALISM_RPC_SCHEMAS,
   type VirtualismAssetsServiceFace,
+  type VirtualismImageGenFace,
   type VirtualismRpcHandler,
   type VirtualismRpcRegistryFace,
 } from '@virtualism/shared';
@@ -52,6 +54,7 @@ import {
   buildStudioArchitectSystemPrompt,
   STUDIO_DELETE_LAYER_TOOL_NAME,
   STUDIO_DESIGN_FRONTEND_TOOL_NAME,
+  STUDIO_GENERATE_IMAGE_TOOL_NAME,
   STUDIO_INSPECT_WORKSPACE_TOOL_NAME,
   STUDIO_READ_LAYER_TOOL_NAME,
   STUDIO_TEST_MECHANIC_TOOL_NAME,
@@ -703,8 +706,8 @@ describe('VirtualismStudioAgent, scoped Studio tools, and multimodal hydration',
       }
 
       // Unscoped lookups expose both sets for known-tool validation
-      expect(studioAgent.toolRegistry.getAll(undefined)).toHaveLength(6);
-      expect(storyTools.toolRegistry.getAll(undefined)).toHaveLength(3);
+      expect(studioAgent.toolRegistry.getAll(undefined)).toHaveLength(7);
+      expect(storyTools.toolRegistry.getAll(undefined)).toHaveLength(4);
 
       disposeRpc();
       expect(rpc.listEndpoints()).toEqual([]);
@@ -1524,11 +1527,136 @@ describe('VirtualismStudioAgent, scoped Studio tools, and multimodal hydration',
     }
   });
 
-  it('documents two-way live UI <-> conversation agent state synchronization with Tool-First commit_turn_effects in Studio Architect prompt', () => {
+  it('documents two-way live UI <-> conversation agent state synchronization and visual art direction in Studio Architect prompt', () => {
     const prompt = buildStudioArchitectSystemPrompt();
     expect(prompt).toContain('4. Two-Way UI <-> Conversation Agent State Synchronization');
     expect(prompt).toContain('<world_state_contract>');
     expect(prompt).toContain('call `commit_turn_effects` FIRST before writing narrative prose');
     expect(prompt).toContain('`collection` `itemFields`');
+    expect(prompt).toContain('<visual_asset_art_direction>');
+    expect(prompt).toContain('studio_generate_image');
+    expect(prompt).toContain('"image-gen"');
+  });
+
+  it('executes studio_generate_image cleanly for configured and unconfigured imageGen services', async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), 'vt-studio-img-test-'));
+    const { ctx } = await bootBaseContext();
+    const fakeAgents = createFakeAgentRegistry(ctx);
+
+    try {
+      const assets = createInMemoryAssets();
+      const refAsset = assets.putCasBlob(
+        new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+        'image/png',
+        'base-char.png',
+      );
+      const generatedSha = parseCasSha256('b'.repeat(64));
+      const generatedUri = formatCasAssetUri(generatedSha);
+      const captured: ImageGenGenerateInput[] = [];
+
+      const mockImageGen: VirtualismImageGenFace = {
+        async getConfig() {
+          return { defaultRouteId: 'auto', effectiveRouteId: 'google-gemini', routes: [] };
+        },
+        async saveRoute() {
+          return { defaultRouteId: 'auto', routes: [] };
+        },
+        async deleteRoute() {
+          return { defaultRouteId: 'auto', routes: [] };
+        },
+        async setDefaultRoute() {
+          return { defaultRouteId: 'auto', routes: [] };
+        },
+        async generate(input) {
+          captured.push(input);
+          return {
+            asset: {
+              sha256: generatedSha,
+              uri: generatedUri,
+              mimeType: 'image/png',
+              sizeBytes: 2048,
+              label: input.label ?? 'portrait.png',
+              tags: ['ai-generated', 'google-gemini', ...(input.tags ?? [])],
+              createdAtMs: 1700000000000,
+            },
+            routeId: input.routeId ?? 'google-gemini',
+            protocol: 'google-gemini',
+            model: 'gemini-2.5-flash-image',
+            aspectRatio: input.aspectRatio ?? '3:4',
+            elapsedMs: 180,
+          };
+        },
+      };
+
+      const studioWithImg = new VirtualismStudioAgent({
+        assets: assets.service,
+        prompts: ctx.virtualismPrompts,
+        sessions: ctx.sessions,
+        agents: fakeAgents.registry,
+        sandboxRunner: new SandboxScriptRunner(),
+        imageGen: mockImageGen,
+        sessionCwd: tempDir,
+      });
+
+      const created = await studioWithImg.createSession({}, new AbortController().signal);
+      const session = ctx.sessions.get(created.sessionId);
+      expect(session).toBeDefined();
+      if (session === undefined) return;
+
+      const execCtx: ToolRunContext = {
+        callId: 'tc-studio-img' as ToolRunContext['callId'],
+        rootCallId: 'tc-studio-img' as ToolRunContext['rootCallId'],
+        token: Symbol('studio-img') as ToolRunContext['token'],
+        name: STUDIO_GENERATE_IMAGE_TOOL_NAME,
+        arguments: {},
+        signal: new AbortController().signal,
+        deferContext: () => undefined,
+        concludeTurn: () => undefined,
+      };
+
+      const result = await studioWithImg.tools.generateImageTool.execute(
+        {
+          prompt: 'Portrait of a clockwork scholar, painterly oil style',
+          aspectRatio: '3:4',
+          referenceAssets: [refAsset.uri],
+          label: 'scholar-avatar',
+          tags: ['avatar'],
+        },
+        execCtx,
+      );
+      expect(result).toEqual({
+        ok: true,
+        uri: generatedUri,
+        sha256: generatedSha,
+        mimeType: 'image/png',
+        byteLength: 2048,
+        aspectRatio: '3:4',
+        routeId: 'google-gemini',
+        model: 'gemini-2.5-flash-image',
+      });
+      expect(captured[0]?.referenceAssets).toEqual([refAsset.uri]);
+
+      // Without imageGen wired, studio_generate_image returns graceful { ok: false, code, message }
+      const studioWithoutImg = new VirtualismStudioAgent({
+        assets: assets.service,
+        prompts: ctx.virtualismPrompts,
+        sessions: ctx.sessions,
+        agents: fakeAgents.registry,
+        sandboxRunner: new SandboxScriptRunner(),
+        sessionCwd: tempDir,
+      });
+      const unconfigured = await studioWithoutImg.tools.generateImageTool.execute(
+        { prompt: 'No provider' },
+        execCtx,
+      );
+      expect(unconfigured).toMatchObject({
+        ok: false,
+        code: 'IMAGE_GEN_UNAVAILABLE',
+      });
+    } finally {
+      fakeAgents.detachAll();
+      await ctx.fiber.dispose();
+      rmSync(tempDir, { recursive: true, force: true });
+    }
   });
 });

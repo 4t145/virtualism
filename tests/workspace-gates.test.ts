@@ -548,6 +548,7 @@ describe('Phase 1–4 full host & web profile (profiles/virtualism + @virtualism
     for (const workspacePkg of [
       '@virtualism/bundle',
       '@virtualism/assets',
+      '@virtualism/image-gen',
       '@virtualism/prompt-composer',
       '@virtualism/state-mechanics',
       '@virtualism/multi-actor',
@@ -642,6 +643,7 @@ describe('Phase 1–4 full host & web profile (profiles/virtualism + @virtualism
     for (const corePluginName of [
       '@deepseek-ai/dsh-session-persistence-sqlite',
       '@virtualism/assets',
+      '@virtualism/image-gen',
       '@virtualism/prompt-composer',
       '@virtualism/state-mechanics',
       '@virtualism/multi-actor',
@@ -727,6 +729,7 @@ describe('Phase 1–4 full host & web profile (profiles/virtualism + @virtualism
     for (const requiredActiveName of [
       '@deepseek-ai/dsh-session-persistence-sqlite',
       '@virtualism/assets',
+      '@virtualism/image-gen',
       '@virtualism/prompt-composer',
       '@virtualism/state-mechanics',
       '@virtualism/multi-actor',
@@ -913,6 +916,7 @@ describe('Phase 1–4 full host & web profile (profiles/virtualism + @virtualism
     expect(tsconfigBuild.references?.map((ref) => ref.path)).toEqual([
       './packages/shared',
       './packages/assets',
+      './packages/image-gen',
       './packages/prompt-composer',
       './packages/state-mechanics',
       './packages/multi-actor',

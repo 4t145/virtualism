@@ -20,6 +20,7 @@
     "@virtualism/assets": "workspace:*",
     "@virtualism/bundle": "workspace:*",
     "@virtualism/compaction-rp": "workspace:*",
+    "@virtualism/image-gen": "workspace:*",
     "@virtualism/layer-frame": "workspace:*",
     "@virtualism/multi-actor": "workspace:*",
     "@virtualism/prompt-composer": "workspace:*",

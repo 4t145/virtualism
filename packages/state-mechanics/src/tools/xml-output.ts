@@ -8,6 +8,23 @@ export interface CommitToolOutputValue {
   readonly instruction?: string;
 }
 
+export interface GenerateImageToolOutputValue {
+  readonly ok: boolean;
+  readonly status: 'ok' | 'quota_exceeded' | 'error';
+  readonly uri?: string;
+  readonly sha256?: string;
+  readonly aspectRatio?: string;
+  readonly embedMarkdown?: string;
+  readonly label?: string;
+  readonly routeId?: string;
+  readonly model?: string;
+  readonly revisedPrompt?: string;
+  readonly code?: string;
+  readonly message?: string;
+  readonly usedThisTurn?: number;
+  readonly maxPerTurn?: number;
+}
+
 export function escapeXmlAttr(value: string): string {
   return value
     .replaceAll('&', '&amp;')
@@ -483,4 +500,52 @@ export function renderResolveMechanicXml(
     return renderRecallMemoryXml(value);
   }
   return renderGenericMechanicXml(mechanicId, value);
+}
+
+/**
+ * Renders the model-facing XML result for `generate_image` (`<image_generated ... />`),
+ * returning either a ready-to-embed CAS Markdown snippet, a quota-exceeded notice, or a
+ * structured non-fatal error so the narrator can continue writing prose smoothly.
+ */
+export function renderGenerateImageToolXml(value: Readonly<GenerateImageToolOutputValue>): string {
+  if (value.status === 'ok' && value.ok) {
+    const attrs: string[] = ['status="ok"'];
+    if (value.uri !== undefined && value.uri.length > 0) {
+      attrs.push(`uri="${escapeXmlAttr(value.uri)}"`);
+    }
+    if (value.sha256 !== undefined && value.sha256.length > 0) {
+      attrs.push(`sha256="${escapeXmlAttr(value.sha256)}"`);
+    }
+    if (value.aspectRatio !== undefined && value.aspectRatio.length > 0) {
+      attrs.push(`aspect_ratio="${escapeXmlAttr(value.aspectRatio)}"`);
+    }
+    if (value.embedMarkdown !== undefined && value.embedMarkdown.length > 0) {
+      attrs.push(`embed_markdown="${escapeXmlAttr(value.embedMarkdown)}"`);
+    }
+    return `<image_generated ${attrs.join(' ')} />`;
+  }
+
+  if (value.status === 'quota_exceeded') {
+    const attrs: string[] = ['status="quota_exceeded"'];
+    if (value.usedThisTurn !== undefined) {
+      attrs.push(`used="${String(value.usedThisTurn)}"`);
+    }
+    if (value.maxPerTurn !== undefined) {
+      attrs.push(`max="${String(value.maxPerTurn)}"`);
+    }
+    if (value.message !== undefined && value.message.length > 0) {
+      attrs.push(`message="${escapeXmlAttr(value.message)}"`);
+    }
+    return `<image_generated ${attrs.join(' ')} />`;
+  }
+
+  const attrs: string[] = ['status="error"'];
+  const code = value.code !== undefined && value.code.length > 0 ? value.code : 'IMAGE_GEN_FAILED';
+  attrs.push(`code="${escapeXmlAttr(code)}"`);
+  const message =
+    value.message !== undefined && value.message.length > 0
+      ? value.message
+      : 'Image generation failed';
+  attrs.push(`message="${escapeXmlAttr(message)}"`);
+  return `<image_generated ${attrs.join(' ')} />`;
 }

@@ -1,0 +1,24 @@
+{
+  "name": "@virtualism/image-gen",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./lib/index.d.ts",
+      "default": "./lib/index.js"
+    }
+  },
+  "dependencies": {
+    "@deepseek-ai/cordis": "~4.2.0-alpha.3",
+    "@deepseek-ai/dsh-credentials": "0.2.3-alpha.4",
+    "@deepseek-ai/schemastery": "~3.20.0-alpha.3",
+    "@virtualism/assets": "workspace:*",
+    "@virtualism/shared": "workspace:*",
+    "zod": "4.6.6"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.4",
+    "vitest": "^4.1.12"
+  }
+}

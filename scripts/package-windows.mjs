@@ -29,6 +29,7 @@ const SOURCE_MAPPING_URL_LINE_RE = /^\s*\/\/# sourceMappingURL=.*$/gm;
 const PRODUCTION_WORKSPACE_DIRS = [
   'packages/shared',
   'packages/assets',
+  'packages/image-gen',
   'packages/prompt-composer',
   'packages/state-mechanics',
   'packages/multi-actor',
@@ -681,7 +682,7 @@ async function smokeTestStagedSkeleton() {
         '--input-type=module',
         '-e',
         [
-          "const pkgs = ['@virtualism/shared', '@virtualism/assets', '@virtualism/prompt-composer',",
+          "const pkgs = ['@virtualism/shared', '@virtualism/assets', '@virtualism/image-gen', '@virtualism/prompt-composer',",
           "  '@virtualism/state-mechanics', '@virtualism/multi-actor', '@virtualism/compaction-rp',",
           "  '@virtualism/layer-frame', '@virtualism/showcase-changan', '@virtualism/bundle', '@virtualism/web'];",
           'for (const pkg of pkgs) { await import(pkg); }',

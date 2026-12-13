@@ -139,6 +139,7 @@ export {
   MAX_INLINE_SVG_BYTES,
   STUDIO_DELETE_LAYER_TOOL_NAME,
   STUDIO_DESIGN_FRONTEND_TOOL_NAME,
+  STUDIO_GENERATE_IMAGE_TOOL_NAME,
   STUDIO_INSPECT_WORKSPACE_TOOL_NAME,
   STUDIO_READ_LAYER_TOOL_NAME,
   STUDIO_TEST_MECHANIC_TOOL_NAME,
@@ -155,6 +156,7 @@ export {
 export {
   COMMIT_TURN_EFFECTS_TOOL_NAME,
   createVirtualismTools,
+  GENERATE_IMAGE_TOOL_NAME,
   MAX_EMPTY_PROSE_CONTINUATIONS,
   RENDER_A2UI_TOOL_NAME,
   RESOLVE_MECHANIC_TOOL_NAME,
@@ -245,6 +247,7 @@ export class VirtualismStateService extends Service {
       worldStateHandle,
       sandboxRunner: sandbox.runner,
       sandboxPermissions: sandbox.permissionsStore,
+      getImageGen: () => this.ctx.get('virtualismImageGen'),
     });
 
     this.ctx.effect(() => this.ctx.tools.include(tools.toolRegistry));
@@ -288,6 +291,7 @@ export class VirtualismStateService extends Service {
       sessions: this.ctx.sessions,
       agents: this.ctx.agents,
       sandboxRunner: sandbox.runner,
+      getImageGen: () => this.ctx.get('virtualismImageGen'),
       getAgentDefaultModel: () => this.ctx.get('agentDefaultModel'),
       getAttachments: () => this.ctx.get('attachments'),
       getSessionTitle: () => this.ctx.get('sessionTitle'),

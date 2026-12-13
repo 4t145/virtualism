@@ -10,6 +10,7 @@ import {
   type LayerId,
   parseLayerId,
 } from './ids.ts';
+import { type ImageAspectRatio, imageAspectRatioSchema } from './image-gen.ts';
 import {
   type CharacterPresentationDef,
   characterPresentationSchema,
@@ -94,6 +95,7 @@ export const BUILTIN_CAPABILITY_IDS = {
   multiActor: 'multi-actor',
   cast: 'cast',
   openings: 'openings',
+  imageGen: 'image-gen',
 } as const;
 
 export type BuiltinCapabilityId =
@@ -390,7 +392,32 @@ export interface LayerProvenanceReport {
   readonly scripts?: Readonly<Record<string, LayerProvenanceEntry>>;
 }
 
-export type VirtualismCoreToolName = 'commit_turn_effects' | 'render_a2ui' | 'resolve_mechanic';
+export const VIRTUALISM_CORE_TOOL_NAMES = [
+  'commit_turn_effects',
+  'render_a2ui',
+  'resolve_mechanic',
+  'generate_image',
+] as const;
+
+export type VirtualismCoreToolName = (typeof VIRTUALISM_CORE_TOOL_NAMES)[number];
+
+export const DEFAULT_IMAGE_GEN_MAX_PER_TURN = 2;
+export const MIN_IMAGE_GEN_MAX_PER_TURN = 1;
+export const MAX_IMAGE_GEN_MAX_PER_TURN = 8;
+
+export interface ImageGenCapabilityConfig {
+  readonly enabled: boolean;
+  readonly stylePrompt?: string;
+  readonly defaultAspectRatio?: ImageAspectRatio;
+  readonly maxImagesPerTurn: number;
+  readonly routeId?: string;
+}
+
+export interface ComputeEmergentCoreToolsOptions {
+  readonly hasStateTracking: boolean;
+  readonly capabilities?: Readonly<Record<string, CapabilityConfigValue | null>>;
+  readonly hasScripts?: boolean;
+}
 
 export interface FoldedLayerComposition {
   readonly layerOrder: readonly LayerId[];
@@ -1113,20 +1140,13 @@ export function foldLayerStack(orderedLayers: readonly PromptLayerDef[]): Folded
   // - `commit_turn_effects` emerges strictly from non-empty world state tracking
   // - `render_a2ui` emerges strictly from `a2ui` capability
   // - `resolve_mechanic` emerges from `mechanics` capability OR any active Tier-1 sandbox script
+  // - `generate_image` emerges strictly from `image-gen` capability
   // (`cast` and `openings` capabilities never inject LLM tools.)
-  const activeToolNames: VirtualismCoreToolName[] = [];
-  if (hasNonEmptyState) {
-    activeToolNames.push('commit_turn_effects');
-  }
-  if (Object.hasOwn(activeCaps, BUILTIN_CAPABILITY_IDS.a2ui)) {
-    activeToolNames.push('render_a2ui');
-  }
-  if (
-    Object.hasOwn(activeCaps, BUILTIN_CAPABILITY_IDS.mechanics) ||
-    Object.keys(activeScripts).length > 0
-  ) {
-    activeToolNames.push('resolve_mechanic');
-  }
+  const activeToolNames = computeEmergentCoreTools({
+    hasStateTracking: hasNonEmptyState,
+    capabilities: activeCaps,
+    hasScripts: Object.keys(activeScripts).length > 0,
+  });
 
   return {
     layerOrder: orderedLayers.map((l) => l.id),
@@ -1306,6 +1326,81 @@ export function readOpeningsCapability(
     const orderB = b.order ?? DEFAULT_LAYER_OPENING_ORDER;
     return orderA !== orderB ? orderA - orderB : compareUtf16(a.id, b.id);
   });
+}
+
+/**
+ * Extracts normalized `image-gen` capability settings from a folded or raw capabilities map:
+ * - `true` -> `{ enabled: true, maxImagesPerTurn: 2 }`
+ * - plain object -> `{ enabled: true, stylePrompt?, defaultAspectRatio?, maxImagesPerTurn (clamped 1..8), routeId? }`
+ * - `false` / `null` / `undefined` (or `{ enabled: false }`) -> `{ enabled: false, maxImagesPerTurn: 0 }`
+ */
+export function readImageGenCapability(
+  capabilities?: Readonly<Record<string, CapabilityConfigValue | null>>,
+): ImageGenCapabilityConfig {
+  const raw = capabilities?.[BUILTIN_CAPABILITY_IDS.imageGen];
+  if (raw === false || raw === null || raw === undefined) {
+    return { enabled: false, maxImagesPerTurn: 0 };
+  }
+  if (raw === true) {
+    return { enabled: true, maxImagesPerTurn: DEFAULT_IMAGE_GEN_MAX_PER_TURN };
+  }
+  if (!isPlainObject(raw) || raw['enabled'] === false) {
+    return { enabled: false, maxImagesPerTurn: 0 };
+  }
+
+  const rawStylePrompt = raw['stylePrompt'];
+  const stylePrompt =
+    typeof rawStylePrompt === 'string' && rawStylePrompt.trim().length > 0
+      ? rawStylePrompt.trim()
+      : undefined;
+
+  const aspectRes = imageAspectRatioSchema.safeParse(raw['defaultAspectRatio']);
+  const defaultAspectRatio = aspectRes.success ? aspectRes.data : undefined;
+
+  const rawMax = raw['maxImagesPerTurn'];
+  const maxImagesPerTurn =
+    typeof rawMax === 'number' && Number.isFinite(rawMax)
+      ? Math.min(
+          MAX_IMAGE_GEN_MAX_PER_TURN,
+          Math.max(MIN_IMAGE_GEN_MAX_PER_TURN, Math.trunc(rawMax)),
+        )
+      : DEFAULT_IMAGE_GEN_MAX_PER_TURN;
+
+  const rawRouteId = raw['routeId'];
+  const routeId =
+    typeof rawRouteId === 'string' && rawRouteId.trim().length > 0 ? rawRouteId.trim() : undefined;
+
+  return {
+    enabled: true,
+    ...(stylePrompt !== undefined ? { stylePrompt } : {}),
+    ...(defaultAspectRatio !== undefined ? { defaultAspectRatio } : {}),
+    maxImagesPerTurn,
+    ...(routeId !== undefined ? { routeId } : {}),
+  };
+}
+
+/**
+ * Computes emergent core LLM tool names from folded state tracking, capabilities, and sandbox scripts.
+ */
+export function computeEmergentCoreTools(
+  options: Readonly<ComputeEmergentCoreToolsOptions>,
+): readonly VirtualismCoreToolName[] {
+  const activeToolNames: VirtualismCoreToolName[] = [];
+  if (options.hasStateTracking) {
+    activeToolNames.push('commit_turn_effects');
+  }
+  const a2uiRaw = options.capabilities?.[BUILTIN_CAPABILITY_IDS.a2ui];
+  if (a2uiRaw === true || isPlainObject(a2uiRaw)) {
+    activeToolNames.push('render_a2ui');
+  }
+  const mechRaw = options.capabilities?.[BUILTIN_CAPABILITY_IDS.mechanics];
+  if (mechRaw === true || isPlainObject(mechRaw) || options.hasScripts === true) {
+    activeToolNames.push('resolve_mechanic');
+  }
+  if (readImageGenCapability(options.capabilities).enabled) {
+    activeToolNames.push('generate_image');
+  }
+  return activeToolNames;
 }
 
 /**

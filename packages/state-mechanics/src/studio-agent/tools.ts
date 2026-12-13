@@ -3,12 +3,16 @@ import { defineTool, type ToolDefinition, type ToolRegistry } from '@deepseek-ai
 import { findDynamicMacroMatch, type VirtualismPromptsService } from '@virtualism/prompt-composer';
 import {
   BUILTIN_CAPABILITY_IDS,
+  type CasAssetUri,
   type CasSha256,
   DomainError,
   type FoldedLayerComposition,
   foldLayerStack,
   formatCasAssetUri,
   hasStageNarrativeBridge,
+  IMAGE_ASPECT_RATIOS,
+  type ImageAspectRatio,
+  imageAspectRatioSchema,
   inspectLayerPrimitives,
   isPlainObject,
   isProjectLocalLayer,
@@ -24,8 +28,10 @@ import {
   layerSectionPatchSchema,
   layerTriggerPatchSchema,
   linearizeLayerIncludes,
+  MAX_IMAGE_GEN_REFERENCE_ASSETS,
   mergeWorldState,
   type PromptLayerDef,
+  parseCasAssetUri,
   parseCasSha256,
   parseLayerId,
   parsePromptLayerDef,
@@ -41,6 +47,7 @@ import {
   sandboxPermissionsDefSchema,
   stateContractPatchDefSchema,
   type VirtualismAssetsServiceFace,
+  type VirtualismImageGenFace,
 } from '@virtualism/shared';
 import {
   extractSandboxStatePatch,
@@ -56,6 +63,7 @@ export const STUDIO_UPSERT_LAYER_TOOL_NAME = 'studio_upsert_layer' as const;
 export const STUDIO_DESIGN_FRONTEND_TOOL_NAME = 'studio_design_frontend' as const;
 export const STUDIO_TEST_MECHANIC_TOOL_NAME = 'studio_test_mechanic' as const;
 export const STUDIO_DELETE_LAYER_TOOL_NAME = 'studio_delete_layer' as const;
+export const STUDIO_GENERATE_IMAGE_TOOL_NAME = 'studio_generate_image' as const;
 
 export const STUDIO_TOOL_NAMES = [
   STUDIO_INSPECT_WORKSPACE_TOOL_NAME,
@@ -64,6 +72,7 @@ export const STUDIO_TOOL_NAMES = [
   STUDIO_DESIGN_FRONTEND_TOOL_NAME,
   STUDIO_TEST_MECHANIC_TOOL_NAME,
   STUDIO_DELETE_LAYER_TOOL_NAME,
+  STUDIO_GENERATE_IMAGE_TOOL_NAME,
 ] as const;
 
 export type StudioToolName = (typeof STUDIO_TOOL_NAMES)[number];
@@ -78,6 +87,8 @@ export interface StudioToolsDeps {
   readonly assets: VirtualismAssetsServiceFace;
   readonly prompts: VirtualismPromptsService;
   readonly sandboxRunner: SandboxScriptRunner;
+  readonly imageGen?: VirtualismImageGenFace;
+  readonly getImageGen?: () => VirtualismImageGenFace | undefined;
 }
 
 export interface StudioToolsBundle {
@@ -87,6 +98,7 @@ export interface StudioToolsBundle {
   readonly designFrontendTool: ToolDefinition;
   readonly testMechanicTool: ToolDefinition;
   readonly deleteLayerTool: ToolDefinition;
+  readonly generateImageTool: ToolDefinition;
   readonly toolRegistry: Pick<ToolRegistry, 'get' | 'getAll'>;
 }
 
@@ -1751,6 +1763,145 @@ export function createStudioTools(deps: Readonly<StudioToolsDeps>): StudioToolsB
     },
   });
 
+  const generateImageTool = defineTool({
+    name: STUDIO_GENERATE_IMAGE_TOOL_NAME,
+    description:
+      'Generate visual artwork (character avatars, emotion sprites, scene backgrounds, UI concept art, or ornamental textures) directly into Virtualism CAS and return its exact cas://sha256/<64-hex> URI for binding into cast presentations or Stage HTML.',
+    parameters: {
+      prompt: {
+        type: 'string',
+        required: true,
+        description:
+          'Detailed art-direction prompt including subject, composition, and visual style.',
+      },
+      negativePrompt: {
+        type: 'string',
+        description: 'Optional artifacts or visual elements to avoid.',
+      },
+      aspectRatio: {
+        type: 'string',
+        enum: [...IMAGE_ASPECT_RATIOS],
+        description:
+          'Target aspect ratio ("1:1" for avatars, "3:4" for portraits/sprites, "16:9" for backgrounds/CGs, "4:3", "9:16").',
+      },
+      referenceAssets: {
+        type: 'array',
+        items: { type: 'string' },
+        description:
+          'Optional list of up to 4 existing cas://sha256/<64-hex> URIs to maintain character or style consistency.',
+      },
+      label: {
+        type: 'string',
+        description: 'Human-readable asset label stored in the CAS media index.',
+      },
+      tags: {
+        type: 'array',
+        items: { type: 'string' },
+        description: 'Optional media tags (e.g. ["avatar", "elena"] or ["stage-bg"]).',
+      },
+      routeId: {
+        type: 'string',
+        description:
+          'Optional explicit image generation route ID override (defaults to configured route).',
+      },
+    },
+    output: STUDIO_OUTPUT_SPEC,
+    async execute(args, exec) {
+      exec.signal.throwIfAborted();
+      const imageGen = deps.getImageGen?.() ?? deps.imageGen;
+      if (imageGen === undefined) {
+        const message = 'Image generation service is not available or not configured.';
+        return {
+          ok: false,
+          code: 'IMAGE_GEN_UNAVAILABLE',
+          message,
+          errorCode: 'IMAGE_GEN_UNAVAILABLE',
+          error: message,
+        };
+      }
+
+      try {
+        const prompt = args.prompt.trim();
+        if (prompt.length === 0) {
+          throw new DomainError('INVALID_IMAGE_PROMPT', 'Prompt must be non-empty');
+        }
+
+        let aspectRatio: ImageAspectRatio | undefined;
+        if (args.aspectRatio !== undefined) {
+          const parsedRatio = imageAspectRatioSchema.safeParse(args.aspectRatio);
+          if (!parsedRatio.success) {
+            throw new DomainError(
+              'INVALID_ASPECT_RATIO',
+              `Unsupported aspect ratio "${args.aspectRatio}"`,
+            );
+          }
+          aspectRatio = parsedRatio.data;
+        }
+
+        let referenceAssets: readonly CasAssetUri[] | undefined;
+        if (args.referenceAssets !== undefined && args.referenceAssets.length > 0) {
+          if (args.referenceAssets.length > MAX_IMAGE_GEN_REFERENCE_ASSETS) {
+            throw new DomainError(
+              'TOO_MANY_REFERENCE_ASSETS',
+              `At most ${MAX_IMAGE_GEN_REFERENCE_ASSETS} reference assets may be passed`,
+            );
+          }
+          referenceAssets = args.referenceAssets.map((uri) => parseCasAssetUri(uri));
+        }
+
+        const negativePrompt =
+          args.negativePrompt !== undefined && args.negativePrompt.trim().length > 0
+            ? args.negativePrompt.trim()
+            : undefined;
+        const label =
+          args.label !== undefined && args.label.trim().length > 0 ? args.label.trim() : undefined;
+        const routeId =
+          args.routeId !== undefined && args.routeId.trim().length > 0
+            ? args.routeId.trim()
+            : undefined;
+
+        const result = await imageGen.generate(
+          {
+            prompt,
+            ...(negativePrompt !== undefined ? { negativePrompt } : {}),
+            ...(aspectRatio !== undefined ? { aspectRatio } : {}),
+            ...(referenceAssets !== undefined ? { referenceAssets } : {}),
+            ...(label !== undefined ? { label } : {}),
+            ...(args.tags !== undefined ? { tags: args.tags } : {}),
+            ...(routeId !== undefined ? { routeId } : {}),
+          },
+          exec.signal,
+        );
+        exec.signal.throwIfAborted();
+
+        return {
+          ok: true,
+          uri: result.asset.uri,
+          sha256: result.asset.sha256,
+          mimeType: result.asset.mimeType,
+          byteLength: result.asset.sizeBytes,
+          aspectRatio: result.aspectRatio,
+          routeId: result.routeId,
+          model: result.model,
+          ...(result.revisedPrompt !== undefined ? { revisedPrompt: result.revisedPrompt } : {}),
+        };
+      } catch (err: unknown) {
+        if (exec.signal.aborted) {
+          throw err;
+        }
+        const code = err instanceof DomainError ? err.code : 'STUDIO_GENERATE_IMAGE_FAILED';
+        const message = err instanceof Error ? err.message : String(err);
+        return {
+          ok: false,
+          code,
+          message,
+          errorCode: code,
+          error: message,
+        };
+      }
+    },
+  });
+
   const toolByName = new Map<string, ToolDefinition>([
     [STUDIO_INSPECT_WORKSPACE_TOOL_NAME, inspectWorkspaceTool],
     [STUDIO_READ_LAYER_TOOL_NAME, readLayerTool],
@@ -1758,6 +1909,7 @@ export function createStudioTools(deps: Readonly<StudioToolsDeps>): StudioToolsB
     [STUDIO_DESIGN_FRONTEND_TOOL_NAME, designFrontendTool],
     [STUDIO_TEST_MECHANIC_TOOL_NAME, testMechanicTool],
     [STUDIO_DELETE_LAYER_TOOL_NAME, deleteLayerTool],
+    [STUDIO_GENERATE_IMAGE_TOOL_NAME, generateImageTool],
   ]);
 
   const allStudioTools: readonly ToolDefinition[] = [
@@ -1767,6 +1919,7 @@ export function createStudioTools(deps: Readonly<StudioToolsDeps>): StudioToolsB
     designFrontendTool,
     testMechanicTool,
     deleteLayerTool,
+    generateImageTool,
   ];
 
   const toolRegistry: Pick<ToolRegistry, 'get' | 'getAll'> = {
@@ -1791,6 +1944,7 @@ export function createStudioTools(deps: Readonly<StudioToolsDeps>): StudioToolsB
     designFrontendTool,
     testMechanicTool,
     deleteLayerTool,
+    generateImageTool,
     toolRegistry,
   };
 }

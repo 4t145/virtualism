@@ -11,6 +11,7 @@ RUN npm install -g pnpm@10
 COPY package.json pnpm-workspace.yaml pnpm-lock.yaml tsconfig.base.json tsconfig.json tsconfig.build.json ./
 COPY packages/shared/package.json ./packages/shared/
 COPY packages/assets/package.json ./packages/assets/
+COPY packages/image-gen/package.json ./packages/image-gen/
 COPY packages/prompt-composer/package.json ./packages/prompt-composer/
 COPY packages/state-mechanics/package.json ./packages/state-mechanics/
 COPY packages/multi-actor/package.json ./packages/multi-actor/

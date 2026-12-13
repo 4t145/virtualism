@@ -41,6 +41,7 @@
     "@deepseek-ai/dsh-web-app": "0.2.3-alpha.4",
     "@virtualism/assets": "workspace:*",
     "@virtualism/compaction-rp": "workspace:*",
+    "@virtualism/image-gen": "workspace:*",
     "@virtualism/layer-frame": "workspace:*",
     "@virtualism/multi-actor": "workspace:*",
     "@virtualism/prompt-composer": "workspace:*",

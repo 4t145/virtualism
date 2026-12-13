@@ -3,6 +3,7 @@
   "references": [
     { "path": "./packages/shared" },
     { "path": "./packages/assets" },
+    { "path": "./packages/image-gen" },
     { "path": "./packages/prompt-composer" },
     { "path": "./packages/state-mechanics" },
     { "path": "./packages/multi-actor" },

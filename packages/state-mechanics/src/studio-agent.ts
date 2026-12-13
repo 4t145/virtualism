@@ -53,6 +53,7 @@ import {
   type StateFieldSchema,
   type StudioSessionLockPayload,
   type VirtualismAssetsServiceFace,
+  type VirtualismImageGenFace,
   type VirtualismRpcRequest,
   type VirtualismRpcResponse,
 } from '@virtualism/shared';
@@ -70,6 +71,7 @@ export {
   type FoldedCompositionSummary,
   STUDIO_DELETE_LAYER_TOOL_NAME,
   STUDIO_DESIGN_FRONTEND_TOOL_NAME,
+  STUDIO_GENERATE_IMAGE_TOOL_NAME,
   STUDIO_INSPECT_WORKSPACE_TOOL_NAME,
   STUDIO_READ_LAYER_TOOL_NAME,
   STUDIO_TEST_MECHANIC_TOOL_NAME,
@@ -108,6 +110,8 @@ export interface StudioAgentDeps {
   readonly sessions: SessionStore;
   readonly agents: AgentRegistry;
   readonly sandboxRunner: SandboxScriptRunner;
+  readonly imageGen?: VirtualismImageGenFace;
+  readonly getImageGen?: () => VirtualismImageGenFace | undefined;
   readonly agentDefaultModel?: AgentDefaultModelConfig;
   readonly getAgentDefaultModel?: () => AgentDefaultModelConfig | undefined;
   readonly getAttachments?: () => unknown;
@@ -955,6 +959,8 @@ export class VirtualismStudioAgent {
       assets: deps.assets,
       prompts: deps.prompts,
       sandboxRunner: deps.sandboxRunner,
+      ...(deps.imageGen !== undefined ? { imageGen: deps.imageGen } : {}),
+      ...(deps.getImageGen !== undefined ? { getImageGen: deps.getImageGen } : {}),
     });
     this.toolRegistry = this.tools.toolRegistry;
     this.lifecycleHooks = {

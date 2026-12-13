@@ -61,11 +61,13 @@ function renderNarrativeProtocolBlock(
     readonly hasMechanics?: boolean;
     readonly hasCommitTool?: boolean;
     readonly hasRenderA2UITool?: boolean;
+    readonly hasGenerateImageTool?: boolean;
   }>,
 ): string {
   const hasMechanics = options?.hasMechanics ?? true;
   const hasCommitTool = options?.hasCommitTool ?? true;
   const hasRenderA2UITool = options?.hasRenderA2UITool ?? enableGenerativeA2UI;
+  const hasGenerateImageTool = options?.hasGenerateImageTool ?? false;
   const lines: string[] = [
     '<narrative_protocol>',
     'Output immersive interactive narrative using canonical XML segments:',
@@ -73,7 +75,7 @@ function renderNarrativeProtocolBlock(
     '- Use <speech char="character_id" emotion="mood">...</speech> for in-character dialogue.',
   ];
 
-  if (hasMechanics || hasCommitTool || hasRenderA2UITool) {
+  if (hasMechanics || hasCommitTool || hasRenderA2UITool || hasGenerateImageTool) {
     lines.push('Tool discipline:');
     if (hasMechanics) {
       lines.push(
@@ -83,6 +85,11 @@ function renderNarrativeProtocolBlock(
     if (hasCommitTool) {
       lines.push(
         '- Whenever public world/UI state changes or a new tracked entity debuts on this turn, call commit_turn_effects FIRST (before writing <narration>/<speech> prose) so the live UI updates synchronously, then write your narrative segments in the next step; omit commit_turn_effects only when zero public state fields changed.',
+      );
+    }
+    if (hasGenerateImageTool) {
+      lines.push(
+        '- When a dramatic visual CG or scene illustration is warranted, call generate_image BEFORE writing prose and embed the returned cas://sha256/... URI via Markdown ![caption](cas://sha256/...) inside <narration> (or commit the URI into public world state for custom stage UIs).',
       );
     }
     if (hasRenderA2UITool) {
@@ -400,6 +407,7 @@ export function compileLayerStackLock(
   const hasMultiActor = Object.hasOwn(folded.capabilities, BUILTIN_CAPABILITY_IDS.multiActor);
   const hasCommitTool = folded.activeToolNames.includes('commit_turn_effects');
   const hasRenderA2UITool = folded.activeToolNames.includes('render_a2ui');
+  const hasGenerateImageTool = folded.activeToolNames.includes('generate_image');
   const hasExplicitProtocolSection = filteredSections.some(
     (section) => section.id === 'protocol:expression',
   );
@@ -437,6 +445,7 @@ export function compileLayerStackLock(
         hasMechanics,
         hasCommitTool,
         hasRenderA2UITool,
+        hasGenerateImageTool,
       }),
     );
   }

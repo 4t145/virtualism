@@ -13,19 +13,32 @@ import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection';
 import SessionStore, { appendPluginRecord, Session } from '@deepseek-ai/dsh-session-store';
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools';
 import VirtualismPromptsService, { createEphemeralTailMessage } from '@virtualism/prompt-composer';
-import { PLUGIN_RECORD_TYPES, parseScenarioId, type StateContractDef } from '@virtualism/shared';
+import {
+  BUILTIN_CAPABILITY_IDS,
+  DomainError,
+  formatCasAssetUri,
+  type ImageGenGenerateInput,
+  PLUGIN_RECORD_TYPES,
+  parseCasSha256,
+  parseScenarioId,
+  type StateContractDef,
+  type VirtualismImageGenFace,
+} from '@virtualism/shared';
 import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import { VirtualismMechanicsRegistry } from '../mechanics.ts';
 import { createVirtualismWorldStateProjection } from '../projection.ts';
 import {
   COMMIT_TURN_EFFECTS_TOOL_NAME,
   createVirtualismTools,
+  GENERATE_IMAGE_TOOL_NAME,
   RENDER_A2UI_TOOL_NAME,
   RESOLVE_MECHANIC_TOOL_NAME,
 } from '../tools.ts';
 import {
   renderA2UIToolXml,
   renderCommitTurnEffectsXml,
+  renderGenerateImageToolXml,
   renderResolveMechanicXml,
 } from './xml-output.ts';
 
@@ -801,11 +814,12 @@ describe('commit_turn_effects and resolve_mechanic tools', () => {
     ctx.sessions.announce(stateOnlySession);
 
     try {
-      // Unscoped lookup exposes all three core tools for DSH system-prompt toolOrder validation
+      // Unscoped lookup exposes all four core tools for DSH system-prompt toolOrder validation
       expect(tools.toolRegistry.getAll(undefined).map((t) => t.name)).toEqual([
         COMMIT_TURN_EFFECTS_TOOL_NAME,
         RENDER_A2UI_TOOL_NAME,
         RESOLVE_MECHANIC_TOOL_NAME,
+        GENERATE_IMAGE_TOOL_NAME,
       ]);
 
       appendPluginRecord(companionSession, PLUGIN_RECORD_TYPES.scenarioLock, {
@@ -1366,6 +1380,181 @@ describe('commit_turn_effects and resolve_mechanic tools', () => {
         sandboxResult,
       );
     } finally {
+      await ctx.fiber.dispose();
+    }
+  });
+
+  it('scopes generate_image emergently, applies stylePrompt/quota/defaults, and renders compact XML on success, quota, and errors', async () => {
+    const ctx = new Context();
+    await ctx.plugin(SessionStore).await();
+    await ctx.plugin(SessionProjectionRegistry).await();
+    await ctx.plugin(VirtualismPromptsService).await();
+    await ctx.plugin(VirtualismMechanicsRegistry).await();
+
+    const worldStateHandle = await ctx.sessionProjections.register(
+      createVirtualismWorldStateProjection(),
+    );
+
+    const capturedInputs: ImageGenGenerateInput[] = [];
+    const sampleSha = parseCasSha256('a'.repeat(64));
+    const sampleUri = formatCasAssetUri(sampleSha);
+    let failNext = false;
+
+    const mockImageGen: VirtualismImageGenFace = {
+      async getConfig() {
+        return { defaultRouteId: 'auto', effectiveRouteId: 'google-gemini', routes: [] };
+      },
+      async saveRoute() {
+        return { defaultRouteId: 'auto', routes: [] };
+      },
+      async deleteRoute() {
+        return { defaultRouteId: 'auto', routes: [] };
+      },
+      async setDefaultRoute() {
+        return { defaultRouteId: 'auto', routes: [] };
+      },
+      async generate(input) {
+        capturedInputs.push(input);
+        if (failNext) {
+          throw new DomainError('IMAGE_GEN_NOT_CONFIGURED', 'No API key set');
+        }
+        return {
+          asset: {
+            sha256: sampleSha,
+            uri: sampleUri,
+            mimeType: 'image/png',
+            sizeBytes: 512,
+            label: input.label ?? 'Scene',
+            tags: ['ai-generated', 'google-gemini'],
+            createdAtMs: 1700000000000,
+          },
+          routeId: input.routeId ?? 'google-gemini',
+          protocol: 'google-gemini',
+          model: 'gemini-2.5-flash-image',
+          aspectRatio: input.aspectRatio ?? '16:9',
+          elapsedMs: 120,
+        };
+      },
+    };
+
+    const tools = createVirtualismTools({
+      sessions: ctx.sessions,
+      prompts: ctx.virtualismPrompts,
+      mechanics: ctx.virtualismMechanics,
+      worldStateHandle,
+      imageGen: mockImageGen,
+    });
+
+    const session = makeInMemorySession(SessionId('sess-image-gen-1'));
+    const detach = ctx.sessions.enter(session);
+    ctx.sessions.announce(session);
+
+    try {
+      appendPluginRecord(session, PLUGIN_RECORD_TYPES.scenarioLock, {
+        schemaVersion: 1,
+        scenarioId: parseScenarioId('illustrated-tale'),
+        compiledTier0: 'Illustrated tale',
+        characterSnapshots: {},
+        initialWorldState: {},
+        hasStateTracking: false,
+        capabilities: {
+          [BUILTIN_CAPABILITY_IDS.imageGen]: {
+            stylePrompt: 'sumi-e ink wash',
+            defaultAspectRatio: '3:4',
+            maxImagesPerTurn: 1,
+            routeId: 'google-gemini',
+          },
+        },
+        activeToolNames: [GENERATE_IMAGE_TOOL_NAME],
+        mode: 'dm',
+        tailPlacement: 'after-user',
+      });
+
+      const run1 = makeFakeToolRunContext(ctx, session, 'tc-img-1', GENERATE_IMAGE_TOOL_NAME, {
+        prompt: 'A lone lantern in snow',
+        label: 'Snow Lantern',
+      });
+      expect(tools.toolRegistry.getAll(run1.exec.agent).map((t) => t.name)).toEqual([
+        GENERATE_IMAGE_TOOL_NAME,
+      ]);
+
+      // 1st call succeeds with prepended stylePrompt, capability defaultAspectRatio, and routeId
+      const out1 = await tools.generateImageTool.execute(
+        { prompt: 'A lone lantern in snow', label: 'Snow Lantern' },
+        run1.exec,
+      );
+      expect(capturedInputs[0]).toMatchObject({
+        prompt: 'sumi-e ink wash, A lone lantern in snow',
+        aspectRatio: '3:4',
+        routeId: 'google-gemini',
+        label: 'Snow Lantern',
+      });
+      expect(out1).toMatchObject({
+        ok: true,
+        status: 'ok',
+        uri: sampleUri,
+        sha256: sampleSha,
+        aspectRatio: '3:4',
+        embedMarkdown: `![Snow Lantern](${sampleUri})`,
+      });
+      const flatJsonRecord = z.record(z.string(), z.union([z.string(), z.number(), z.boolean()]));
+      const renderedOk = tools.generateImageTool.output.render({}, flatJsonRecord.parse(out1));
+      expect(renderedOk).toEqual([
+        {
+          type: 'text',
+          text: `<image_generated status="ok" uri="${sampleUri}" sha256="${sampleSha}" aspect_ratio="3:4" embed_markdown="![Snow Lantern](${sampleUri})" />`,
+        },
+      ]);
+
+      // 2nd call in the same turn hits maxImagesPerTurn=1 gracefully without throwing
+      const run2 = makeFakeToolRunContext(ctx, session, 'tc-img-2', GENERATE_IMAGE_TOOL_NAME, {
+        prompt: 'Second illustration',
+      });
+      const out2 = await tools.generateImageTool.execute(
+        { prompt: 'Second illustration' },
+        run2.exec,
+      );
+      expect(out2).toMatchObject({
+        ok: false,
+        status: 'quota_exceeded',
+        usedThisTurn: 1,
+        maxPerTurn: 1,
+      });
+      const renderedQuota = tools.generateImageTool.output.render({}, flatJsonRecord.parse(out2));
+      expect(renderedQuota[0]?.type === 'text' ? renderedQuota[0].text : '').toContain(
+        'status="quota_exceeded"',
+      );
+
+      // Next turn resets quota; provider error degrades gracefully to structured XML
+      session.append('step/start', { turn: 2, step: 1 });
+      failNext = true;
+      const run3 = makeFakeToolRunContext(ctx, session, 'tc-img-3', GENERATE_IMAGE_TOOL_NAME, {
+        prompt: 'Turn 2 scene',
+      });
+      const out3 = await tools.generateImageTool.execute({ prompt: 'Turn 2 scene' }, run3.exec);
+      expect(out3).toMatchObject({
+        ok: false,
+        status: 'error',
+        code: 'IMAGE_GEN_NOT_CONFIGURED',
+      });
+      expect(tools.generateImageTool.output.render({}, flatJsonRecord.parse(out3))).toEqual([
+        {
+          type: 'text',
+          text: '<image_generated status="error" code="IMAGE_GEN_NOT_CONFIGURED" message="No API key set" />',
+        },
+      ]);
+      expect(
+        renderGenerateImageToolXml({
+          ok: false,
+          status: 'error',
+          code: 'IMAGE_GEN_NOT_CONFIGURED',
+          message: 'No API key set',
+        }),
+      ).toBe(
+        '<image_generated status="error" code="IMAGE_GEN_NOT_CONFIGURED" message="No API key set" />',
+      );
+    } finally {
+      detach();
       await ctx.fiber.dispose();
     }
   });

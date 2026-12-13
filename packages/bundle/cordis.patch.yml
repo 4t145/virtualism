@@ -243,6 +243,9 @@
     - id: virtualism-assets
       name: '@virtualism/assets'
 
+    - id: virtualism-image-gen
+      name: '@virtualism/image-gen'
+
     - id: virtualism-prompt-composer
       name: '@virtualism/prompt-composer'
 

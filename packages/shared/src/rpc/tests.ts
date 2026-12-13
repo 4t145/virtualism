@@ -28,8 +28,8 @@ describe('rpc contracts and structural service faces', () => {
     ]);
   });
 
-  it('validates all 29 /virtualism RPC request and response schemas', () => {
-    expect(Object.keys(VIRTUALISM_RPC_SCHEMAS)).toHaveLength(29);
+  it('validates all 34 /virtualism RPC request and response schemas', () => {
+    expect(Object.keys(VIRTUALISM_RPC_SCHEMAS)).toHaveLength(34);
 
     expect(
       VIRTUALISM_RPC_SCHEMAS['models/setDefault'].request.parse({
@@ -540,6 +540,52 @@ describe('rpc contracts and structural service faces', () => {
     expect(
       VIRTUALISM_RPC_SCHEMAS['studio/setWorkspaceContext'].response.parse({ updated: true }),
     ).toEqual({ updated: true });
+
+    expect(VIRTUALISM_RPC_SCHEMAS['imageGen/getConfig'].request.parse({})).toEqual({});
+    const sampleImageConfig = VIRTUALISM_RPC_SCHEMAS['imageGen/getConfig'].response.parse({
+      defaultRouteId: 'auto',
+      effectiveRouteId: 'google-gemini',
+      routes: [
+        {
+          route: {
+            id: 'google-gemini',
+            label: 'Google Gemini Image (Nano Banana)',
+            protocol: 'google-gemini',
+            enabled: true,
+            baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+            model: 'gemini-2.5-flash-image',
+            apiKeyEnv: 'GEMINI_API_KEY',
+          },
+          builtin: true,
+          credentialConfigured: true,
+          ready: true,
+        },
+      ],
+    });
+    expect(sampleImageConfig.effectiveRouteId).toBe('google-gemini');
+
+    const saveRouteReq = VIRTUALISM_RPC_SCHEMAS['imageGen/saveRoute'].request.parse({
+      route: sampleImageConfig.routes[0]?.route,
+    });
+    expect(Object.hasOwn(saveRouteReq, 'setAsDefault')).toBe(false);
+    expect(
+      VIRTUALISM_RPC_SCHEMAS['imageGen/deleteRoute'].request.parse({ routeId: 'custom-1' }),
+    ).toEqual({ routeId: 'custom-1' });
+    expect(
+      VIRTUALISM_RPC_SCHEMAS['imageGen/setDefaultRoute'].request.parse({
+        defaultRouteId: 'auto',
+      }),
+    ).toEqual({ defaultRouteId: 'auto' });
+    expect(
+      VIRTUALISM_RPC_SCHEMAS['imageGen/generate'].response.parse({
+        asset: sampleMedia,
+        routeId: 'google-gemini',
+        protocol: 'google-gemini',
+        model: 'gemini-2.5-flash-image',
+        aspectRatio: '16:9',
+        elapsedMs: 410,
+      }).routeId,
+    ).toBe('google-gemini');
 
     expect(() =>
       VIRTUALISM_RPC_SCHEMAS['branches/swipeTurn'].request.parse({

@@ -640,4 +640,51 @@ describe('tier0-compiler (compileLayerStackLock)', () => {
       }
     }
   });
+
+  it('injects generate_image discipline in <narrative_protocol> ONLY when image-gen capability is active and round-trips activeToolNames', () => {
+    const baseDramaLayer: PromptLayerDef = {
+      id: parseLayerId('base-drama'),
+      version: '1.0.0',
+      title: 'Base Drama',
+      capabilities: {
+        [BUILTIN_CAPABILITY_IDS.dramaXml]: true,
+      },
+      sections: {
+        premise: { content: 'A moonlit pavilion.' },
+      },
+    };
+
+    const withoutImg = compileLayerStackLock({
+      folded: foldLayerStack([baseDramaLayer]),
+      primaryScenarioId: parseScenarioId('base-drama'),
+    });
+    expect(withoutImg.ok).toBe(true);
+    if (!withoutImg.ok) return;
+    expect(withoutImg.payload.activeToolNames).toEqual([]);
+    expect(withoutImg.payload.compiledTier0).not.toContain('generate_image');
+
+    const withImgLayer: PromptLayerDef = {
+      ...baseDramaLayer,
+      id: parseLayerId('illustrated-drama'),
+      capabilities: {
+        [BUILTIN_CAPABILITY_IDS.dramaXml]: true,
+        [BUILTIN_CAPABILITY_IDS.imageGen]: {
+          stylePrompt: 'ink wash painting',
+          defaultAspectRatio: '16:9',
+        },
+      },
+    };
+    const withImg = compileLayerStackLock({
+      folded: foldLayerStack([withImgLayer]),
+      primaryScenarioId: parseScenarioId('illustrated-drama'),
+    });
+    expect(withImg.ok).toBe(true);
+    if (!withImg.ok) return;
+    expect(withImg.payload.activeToolNames).toEqual(['generate_image']);
+    expect(withImg.payload.compiledTier0).toContain('call generate_image BEFORE writing prose');
+    expect(withImg.payload.compiledTier0).toContain('![caption](cas://sha256/...)');
+
+    const roundTripped = parseScenarioLockPayload(JSON.parse(JSON.stringify(withImg.payload)));
+    expect(roundTripped).toEqual(withImg.payload);
+  });
 });

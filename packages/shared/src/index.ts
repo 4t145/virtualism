@@ -1,6 +1,7 @@
 export * from './a2ui.ts';
 export * from './ids/schemas.ts';
 export * from './ids.ts';
+export * from './image-gen.ts';
 export * from './layer/schemas.ts';
 export * from './layer.ts';
 export * from './manifest.ts';

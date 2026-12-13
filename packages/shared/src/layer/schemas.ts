@@ -34,6 +34,7 @@ import {
   type SandboxUiSurfaceDef,
   type SecondaryAnchorsDef,
   type TriggerLifecycleDef,
+  VIRTUALISM_CORE_TOOL_NAMES,
 } from '../layer.ts';
 import {
   characterPresentationSchema,
@@ -498,7 +499,7 @@ export const foldedLayerCompositionSchema: z.ZodType<FoldedLayerComposition> = z
     scripts: z.record(z.string().min(1), sandboxMechanicScriptDefSchema),
     sandboxUi: sandboxUiSurfaceDefSchema.optional(),
     permissions: sandboxPermissionsDefSchema.optional(),
-    activeToolNames: z.array(z.enum(['commit_turn_effects', 'render_a2ui', 'resolve_mechanic'])),
+    activeToolNames: z.array(z.enum(VIRTUALISM_CORE_TOOL_NAMES)),
     provenance: layerProvenanceReportSchema,
   })
   .transform((raw): FoldedLayerComposition => {

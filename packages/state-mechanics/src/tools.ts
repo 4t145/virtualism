@@ -17,15 +17,25 @@ import {
   a2uiProtocolMessageSchema,
   applyA2UIMessages,
   BUILTIN_CAPABILITY_IDS,
+  type CasAssetUri,
+  DEFAULT_IMAGE_GEN_MAX_PER_TURN,
+  DomainError,
   formatCompactPublicStateSchemaSummary,
+  IMAGE_ASPECT_RATIOS,
+  type ImageAspectRatio,
+  imageAspectRatioSchema,
   type JsonObject,
   type JsonValue,
   jsonObjectSchema,
+  MAX_IMAGE_GEN_REFERENCE_ASSETS,
   mergeWorldState,
   PLUGIN_RECORD_TYPES,
+  parseCasAssetUri,
   parseLayerId,
+  readImageGenCapability,
   type SandboxMechanicScriptDef,
   type SandboxPermissionsDef,
+  type VirtualismImageGenFace,
 } from '@virtualism/shared';
 import type { VirtualismMechanicsRegistry } from './mechanics.ts';
 import type { WorldStateProjectionState } from './projection.ts';
@@ -38,8 +48,10 @@ import {
 } from './sandbox.ts';
 import {
   type CommitToolOutputValue,
+  type GenerateImageToolOutputValue,
   renderA2UIToolXml,
   renderCommitTurnEffectsXml,
+  renderGenerateImageToolXml,
   renderResolveMechanicXml,
 } from './tools/xml-output.ts';
 
@@ -48,6 +60,7 @@ export const MAX_EMPTY_PROSE_CONTINUATIONS = 1;
 export const COMMIT_TURN_EFFECTS_TOOL_NAME = 'commit_turn_effects' as const;
 export const RENDER_A2UI_TOOL_NAME = 'render_a2ui' as const;
 export const RESOLVE_MECHANIC_TOOL_NAME = 'resolve_mechanic' as const;
+export const GENERATE_IMAGE_TOOL_NAME = 'generate_image' as const;
 
 const TERMINAL_YIELD_TOOLS: ReadonlySet<string> = new Set([
   COMMIT_TURN_EFFECTS_TOOL_NAME,
@@ -91,12 +104,15 @@ export interface VirtualismToolsDeps {
   readonly worldStateHandle: ProjectionHandle<WorldStateProjectionState>;
   readonly sandboxRunner?: SandboxScriptRunner;
   readonly sandboxPermissions?: SandboxPermissionsReader;
+  readonly imageGen?: VirtualismImageGenFace;
+  readonly getImageGen?: () => VirtualismImageGenFace | undefined;
 }
 
 export interface VirtualismToolsBundle {
   readonly commitTurnEffectsTool: ToolDefinition;
   readonly renderA2UITool: ToolDefinition;
   readonly resolveMechanicTool: ToolDefinition;
+  readonly generateImageTool: ToolDefinition;
   readonly toolRegistry: Pick<ToolRegistry, 'get' | 'getAll'>;
 }
 
@@ -220,13 +236,15 @@ function resolveActiveToolSetForScope(
   readonly allowCommit: boolean;
   readonly allowRenderA2UI: boolean;
   readonly allowMechanic: boolean;
+  readonly allowGenerateImage: boolean;
 } {
-  // Unscoped lookup (e.g. dsh-system-prompt validating toolOrder knownNames) exposes all three orthogonal tools.
+  // Unscoped lookup (e.g. dsh-system-prompt validating toolOrder knownNames) exposes all four orthogonal tools.
   if (!isAgentScope(scope)) {
     return {
       allowCommit: true,
       allowRenderA2UI: true,
       allowMechanic: true,
+      allowGenerateImage: true,
     };
   }
   if (deps.prompts.isStudioSession(scope.session)) {
@@ -234,6 +252,7 @@ function resolveActiveToolSetForScope(
       allowCommit: false,
       allowRenderA2UI: false,
       allowMechanic: false,
+      allowGenerateImage: false,
     };
   }
   const stateSession = resolveAuthoritativeStateSession(deps, scope.session);
@@ -243,12 +262,14 @@ function resolveActiveToolSetForScope(
       allowCommit: true,
       allowRenderA2UI: isGenerativeA2UIEnabledForScope(deps, scope),
       allowMechanic: true,
+      allowGenerateImage: lock !== null && readImageGenCapability(lock.capabilities).enabled,
     };
   }
   return {
     allowCommit: lock.activeToolNames.includes(COMMIT_TURN_EFFECTS_TOOL_NAME),
     allowRenderA2UI: lock.activeToolNames.includes(RENDER_A2UI_TOOL_NAME),
     allowMechanic: lock.activeToolNames.includes(RESOLVE_MECHANIC_TOOL_NAME),
+    allowGenerateImage: lock.activeToolNames.includes(GENERATE_IMAGE_TOOL_NAME),
   };
 }
 
@@ -392,6 +413,7 @@ const RENDER_A2UI_OUTPUT_SPEC = {
  */
 export function createVirtualismTools(deps: Readonly<VirtualismToolsDeps>): VirtualismToolsBundle {
   const emptyProseContinuations = new WeakMap<Session, { turn: number; count: number }>();
+  const turnImageCounts = new WeakMap<Session, { turn: number; count: number }>();
   const scopedCommitToolCache = new WeakMap<object, ToolDefinition>();
   const sandboxRunner = deps.sandboxRunner ?? new SandboxScriptRunner();
 
@@ -779,6 +801,227 @@ export function createVirtualismTools(deps: Readonly<VirtualismToolsDeps>): Virt
     },
   });
 
+  const generateImageTool = defineTool({
+    name: GENERATE_IMAGE_TOOL_NAME,
+    description:
+      'Generate a scene illustration or dramatic CG image into CAS (cas://sha256/...) BEFORE writing narrative prose. Embed the returned URI using Markdown ![caption](cas://sha256/...) inside <narration> or commit it into public world state for custom stage UIs.',
+    parameters: {
+      prompt: {
+        type: 'string',
+        required: true,
+        description:
+          'Rich visual prompt describing the scene, subject, lighting, mood, and composition.',
+      },
+      negativePrompt: {
+        type: 'string',
+        description: 'Optional elements or artifacts to avoid in the generated image.',
+      },
+      aspectRatio: {
+        type: 'string',
+        enum: [...IMAGE_ASPECT_RATIOS],
+        description: 'Optional aspect ratio ("1:1", "3:4", "4:3", "16:9", "9:16"; default "16:9").',
+      },
+      referenceAssets: {
+        type: 'array',
+        items: { type: 'string' },
+        description:
+          'Optional list of up to 4 existing cas://sha256/<64-hex> URIs to keep character or style visual consistency.',
+      },
+      label: {
+        type: 'string',
+        description: 'Optional concise caption/label for the generated image asset.',
+      },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          ok: { type: 'boolean', required: true },
+          status: { type: 'string', required: true, enum: ['ok', 'quota_exceeded', 'error'] },
+          uri: { type: 'string' },
+          sha256: { type: 'string' },
+          aspectRatio: { type: 'string' },
+          embedMarkdown: { type: 'string' },
+          label: { type: 'string' },
+          routeId: { type: 'string' },
+          model: { type: 'string' },
+          revisedPrompt: { type: 'string' },
+          code: { type: 'string' },
+          message: { type: 'string' },
+          usedThisTurn: { type: 'integer' },
+          maxPerTurn: { type: 'integer' },
+        },
+      },
+      presentationMeta: (_args: unknown, value: Readonly<GenerateImageToolOutputValue>) => ({
+        ok: value.ok,
+        status: value.status,
+        ...(value.uri !== undefined ? { uri: value.uri } : {}),
+        ...(value.sha256 !== undefined ? { sha256: value.sha256 } : {}),
+        ...(value.aspectRatio !== undefined ? { aspectRatio: value.aspectRatio } : {}),
+        ...(value.embedMarkdown !== undefined ? { embedMarkdown: value.embedMarkdown } : {}),
+        ...(value.label !== undefined ? { label: value.label } : {}),
+        ...(value.routeId !== undefined ? { routeId: value.routeId } : {}),
+        ...(value.model !== undefined ? { model: value.model } : {}),
+        ...(value.code !== undefined ? { code: value.code } : {}),
+        ...(value.message !== undefined ? { message: value.message } : {}),
+      }),
+      render: (_args: unknown, value: Readonly<GenerateImageToolOutputValue>) => [
+        { type: 'text' as const, text: renderGenerateImageToolXml(value) },
+      ],
+    },
+    async execute(args, exec): Promise<GenerateImageToolOutputValue> {
+      exec.signal.throwIfAborted();
+      if (exec.agent === undefined) {
+        throw new ToolContextUnavailableError(
+          `${GENERATE_IMAGE_TOOL_NAME} requires an active agent`,
+        );
+      }
+
+      const session = exec.agent.session;
+      const stateSession = resolveAuthoritativeStateSession(deps, session);
+      const tracker = deps.prompts.tailTrackerStateOf(session);
+      const openTurn = tracker.openTurn ?? 1;
+      const scenarioLock = deps.prompts.scenarioStateOf(stateSession);
+      const imageGenCap = readImageGenCapability(scenarioLock?.capabilities);
+      const maxPerTurn = imageGenCap.enabled
+        ? imageGenCap.maxImagesPerTurn
+        : DEFAULT_IMAGE_GEN_MAX_PER_TURN;
+
+      const prevCounter = turnImageCounts.get(stateSession);
+      const usedThisTurn = prevCounter?.turn === openTurn ? prevCounter.count : 0;
+      if (usedThisTurn >= maxPerTurn) {
+        return {
+          ok: false,
+          status: 'quota_exceeded',
+          usedThisTurn,
+          maxPerTurn,
+          message: `Turn image limit reached (${usedThisTurn}/${maxPerTurn}); continue writing prose without generating more images this turn.`,
+        };
+      }
+
+      const imageGen = deps.getImageGen?.() ?? deps.imageGen;
+      if (imageGen === undefined) {
+        return {
+          ok: false,
+          status: 'error',
+          code: 'IMAGE_GEN_UNAVAILABLE',
+          message: 'Image generation service is not configured; continue writing narrative prose.',
+        };
+      }
+
+      const rawPrompt = args.prompt.trim();
+      if (rawPrompt.length === 0) {
+        return {
+          ok: false,
+          status: 'error',
+          code: 'INVALID_IMAGE_PROMPT',
+          message: 'Image prompt must be non-empty.',
+        };
+      }
+
+      let aspectRatio: ImageAspectRatio = imageGenCap.defaultAspectRatio ?? '16:9';
+      if (args.aspectRatio !== undefined) {
+        const parsedRatio = imageAspectRatioSchema.safeParse(args.aspectRatio);
+        if (!parsedRatio.success) {
+          return {
+            ok: false,
+            status: 'error',
+            code: 'INVALID_ASPECT_RATIO',
+            message: `Unsupported aspect ratio "${args.aspectRatio}".`,
+          };
+        }
+        aspectRatio = parsedRatio.data;
+      }
+
+      let parsedRefs: readonly CasAssetUri[] | undefined;
+      if (args.referenceAssets !== undefined && args.referenceAssets.length > 0) {
+        if (args.referenceAssets.length > MAX_IMAGE_GEN_REFERENCE_ASSETS) {
+          return {
+            ok: false,
+            status: 'error',
+            code: 'TOO_MANY_REFERENCE_ASSETS',
+            message: `At most ${MAX_IMAGE_GEN_REFERENCE_ASSETS} reference assets may be supplied.`,
+          };
+        }
+        const refs: CasAssetUri[] = [];
+        for (const rawRef of args.referenceAssets) {
+          try {
+            refs.push(parseCasAssetUri(rawRef));
+          } catch (err: unknown) {
+            return {
+              ok: false,
+              status: 'error',
+              code: 'INVALID_REFERENCE_ASSET',
+              message: err instanceof Error ? err.message : String(err),
+            };
+          }
+        }
+        parsedRefs = refs;
+      }
+
+      const finalPrompt =
+        imageGenCap.stylePrompt !== undefined
+          ? `${imageGenCap.stylePrompt}, ${rawPrompt}`
+          : rawPrompt;
+      const cleanNegative =
+        args.negativePrompt !== undefined && args.negativePrompt.trim().length > 0
+          ? args.negativePrompt.trim()
+          : undefined;
+      const cleanLabel =
+        args.label !== undefined && args.label.trim().length > 0 ? args.label.trim() : undefined;
+
+      try {
+        const output = await imageGen.generate(
+          {
+            prompt: finalPrompt,
+            ...(cleanNegative !== undefined ? { negativePrompt: cleanNegative } : {}),
+            aspectRatio,
+            ...(parsedRefs !== undefined ? { referenceAssets: parsedRefs } : {}),
+            ...(imageGenCap.routeId !== undefined ? { routeId: imageGenCap.routeId } : {}),
+            ...(cleanLabel !== undefined ? { label: cleanLabel } : {}),
+            tags: ['story-cg'],
+          },
+          exec.signal,
+        );
+        exec.signal.throwIfAborted();
+
+        turnImageCounts.set(stateSession, {
+          turn: openTurn,
+          count: usedThisTurn + 1,
+        });
+
+        const caption = (cleanLabel ?? 'Scene').replaceAll('[', '(').replaceAll(']', ')');
+        const embedMarkdown = `![${caption}](${output.asset.uri})`;
+
+        return {
+          ok: true,
+          status: 'ok',
+          uri: output.asset.uri,
+          sha256: output.asset.sha256,
+          aspectRatio: output.aspectRatio,
+          embedMarkdown,
+          label: output.asset.label,
+          routeId: output.routeId,
+          model: output.model,
+          ...(output.revisedPrompt !== undefined ? { revisedPrompt: output.revisedPrompt } : {}),
+        };
+      } catch (err: unknown) {
+        if (exec.signal.aborted) {
+          throw err;
+        }
+        const code = err instanceof DomainError ? err.code : 'IMAGE_GEN_FAILED';
+        const message = err instanceof Error ? err.message : String(err);
+        return {
+          ok: false,
+          status: 'error',
+          code,
+          message,
+        };
+      }
+    },
+  });
+
   const toolRegistry: Pick<ToolRegistry, 'get' | 'getAll'> = {
     get(name, scope) {
       const allowed = resolveActiveToolSetForScope(deps, scope);
@@ -790,6 +1033,9 @@ export function createVirtualismTools(deps: Readonly<VirtualismToolsDeps>): Virt
       }
       if (name === RESOLVE_MECHANIC_TOOL_NAME) {
         return allowed.allowMechanic ? resolveMechanicTool : undefined;
+      }
+      if (name === GENERATE_IMAGE_TOOL_NAME) {
+        return allowed.allowGenerateImage ? generateImageTool : undefined;
       }
       return undefined;
     },
@@ -805,6 +1051,9 @@ export function createVirtualismTools(deps: Readonly<VirtualismToolsDeps>): Virt
       if (allowed.allowMechanic) {
         tools.push(resolveMechanicTool);
       }
+      if (allowed.allowGenerateImage) {
+        tools.push(generateImageTool);
+      }
       return tools;
     },
   };
@@ -813,6 +1062,7 @@ export function createVirtualismTools(deps: Readonly<VirtualismToolsDeps>): Virt
     commitTurnEffectsTool,
     renderA2UITool,
     resolveMechanicTool,
+    generateImageTool,
     toolRegistry,
   };
 }
