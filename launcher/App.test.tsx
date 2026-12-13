@@ -1,15 +1,19 @@
 import { describe, expect, open, test } from 'nsh/test';
 import {
   type CommandRunOutput,
+  collectAppRootDiscoverySeeds,
   createFakeProcessHandle,
-  encodeUtf16LeBase64,
+  type DirectNodeLaunchSpec,
   type FakeProcessController,
   findVirtualismRootFromSeeds,
   type HttpProbeResult,
   type HttpTextResponse,
   LauncherDomainError,
   type LauncherHostAdapter,
+  NODE_BOOTSTRAP_FILENAME,
+  NODE_BOOTSTRAP_SCRIPT,
   type ProcessHandle,
+  prepareDirectNodeInvocation,
   resolveGrantedCommandInvocation,
 } from './src/model/host-adapter';
 import { createLauncherStore } from './src/model/launcher-store';
@@ -28,15 +32,17 @@ import {
 import {
   buildCurlProxyArgs,
   CURL_CUSTOM_PROXY_NO_PROXY,
+  computeSha256Hex,
   createNodeRuntimeManager,
   extractExpectedSha256,
   formatNodeArchiveFilename,
   isSupportedNodeVersion,
-  parseComputedSha256Output,
   parseNodeSemver,
   resolveNodeDistTarget,
   resolveNpmCommand,
+  resolveWindowsLauncherDir,
   selectLatestNode24Release,
+  WINDOWS_NODE_PROBE_ARGS,
 } from './src/model/node-runtime';
 import {
   buildLaunchArgs,
@@ -61,6 +67,11 @@ interface SpawnRecord {
   readonly unsetEnv: readonly string[];
 }
 
+interface RunCommandRecord {
+  readonly command: string;
+  readonly args: readonly string[];
+}
+
 interface MemoryHostOptions {
   readonly platform?: string;
   readonly arch?: string;
@@ -68,6 +79,7 @@ interface MemoryHostOptions {
   readonly appRootDir?: string;
   readonly discoveredAppRootDir?: string;
   readonly appRootReadOnly?: boolean;
+  readonly readOnlyPaths?: readonly string[];
   readonly hostEnv?: Readonly<Record<string, string>>;
   /** Probe URL -> HEAD result; unlisted URLs are unreachable. */
   readonly probeResults?: Readonly<Record<string, HttpProbeResult>>;
@@ -88,6 +100,7 @@ function createMemoryHostAdapter(options: MemoryHostOptions = {}): {
   readonly files: Map<string, string>;
   readonly binaryFiles: Map<string, Uint8Array>;
   readonly unlinked: string[];
+  readonly ranCommands: RunCommandRecord[];
   readonly spawned: SpawnRecord[];
   readonly probedUrls: string[];
   readonly openedUrls: string[];
@@ -118,6 +131,7 @@ function createMemoryHostAdapter(options: MemoryHostOptions = {}): {
     dirs.add(appRootDir);
   }
   const unlinked: string[] = [];
+  const ranCommands: RunCommandRecord[] = [];
   const spawned: SpawnRecord[] = [];
   const probedUrls: string[] = [];
   const openedUrls: string[] = [];
@@ -154,12 +168,15 @@ function createMemoryHostAdapter(options: MemoryHostOptions = {}): {
   };
 
   const assertWritable = (targetPath: string): void => {
-    if (!appRootReadOnly || appRootDir.length === 0) {
-      return;
+    const blockedRoots: string[] = [...(options.readOnlyPaths ?? [])];
+    if (appRootReadOnly && appRootDir.length > 0) {
+      blockedRoots.push(appRootDir);
     }
-    const prefix = appRootDir.endsWith(pathSep) ? appRootDir : `${appRootDir}${pathSep}`;
-    if (targetPath === appRootDir || targetPath.startsWith(prefix)) {
-      throw new LauncherDomainError('EROFS', 'Read-only file system');
+    for (const root of blockedRoots) {
+      const prefix = root.endsWith(pathSep) ? root : `${root}${pathSep}`;
+      if (targetPath === root || targetPath.startsWith(prefix)) {
+        throw new LauncherDomainError('EROFS', 'Read-only file system');
+      }
     }
   };
 
@@ -277,6 +294,7 @@ function createMemoryHostAdapter(options: MemoryHostOptions = {}): {
       return options.probeResults?.[url] ?? { ok: false, status: 0, latencyMs: 4000 };
     },
     runCommand: async (command, args) => {
+      ranCommands.push({ command, args: [...args] });
       if (options.onRunCommand !== undefined) {
         return await options.onRunCommand(command, args);
       }
@@ -332,6 +350,7 @@ function createMemoryHostAdapter(options: MemoryHostOptions = {}): {
     files,
     binaryFiles,
     unlinked,
+    ranCommands,
     spawned,
     probedUrls,
     openedUrls,
@@ -370,7 +389,6 @@ describe('node-runtime pure helpers', () => {
       indexFileKey: 'linux-x64',
       archiveExt: 'tar.gz',
       binaryRelativePath: 'bin/node',
-      sha256Tool: 'sha256sum',
     });
     expect(resolveNodeDistTarget('linux', 'aarch64')).toMatchObject({
       targetSlug: 'linux-arm64',
@@ -382,7 +400,6 @@ describe('node-runtime pure helpers', () => {
       indexFileKey: 'osx-arm64-tar',
       archiveExt: 'tar.gz',
       binaryRelativePath: 'bin/node',
-      sha256Tool: 'shasum',
     });
     expect(resolveNodeDistTarget('macos', 'x86_64')).toMatchObject({
       targetSlug: 'darwin-x64',
@@ -395,7 +412,6 @@ describe('node-runtime pure helpers', () => {
       indexFileKey: 'win-x64-zip',
       archiveExt: 'zip',
       binaryRelativePath: 'node.exe',
-      sha256Tool: 'certutil',
     });
     expect(resolveNodeDistTarget('windows', 'aarch64')).toMatchObject({
       targetSlug: 'win-arm64',
@@ -427,7 +443,7 @@ describe('node-runtime pure helpers', () => {
     expect(selectLatestNode24Release([{ version: 'v22.14.0' }])).toBeNull();
   });
 
-  test('extractExpectedSha256 and parseComputedSha256Output parse checksums accurately', () => {
+  test('extractExpectedSha256 and in-process computeSha256Hex match NIST test vectors', () => {
     const expectedHash = 'a1b2c3d4e5f60718293a4b5c6d7e8f90123456789abcdef0123456789abcdef0';
     const otherHash = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
     const shasums = [
@@ -440,49 +456,64 @@ describe('node-runtime pure helpers', () => {
     expect(extractExpectedSha256(shasums, 'node-v24.12.4-win-x64.zip')).toBe(otherHash);
     expect(extractExpectedSha256(shasums, 'node-v24.12.4-linux-arm64.tar.gz')).toBeNull();
 
-    expect(parseComputedSha256Output('sha256sum', `${expectedHash}  /tmp/node.tar.gz\n`)).toBe(
-      expectedHash,
+    const encoder = new TextEncoder();
+    // Official FIPS 180-4 / NIST SHA-256 vectors.
+    expect(computeSha256Hex(new Uint8Array(0))).toBe(
+      'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+    );
+    expect(computeSha256Hex(encoder.encode('abc'))).toBe(
+      'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
     );
     expect(
-      parseComputedSha256Output('shasum', `${expectedHash.toUpperCase()}  /tmp/node.tar.gz\n`),
-    ).toBe(expectedHash);
-    expect(
-      parseComputedSha256Output(
-        'certutil',
-        `SHA256 hash of node.zip:\r\n${expectedHash}\r\nCertUtil: -hashfile command completed successfully.\r\n`,
-      ),
-    ).toBe(expectedHash);
+      computeSha256Hex(encoder.encode('abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq')),
+    ).toBe('248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1');
   });
 });
 
-function decodeUtf16LeBase64(encoded: string): string {
-  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-  const bytes: number[] = [];
-  for (let i = 0; i < encoded.length; i += 4) {
-    const c0 = alphabet.indexOf(encoded[i] ?? '');
-    const c1 = alphabet.indexOf(encoded[i + 1] ?? '');
-    const c2Char = encoded[i + 2] ?? '=';
-    const c3Char = encoded[i + 3] ?? '=';
-    const c2 = c2Char === '=' ? 0 : alphabet.indexOf(c2Char);
-    const c3 = c3Char === '=' ? 0 : alphabet.indexOf(c3Char);
-    const triple = (c0 << 18) | (c1 << 12) | (c2 << 6) | c3;
-    bytes.push((triple >> 16) & 0xff);
-    if (c2Char !== '=') {
-      bytes.push((triple >> 8) & 0xff);
-    }
-    if (c3Char !== '=') {
-      bytes.push(triple & 0xff);
-    }
+function parseTestLaunchSpec(raw: string | undefined): DirectNodeLaunchSpec {
+  const parsed: unknown = JSON.parse(raw ?? '{}');
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new Error('Expected DirectNodeLaunchSpec JSON object');
   }
-  let out = '';
-  for (let i = 0; i + 1 < bytes.length; i += 2) {
-    out += String.fromCharCode((bytes[i] ?? 0) | ((bytes[i + 1] ?? 0) << 8));
+  const obj = Object.fromEntries(Object.entries(parsed));
+  const scriptPath = obj['scriptPath'];
+  const rawArgs = obj['args'];
+  const rawEnv = obj['env'];
+  const rawUnsetEnv = obj['unsetEnv'];
+  const respawnForEnvProxy = obj['respawnForEnvProxy'];
+  const cwd = obj['cwd'];
+  if (
+    typeof scriptPath !== 'string' ||
+    !Array.isArray(rawArgs) ||
+    !rawArgs.every((item) => typeof item === 'string') ||
+    typeof rawEnv !== 'object' ||
+    rawEnv === null ||
+    Array.isArray(rawEnv) ||
+    !Array.isArray(rawUnsetEnv) ||
+    !rawUnsetEnv.every((item) => typeof item === 'string') ||
+    typeof respawnForEnvProxy !== 'boolean'
+  ) {
+    throw new Error(`Invalid DirectNodeLaunchSpec JSON: ${raw ?? ''}`);
   }
-  return out;
+  const env: Record<string, string> = {};
+  for (const [key, value] of Object.entries(rawEnv)) {
+    if (typeof value !== 'string') {
+      throw new Error(`Expected string env value for ${key}`);
+    }
+    env[key] = value;
+  }
+  return {
+    ...(typeof cwd === 'string' ? { cwd } : {}),
+    scriptPath,
+    args: rawArgs,
+    env,
+    unsetEnv: rawUnsetEnv,
+    respawnForEnvProxy,
+  };
 }
 
 describe('service-supervisor, settings, and host-adapter pure helpers', () => {
-  test('resolveGrantedCommandInvocation preserves bare commands and wraps path-qualified binaries', () => {
+  test('resolveGrantedCommandInvocation wraps POSIX paths via env and maps Windows node directly without shells', () => {
     expect(resolveGrantedCommandInvocation('linux', 'node', ['--version'])).toEqual({
       command: 'node',
       args: ['--version'],
@@ -499,43 +530,52 @@ describe('service-supervisor, settings, and host-adapter pure helpers', () => {
       command: 'env',
       args: ['/opt/homebrew/bin/node', '--version'],
     });
-    expect(resolveGrantedCommandInvocation('win32', 'powershell.exe', ['-NoLogo'])).toEqual({
-      command: 'powershell.exe',
-      args: ['-NoLogo'],
+
+    // Windows maps node and path-qualified node.exe straight to bare granted 'node.exe'.
+    const winScriptPath = 'D:\\Users\\Alice Smith\\测试目录\\Virtualism\\app\\script.mjs';
+    expect(resolveGrantedCommandInvocation('windows', 'node', ['--version'])).toEqual({
+      command: 'node.exe',
+      args: ['--version'],
     });
-    expect(resolveGrantedCommandInvocation('win32', 'cmd.exe', ['/c', 'echo'])).toEqual({
-      command: 'cmd.exe',
-      args: ['/c', 'echo'],
+    expect(resolveGrantedCommandInvocation('win32', 'node.exe', [winScriptPath])).toEqual({
+      command: 'node.exe',
+      args: [winScriptPath],
+    });
+    expect(
+      resolveGrantedCommandInvocation('windows', 'C:\\Program Files\\nodejs\\node.exe', [
+        winScriptPath,
+      ]),
+    ).toEqual({
+      command: 'node.exe',
+      args: [winScriptPath],
+    });
+    expect(resolveGrantedCommandInvocation('windows', 'D:/AI/Virtualism/node.exe', [])).toEqual({
+      command: 'node.exe',
+      args: [],
+    });
+    expect(resolveGrantedCommandInvocation('windows', 'curl.exe', ['-fSL', 'https://x'])).toEqual({
+      command: 'curl.exe',
+      args: ['-fSL', 'https://x'],
+    });
+    expect(resolveGrantedCommandInvocation('windows', 'tar.exe', ['-xf', 'a.zip'])).toEqual({
+      command: 'tar.exe',
+      args: ['-xf', 'a.zip'],
     });
 
-    const winNodePath = 'C:\\Program Files\\nodejs\\node.exe';
-    const winScriptPath = 'D:\\Users\\Alice Smith\\测试目录\\Virtualism\\app\\script.mjs';
-    const winWrapped = resolveGrantedCommandInvocation('windows', winNodePath, [winScriptPath]);
-    expect(winWrapped.command).toBe('powershell.exe');
-    expect(winWrapped.args.slice(0, 8)).toEqual([
-      '-NoLogo',
-      '-NoProfile',
-      '-NonInteractive',
-      '-ExecutionPolicy',
-      'Bypass',
-      '-WindowStyle',
-      'Hidden',
-      '-EncodedCommand',
-    ]);
-    expect(winWrapped.args).toHaveLength(9);
-    const decodedScript = decodeUtf16LeBase64(winWrapped.args[8] ?? '');
-    expect(decodedScript).toContain(
-      `$__exe = $__u.GetString([System.Convert]::FromBase64String('${encodeUtf16LeBase64(winNodePath)}'))`,
-    );
-    expect(decodedScript).toContain(
-      `$__args = @($__u.GetString([System.Convert]::FromBase64String('${encodeUtf16LeBase64(winScriptPath)}')))`,
-    );
-    expect(decodedScript).toContain('& $__exe @__args; exit [int]$LASTEXITCODE');
-    // Encoded command carries zero unescaped whitespace or shell metacharacters.
-    expect(/^[A-Za-z0-9+/=]+$/.test(winWrapped.args[8] ?? '')).toBe(true);
+    // Arbitrary non-node Windows executable paths are rejected rather than shell-wrapped.
+    let thrownError: unknown = null;
+    try {
+      resolveGrantedCommandInvocation('windows', 'C:\\Tools\\custom.exe', []);
+    } catch (error) {
+      thrownError = error;
+    }
+    expect(thrownError instanceof LauncherDomainError).toBe(true);
+    if (thrownError instanceof LauncherDomainError) {
+      expect(thrownError.code).toBe('UNGRANTED_WINDOWS_PATH');
+    }
   });
 
-  test('resolveGrantedCommandInvocation injects and unsets child env safely on POSIX and Windows', () => {
+  test('resolveGrantedCommandInvocation injects POSIX env and validates env keys on all platforms', () => {
     const envOptions = {
       env: { NPM_CONFIG_REGISTRY: 'https://registry.npmmirror.com', NODE_USE_ENV_PROXY: '1' },
       unsetEnv: ['HTTP_PROXY', 'https_proxy'],
@@ -560,39 +600,17 @@ describe('service-supervisor, settings, and host-adapter pure helpers', () => {
       }),
     ).toEqual({ command: 'env', args: ['/opt/homebrew/bin/node', '--version'] });
 
-    const trickyEnvValue = 'a"&calc %TEMP% $env:PATH (1) 中文\r\nline2';
-    const winEnvInvocation = resolveGrantedCommandInvocation(
-      'windows',
-      'C:\\Users\\Alice Smith\\node (24)\\node.exe',
-      [],
-      {
-        env: {
-          ...envOptions.env,
-          TRICKY_VAL: trickyEnvValue,
-        },
-        unsetEnv: envOptions.unsetEnv,
-      },
-    );
-    expect(winEnvInvocation.command).toBe('powershell.exe');
-    expect(winEnvInvocation.args).toHaveLength(9);
-    const decodedEnvScript = decodeUtf16LeBase64(winEnvInvocation.args[8] ?? '');
-    const unsetIdx = decodedEnvScript.indexOf(
-      "[System.Environment]::SetEnvironmentVariable('HTTP_PROXY', $null)",
-    );
-    const setIdx = decodedEnvScript.indexOf(
-      "[System.Environment]::SetEnvironmentVariable('NPM_CONFIG_REGISTRY',",
-    );
-    expect(unsetIdx).toBeGreaterThan(-1);
-    expect(setIdx).toBeGreaterThan(unsetIdx);
-    expect(decodedEnvScript).toContain(
-      "[System.Environment]::SetEnvironmentVariable('https_proxy', $null)",
-    );
-    expect(decodedEnvScript).toContain(
-      `[System.Environment]::SetEnvironmentVariable('TRICKY_VAL', $__u.GetString([System.Convert]::FromBase64String('${encodeUtf16LeBase64(trickyEnvValue)}')))`,
-    );
-    expect(decodedEnvScript).toContain('& $__exe; exit [int]$LASTEXITCODE');
-    // Raw untrusted env value must never be interpolated directly into PowerShell syntax.
-    expect(decodedEnvScript).not.toContain('calc');
+    expect(
+      resolveGrantedCommandInvocation(
+        'windows',
+        'C:\\Users\\Alice Smith\\node (24)\\node.exe',
+        ['bootstrap.mjs', 'spec.json'],
+        envOptions,
+      ),
+    ).toEqual({
+      command: 'node.exe',
+      args: ['bootstrap.mjs', 'spec.json'],
+    });
 
     expect(() =>
       resolveGrantedCommandInvocation('linux', 'node', [], { env: { 'BAD-KEY': 'x' } }),
@@ -603,6 +621,105 @@ describe('service-supervisor, settings, and host-adapter pure helpers', () => {
     expect(() =>
       resolveGrantedCommandInvocation('windows', 'node', [], { env: { 'BAD-KEY': 'x' } }),
     ).toThrow('Invalid environment variable name');
+  });
+
+  test('prepareDirectNodeInvocation writes shell-free node-bootstrap.mjs and JSON launch spec on Windows', async () => {
+    const dataDir = 'C:\\Users\\Alice\\AppData\\Local\\com.virtualism.launcher';
+    const appDir = 'D:\\AI\\Virtualism\\app';
+    const scriptPath = `${appDir}\\packages\\bundle\\bin\\virtualism.mjs`;
+    const env = createMemoryHostAdapter({
+      platform: 'windows',
+      dataDir,
+      appRootDir: appDir,
+    });
+
+    // System mode without NODE_USE_ENV_PROXY runs in-process (respawnForEnvProxy: false).
+    const directPrepared = await prepareDirectNodeInvocation(
+      env.adapter,
+      'C:\\Program Files\\nodejs\\node.exe',
+      [scriptPath, '--host', '127.0.0.1', '--port', '3180', '--no-open'],
+      {
+        cwd: appDir,
+        env: { NPM_CONFIG_REGISTRY: 'https://registry.npmmirror.com' },
+        unsetEnv: ['HTTP_PROXY', 'NODE_USE_ENV_PROXY'],
+      },
+    );
+    expect(directPrepared.command).toBe('node.exe');
+    expect(directPrepared.args).toHaveLength(2);
+    expect(directPrepared.args[0]).toBe(`${dataDir}\\${NODE_BOOTSTRAP_FILENAME}`);
+    expect(directPrepared.specPath).toBe(directPrepared.args[1]);
+    expect(directPrepared.options).toEqual({ cwd: appDir });
+    expect(env.files.get(`${dataDir}\\${NODE_BOOTSTRAP_FILENAME}`)).toBe(NODE_BOOTSTRAP_SCRIPT);
+
+    const directSpec = parseTestLaunchSpec(env.files.get(directPrepared.specPath ?? ''));
+    expect(directSpec).toEqual({
+      cwd: appDir,
+      scriptPath,
+      args: ['--host', '127.0.0.1', '--port', '3180', '--no-open'],
+      env: { NPM_CONFIG_REGISTRY: 'https://registry.npmmirror.com' },
+      unsetEnv: ['HTTP_PROXY', 'NODE_USE_ENV_PROXY'],
+      respawnForEnvProxy: false,
+    });
+
+    // Custom proxy mode sets NODE_USE_ENV_PROXY=1 so bootstrapper respawns node.exe cleanly.
+    const proxyPrepared = await prepareDirectNodeInvocation(
+      env.adapter,
+      'node.exe',
+      [scriptPath, '--no-open'],
+      {
+        cwd: appDir,
+        env: {
+          NPM_CONFIG_REGISTRY: 'https://registry.npmmirror.com',
+          HTTP_PROXY: 'http://127.0.0.1:7890',
+          HTTPS_PROXY: 'http://127.0.0.1:7890',
+          NODE_USE_ENV_PROXY: '1',
+          NO_PROXY: DEFAULT_NO_PROXY,
+        },
+        unsetEnv: ['http_proxy', 'https_proxy'],
+      },
+    );
+    expect(proxyPrepared.command).toBe('node.exe');
+    const proxySpec = parseTestLaunchSpec(env.files.get(proxyPrepared.specPath ?? ''));
+    expect(proxySpec.respawnForEnvProxy).toBe(true);
+    expect(proxySpec.env['NODE_USE_ENV_PROXY']).toBe('1');
+    expect(proxySpec.unsetEnv).toEqual(['http_proxy', 'https_proxy']);
+
+    // Direct mode also respawns if the parent host already had NODE_USE_ENV_PROXY set.
+    const hostWithEnvProxy = createMemoryHostAdapter({
+      platform: 'windows',
+      dataDir,
+      appRootDir: appDir,
+      hostEnv: { NODE_USE_ENV_PROXY: '1' },
+    });
+    const unsetProxyPrepared = await prepareDirectNodeInvocation(
+      hostWithEnvProxy.adapter,
+      'node.exe',
+      [scriptPath],
+      {
+        cwd: appDir,
+        env: { NPM_CONFIG_REGISTRY: 'https://registry.npmjs.org' },
+        unsetEnv: ['HTTP_PROXY', 'NODE_USE_ENV_PROXY'],
+      },
+    );
+    const unsetProxySpec = parseTestLaunchSpec(
+      hostWithEnvProxy.files.get(unsetProxyPrepared.specPath ?? ''),
+    );
+    expect(unsetProxySpec.respawnForEnvProxy).toBe(true);
+
+    // POSIX passes through unchanged without writing bootstrap files.
+    const posixEnv = createMemoryHostAdapter({ platform: 'linux', dataDir: '/mock/data' });
+    const posixPrepared = await prepareDirectNodeInvocation(
+      posixEnv.adapter,
+      '/usr/bin/node',
+      ['/app/virtualism.mjs'],
+      { cwd: '/app', env: { NODE_USE_ENV_PROXY: '1' }, unsetEnv: ['http_proxy'] },
+    );
+    expect(posixPrepared).toEqual({
+      command: '/usr/bin/node',
+      args: ['/app/virtualism.mjs'],
+      options: { cwd: '/app', env: { NODE_USE_ENV_PROXY: '1' }, unsetEnv: ['http_proxy'] },
+    });
+    expect(posixEnv.files.size).toBe(0);
   });
 
   test('extractAnnouncedEntryUrl parses DSH WebApp URLs and ignores unrelated lines', () => {
@@ -766,7 +883,7 @@ describe('service-supervisor, settings, and host-adapter pure helpers', () => {
 });
 
 describe('managed Node 24 installer and supervisor workflows', () => {
-  test('installManagedNode24 streams via curl, checks SHA-256, extracts, verifies, and cleans up', async () => {
+  test('installManagedNode24 streams via curl, checks SHA-256 in-process, extracts, verifies, and cleans up', async () => {
     const target = resolveNodeDistTarget('linux', 'x86_64');
     expect(target).not.toBeNull();
     if (target === null) {
@@ -775,7 +892,8 @@ describe('managed Node 24 installer and supervisor workflows', () => {
 
     const version = 'v24.12.4';
     const archiveFilename = formatNodeArchiveFilename(version, target);
-    const expectedHash = 'abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789';
+    const archiveContent = 'tarball-bytes';
+    const expectedHash = computeSha256Hex(new TextEncoder().encode(archiveContent));
     const expectedBinPath = `/mock/data/runtime/node-${version}-linux-x64/bin/node`;
     const expectedArchivePath = `/mock/data/downloads/${archiveFilename}`;
 
@@ -793,14 +911,6 @@ describe('managed Node 24 installer and supervisor workflows', () => {
         },
       },
       onRunCommand: async (command, args) => {
-        if (command === 'sha256sum' && args[0] === expectedArchivePath) {
-          return {
-            code: 0,
-            signal: null,
-            stdout: `${expectedHash}  ${expectedArchivePath}\n`,
-            stderr: '',
-          };
-        }
         if (command === expectedBinPath && args[0] === '--version') {
           return { code: 0, signal: null, stdout: `${version}\n`, stderr: '' };
         }
@@ -808,7 +918,7 @@ describe('managed Node 24 installer and supervisor workflows', () => {
       },
       onSpawnProcess: (command, _args, controller) => {
         if (command === 'curl') {
-          env.files.set(expectedArchivePath, 'tarball-bytes');
+          env.files.set(expectedArchivePath, archiveContent);
           queueMicrotask(() => controller.emitExit({ code: 0, signal: null }));
         } else if (command === 'tar') {
           env.files.set(expectedBinPath, 'elf-node-binary');
@@ -827,15 +937,16 @@ describe('managed Node 24 installer and supervisor workflows', () => {
       version: { major: 24, minor: 12, patch: 4, raw: version },
     });
     expect(env.spawned.map((entry) => entry.command)).toEqual(['curl', 'tar']);
+    // Zero external checksum tools (sha256sum / shasum / certutil) are spawned.
+    expect(env.ranCommands.map((entry) => entry.command)).toEqual([expectedBinPath]);
     expect(env.unlinked).toContain(expectedArchivePath);
     expect(env.files.has('/mock/data/runtime/current.json')).toBe(true);
   });
 
-  test('installManagedNode24 rejects SHA-256 mismatch and removes downloaded archive', async () => {
+  test('installManagedNode24 rejects in-process SHA-256 mismatch and removes downloaded archive without spawning hash tools', async () => {
     const version = 'v24.12.4';
     const archiveFilename = 'node-v24.12.4-linux-x64.tar.gz';
     const expectedHash = '1111111111111111111111111111111111111111111111111111111111111111';
-    const wrongHash = '2222222222222222222222222222222222222222222222222222222222222222';
     const expectedArchivePath = `/mock/data/downloads/${archiveFilename}`;
 
     const env = createMemoryHostAdapter({
@@ -850,17 +961,6 @@ describe('managed Node 24 installer and supervisor workflows', () => {
           status: 200,
           text: `${expectedHash}  ${archiveFilename}\n`,
         },
-      },
-      onRunCommand: async (command) => {
-        if (command === 'sha256sum') {
-          return {
-            code: 0,
-            signal: null,
-            stdout: `${wrongHash}  ${expectedArchivePath}\n`,
-            stderr: '',
-          };
-        }
-        return { code: 1, signal: null, stdout: '', stderr: '' };
       },
       onSpawnProcess: (command, _args, controller) => {
         if (command === 'curl') {
@@ -879,7 +979,191 @@ describe('managed Node 24 installer and supervisor workflows', () => {
       expect(result.code).toBe('ALL_MIRRORS_FAILED');
       expect(result.message).toContain('official: [SHA256_MISMATCH]');
     }
+    expect(env.ranCommands).toEqual([]);
     expect(env.unlinked).toContain(expectedArchivePath);
+  });
+
+  test('Windows installManagedNode24 places node.exe beside Virtualism.exe, verifies in-process SHA-256, and resolves npm-cli.js from manifest', async () => {
+    const version = 'v24.12.4';
+    const dirName = `node-${version}-win-x64`;
+    const archiveFilename = `${dirName}.zip`;
+    const archiveContent = 'windows-zip-archive-bytes';
+    const expectedHash = computeSha256Hex(new TextEncoder().encode(archiveContent));
+    const dataDir = 'C:\\Users\\Alice\\AppData\\Local\\com.virtualism.launcher';
+    const launcherDir = 'D:\\AI\\Virtualism';
+    const appRootDir = `${launcherDir}\\app`;
+    const runtimeDir = `${dataDir}\\runtime`;
+    const expectedArchivePath = `${dataDir}\\downloads\\${archiveFilename}`;
+    const expectedNpmCliPath = `${runtimeDir}\\${dirName}\\node_modules\\npm\\bin\\npm-cli.js`;
+    const expectedLauncherNodeExe = `${launcherDir}\\node.exe`;
+
+    expect(
+      resolveWindowsLauncherDir(
+        createMemoryHostAdapter({ platform: 'windows' }).adapter,
+        appRootDir,
+      ),
+    ).toBe(launcherDir);
+    expect(
+      resolveWindowsLauncherDir(
+        createMemoryHostAdapter({ platform: 'windows' }).adapter,
+        launcherDir,
+      ),
+    ).toBeNull();
+
+    let nodeExePlaced = false;
+    const env = createMemoryHostAdapter({
+      platform: 'windows',
+      arch: 'x86_64',
+      dataDir,
+      appRootDir,
+      httpResponses: {
+        [`${NODE_MIRRORS.npmmirror.baseUrl}/index.json`]: {
+          ok: true,
+          status: 200,
+          text: JSON.stringify([{ version, lts: 'Krypton', files: ['win-x64-zip'] }]),
+        },
+        [`${NODE_MIRRORS.npmmirror.baseUrl}/${version}/SHASUMS256.txt`]: {
+          ok: true,
+          status: 200,
+          text: `${expectedHash}  ${archiveFilename}\n`,
+        },
+      },
+      onRunCommand: async (command, args) => {
+        if (command === 'node.exe' && args[0] === WINDOWS_NODE_PROBE_ARGS[0]) {
+          if (!nodeExePlaced) {
+            throw new LauncherDomainError('ENOENT', 'node.exe not found');
+          }
+          return {
+            code: 0,
+            signal: null,
+            stdout: `${version}\n${expectedLauncherNodeExe}\n`,
+            stderr: '',
+          };
+        }
+        return { code: 1, signal: null, stdout: '', stderr: 'unexpected' };
+      },
+      onSpawnProcess: (command, args, controller) => {
+        if (command === 'curl.exe') {
+          env.files.set(expectedArchivePath, archiveContent);
+          queueMicrotask(() => controller.emitExit({ code: 0, signal: null }));
+        } else if (command === 'tar.exe') {
+          if (args.includes('--strip-components=1')) {
+            nodeExePlaced = true;
+            env.files.set(expectedLauncherNodeExe, 'pe-node-binary');
+          } else {
+            env.files.set(expectedNpmCliPath, '// npm-cli');
+          }
+          queueMicrotask(() => controller.emitExit({ code: 0, signal: null }));
+        }
+      },
+    });
+
+    const manager = createNodeRuntimeManager(env.adapter);
+    // Before install, probe reports missing without spawning any shell.
+    expect(await manager.probe('auto', { appRootDir })).toEqual({
+      kind: 'missing',
+      reason: 'not-found',
+    });
+
+    const installResult = await manager.installManagedNode24({
+      appRootDir,
+      nodeMirror: 'npmmirror',
+    });
+    expect(installResult).toEqual({
+      kind: 'ready',
+      source: 'managed',
+      binaryPath: 'node.exe',
+      version: { major: 24, minor: 12, patch: 4, raw: version },
+    });
+
+    // Verified process list: curl.exe + full tar.exe + strip-components tar.exe (zero shells or hash tools).
+    expect(env.spawned.map((entry) => entry.command)).toEqual(['curl.exe', 'tar.exe', 'tar.exe']);
+    expect(env.spawned[2]?.args).toEqual([
+      '-xf',
+      expectedArchivePath,
+      '--strip-components=1',
+      '-C',
+      launcherDir,
+      `${dirName}/node.exe`,
+    ]);
+    expect(env.ranCommands.every((entry) => entry.command === 'node.exe')).toBe(true);
+    expect(env.unlinked).toContain(`${launcherDir}\\.vt-node-write-probe`);
+    expect(env.unlinked).toContain(expectedArchivePath);
+
+    const manifest = JSON.parse(env.files.get(`${runtimeDir}\\current.json`) ?? '{}');
+    expect(manifest).toEqual({
+      version,
+      dirName,
+      binaryPath: 'node.exe',
+      npmCliPath: expectedNpmCliPath,
+      launcherBinaryPath: expectedLauncherNodeExe,
+    });
+
+    // Subsequent probe classifies co-located node.exe as managed and resolveNpmCommand reads current.json.
+    expect(await manager.probe('auto', { appRootDir })).toEqual({
+      kind: 'ready',
+      source: 'managed',
+      binaryPath: 'node.exe',
+      version: { major: 24, minor: 12, patch: 4, raw: version },
+    });
+    expect(await resolveNpmCommand(env.adapter, 'node.exe')).toEqual({
+      command: 'node.exe',
+      prefixArgs: [expectedNpmCliPath],
+    });
+  });
+
+  test('Windows read-only launcherDir fails managed install cleanly when no system Node 24 is on PATH', async () => {
+    const version = 'v24.12.4';
+    const dirName = `node-${version}-win-x64`;
+    const archiveFilename = `${dirName}.zip`;
+    const archiveContent = 'windows-zip-readonly-bytes';
+    const expectedHash = computeSha256Hex(new TextEncoder().encode(archiveContent));
+    const dataDir = 'C:\\Users\\Alice\\AppData\\Local\\com.virtualism.launcher';
+    const launcherDir = 'C:\\Program Files\\Virtualism';
+    const appRootDir = `${launcherDir}\\app`;
+    const expectedArchivePath = `${dataDir}\\downloads\\${archiveFilename}`;
+
+    const env = createMemoryHostAdapter({
+      platform: 'windows',
+      arch: 'x86_64',
+      dataDir,
+      appRootDir,
+      readOnlyPaths: [launcherDir],
+      httpResponses: {
+        [`${NODE_MIRRORS.npmmirror.baseUrl}/index.json`]: {
+          ok: true,
+          status: 200,
+          text: JSON.stringify([{ version, lts: 'Krypton', files: ['win-x64-zip'] }]),
+        },
+        [`${NODE_MIRRORS.npmmirror.baseUrl}/${version}/SHASUMS256.txt`]: {
+          ok: true,
+          status: 200,
+          text: `${expectedHash}  ${archiveFilename}\n`,
+        },
+      },
+      onRunCommand: async () => {
+        throw new LauncherDomainError('ENOENT', 'node.exe not found');
+      },
+      onSpawnProcess: (command, _args, controller) => {
+        if (command === 'curl.exe') {
+          env.files.set(expectedArchivePath, archiveContent);
+        }
+        queueMicrotask(() => controller.emitExit({ code: 0, signal: null }));
+      },
+    });
+
+    const manager = createNodeRuntimeManager(env.adapter);
+    const result = await manager.installManagedNode24({
+      appRootDir,
+      nodeMirror: 'npmmirror',
+    });
+    expect(result.kind).toBe('error');
+    if (result.kind === 'error') {
+      expect(result.code).toBe('BINARY_VERIFY_FAILED');
+      expect(result.message).toContain('read-only');
+    }
+    // Only full archive extract ran; strip-components extract into read-only launcherDir was skipped.
+    expect(env.spawned.map((entry) => entry.command)).toEqual(['curl.exe', 'tar.exe']);
   });
 
   test('supervisor bounds logs at 300 lines and falls back to scripts/start-web.mjs', async () => {
@@ -1203,7 +1487,8 @@ describe('network probe, proxy routing, and registry selection', () => {
 describe('managed Node 24 mirror ranking and failover', () => {
   const version = 'v24.12.4';
   const archiveFilename = 'node-v24.12.4-linux-x64.tar.gz';
-  const expectedHash = 'abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789';
+  const archiveContent = 'tarball-bytes';
+  const expectedHash = computeSha256Hex(new TextEncoder().encode(archiveContent));
   const expectedBinPath = `/mock/data/runtime/node-${version}-linux-x64/bin/node`;
   const expectedArchivePath = `/mock/data/downloads/${archiveFilename}`;
 
@@ -1238,9 +1523,6 @@ describe('managed Node 24 mirror ranking and failover', () => {
         NODE_MIRRORS.official.baseUrl,
       ]),
       onRunCommand: async (command, args) => {
-        if (command === 'sha256sum' && args[0] === expectedArchivePath) {
-          return { code: 0, signal: null, stdout: `${expectedHash}  ${args[0]}\n`, stderr: '' };
-        }
         if (command === expectedBinPath && args[0] === '--version') {
           return { code: 0, signal: null, stdout: `${version}\n`, stderr: '' };
         }
@@ -1253,7 +1535,7 @@ describe('managed Node 24 mirror ranking and failover', () => {
             queueMicrotask(() => controller.emitExit({ code: 22, signal: null }));
             return;
           }
-          env.files.set(expectedArchivePath, 'tarball-bytes');
+          env.files.set(expectedArchivePath, archiveContent);
           queueMicrotask(() => controller.emitExit({ code: 0, signal: null }));
         } else if (command === 'tar') {
           env.files.set(expectedBinPath, 'elf-node-binary');
@@ -1574,6 +1856,51 @@ describe('packaged app-root discovery and self-healing', () => {
     expect(await findVirtualismRootFromSeeds(winDiscoveryHost, ['D:\\Empty\\Subdir'])).toBe('');
     expect(checkedPaths.some((p) => p.startsWith('D:\\app\\'))).toBe(true);
     expect(checkedPaths.some((p) => p.startsWith('/'))).toBe(false);
+  });
+
+  test('collectAppRootDiscoverySeeds builds zero-subprocess Windows seeds starting with cwd and discovers packaged app', async () => {
+    const winEnv = createMemoryHostAdapter({
+      platform: 'windows',
+      appRootDir: '',
+      initialFiles: {
+        'D:\\AI\\Virtualism\\app\\packages\\bundle\\bin\\virtualism.mjs': '#!/usr/bin/env node',
+        'C:\\Users\\Alice\\Desktop\\Virtualism\\app\\packages\\bundle\\bin\\virtualism.mjs':
+          '#!/usr/bin/env node',
+      },
+    });
+
+    const seeds = collectAppRootDiscoverySeeds(winEnv.adapter, {
+      platform: 'windows',
+      cwd: 'D:\\AI\\Virtualism',
+      procSelfExe: '/proc/should-be-ignored-on-windows',
+      procSelfCwd: '/proc/should-be-ignored-on-windows',
+      localAppData: 'C:\\Users\\Alice\\AppData\\Local',
+      homeDir: 'C:\\Users\\Alice',
+    });
+    expect(seeds).toEqual([
+      'D:\\AI\\Virtualism',
+      'C:\\Users\\Alice\\AppData\\Local\\Programs\\Virtualism',
+      'C:\\Users\\Alice\\Desktop\\Virtualism',
+      'C:\\Users\\Alice\\Downloads\\Virtualism',
+      'C:\\Users\\Alice\\Virtualism',
+      'C:\\Users\\Alice\\Github\\4t145\\virtualism',
+    ]);
+    expect(await findVirtualismRootFromSeeds(winEnv.adapter, seeds)).toBe(
+      'D:\\AI\\Virtualism\\app',
+    );
+
+    // When Explorer/shortcut cwd is elsewhere, fallback seeds still find Desktop\Virtualism\app.
+    const fallbackSeeds = collectAppRootDiscoverySeeds(winEnv.adapter, {
+      platform: 'windows',
+      cwd: 'C:\\Windows\\System32',
+      localAppData: 'C:\\Users\\Alice\\AppData\\Local',
+      homeDir: 'C:\\Users\\Alice',
+    });
+    expect(await findVirtualismRootFromSeeds(winEnv.adapter, fallbackSeeds)).toBe(
+      'C:\\Users\\Alice\\Desktop\\Virtualism\\app',
+    );
+    expect(winEnv.ranCommands).toEqual([]);
+    expect(winEnv.spawned).toEqual([]);
   });
 
   test('createLauncherStore heals stale invalid appRootDir persisted in Storage and launches cleanly', async () => {
@@ -2096,8 +2423,33 @@ describe('first-run npm dependency bootstrap and read-only fallback', () => {
       },
     });
     expect(await resolveNpmCommand(winEnv.adapter, winNodeExe)).toEqual({
-      command: winNodeExe,
+      command: 'node.exe',
       prefixArgs: [winNpmCli],
+    });
+
+    // Windows system bare 'node.exe' resolves execPath via -e probe and finds co-located npm-cli.js.
+    const sysWinNodeExe = 'C:\\Program Files\\nodejs\\node.exe';
+    const sysWinNpmCli = 'C:\\Program Files\\nodejs\\node_modules\\npm\\bin\\npm-cli.js';
+    const sysWinEnv = createMemoryHostAdapter({
+      platform: 'windows',
+      initialFiles: {
+        [sysWinNpmCli]: '// system npm-cli',
+      },
+      onRunCommand: async (command, args) => {
+        if (command === 'node.exe' && args[0] === WINDOWS_NODE_PROBE_ARGS[0]) {
+          return {
+            code: 0,
+            signal: null,
+            stdout: `v24.12.0\n${sysWinNodeExe}\n`,
+            stderr: '',
+          };
+        }
+        return { code: 1, signal: null, stdout: '', stderr: '' };
+      },
+    });
+    expect(await resolveNpmCommand(sysWinEnv.adapter, 'node.exe')).toEqual({
+      command: 'node.exe',
+      prefixArgs: [sysWinNpmCli],
     });
 
     const nixProfileNode = '/home/alice/.nix-profile/bin/node';
@@ -2359,6 +2711,100 @@ describe('first-run npm dependency bootstrap and read-only fallback', () => {
     expect(env.spawned).toHaveLength(3);
     expect(env.spawned[2]?.cwd).toBe(mirroredRoot);
     expect(env.spawned[2]?.args[0]).toBe(`${mirroredRoot}/packages/bundle/bin/virtualism.mjs`);
+    supervisor.dispose();
+  });
+
+  test('Windows supervisor runs first-run npm-cli.js install and virtualism.mjs via direct node.exe bootstrap with zero shell spawns', async () => {
+    const dataDir = 'C:\\Users\\Alice\\AppData\\Local\\com.virtualism.launcher';
+    const appRoot = 'D:\\AI\\Virtualism\\app';
+    const entryScript = `${appRoot}\\packages\\bundle\\bin\\virtualism.mjs`;
+    const systemNodeExe = 'C:\\Program Files\\nodejs\\node.exe';
+    const systemNpmCli = 'C:\\Program Files\\nodejs\\node_modules\\npm\\bin\\npm-cli.js';
+    const bootstrapPath = `${dataDir}\\${NODE_BOOTSTRAP_FILENAME}`;
+    const capturedSpecs: DirectNodeLaunchSpec[] = [];
+
+    const env = createMemoryHostAdapter({
+      platform: 'windows',
+      arch: 'x86_64',
+      dataDir,
+      appRootDir: appRoot,
+      probeResults: FAST_DOMESTIC_PROBES,
+      initialFiles: {
+        [`${appRoot}\\package.json`]: '{}',
+        [entryScript]: '#!/usr/bin/env node',
+        [systemNpmCli]: '// system npm-cli',
+      },
+      onRunCommand: async (command, args) => {
+        if (command === 'node.exe' && args[0] === WINDOWS_NODE_PROBE_ARGS[0]) {
+          return {
+            code: 0,
+            signal: null,
+            stdout: `v24.12.0\n${systemNodeExe}\n`,
+            stderr: '',
+          };
+        }
+        return { code: 1, signal: null, stdout: '', stderr: '' };
+      },
+      onSpawnProcess: (_command, args, controller) => {
+        const specPath = args[1] ?? '';
+        const spec = parseTestLaunchSpec(env.files.get(specPath));
+        capturedSpecs.push(spec);
+        if (spec.scriptPath === systemNpmCli) {
+          env.files.set(`${appRoot}\\node_modules\\@deepseek-ai\\dsh\\package.json`, '{}');
+          queueMicrotask(() => controller.emitExit({ code: 0, signal: null }));
+        }
+      },
+    });
+
+    const supervisor = createServiceSupervisor(
+      env.adapter,
+      createNodeRuntimeManager(env.adapter),
+      createNetworkProber(env.adapter),
+    );
+    const settings = {
+      ...createDefaultSettings(appRoot, 'zh-CN'),
+      autoOpenBrowser: false,
+      proxyMode: 'custom' as const,
+      proxyUrl: 'http://127.0.0.1:7890',
+    };
+
+    await supervisor.start(settings);
+    expect(supervisor.state().kind).toBe('starting');
+    expect(env.spawned).toHaveLength(2);
+
+    // Both npm bootstrap and virtualism.mjs run directly via bare 'node.exe' + node-bootstrap.mjs.
+    expect(env.spawned.map((entry) => entry.command)).toEqual(['node.exe', 'node.exe']);
+    expect(env.spawned.every((entry) => entry.args[0] === bootstrapPath)).toBe(true);
+    expect(env.spawned.every((entry) => Object.keys(entry.env).length === 0)).toBe(true);
+    expect(env.ranCommands.every((entry) => entry.command === 'node.exe')).toBe(true);
+
+    expect(capturedSpecs[0]).toMatchObject({
+      cwd: appRoot,
+      scriptPath: systemNpmCli,
+      args: [
+        'install',
+        '--omit=dev',
+        '--ignore-scripts',
+        '--no-audit',
+        '--no-fund',
+        '--registry',
+        'https://registry.npmmirror.com',
+      ],
+      respawnForEnvProxy: true,
+    });
+    expect(capturedSpecs[0]?.env['HTTP_PROXY']).toBe('http://127.0.0.1:7890');
+    expect(capturedSpecs[0]?.env['NODE_USE_ENV_PROXY']).toBe('1');
+
+    expect(capturedSpecs[1]).toMatchObject({
+      cwd: appRoot,
+      scriptPath: entryScript,
+      args: ['--host', '127.0.0.1', '--port', '3180', '--no-open'],
+      respawnForEnvProxy: true,
+    });
+    expect(capturedSpecs[1]?.env['HTTPS_PROXY']).toBe('http://127.0.0.1:7890');
+    expect(capturedSpecs[1]?.unsetEnv).toContain('http_proxy');
+
+    supervisor.stop();
     supervisor.dispose();
   });
 

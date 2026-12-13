@@ -21,8 +21,8 @@ export class LauncherDomainError extends Error {
 
 /**
  * Per-child environment overrides. NSH `process.run` / `process.spawn` take no `env`, so these are
- * applied by the invocation wrapper (`env` on POSIX, `-EncodedCommand` `powershell.exe` on
- * Windows); see {@link resolveGrantedCommandInvocation}.
+ * applied via `env` on POSIX (see {@link resolveGrantedCommandInvocation}) and via the shell-free
+ * Node bootstrap script on Windows (see {@link prepareDirectNodeInvocation}).
  */
 export interface ChildEnvOverrides {
   readonly env?: Readonly<Record<string, string>>;
@@ -134,55 +134,132 @@ export interface GrantedCommandInvocation {
 }
 
 const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
-const BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+export const NODE_BOOTSTRAP_FILENAME = 'node-bootstrap.mjs';
+
+export function isWindowsPlatform(platformName: string): boolean {
+  const normalized = platformName.trim().toLowerCase();
+  return normalized === 'windows' || normalized === 'win32';
+}
+
+export function isWindowsNodeExecutable(command: string): boolean {
+  const trimmed = command.trim().toLowerCase();
+  return (
+    trimmed === 'node' ||
+    trimmed === 'node.exe' ||
+    trimmed.endsWith('/node.exe') ||
+    trimmed.endsWith('\\node.exe')
+  );
+}
 
 /**
- * Encodes a JS string as UTF-16LE Base64, matching PowerShell `-EncodedCommand` and
- * `[System.Text.Encoding]::Unicode.GetString([System.Convert]::FromBase64String(...))`.
+ * Self-contained Node 24 ESM bootstrapper written to `${dataDir}/node-bootstrap.mjs` on Windows
+ * so child `env` / `unsetEnv` overrides and `PATH` setup run directly under `node.exe` without
+ * invoking any OS command shell.
  */
-export function encodeUtf16LeBase64(text: string): string {
-  const bytes = new Uint8Array(text.length * 2);
-  for (let i = 0; i < text.length; i += 1) {
-    const codeUnit = text.charCodeAt(i);
-    bytes[i * 2] = codeUnit & 0xff;
-    bytes[i * 2 + 1] = (codeUnit >> 8) & 0xff;
-  }
-
-  let encoded = '';
-  for (let i = 0; i < bytes.length; i += 3) {
-    const b0 = bytes[i] ?? 0;
-    const hasB1 = i + 1 < bytes.length;
-    const hasB2 = i + 2 < bytes.length;
-    const b1 = hasB1 ? (bytes[i + 1] ?? 0) : 0;
-    const b2 = hasB2 ? (bytes[i + 2] ?? 0) : 0;
-
-    const triple = (b0 << 16) | (b1 << 8) | b2;
-    encoded += BASE64_ALPHABET[(triple >> 18) & 0x3f];
-    encoded += BASE64_ALPHABET[(triple >> 12) & 0x3f];
-    encoded += hasB1 ? BASE64_ALPHABET[(triple >> 6) & 0x3f] : '=';
-    encoded += hasB2 ? BASE64_ALPHABET[triple & 0x3f] : '=';
-  }
-  return encoded;
-}
-
-function psDecodedStringExpr(value: string): string {
-  return `$__u.GetString([System.Convert]::FromBase64String('${encodeUtf16LeBase64(value)}'))`;
-}
-
-// Writes the parent launcher executable directory as raw UTF-8 to stdout so non-ASCII Windows
-// folder paths survive even when the GUI launcher has no attached console (where setting
-// `[Console]::OutputEncoding` throws IOException).
-const WINDOWS_PARENT_EXE_DIR_SCRIPT = [
-  '$ppid = (Get-CimInstance Win32_Process -Filter "ProcessId=$PID").ParentProcessId',
-  '$p = Get-Process -Id $ppid -ErrorAction SilentlyContinue',
-  'if ($p -and $p.Path) {',
-  '  $dir = [System.IO.Path]::GetDirectoryName($p.Path)',
-  '  $bytes = [System.Text.Encoding]::UTF8.GetBytes($dir + "`n")',
-  '  $out = [System.Console]::OpenStandardOutput()',
-  '  $out.Write($bytes, 0, $bytes.Length)',
-  '  $out.Flush()',
+export const NODE_BOOTSTRAP_SCRIPT = [
+  "import { spawn } from 'node:child_process';",
+  "import fs from 'node:fs';",
+  "import path from 'node:path';",
+  "import { pathToFileURL } from 'node:url';",
+  '',
+  'const specPath = process.argv[2];',
+  "if (typeof specPath !== 'string' || specPath.length === 0) {",
+  "  process.stderr.write('Missing node launch spec path\\n');",
+  '  process.exit(1);',
   '}',
-].join('; ');
+  '',
+  "const rawSpec = fs.readFileSync(specPath, 'utf8');",
+  'try {',
+  '  fs.unlinkSync(specPath);',
+  '} catch (unlinkErr) {',
+  "  if (unlinkErr && unlinkErr.code !== 'ENOENT') {",
+  "    process.stderr.write('Warning: could not remove launch spec: ' + String(unlinkErr.message) + '\\n');",
+  '  }',
+  '}',
+  '',
+  'const spec = JSON.parse(rawSpec);',
+  'const scriptArgs = Array.isArray(spec.args) ? spec.args.map(String) : [];',
+  '',
+  '// Prepend the active node directory to PATH so nested tools resolve the same Node 24 runtime.',
+  'const nodeDir = path.dirname(process.execPath);',
+  "const pathSep = process.platform === 'win32' ? ';' : ':';",
+  "const existingPath = process.env.PATH ?? '';",
+  'process.env.PATH = existingPath.length > 0 ? nodeDir + pathSep + existingPath : nodeDir;',
+  '',
+  '// Delete unsetEnv keys before applying env entries so case-insensitive Windows env names',
+  '// (e.g. unset http_proxy + set HTTP_PROXY) never erase newly assigned values.',
+  'if (Array.isArray(spec.unsetEnv)) {',
+  '  for (const key of spec.unsetEnv) {',
+  "    if (typeof key === 'string' && key.length > 0) {",
+  '      delete process.env[key];',
+  '    }',
+  '  }',
+  '}',
+  "if (spec.env && typeof spec.env === 'object') {",
+  '  for (const [key, value] of Object.entries(spec.env)) {',
+  "    if (typeof value === 'string') {",
+  '      process.env[key] = value;',
+  '    }',
+  '  }',
+  '}',
+  '',
+  'const targetCwd =',
+  "  typeof spec.cwd === 'string' && spec.cwd.length > 0 ? spec.cwd : process.cwd();",
+  'const targetScript = path.resolve(targetCwd, String(spec.scriptPath));',
+  '',
+  'if (Boolean(spec.respawnForEnvProxy)) {',
+  '  // Node 24 reads NODE_USE_ENV_PROXY during C++ initialization, so respawn node.exe directly.',
+  '  const child = spawn(process.execPath, [targetScript, ...scriptArgs], {',
+  '    cwd: targetCwd,',
+  '    env: process.env,',
+  "    stdio: 'inherit',",
+  '    windowsHide: true,',
+  '  });',
+  '  const forwardSignal = (sig) => {',
+  '    try {',
+  '      child.kill(sig);',
+  '    } catch (killErr) {',
+  '      void killErr;',
+  '    }',
+  '  };',
+  "  process.on('SIGTERM', () => forwardSignal('SIGTERM'));",
+  "  process.on('SIGINT', () => forwardSignal('SIGINT'));",
+  "  child.on('error', (err) => {",
+  "    process.stderr.write((err instanceof Error ? err.message : String(err)) + '\\n');",
+  '    process.exit(1);',
+  '  });',
+  "  child.on('exit', (code, sig) => {",
+  '    if (sig !== null) {',
+  '      process.exit(1);',
+  '    }',
+  '    process.exit(code ?? 0);',
+  '  });',
+  '} else {',
+  '  process.chdir(targetCwd);',
+  '  process.argv = [process.execPath, targetScript, ...scriptArgs];',
+  '  await import(pathToFileURL(targetScript).href);',
+  '}',
+  '',
+].join('\n');
+
+export interface DirectNodeLaunchSpec {
+  readonly cwd?: string;
+  readonly scriptPath: string;
+  readonly args: readonly string[];
+  readonly env: Readonly<Record<string, string>>;
+  readonly unsetEnv: readonly string[];
+  readonly respawnForEnvProxy: boolean;
+}
+
+export interface PreparedNodeInvocation {
+  readonly command: string;
+  readonly args: readonly string[];
+  readonly options: ProcessSpawnOptions;
+  readonly specPath?: string;
+}
+
+let nextLaunchSpecCounter = 0;
 
 function assertValidEnvKey(key: string): void {
   if (!ENV_KEY_RE.test(key)) {
@@ -191,15 +268,112 @@ function assertValidEnvKey(key: string): void {
 }
 
 /**
- * Maps path-qualified binary invocations (such as managed `${dataDir}/runtime/.../bin/node` or
- * Nix/Homebrew system `node` paths) and per-child environment overrides onto exact commands granted
- * by `nsh.json#capabilities.process.execute`.
+ * Prepares a shell-free Node script invocation.
+ * On POSIX, passes `command`, `scriptAndArgs`, and `options` through so `resolveGrantedCommandInvocation`
+ * applies per-child `env` / `unsetEnv` via `env`.
+ * On Windows, writes `${dataDir}/node-bootstrap.mjs` and a one-shot JSON launch spec so `node.exe`
+ * applies `env`, `unsetEnv`, `PATH`, and optional `NODE_USE_ENV_PROXY` respawn without any shell.
+ * @throws {LauncherDomainError} `INVALID_ENV_KEY` for env names outside `[A-Za-z_][A-Za-z0-9_]*`.
+ */
+export async function prepareDirectNodeInvocation(
+  hostAdapter: Pick<
+    LauncherHostAdapter,
+    'platform' | 'dataDir' | 'env' | 'pathJoin' | 'mkdir' | 'writeTextFile'
+  >,
+  nodeCommand: string,
+  scriptAndArgs: readonly string[],
+  options?: Readonly<ProcessSpawnOptions>,
+): Promise<PreparedNodeInvocation> {
+  const env = options?.env ?? {};
+  const unsetEnv = options?.unsetEnv ?? [];
+  for (const key of [...unsetEnv, ...Object.keys(env)]) {
+    assertValidEnvKey(key);
+  }
+
+  const baseOptions: ProcessSpawnOptions = {
+    ...(options?.cwd !== undefined ? { cwd: options.cwd } : {}),
+    ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+  };
+
+  if (!isWindowsPlatform(hostAdapter.platform())) {
+    const passthroughOptions: ProcessSpawnOptions = {
+      ...baseOptions,
+      ...(options?.env !== undefined ? { env: options.env } : {}),
+      ...(options?.unsetEnv !== undefined ? { unsetEnv: options.unsetEnv } : {}),
+    };
+    return {
+      command: nodeCommand,
+      args: scriptAndArgs,
+      options: passthroughOptions,
+    };
+  }
+
+  if (!isWindowsNodeExecutable(nodeCommand)) {
+    return {
+      command: nodeCommand,
+      args: scriptAndArgs,
+      options: baseOptions,
+    };
+  }
+
+  const scriptPath = scriptAndArgs[0];
+  const dataDir = hostAdapter.dataDir();
+  const hasEnvOverrides = Object.keys(env).length > 0 || unsetEnv.length > 0;
+  const hasPathSeparator = nodeCommand.includes('/') || nodeCommand.includes('\\');
+
+  if (
+    scriptPath === undefined ||
+    dataDir === null ||
+    dataDir.trim().length === 0 ||
+    (!hasEnvOverrides && !hasPathSeparator)
+  ) {
+    return {
+      command: 'node.exe',
+      args: scriptAndArgs,
+      options: baseOptions,
+    };
+  }
+
+  await hostAdapter.mkdir(dataDir);
+  const bootstrapPath = hostAdapter.pathJoin(dataDir, NODE_BOOTSTRAP_FILENAME);
+  await hostAdapter.writeTextFile(bootstrapPath, NODE_BOOTSTRAP_SCRIPT);
+
+  nextLaunchSpecCounter += 1;
+  const specFilename = `node-launch-${Date.now()}-${nextLaunchSpecCounter}.json`;
+  const specPath = hostAdapter.pathJoin(dataDir, specFilename);
+
+  const respawnForEnvProxy =
+    Object.hasOwn(env, 'NODE_USE_ENV_PROXY') ||
+    (unsetEnv.includes('NODE_USE_ENV_PROXY') &&
+      hostAdapter.env('NODE_USE_ENV_PROXY') !== undefined);
+
+  const spec: DirectNodeLaunchSpec = {
+    ...(options?.cwd !== undefined ? { cwd: options.cwd } : {}),
+    scriptPath,
+    args: scriptAndArgs.slice(1),
+    env,
+    unsetEnv,
+    respawnForEnvProxy,
+  };
+  await hostAdapter.writeTextFile(specPath, JSON.stringify(spec, null, 2));
+
+  return {
+    command: 'node.exe',
+    args: [bootstrapPath, specPath],
+    options: baseOptions,
+    specPath,
+  };
+}
+
+/**
+ * Maps binary invocations and per-child environment overrides onto exact commands granted by
+ * `nsh.json#capabilities.process.execute` without ever spawning a command shell.
  * On POSIX, `env [-u KEY]... [KEY=VALUE]... command` execvp-replaces itself in-place with identical
- * PID and argument vector and no shell parsing. On Windows, `powershell.exe -EncodedCommand`
- * decodes every env value, executable path, and argument from UTF-16LE Base64 so spaces, quotes,
- * `%`, `$`, newlines, and Unicode paths pass with zero shell interpolation or `CommandLineToArgvW`
- * corruption.
- * @throws {LauncherDomainError} `INVALID_ENV_KEY` for names outside `[A-Za-z_][A-Za-z0-9_]*`.
+ * PID and argument vector. On Windows, `node` and path-qualified `*node.exe` invocations normalize
+ * to bare `node.exe` (resolved directly by Win32 `CreateProcessW` starting in the launcher folder),
+ * while ungranted non-node paths are rejected.
+ * @throws {LauncherDomainError} `INVALID_ENV_KEY` for names outside `[A-Za-z_][A-Za-z0-9_]*`, or
+ *   `UNGRANTED_WINDOWS_PATH` for non-node path-qualified executables on Windows.
  */
 export function resolveGrantedCommandInvocation(
   platformName: string,
@@ -212,54 +386,24 @@ export function resolveGrantedCommandInvocation(
   for (const key of [...unsetKeys, ...envEntries.map(([key]) => key)]) {
     assertValidEnvKey(key);
   }
+
+  if (isWindowsPlatform(platformName)) {
+    if (isWindowsNodeExecutable(command)) {
+      return { command: 'node.exe', args };
+    }
+    if (command.includes('/') || command.includes('\\')) {
+      throw new LauncherDomainError(
+        'UNGRANTED_WINDOWS_PATH',
+        `Windows executable path "${command}" cannot be invoked directly; use a granted bare binary name`,
+      );
+    }
+    return { command, args };
+  }
+
   const hasEnvOverrides = envEntries.length > 0 || unsetKeys.length > 0;
   const hasPathSeparator = command.includes('/') || command.includes('\\');
   if (!hasPathSeparator && !hasEnvOverrides) {
     return { command, args };
-  }
-
-  const normalizedPlatform = platformName.trim().toLowerCase();
-  if (normalizedPlatform === 'windows' || normalizedPlatform === 'win32') {
-    const scriptParts: string[] = [
-      '$__u = [System.Text.Encoding]::Unicode',
-      '$__utf8 = New-Object System.Text.UTF8Encoding $false',
-      '$OutputEncoding = $__utf8',
-      'try { [System.Console]::OutputEncoding = $__utf8 } catch {}',
-    ];
-    // Unset before setting so case-insensitive Windows keys (e.g. unset `http_proxy` + set
-    // `HTTP_PROXY`) never clobber the newly assigned value.
-    for (const key of unsetKeys) {
-      scriptParts.push(`[System.Environment]::SetEnvironmentVariable('${key}', $null)`);
-    }
-    for (const [key, value] of envEntries) {
-      scriptParts.push(
-        `[System.Environment]::SetEnvironmentVariable('${key}', ${psDecodedStringExpr(value)})`,
-      );
-    }
-    scriptParts.push(`$__exe = ${psDecodedStringExpr(command)}`);
-    if (args.length > 0) {
-      const decodedArgs = args.map((arg) => psDecodedStringExpr(arg)).join(', ');
-      scriptParts.push(`$__args = @(${decodedArgs})`);
-      scriptParts.push('& $__exe @__args');
-    } else {
-      scriptParts.push('& $__exe');
-    }
-    scriptParts.push('exit [int]$LASTEXITCODE');
-
-    return {
-      command: 'powershell.exe',
-      args: [
-        '-NoLogo',
-        '-NoProfile',
-        '-NonInteractive',
-        '-ExecutionPolicy',
-        'Bypass',
-        '-WindowStyle',
-        'Hidden',
-        '-EncodedCommand',
-        encodeUtf16LeBase64(scriptParts.join('; ')),
-      ],
-    };
   }
 
   const envArgs: string[] = [];
@@ -419,6 +563,93 @@ function detectRepoAppRootFromModuleUrl(): string {
   return path.resolve(moduleDir, '..', '..', '..');
 }
 
+export interface AppRootSeedInputs {
+  readonly platform: string;
+  readonly cwd?: string;
+  readonly appImage?: string;
+  readonly procSelfExe?: string | null;
+  readonly owd?: string;
+  readonly procSelfCwd?: string | null;
+  readonly moduleDir?: string;
+  readonly inferredRoot?: string;
+  readonly localAppData?: string;
+  readonly homeDir?: string | null;
+}
+
+/**
+ * Builds ordered, zero-subprocess seed directories for Virtualism app root discovery.
+ * Uses the OS current working directory first on all platforms so double-clicking a packaged
+ * executable in Explorer resolves `<launcherDir>\\app` without spawning any probe child process.
+ */
+export function collectAppRootDiscoverySeeds(
+  hostAdapter: Pick<LauncherHostAdapter, 'pathJoin' | 'pathDirname'>,
+  inputs: Readonly<AppRootSeedInputs>,
+): readonly string[] {
+  const seeds: string[] = [];
+  const pushIfNonEmpty = (value: string | null | undefined): void => {
+    if (typeof value === 'string' && value.trim().length > 0) {
+      seeds.push(value.trim());
+    }
+  };
+
+  const isWindows = isWindowsPlatform(inputs.platform);
+
+  pushIfNonEmpty(inputs.cwd);
+
+  if (typeof inputs.appImage === 'string' && inputs.appImage.trim().length > 0) {
+    seeds.push(hostAdapter.pathDirname(inputs.appImage.trim()));
+  }
+
+  if (
+    !isWindows &&
+    typeof inputs.procSelfExe === 'string' &&
+    inputs.procSelfExe.trim().length > 0
+  ) {
+    seeds.push(hostAdapter.pathDirname(inputs.procSelfExe.trim()));
+  }
+
+  pushIfNonEmpty(inputs.owd);
+
+  if (!isWindows) {
+    pushIfNonEmpty(inputs.procSelfCwd);
+  }
+
+  pushIfNonEmpty(inputs.moduleDir);
+  pushIfNonEmpty(inputs.inferredRoot);
+
+  if (
+    isWindows &&
+    typeof inputs.localAppData === 'string' &&
+    inputs.localAppData.trim().length > 0
+  ) {
+    seeds.push(hostAdapter.pathJoin(inputs.localAppData.trim(), 'Programs', 'Virtualism'));
+  }
+
+  if (typeof inputs.homeDir === 'string' && inputs.homeDir.trim().length > 0) {
+    const home = inputs.homeDir.trim();
+    if (isWindows) {
+      seeds.push(hostAdapter.pathJoin(home, 'Desktop', 'Virtualism'));
+      seeds.push(hostAdapter.pathJoin(home, 'Downloads', 'Virtualism'));
+      seeds.push(hostAdapter.pathJoin(home, 'Virtualism'));
+      seeds.push(hostAdapter.pathJoin(home, 'Github', '4t145', 'virtualism'));
+    } else {
+      seeds.push(hostAdapter.pathJoin(home, 'Github', '4t145', 'virtualism'));
+      seeds.push(hostAdapter.pathJoin(home, 'virtualism'));
+    }
+  }
+
+  return seeds;
+}
+
+function resolveCurrentWorkingDirSafely(): string {
+  try {
+    return path.resolve('.');
+  } catch (error) {
+    console.debug('Could not resolve current working directory', error);
+    return '';
+  }
+}
+
 export function createDesktopHostAdapter(): LauncherHostAdapter {
   const moduleDir = detectModuleDirFromUrl();
   const inferredRoot = detectRepoAppRootFromModuleUrl();
@@ -460,80 +691,27 @@ export function createDesktopHostAdapter(): LauncherHostAdapter {
         return fromEnv.trim();
       }
 
-      const seeds: string[] = [];
-      const normalizedPlatform = os.platform().trim().toLowerCase();
-      const isWindows = normalizedPlatform === 'windows' || normalizedPlatform === 'win32';
-
-      if (isWindows) {
-        try {
-          const exeDirOut = await adapter.runCommand(
-            'powershell.exe',
-            [
-              '-NoLogo',
-              '-NoProfile',
-              '-NonInteractive',
-              '-WindowStyle',
-              'Hidden',
-              '-EncodedCommand',
-              encodeUtf16LeBase64(WINDOWS_PARENT_EXE_DIR_SCRIPT),
-            ],
-            { timeoutMs: 3000 },
-          );
-          if (exeDirOut.code === 0) {
-            const exeDir = exeDirOut.stdout.trim().split(/\r?\n/)[0]?.trim() ?? '';
-            if (exeDir.length > 0) {
-              seeds.push(exeDir);
-            }
-          }
-        } catch (error) {
-          console.debug('Could not determine Windows launcher executable directory', error);
-        }
-      }
-
+      const platformName = os.platform();
+      const isWindows = isWindowsPlatform(platformName);
+      const cwd = resolveCurrentWorkingDirSafely();
       const appImage = process.env['APPIMAGE'];
-      if (typeof appImage === 'string' && appImage.trim().length > 0) {
-        seeds.push(path.dirname(appImage.trim()));
-      }
-
-      if (!isWindows) {
-        const exePath = await readSymlinkSafely('/proc/self/exe');
-        if (exePath !== null) {
-          seeds.push(path.dirname(exePath));
-        }
-      }
-
       const owd = process.env['OWD'];
-      if (typeof owd === 'string' && owd.trim().length > 0) {
-        seeds.push(owd.trim());
-      }
+      const localAppData = process.env['LOCALAPPDATA'];
+      const procSelfExe = !isWindows ? await readSymlinkSafely('/proc/self/exe') : null;
+      const procSelfCwd = !isWindows ? await readSymlinkSafely('/proc/self/cwd') : null;
 
-      if (!isWindows) {
-        const procCwd = await readSymlinkSafely('/proc/self/cwd');
-        if (procCwd !== null) {
-          seeds.push(procCwd);
-        }
-      }
-
-      if (moduleDir.length > 0) {
-        seeds.push(moduleDir);
-      }
-
-      if (inferredRoot.length > 0) {
-        seeds.push(inferredRoot);
-      }
-
-      if (isWindows) {
-        const localAppData = process.env['LOCALAPPDATA'];
-        if (typeof localAppData === 'string' && localAppData.trim().length > 0) {
-          seeds.push(path.join(localAppData.trim(), 'Programs', 'Virtualism'));
-        }
-      }
-
-      const home = adapter.homeDir();
-      if (home !== null && home.trim().length > 0) {
-        seeds.push(path.join(home, 'Github', '4t145', 'virtualism'));
-        seeds.push(path.join(home, 'virtualism'));
-      }
+      const seeds = collectAppRootDiscoverySeeds(adapter, {
+        platform: platformName,
+        cwd,
+        ...(typeof appImage === 'string' ? { appImage } : {}),
+        procSelfExe,
+        ...(typeof owd === 'string' ? { owd } : {}),
+        procSelfCwd,
+        moduleDir,
+        inferredRoot,
+        ...(typeof localAppData === 'string' ? { localAppData } : {}),
+        homeDir: adapter.homeDir(),
+      });
 
       return await findVirtualismRootFromSeeds(adapter, seeds);
     },
@@ -1142,6 +1320,15 @@ export function createTestBridgeHostAdapter(): LauncherHostAdapter {
           throw new LauncherDomainError('ENOENT', `Command not found: ${command}`);
         }
         return { code: 0, signal: null, stdout: `${nodeVersion}\n`, stderr: '' };
+      }
+      if (args[0] === '-e' && isWindowsNodeExecutable(command)) {
+        if (nodeSource === 'none') {
+          throw new LauncherDomainError('ENOENT', `Command not found: ${command}`);
+        }
+        const execPath = isWindowsPlatform(platformName)
+          ? 'C:\\Program Files\\nodejs\\node.exe'
+          : '/usr/local/bin/node';
+        return { code: 0, signal: null, stdout: `${nodeVersion}\n${execPath}\n`, stderr: '' };
       }
       if (command === 'which' && args[0] === 'node') {
         return { code: 0, signal: null, stdout: '/usr/local/bin/node\n', stderr: '' };

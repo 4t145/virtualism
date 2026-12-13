@@ -30,6 +30,7 @@
     "process": {
       "execute": [
         "node",
+        "node.exe",
         "npm",
         "npm.cmd",
         "env",
@@ -38,12 +39,7 @@
         "curl",
         "curl.exe",
         "tar",
-        "tar.exe",
-        "sha256sum",
-        "shasum",
-        "certutil",
-        "cmd.exe",
-        "powershell.exe"
+        "tar.exe"
       ],
       "env": [
         "VIRTUALISM_APP_ROOT",

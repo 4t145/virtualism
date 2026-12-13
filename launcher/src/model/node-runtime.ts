@@ -1,6 +1,8 @@
+import { createHash } from 'crypto';
 import { signal } from 'nsh';
 import {
   assertNever,
+  isWindowsPlatform,
   LauncherDomainError,
   type LauncherHostAdapter,
   type ProcessExitEvent,
@@ -23,6 +25,11 @@ const EXTRACT_TIMEOUT_MS = 5 * 60 * 1000;
 const PROBE_TIMEOUT_MS = 10 * 1000;
 const MAX_NPM_SYMLINK_HOPS = 8;
 const CURRENT_MANIFEST_FILENAME = 'current.json';
+const WINDOWS_NODE_WRITE_PROBE_FILENAME = '.vt-node-write-probe';
+export const WINDOWS_NODE_PROBE_ARGS = [
+  '-e',
+  'process.stdout.write(process.version + "\\n" + process.execPath)',
+] as const;
 /** Hosts curl reaches directly under a custom proxy so domestic mirrors keep full local speed. */
 export const CURL_CUSTOM_PROXY_NO_PROXY =
   '127.0.0.1,localhost,*.cn,npmmirror.com,*.npmmirror.com,mirrors.tuna.tsinghua.edu.cn';
@@ -54,7 +61,6 @@ export interface NpmCommandSpec {
   readonly prefixArgs: readonly string[];
 }
 
-export type Sha256Tool = 'sha256sum' | 'shasum' | 'certutil';
 export type NodeArchiveExt = 'tar.gz' | 'zip';
 
 export interface NodeDistTarget {
@@ -64,7 +70,6 @@ export interface NodeDistTarget {
   readonly indexFileKey: string;
   readonly archiveExt: NodeArchiveExt;
   readonly binaryRelativePath: 'bin/node' | 'node.exe';
-  readonly sha256Tool: Sha256Tool;
 }
 
 export interface NodeDistRelease {
@@ -102,10 +107,12 @@ export type NodeRuntimeState =
     }
   | { readonly kind: 'error'; readonly code: string; readonly message: string };
 
-interface ManagedRuntimeManifest {
+export interface ManagedRuntimeManifest {
   readonly version: string;
   readonly dirName: string;
   readonly binaryPath: string;
+  readonly npmCliPath?: string;
+  readonly launcherBinaryPath?: string;
 }
 
 export function parseNodeSemver(rawVersionOutput: string): NodeSemver | null {
@@ -156,7 +163,6 @@ export function resolveNodeDistTarget(platform: string, arch: string): NodeDistT
       indexFileKey: `linux-${distArch}`,
       archiveExt: 'tar.gz',
       binaryRelativePath: 'bin/node',
-      sha256Tool: 'sha256sum',
     };
   }
 
@@ -168,7 +174,6 @@ export function resolveNodeDistTarget(platform: string, arch: string): NodeDistT
       indexFileKey: `osx-${distArch}-tar`,
       archiveExt: 'tar.gz',
       binaryRelativePath: 'bin/node',
-      sha256Tool: 'shasum',
     };
   }
 
@@ -180,7 +185,6 @@ export function resolveNodeDistTarget(platform: string, arch: string): NodeDistT
       indexFileKey: `win-${distArch}-zip`,
       archiveExt: 'zip',
       binaryRelativePath: 'node.exe',
-      sha256Tool: 'certutil',
     };
   }
 
@@ -277,28 +281,9 @@ export function extractExpectedSha256(shasumsText: string, archiveFilename: stri
   return null;
 }
 
-export function parseComputedSha256Output(tool: Sha256Tool, stdout: string): string | null {
-  const lines = stdout
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0);
-
-  if (tool === 'certutil') {
-    for (const line of lines) {
-      const compact = line.replace(/\s+/g, '');
-      if (/^[0-9a-fA-F]{64}$/.test(compact)) {
-        return compact.toLowerCase();
-      }
-    }
-    return null;
-  }
-
-  const first = lines[0];
-  if (first === undefined) {
-    return null;
-  }
-  const match = /^([0-9a-fA-F]{64})\b/.exec(first);
-  return match !== null && match[1] !== undefined ? match[1].toLowerCase() : null;
+/** Computes a lowercase hexadecimal SHA-256 digest in-process via LLRT native `crypto`. */
+export function computeSha256Hex(bytes: Uint8Array): string {
+  return createHash('sha256').update(bytes).digest('hex').toLowerCase();
 }
 
 function parseManifest(raw: string): ManagedRuntimeManifest | null {
@@ -323,7 +308,108 @@ function parseManifest(raw: string): ManagedRuntimeManifest | null {
   ) {
     return null;
   }
-  return { version, dirName, binaryPath };
+  const rawNpmCliPath = obj['npmCliPath'];
+  const npmCliPath =
+    typeof rawNpmCliPath === 'string' && rawNpmCliPath.trim().length > 0
+      ? rawNpmCliPath.trim()
+      : undefined;
+  const rawLauncherBinaryPath = obj['launcherBinaryPath'];
+  const launcherBinaryPath =
+    typeof rawLauncherBinaryPath === 'string' && rawLauncherBinaryPath.trim().length > 0
+      ? rawLauncherBinaryPath.trim()
+      : undefined;
+
+  return {
+    version,
+    dirName,
+    binaryPath,
+    ...(npmCliPath !== undefined ? { npmCliPath } : {}),
+    ...(launcherBinaryPath !== undefined ? { launcherBinaryPath } : {}),
+  };
+}
+
+async function readManagedManifest(
+  hostAdapter: Pick<LauncherHostAdapter, 'dataDir' | 'pathJoin' | 'fileExists' | 'readTextFile'>,
+): Promise<ManagedRuntimeManifest | null> {
+  const dataDir = hostAdapter.dataDir();
+  if (dataDir === null) {
+    return null;
+  }
+  const manifestPath = hostAdapter.pathJoin(dataDir, 'runtime', CURRENT_MANIFEST_FILENAME);
+  if (!(await hostAdapter.fileExists(manifestPath))) {
+    return null;
+  }
+  try {
+    const manifestRaw = await hostAdapter.readTextFile(manifestPath);
+    return parseManifest(manifestRaw);
+  } catch (error) {
+    console.debug(`Could not read managed Node manifest ${manifestPath}`, error);
+    return null;
+  }
+}
+
+function getErrorCode(error: unknown): string | undefined {
+  if (error instanceof LauncherDomainError) {
+    return error.code;
+  }
+  if (typeof error === 'object' && error !== null) {
+    const desc = Object.getOwnPropertyDescriptor(error, 'code');
+    if (desc !== undefined && typeof desc.value === 'string') {
+      return desc.value;
+    }
+  }
+  return undefined;
+}
+
+function pathBasenameCrossPlatform(rawPath: string): string {
+  const trimmed = rawPath.trim().replace(/[\\/]+$/, '');
+  if (trimmed.length === 0) {
+    return '';
+  }
+  const lastSep = Math.max(trimmed.lastIndexOf('\\'), trimmed.lastIndexOf('/'));
+  return lastSep < 0 ? trimmed : trimmed.slice(lastSep + 1);
+}
+
+/**
+ * When `appRootDir` points to the co-bundled `<launcherDir>\\app` directory, returns `<launcherDir>`
+ * (the directory containing `Virtualism.exe`, searched first by Win32 `CreateProcessW("node.exe")`).
+ */
+export function resolveWindowsLauncherDir(
+  hostAdapter: Pick<LauncherHostAdapter, 'pathDirname'>,
+  appRootDir: string | undefined,
+): string | null {
+  const trimmed = appRootDir?.trim().replace(/[\\/]+$/, '') ?? '';
+  if (trimmed.length === 0) {
+    return null;
+  }
+  if (pathBasenameCrossPlatform(trimmed).toLowerCase() !== 'app') {
+    return null;
+  }
+  const parent = hostAdapter.pathDirname(trimmed);
+  return parent.length > 0 && parent !== trimmed ? parent : null;
+}
+
+async function isDirectoryWritableForNode(
+  hostAdapter: Pick<LauncherHostAdapter, 'pathJoin' | 'writeTextFile' | 'unlink'>,
+  dirPath: string,
+): Promise<boolean> {
+  const probePath = hostAdapter.pathJoin(dirPath, WINDOWS_NODE_WRITE_PROBE_FILENAME);
+  try {
+    await hostAdapter.writeTextFile(probePath, '');
+  } catch (error) {
+    console.debug(`Launcher directory ${dirPath} is not writable for node.exe`, error);
+    return false;
+  }
+  try {
+    await hostAdapter.unlink(probePath);
+  } catch (cleanupError) {
+    console.debug(`Could not remove node write probe ${probePath}`, cleanupError);
+  }
+  return true;
+}
+
+function normalizeWinPathForComparison(rawPath: string): string {
+  return rawPath.trim().replace(/\//g, '\\').toLowerCase();
 }
 
 function spawnCommandAndWait(
@@ -365,7 +451,7 @@ function spawnCommandAndWait(
 }
 
 async function probeNodeBinary(
-  hostAdapter: LauncherHostAdapter,
+  hostAdapter: Pick<LauncherHostAdapter, 'runCommand'>,
   binaryPath: string,
 ): Promise<NodeSemver | null> {
   try {
@@ -382,9 +468,44 @@ async function probeNodeBinary(
   }
 }
 
-function isWindowsPlatform(platformName: string): boolean {
-  const normalized = platformName.trim().toLowerCase();
-  return normalized === 'windows' || normalized === 'win32';
+interface ProbedWindowsNode {
+  readonly version: NodeSemver;
+  readonly execPath: string | null;
+}
+
+async function probeWindowsNode(
+  hostAdapter: Pick<LauncherHostAdapter, 'runCommand'>,
+): Promise<ProbedWindowsNode | null> {
+  try {
+    const out = await hostAdapter.runCommand('node.exe', WINDOWS_NODE_PROBE_ARGS, {
+      timeoutMs: PROBE_TIMEOUT_MS,
+    });
+    if (out.code === 0) {
+      const lines = out.stdout
+        .trim()
+        .split(/\r?\n/)
+        .map((line) => line.trim());
+      const version = parseNodeSemver(lines[0] ?? '');
+      if (version !== null) {
+        const rawExecPath = lines[1] ?? '';
+        return {
+          version,
+          execPath: rawExecPath.length > 0 ? rawExecPath : null,
+        };
+      }
+    }
+  } catch (error) {
+    if (getErrorCode(error) === 'ENOENT') {
+      return null;
+    }
+    console.debug('Windows node.exe version+execPath probe failed; trying --version', error);
+  }
+
+  const fallbackVersion = await probeNodeBinary(hostAdapter, 'node.exe');
+  if (fallbackVersion === null) {
+    return null;
+  }
+  return { version: fallbackVersion, execPath: null };
 }
 
 function normalizePathSegments(rawPath: string, separator: '/' | '\\'): string {
@@ -448,67 +569,113 @@ function resolveSymlinkTarget(
   return normalizePathSegments(combined, sep);
 }
 
+async function findCoLocatedNpmCli(
+  hostAdapter: LauncherHostAdapter,
+  binaryPath: string,
+): Promise<string | null> {
+  const chain: string[] = [binaryPath];
+  const visited = new Set<string>([binaryPath]);
+  let current = binaryPath;
+
+  for (let hop = 0; hop < MAX_NPM_SYMLINK_HOPS; hop += 1) {
+    const target = await hostAdapter.readSymlink(current);
+    if (target === null) {
+      break;
+    }
+    const next = resolveSymlinkTarget(hostAdapter, current, target);
+    if (visited.has(next)) {
+      break;
+    }
+    visited.add(next);
+    chain.push(next);
+    current = next;
+  }
+
+  const candidates = [...chain].reverse();
+  for (const candidate of candidates) {
+    if (!candidate.includes('/') && !candidate.includes('\\')) {
+      continue;
+    }
+    const nodeDir = hostAdapter.pathDirname(candidate);
+    const windowsNpmCli = hostAdapter.pathJoin(nodeDir, 'node_modules', 'npm', 'bin', 'npm-cli.js');
+    if (await hostAdapter.fileExists(windowsNpmCli)) {
+      return windowsNpmCli;
+    }
+    const posixNpmCli = hostAdapter.pathJoin(
+      hostAdapter.pathDirname(nodeDir),
+      'lib',
+      'node_modules',
+      'npm',
+      'bin',
+      'npm-cli.js',
+    );
+    if (await hostAdapter.fileExists(posixNpmCli)) {
+      return posixNpmCli;
+    }
+  }
+  return null;
+}
+
 /**
  * Resolves the `npm` CLI invocation paired with a verified Node 24 binary. Prefers invoking the
- * co-located `npm-cli.js` directly through `nodeBinaryPath` (following symlinks up to 8 hops) so
- * first-run dependency bootstrap needs neither `.cmd` wrappers nor `node`/`npm` on system `PATH`.
+ * co-located `npm-cli.js` directly through `node` / `node.exe` (following symlinks up to 8 hops on
+ * POSIX and consulting `${dataDir}/runtime/current.json` on Windows) so first-run dependency
+ * bootstrap needs neither `.cmd` wrappers nor `node`/`npm` on system `PATH`.
  */
 export async function resolveNpmCommand(
   hostAdapter: LauncherHostAdapter,
   nodeBinaryPath: string,
 ): Promise<NpmCommandSpec> {
   const trimmedPath = nodeBinaryPath.trim();
-  if (trimmedPath.includes('/') || trimmedPath.includes('\\')) {
-    const chain: string[] = [trimmedPath];
-    const visited = new Set<string>([trimmedPath]);
-    let current = trimmedPath;
+  const isWindows = isWindowsPlatform(hostAdapter.platform());
+  const effectiveNodeCommand = isWindows ? 'node.exe' : trimmedPath;
 
-    for (let hop = 0; hop < MAX_NPM_SYMLINK_HOPS; hop += 1) {
-      const target = await hostAdapter.readSymlink(current);
-      if (target === null) {
-        break;
+  if (trimmedPath.includes('/') || trimmedPath.includes('\\')) {
+    const coLocated = await findCoLocatedNpmCli(hostAdapter, trimmedPath);
+    if (coLocated !== null) {
+      return { command: effectiveNodeCommand, prefixArgs: [coLocated] };
+    }
+  }
+
+  if (isWindows) {
+    const manifest = await readManagedManifest(hostAdapter);
+    if (manifest !== null) {
+      if (
+        manifest.npmCliPath !== undefined &&
+        (await hostAdapter.fileExists(manifest.npmCliPath))
+      ) {
+        return { command: 'node.exe', prefixArgs: [manifest.npmCliPath] };
       }
-      const next = resolveSymlinkTarget(hostAdapter, current, target);
-      if (visited.has(next)) {
-        break;
+      const dataDir = hostAdapter.dataDir();
+      if (dataDir !== null) {
+        const manifestDirNpmCli = hostAdapter.pathJoin(
+          dataDir,
+          'runtime',
+          manifest.dirName,
+          'node_modules',
+          'npm',
+          'bin',
+          'npm-cli.js',
+        );
+        if (await hostAdapter.fileExists(manifestDirNpmCli)) {
+          return { command: 'node.exe', prefixArgs: [manifestDirNpmCli] };
+        }
       }
-      visited.add(next);
-      chain.push(next);
-      current = next;
     }
 
-    const candidates = [...chain].reverse();
-    for (const candidate of candidates) {
-      if (!candidate.includes('/') && !candidate.includes('\\')) {
-        continue;
-      }
-      const nodeDir = hostAdapter.pathDirname(candidate);
-      const windowsNpmCli = hostAdapter.pathJoin(
-        nodeDir,
-        'node_modules',
-        'npm',
-        'bin',
-        'npm-cli.js',
-      );
-      if (await hostAdapter.fileExists(windowsNpmCli)) {
-        return { command: trimmedPath, prefixArgs: [windowsNpmCli] };
-      }
-      const posixNpmCli = hostAdapter.pathJoin(
-        hostAdapter.pathDirname(nodeDir),
-        'lib',
-        'node_modules',
-        'npm',
-        'bin',
-        'npm-cli.js',
-      );
-      if (await hostAdapter.fileExists(posixNpmCli)) {
-        return { command: trimmedPath, prefixArgs: [posixNpmCli] };
+    if (!trimmedPath.includes('/') && !trimmedPath.includes('\\')) {
+      const probed = await probeWindowsNode(hostAdapter);
+      if (probed !== null && probed.execPath !== null) {
+        const systemNpmCli = await findCoLocatedNpmCli(hostAdapter, probed.execPath);
+        if (systemNpmCli !== null) {
+          return { command: 'node.exe', prefixArgs: [systemNpmCli] };
+        }
       }
     }
   }
 
   return {
-    command: isWindowsPlatform(hostAdapter.platform()) ? 'npm.cmd' : 'npm',
+    command: isWindows ? 'npm.cmd' : 'npm',
     prefixArgs: [],
   };
 }
@@ -531,7 +698,12 @@ async function resolveSystemNodePath(hostAdapter: LauncherHostAdapter): Promise<
   return 'node';
 }
 
+export interface NodeProbeOptions {
+  readonly appRootDir?: string;
+}
+
 export interface NodeInstallOptions {
+  readonly appRootDir?: string;
   readonly onLog?: (line: string) => void;
   readonly nodeMirror?: NodeMirrorPreference;
   readonly proxyMode?: ProxyMode;
@@ -583,7 +755,7 @@ interface VerifiedArchive {
 
 export interface NodeRuntimeManager {
   readonly state: () => NodeRuntimeState;
-  probe(nodeMode: NodeMode): Promise<NodeRuntimeState>;
+  probe(nodeMode: NodeMode, options?: Readonly<NodeProbeOptions>): Promise<NodeRuntimeState>;
   installManagedNode24(options?: Readonly<NodeInstallOptions>): Promise<NodeRuntimeState>;
 }
 
@@ -638,8 +810,73 @@ export function createNodeRuntimeManager(hostAdapter: LauncherHostAdapter): Node
     return null;
   }
 
-  async function probe(nodeMode: NodeMode): Promise<NodeRuntimeState> {
+  async function probeWindows(
+    nodeMode: NodeMode,
+    options?: Readonly<NodeProbeOptions>,
+  ): Promise<NodeRuntimeState> {
+    const manifest = await readManagedManifest(hostAdapter);
+    const probed = await probeWindowsNode(hostAdapter);
+    if (probed === null) {
+      return { kind: 'missing', reason: 'not-found' };
+    }
+
+    const launcherDir = resolveWindowsLauncherDir(hostAdapter, options?.appRootDir);
+    const matchesManifestLauncher =
+      probed.execPath !== null &&
+      manifest?.launcherBinaryPath !== undefined &&
+      normalizeWinPathForComparison(probed.execPath) ===
+        normalizeWinPathForComparison(manifest.launcherBinaryPath);
+    const matchesCurrentLauncherDir =
+      probed.execPath !== null &&
+      launcherDir !== null &&
+      normalizeWinPathForComparison(probed.execPath) ===
+        normalizeWinPathForComparison(hostAdapter.pathJoin(launcherDir, 'node.exe'));
+    const matchesManifestVersion = manifest !== null && probed.version.raw === manifest.version;
+
+    const isManaged =
+      manifest !== null &&
+      (matchesManifestLauncher || matchesCurrentLauncherDir || matchesManifestVersion);
+
+    if (isManaged && isSupportedNodeVersion(probed.version)) {
+      return {
+        kind: 'ready',
+        source: 'managed',
+        binaryPath: 'node.exe',
+        version: probed.version,
+      };
+    }
+
+    if (nodeMode === 'managed') {
+      return { kind: 'missing', reason: 'not-found' };
+    }
+
+    if (isSupportedNodeVersion(probed.version)) {
+      return {
+        kind: 'ready',
+        source: 'system',
+        binaryPath: probed.execPath ?? 'node.exe',
+        version: probed.version,
+      };
+    }
+
+    return {
+      kind: 'missing',
+      reason: 'outdated',
+      foundVersion: probed.version.raw,
+    };
+  }
+
+  async function probe(
+    nodeMode: NodeMode,
+    options?: Readonly<NodeProbeOptions>,
+  ): Promise<NodeRuntimeState> {
     runtimeState.set({ kind: 'probing' });
+
+    if (isWindowsPlatform(hostAdapter.platform())) {
+      const next = await probeWindows(nodeMode, options);
+      runtimeState.set(next);
+      return next;
+    }
 
     const managed = await findManagedNode();
     if (managed !== null) {
@@ -686,36 +923,22 @@ export function createNodeRuntimeManager(hostAdapter: LauncherHostAdapter): Node
     return notFound;
   }
 
-  async function verifyArchiveChecksum(
-    target: Readonly<NodeDistTarget>,
-    archivePath: string,
-    expectedSha256: string,
-  ): Promise<void> {
-    let command: string;
-    let args: readonly string[];
-    if (target.sha256Tool === 'sha256sum') {
-      command = 'sha256sum';
-      args = [archivePath];
-    } else if (target.sha256Tool === 'shasum') {
-      command = 'shasum';
-      args = ['-a', '256', archivePath];
-    } else {
-      command = 'certutil';
-      args = ['-hashfile', archivePath, 'SHA256'];
-    }
-
-    const out = await hostAdapter.runCommand(command, args, { timeoutMs: 60_000 });
-    if (out.code !== 0) {
+  async function verifyArchiveChecksum(archivePath: string, expectedSha256: string): Promise<void> {
+    let bytes: Uint8Array;
+    try {
+      bytes = await hostAdapter.readBytesFile(archivePath);
+    } catch (error) {
       throw new LauncherDomainError(
-        'SHA256_TOOL_FAILED',
-        `${command} failed (${out.code ?? out.signal ?? 'unknown'}): ${out.stderr.trim()}`,
+        'ARCHIVE_READ_FAILED',
+        `Failed to read downloaded archive for SHA-256 verification: ${String(error)}`,
+        { cause: error },
       );
     }
-    const actualSha256 = parseComputedSha256Output(target.sha256Tool, out.stdout);
-    if (actualSha256 === null || actualSha256 !== expectedSha256) {
+    const actualSha256 = computeSha256Hex(bytes);
+    if (actualSha256 !== expectedSha256) {
       throw new LauncherDomainError(
         'SHA256_MISMATCH',
-        `SHA-256 verification failed: expected ${expectedSha256}, got ${actualSha256 ?? 'unparseable'}`,
+        `SHA-256 verification failed: expected ${expectedSha256}, got ${actualSha256}`,
       );
     }
   }
@@ -793,7 +1016,7 @@ export function createNodeRuntimeManager(hostAdapter: LauncherHostAdapter): Node
     runtimeState.set({ kind: 'installing', phase: 'downloading', version: release.version });
     log(`Downloading ${archiveUrl}`);
     // Stream archive directly to disk via OS curl to avoid NSH's 8 MiB fs.writeFile cap.
-    const curlCommand = hostAdapter.platform() === 'windows' ? 'curl.exe' : 'curl';
+    const curlCommand = isWindowsPlatform(hostAdapter.platform()) ? 'curl.exe' : 'curl';
     const downloadExit = await spawnCommandAndWait(
       hostAdapter,
       curlCommand,
@@ -819,7 +1042,7 @@ export function createNodeRuntimeManager(hostAdapter: LauncherHostAdapter): Node
 
     runtimeState.set({ kind: 'installing', phase: 'verifying', version: release.version });
     log(`Verifying SHA-256 for ${archiveFilename}`);
-    await verifyArchiveChecksum(target, archivePath, expectedSha256);
+    await verifyArchiveChecksum(archivePath, expectedSha256);
     return { release, archiveFilename, archivePath };
   }
 
@@ -904,7 +1127,8 @@ export function createNodeRuntimeManager(hostAdapter: LauncherHostAdapter): Node
 
       runtimeState.set({ kind: 'installing', phase: 'extracting', version: release.version });
       log(`Extracting ${archiveFilename} into ${runtimeDir}`);
-      const tarCommand = platformName === 'windows' ? 'tar.exe' : 'tar';
+      const isWindows = isWindowsPlatform(platformName);
+      const tarCommand = isWindows ? 'tar.exe' : 'tar';
       const tarArgs =
         target.archiveExt === 'zip'
           ? ['-xf', archivePath, '-C', runtimeDir]
@@ -921,16 +1145,107 @@ export function createNodeRuntimeManager(hostAdapter: LauncherHostAdapter): Node
         );
       }
 
+      const extractedDirName = formatNodeExtractedDirName(release.version, target);
+
+      if (isWindows) {
+        const npmCliPath = hostAdapter.pathJoin(
+          runtimeDir,
+          extractedDirName,
+          'node_modules',
+          'npm',
+          'bin',
+          'npm-cli.js',
+        );
+        const launcherDir = resolveWindowsLauncherDir(hostAdapter, options.appRootDir);
+        let launcherBinaryPath: string | undefined;
+
+        if (launcherDir !== null && (await isDirectoryWritableForNode(hostAdapter, launcherDir))) {
+          log(`Placing node.exe into launcher directory ${launcherDir}`);
+          // Use tar.exe --strip-components=1 so the ~75 MiB node.exe streams straight to disk
+          // without hitting NSH's 8 MiB fs.writeFile cap.
+          const placeExit = await spawnCommandAndWait(
+            hostAdapter,
+            'tar.exe',
+            [
+              '-xf',
+              archivePath,
+              '--strip-components=1',
+              '-C',
+              launcherDir,
+              `${extractedDirName}/node.exe`,
+            ],
+            {
+              cwd: launcherDir,
+              timeoutMs: EXTRACT_TIMEOUT_MS,
+              onLog: log,
+            },
+          );
+          if (placeExit.code !== 0) {
+            throw new LauncherDomainError(
+              'EXTRACT_FAILED',
+              `Failed to place node.exe into ${launcherDir} (exit ${placeExit.code ?? placeExit.signal ?? 'error'})`,
+            );
+          }
+          launcherBinaryPath = hostAdapter.pathJoin(launcherDir, 'node.exe');
+        }
+
+        runtimeState.set({
+          kind: 'installing',
+          phase: 'verifying-binary',
+          version: release.version,
+        });
+        const probed = await probeWindowsNode(hostAdapter);
+        if (probed === null || !isSupportedNodeVersion(probed.version)) {
+          const detail =
+            launcherBinaryPath !== undefined
+              ? `Extracted Node binary at ${launcherBinaryPath} failed version check`
+              : 'Could not place node.exe beside Virtualism.exe (read-only folder) and no Node.js 24 was found on PATH';
+          throw new LauncherDomainError('BINARY_VERIFY_FAILED', detail);
+        }
+
+        const manifest: ManagedRuntimeManifest = {
+          version: probed.version.raw,
+          dirName: extractedDirName,
+          binaryPath: 'node.exe',
+          npmCliPath,
+          ...(launcherBinaryPath !== undefined ? { launcherBinaryPath } : {}),
+        };
+        await hostAdapter.writeTextFile(
+          hostAdapter.pathJoin(runtimeDir, CURRENT_MANIFEST_FILENAME),
+          JSON.stringify(manifest, null, 2),
+        );
+
+        log(
+          `Managed Node.js ${probed.version.raw} ready at ${probed.execPath ?? launcherBinaryPath ?? 'node.exe'}`,
+        );
+        const ready: NodeRuntimeState = {
+          kind: 'ready',
+          source: 'managed',
+          binaryPath: 'node.exe',
+          version: probed.version,
+        };
+        runtimeState.set(ready);
+        return ready;
+      }
+
       runtimeState.set({
         kind: 'installing',
         phase: 'verifying-binary',
         version: release.version,
       });
-      const extractedDirName = formatNodeExtractedDirName(release.version, target);
       const binaryPath = hostAdapter.pathJoin(
         runtimeDir,
         extractedDirName,
         ...target.binaryRelativePath.split('/'),
+      );
+      const npmCliPath = hostAdapter.pathJoin(
+        runtimeDir,
+        extractedDirName,
+        'lib',
+        'node_modules',
+        'npm',
+        'bin',
+        'npm-cli.js',
       );
       const verifiedVersion = await probeNodeBinary(hostAdapter, binaryPath);
       if (verifiedVersion === null || !isSupportedNodeVersion(verifiedVersion)) {
@@ -944,6 +1259,7 @@ export function createNodeRuntimeManager(hostAdapter: LauncherHostAdapter): Node
         version: verifiedVersion.raw,
         dirName: extractedDirName,
         binaryPath,
+        npmCliPath,
       };
       await hostAdapter.writeTextFile(
         hostAdapter.pathJoin(runtimeDir, CURRENT_MANIFEST_FILENAME),

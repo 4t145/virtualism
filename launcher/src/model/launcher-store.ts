@@ -147,7 +147,7 @@ export function createLauncherStore(hostAdapter: LauncherHostAdapter): LauncherS
     draft.set(settingsToDraft(loaded));
     activeLocale.set(loaded.locale);
     setLocale(loaded.locale);
-    await runtimeManager.probe(loaded.nodeMode);
+    await runtimeManager.probe(loaded.nodeMode, { appRootDir: loaded.appRootDir });
     void probeNetwork();
   }
 
@@ -181,14 +181,21 @@ export function createLauncherStore(hostAdapter: LauncherHostAdapter): LauncherS
       return false;
     }
     draftError.set(null);
-    const previousNodeMode: NodeMode = currentSettings().nodeMode;
+    const previousSettings = currentSettings();
+    const previousNodeMode: NodeMode = previousSettings.nodeMode;
+    const previousAppRootDir = previousSettings.appRootDir;
     currentSettings.set(validation.settings);
     draft.set(settingsToDraft(validation.settings));
     await saveSettings(hostAdapter, validation.settings);
     flashNotice({ kind: 'settings-saved' });
 
-    if (previousNodeMode !== validation.settings.nodeMode) {
-      await runtimeManager.probe(validation.settings.nodeMode);
+    if (
+      previousNodeMode !== validation.settings.nodeMode ||
+      previousAppRootDir !== validation.settings.appRootDir
+    ) {
+      await runtimeManager.probe(validation.settings.nodeMode, {
+        appRootDir: validation.settings.appRootDir,
+      });
     }
     return true;
   }
@@ -201,11 +208,12 @@ export function createLauncherStore(hostAdapter: LauncherHostAdapter): LauncherS
     draft.set(settingsToDraft(resetValues));
     await saveSettings(hostAdapter, resetValues);
     flashNotice({ kind: 'settings-reset' });
-    await runtimeManager.probe(resetValues.nodeMode);
+    await runtimeManager.probe(resetValues.nodeMode, { appRootDir: resetValues.appRootDir });
   }
 
   async function refreshRuntime(): Promise<void> {
-    await runtimeManager.probe(currentSettings().nodeMode);
+    const settings = currentSettings();
+    await runtimeManager.probe(settings.nodeMode, { appRootDir: settings.appRootDir });
   }
 
   async function probeNetwork(): Promise<void> {
@@ -217,6 +225,7 @@ export function createLauncherStore(hostAdapter: LauncherHostAdapter): LauncherS
     const probeState =
       settings.nodeMirror === 'auto' ? await networkProber.ensureReady() : networkProber.state();
     await runtimeManager.installManagedNode24({
+      appRootDir: settings.appRootDir,
       nodeMirror: settings.nodeMirror,
       proxyMode: settings.proxyMode,
       proxyUrl: settings.proxyUrl,

@@ -1,5 +1,10 @@
 import { signal } from 'nsh';
-import type { LauncherHostAdapter, ProcessExitEvent, ProcessHandle } from './host-adapter';
+import {
+  type LauncherHostAdapter,
+  type ProcessExitEvent,
+  type ProcessHandle,
+  prepareDirectNodeInvocation,
+} from './host-adapter';
 import {
   buildChildNetworkEnv,
   type NetworkProber,
@@ -287,6 +292,20 @@ function formatTimeStamp(): string {
   return `${hh}:${mm}:${ss}`;
 }
 
+async function cleanupLaunchSpecFile(
+  hostAdapter: Pick<LauncherHostAdapter, 'unlink'>,
+  specPath: string | undefined,
+): Promise<void> {
+  if (specPath === undefined) {
+    return;
+  }
+  try {
+    await hostAdapter.unlink(specPath);
+  } catch (cleanupError) {
+    console.debug(`Could not remove launch spec ${specPath}`, cleanupError);
+  }
+}
+
 export interface ServiceSupervisor {
   readonly state: () => ServiceState;
   readonly logs: () => readonly LogEntry[];
@@ -383,7 +402,7 @@ export function createServiceSupervisor(
     }
     lastScript.set(scriptPath);
 
-    let runtime = await runtimeManager.probe(settings.nodeMode);
+    let runtime = await runtimeManager.probe(settings.nodeMode, { appRootDir: appRoot });
     if (generation !== runGeneration) {
       return;
     }
@@ -399,6 +418,7 @@ export function createServiceSupervisor(
         return;
       }
       runtime = await runtimeManager.installManagedNode24({
+        appRootDir: appRoot,
         nodeMirror: settings.nodeMirror,
         proxyMode: settings.proxyMode,
         proxyUrl: settings.proxyUrl,
@@ -548,14 +568,31 @@ export function createServiceSupervisor(
         );
 
         let npmChild: ProcessHandle;
+        let npmSpecPath: string | undefined;
         try {
-          npmChild = hostAdapter.spawnProcess(npmSpec.command, npmArgs, {
-            cwd: effectiveAppRoot,
-            env: networkEnv.env,
-            unsetEnv: networkEnv.unsetEnv,
-            timeoutMs: DEPS_INSTALL_TIMEOUT_MS,
-          });
+          const preparedNpm = await prepareDirectNodeInvocation(
+            hostAdapter,
+            npmSpec.command,
+            npmArgs,
+            {
+              cwd: effectiveAppRoot,
+              env: networkEnv.env,
+              unsetEnv: networkEnv.unsetEnv,
+              timeoutMs: DEPS_INSTALL_TIMEOUT_MS,
+            },
+          );
+          npmSpecPath = preparedNpm.specPath;
+          if (generation !== runGeneration) {
+            await cleanupLaunchSpecFile(hostAdapter, npmSpecPath);
+            return;
+          }
+          npmChild = hostAdapter.spawnProcess(
+            preparedNpm.command,
+            preparedNpm.args,
+            preparedNpm.options,
+          );
         } catch (error) {
+          await cleanupLaunchSpecFile(hostAdapter, npmSpecPath);
           const message = error instanceof Error ? error.message : String(error);
           appendLog('stderr', `Failed to launch dependency installer: ${message}`);
           serviceState.set({ kind: 'error', code: 'DEPS_BOOTSTRAP_FAILED', message });
@@ -617,13 +654,30 @@ export function createServiceSupervisor(
     appendLog('system', `Launching ${runtime.binaryPath} ${launchArgs.join(' ')}`);
 
     let child: ProcessHandle;
+    let launchSpecPath: string | undefined;
     try {
-      child = hostAdapter.spawnProcess(runtime.binaryPath, launchArgs, {
-        cwd: effectiveAppRoot,
-        env: networkEnv.env,
-        unsetEnv: networkEnv.unsetEnv,
-      });
+      const preparedLaunch = await prepareDirectNodeInvocation(
+        hostAdapter,
+        runtime.binaryPath,
+        launchArgs,
+        {
+          cwd: effectiveAppRoot,
+          env: networkEnv.env,
+          unsetEnv: networkEnv.unsetEnv,
+        },
+      );
+      launchSpecPath = preparedLaunch.specPath;
+      if (generation !== runGeneration) {
+        await cleanupLaunchSpecFile(hostAdapter, launchSpecPath);
+        return;
+      }
+      child = hostAdapter.spawnProcess(
+        preparedLaunch.command,
+        preparedLaunch.args,
+        preparedLaunch.options,
+      );
     } catch (error) {
+      await cleanupLaunchSpecFile(hostAdapter, launchSpecPath);
       const message = error instanceof Error ? error.message : String(error);
       appendLog('stderr', `Failed to spawn Virtualism host: ${message}`);
       serviceState.set({ kind: 'error', code: 'SPAWN_FAILED', message });
