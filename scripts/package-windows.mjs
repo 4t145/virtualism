@@ -25,6 +25,20 @@ const MAX_RELEASE_FILE_COUNT = 250;
 const MAX_ARCHIVE_BYTES = 25 * 1024 * 1024;
 const DEFAULT_SMOKE_NPM_REGISTRY = 'https://registry.npmmirror.com';
 const SOURCE_MAPPING_URL_LINE_RE = /^\s*\/\/# sourceMappingURL=.*$/gm;
+const FORBIDDEN_WINDOWS_EXECUTE_CAPABILITIES = [
+  'powershell.exe',
+  'cmd.exe',
+  'certutil',
+  'sha256sum',
+  'shasum',
+];
+const FORBIDDEN_BYTECODE_SUBSTRINGS = [
+  'powershell',
+  'EncodedCommand',
+  'ExecutionPolicy',
+  'Win32_Process',
+  'certutil',
+];
 
 const PRODUCTION_WORKSPACE_DIRS = [
   'packages/shared',
@@ -237,6 +251,114 @@ function stripTrailingCoffSymbols(rawExe) {
   return stripped;
 }
 
+function locatePeChecksumOffset(buf) {
+  if (buf.length < 0x40 || buf.readUInt16LE(0) !== 0x5a4d) {
+    throw new Error('Invalid PE executable: missing MZ header');
+  }
+  const peOff = buf.readUInt32LE(0x3c);
+  if (peOff + 24 > buf.length || buf.readUInt32LE(peOff) !== 0x00004550) {
+    throw new Error('Invalid PE executable: missing PE\\0\\0 signature');
+  }
+  const optionalHeaderSize = buf.readUInt16LE(peOff + 20);
+  const optOff = peOff + 24;
+  const checksumOff = optOff + 64;
+  if (optionalHeaderSize < 68 || checksumOff + 4 > buf.length) {
+    throw new Error('Invalid PE executable: Optional Header too small for CheckSum');
+  }
+  const magic = buf.readUInt16LE(optOff);
+  if (magic !== 0x010b && magic !== 0x020b) {
+    throw new Error(
+      `Invalid PE executable: unsupported Optional Header magic 0x${magic.toString(16)}`,
+    );
+  }
+  return checksumOff;
+}
+
+/**
+ * Computes the Microsoft PE Optional Header CheckSum (`ImageHlp!CheckSumMappedFile` algorithm):
+ * 16-bit one's-complement folded sum of the image with the 4-byte CheckSum field zeroed, plus
+ * the total image byte length. Works identically for PE32 (`0x10b`) and PE32+ (`0x20b`).
+ */
+export function computePeChecksum(buf) {
+  const checksumOff = locatePeChecksumOffset(buf);
+  let sum = 0;
+  for (let i = 0; i < buf.length; i += 2) {
+    const b0 = i >= checksumOff && i < checksumOff + 4 ? 0 : (buf[i] ?? 0);
+    const b1 =
+      i + 1 < buf.length && !(i + 1 >= checksumOff && i + 1 < checksumOff + 4)
+        ? (buf[i + 1] ?? 0)
+        : 0;
+    sum += b0 | (b1 << 8);
+    sum = (sum & 0xffff) + (sum >>> 16);
+  }
+  sum = ((sum & 0xffff) + (sum >>> 16)) & 0xffff;
+  return (sum + buf.length) >>> 0;
+}
+
+/**
+ * Computes and writes a valid non-zero PE Optional Header CheckSum into `exeBuf` in-place,
+ * then verifies the written value against a fresh recomputation.
+ */
+export function writePeChecksum(exeBuf) {
+  const checksumOff = locatePeChecksumOffset(exeBuf);
+  exeBuf.writeUInt32LE(0, checksumOff);
+  const checksum = computePeChecksum(exeBuf);
+  exeBuf.writeUInt32LE(checksum, checksumOff);
+  const written = exeBuf.readUInt32LE(checksumOff);
+  if (written === 0 || written !== checksum || computePeChecksum(exeBuf) !== written) {
+    throw new Error(
+      `PE CheckSum verification failed: expected 0x${checksum.toString(16)}, got 0x${written.toString(16)}`,
+    );
+  }
+  return checksum;
+}
+
+/**
+ * Static AV-hygiene gate verifying that packaged Windows capabilities grant zero high-risk
+ * LOLBins and that the compiled QuickJS bytecode (`nsh/bundle.nshc`) contains zero high-risk
+ * heuristic strings before the release archive is created.
+ */
+export async function assertCleanWindowsCapabilitiesAndBytecode(releaseDir = RELEASE_DIR) {
+  const capabilitiesPath = path.join(releaseDir, 'nsh', 'capabilities.json');
+  const bundlePath = path.join(releaseDir, 'nsh', 'bundle.nshc');
+
+  const rawCaps = JSON.parse(await fsp.readFile(capabilitiesPath, 'utf8'));
+  const executeList = rawCaps?.process?.execute;
+  if (!Array.isArray(executeList)) {
+    throw new Error(
+      `AV-hygiene gate failed: ${capabilitiesPath} is missing a process.execute array`,
+    );
+  }
+
+  const normalizedExecute = new Set(
+    executeList.filter((item) => typeof item === 'string').map((item) => item.trim().toLowerCase()),
+  );
+  const forbiddenCapabilitiesFound = FORBIDDEN_WINDOWS_EXECUTE_CAPABILITIES.filter((entry) =>
+    normalizedExecute.has(entry.toLowerCase()),
+  );
+  if (forbiddenCapabilitiesFound.length > 0) {
+    throw new Error(
+      `AV-hygiene gate failed: ${capabilitiesPath} grants forbidden process.execute entries: ${forbiddenCapabilitiesFound.join(', ')}`,
+    );
+  }
+
+  const bytecode = await fsp.readFile(bundlePath);
+  const bytecodeAsciiLower = bytecode.toString('latin1').toLowerCase();
+  const forbiddenStringsFound = FORBIDDEN_BYTECODE_SUBSTRINGS.filter((needle) =>
+    bytecodeAsciiLower.includes(needle.toLowerCase()),
+  );
+  if (forbiddenStringsFound.length > 0) {
+    throw new Error(
+      `AV-hygiene gate failed: ${bundlePath} contains forbidden heuristic substring(s): ${forbiddenStringsFound.join(', ')}`,
+    );
+  }
+
+  return {
+    executeCount: executeList.length,
+    bytecodeBytes: bytecode.length,
+  };
+}
+
 async function patchWindowsExecutableResources(exePath, versionInfo) {
   const icoBuffer = await buildMultiSizeIcoBuffer(LAUNCHER_ICON_PNG);
   const iconFile = Data.IconFile.from(icoBuffer);
@@ -289,9 +411,10 @@ async function patchWindowsExecutableResources(exePath, versionInfo) {
   res.outputResource(exe);
 
   const patchedExe = Buffer.from(exe.generate());
+  const checksum = writePeChecksum(patchedExe);
   await fsp.writeFile(exePath, patchedExe);
 
-  // Round-trip verification of embedded PE resources.
+  // Round-trip verification of embedded PE resources and header checksum.
   const verifyExe = NtExecutable.from(patchedExe, { ignoreCert: true });
   const verifyRes = NtExecutableResource.from(verifyExe);
   const iconGroups = Resource.IconGroupEntry.fromEntries(verifyRes.entries);
@@ -309,11 +432,16 @@ async function patchWindowsExecutableResources(exePath, versionInfo) {
   ) {
     throw new Error('PE VersionInfo resource verification failed after patching Virtualism.exe');
   }
+  const verifiedChecksum = patchedExe.readUInt32LE(locatePeChecksumOffset(patchedExe));
+  if (verifiedChecksum === 0 || verifiedChecksum !== checksum) {
+    throw new Error('PE CheckSum verification failed after patching Virtualism.exe');
+  }
 
   return {
     originalSize: rawExe.length,
     patchedSize: patchedExe.length,
     iconFrameCount: iconGroups[0]?.icons.length ?? 0,
+    checksum,
   };
 }
 
@@ -954,10 +1082,17 @@ async function main() {
   await fsp.rm(path.join(DIST_WINDOWS_DIR, 'nsh-windows-app.linked.rsp'), { force: true });
   await fsp.rm(path.join(DIST_WINDOWS_DIR, 'Virtualism.zip'), { force: true });
 
-  console.log('Step C: Embedding multi-size .ico icon & PE VersionInfo into Virtualism.exe...');
+  console.log(
+    'Step C: Embedding multi-size .ico icon, PE VersionInfo, and CheckSum into Virtualism.exe...',
+  );
   const peResult = await patchWindowsExecutableResources(RELEASE_EXE_PATH, versionInfo);
   console.log(
-    `Patched Virtualism.exe: ${formatBytes(peResult.originalSize)} -> ${formatBytes(peResult.patchedSize)} (${peResult.iconFrameCount} icon frames, VersionInfo ${versionInfo.text})`,
+    `Patched Virtualism.exe: ${formatBytes(peResult.originalSize)} -> ${formatBytes(peResult.patchedSize)} (${peResult.iconFrameCount} icon frames, VersionInfo ${versionInfo.text}, CheckSum 0x${peResult.checksum.toString(16).padStart(8, '0')})`,
+  );
+
+  const hygieneStats = await assertCleanWindowsCapabilitiesAndBytecode(RELEASE_DIR);
+  console.log(
+    `AV-hygiene gate passed: ${hygieneStats.executeCount} granted executables, 0 forbidden LOLBins or bytecode strings across ${formatBytes(hygieneStats.bytecodeBytes)}.`,
   );
 
   console.log('Step D: Staging slim online-bootstrap app skeleton (0 node_modules, 0 symlinks)...');
@@ -1008,4 +1143,9 @@ async function main() {
   );
 }
 
-await main();
+const isDirectExecution =
+  process.argv[1] !== undefined && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+if (isDirectExecution) {
+  await main();
+}
