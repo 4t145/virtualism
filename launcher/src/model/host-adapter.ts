@@ -87,10 +87,14 @@ export interface LauncherHostAdapter {
   pathJoin(...segments: readonly string[]): string;
   pathDirname(filePath: string): string;
   fileExists(filePath: string): Promise<boolean>;
+  readSymlink(filePath: string): Promise<string | null>;
+  isDirectory(filePath: string): Promise<boolean>;
   mkdir(dirPath: string): Promise<void>;
   unlink(filePath: string): Promise<void>;
   readTextFile(filePath: string): Promise<string>;
   writeTextFile(filePath: string, content: string): Promise<void>;
+  readBytesFile(filePath: string): Promise<Uint8Array>;
+  writeBytesFile(filePath: string, data: Uint8Array): Promise<void>;
   readdir(dirPath: string): Promise<readonly string[]>;
   fetchText(url: string): Promise<HttpTextResponse>;
   /** Never rejects: unreachable endpoints and timeouts resolve with `ok: false, status: 0`. */
@@ -555,6 +559,26 @@ export function createDesktopHostAdapter(): LauncherHostAdapter {
         throw error;
       }
     },
+    async readSymlink(filePath: string): Promise<string | null> {
+      return await readSymlinkSafely(filePath);
+    },
+    async isDirectory(filePath: string): Promise<boolean> {
+      try {
+        const stats = await fs.stat(filePath);
+        return stats.isDirectory();
+      } catch (error) {
+        const code = getErrorCode(error);
+        if (
+          code === 'ENOENT' ||
+          code === 'ENOTDIR' ||
+          code === 'EACCES' ||
+          code === 'ERR_ACCESS_DENIED'
+        ) {
+          return false;
+        }
+        throw error;
+      }
+    },
     async mkdir(dirPath: string): Promise<void> {
       await fs.mkdir(dirPath, { recursive: true });
     },
@@ -573,6 +597,12 @@ export function createDesktopHostAdapter(): LauncherHostAdapter {
     },
     async writeTextFile(filePath: string, content: string): Promise<void> {
       await fs.writeFile(filePath, content);
+    },
+    async readBytesFile(filePath: string): Promise<Uint8Array> {
+      return await fs.readFile(filePath);
+    },
+    async writeBytesFile(filePath: string, data: Uint8Array): Promise<void> {
+      await fs.writeFile(filePath, data);
     },
     async readdir(dirPath: string): Promise<readonly string[]> {
       try {
@@ -846,15 +876,21 @@ export function createTestBridgeHostAdapter(): LauncherHostAdapter {
     typeof params['nodeVersion'] === 'string' ? params['nodeVersion'] : 'v24.12.0';
   const nodeSource = readStringParam(params, 'nodeSource', 'system');
   const entryScriptMode = readStringParam(params, 'entryScript', 'bundle');
+  const depsInstalled = params['depsInstalled'] !== 'false';
+  const appRootReadOnly = params['appRootReadOnly'] === 'true';
   const autoAnnounceUrl =
     typeof params['autoAnnounceUrl'] === 'string' ? params['autoAnnounceUrl'] : null;
   const probeLatencies = parseTestProbeLatencies(params['probeLatenciesJson']);
 
   const effectiveAppRoot = discoveredAppRootPath.length > 0 ? discoveredAppRootPath : appRootPath;
   const files = new Map<string, string>();
+  const binaryFiles = new Map<string, Uint8Array>();
+  const symlinks = new Map<string, string>();
   const dirs = new Set<string>(
     effectiveAppRoot.length > 0 ? [dataDirPath, effectiveAppRoot] : [dataDirPath],
   );
+  const textEncoder = new TextEncoder();
+  const textDecoder = new TextDecoder();
 
   const joinPosix = (...segments: readonly string[]): string => {
     const cleaned = segments
@@ -864,7 +900,30 @@ export function createTestBridgeHostAdapter(): LauncherHostAdapter {
     return cleaned.length > 0 ? cleaned : '/';
   };
 
+  const assertWritablePath = (targetPath: string): void => {
+    if (!appRootReadOnly || effectiveAppRoot.length === 0) {
+      return;
+    }
+    const prefix = effectiveAppRoot.endsWith('/') ? effectiveAppRoot : `${effectiveAppRoot}/`;
+    if (targetPath === effectiveAppRoot || targetPath.startsWith(prefix)) {
+      throw new LauncherDomainError('EROFS', 'Read-only file system');
+    }
+  };
+
+  const isNpmInstallCommand = (command: string, args: readonly string[]): boolean => {
+    if (!args.includes('install')) {
+      return false;
+    }
+    return (
+      command === 'npm' || command === 'npm.cmd' || args.some((arg) => arg.endsWith('npm-cli.js'))
+    );
+  };
+
   if (effectiveAppRoot.length > 0) {
+    files.set(
+      joinPosix(effectiveAppRoot, 'package.json'),
+      JSON.stringify({ name: 'virtualism-standalone-runtime', private: true }),
+    );
     if (entryScriptMode === 'bundle') {
       files.set(
         joinPosix(effectiveAppRoot, 'packages', 'bundle', 'bin', 'virtualism.mjs'),
@@ -873,12 +932,26 @@ export function createTestBridgeHostAdapter(): LauncherHostAdapter {
     } else if (entryScriptMode === 'start-web') {
       files.set(joinPosix(effectiveAppRoot, 'scripts', 'start-web.mjs'), '// start-web');
     }
+    if (depsInstalled) {
+      files.set(
+        joinPosix(effectiveAppRoot, 'node_modules', '@deepseek-ai', 'dsh', 'package.json'),
+        '{}',
+      );
+    }
+  }
+
+  if (nodeSource === 'system') {
+    files.set('/usr/local/lib/node_modules/npm/bin/npm-cli.js', '// npm cli');
   }
 
   if (nodeSource === 'managed' && nodeVersion.length > 0) {
     const dirName = `node-${nodeVersion}-linux-x64`;
     const binPath = joinPosix(dataDirPath, 'runtime', dirName, 'bin', 'node');
     files.set(binPath, 'binary');
+    files.set(
+      joinPosix(dataDirPath, 'runtime', dirName, 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js'),
+      '// npm cli',
+    );
     files.set(
       joinPosix(dataDirPath, 'runtime', 'current.json'),
       JSON.stringify({ version: nodeVersion, dirName, binaryPath: binPath }),
@@ -902,12 +975,26 @@ export function createTestBridgeHostAdapter(): LauncherHostAdapter {
     if (activeProcess === null) {
       return;
     }
+    const exiting = activeProcess;
+    activeProcess = null;
     const obj =
       typeof payload === 'object' && payload !== null ? (payload as Record<string, unknown>) : {};
     const code = typeof obj['code'] === 'number' ? obj['code'] : null;
     const signal = typeof obj['signal'] === 'string' ? obj['signal'] : null;
-    activeProcess.emitExit({ code, signal });
-    activeProcess = null;
+    if (
+      code === 0 &&
+      obj['createDepsSentinel'] !== false &&
+      isNpmInstallCommand(exiting.command, exiting.args)
+    ) {
+      const targetRoot = exiting.cwd ?? effectiveAppRoot;
+      if (targetRoot.length > 0) {
+        files.set(
+          joinPosix(targetRoot, 'node_modules', '@deepseek-ai', 'dsh', 'package.json'),
+          '{}',
+        );
+      }
+    }
+    exiting.emitExit({ code, signal });
   });
 
   return {
@@ -940,35 +1027,96 @@ export function createTestBridgeHostAdapter(): LauncherHostAdapter {
       return idx <= 0 ? '/' : filePath.slice(0, idx);
     },
     async fileExists(filePath: string): Promise<boolean> {
-      return files.has(filePath) || dirs.has(filePath);
+      return files.has(filePath) || binaryFiles.has(filePath) || dirs.has(filePath);
+    },
+    async readSymlink(filePath: string): Promise<string | null> {
+      return symlinks.get(filePath) ?? null;
+    },
+    async isDirectory(filePath: string): Promise<boolean> {
+      if (dirs.has(filePath)) {
+        return true;
+      }
+      const prefix = filePath.endsWith('/') ? filePath : `${filePath}/`;
+      for (const existing of files.keys()) {
+        if (existing.startsWith(prefix)) {
+          return true;
+        }
+      }
+      for (const existing of binaryFiles.keys()) {
+        if (existing.startsWith(prefix)) {
+          return true;
+        }
+      }
+      for (const existing of dirs) {
+        if (existing.startsWith(prefix)) {
+          return true;
+        }
+      }
+      return false;
     },
     async mkdir(dirPath: string): Promise<void> {
+      assertWritablePath(dirPath);
       dirs.add(dirPath);
     },
     async unlink(filePath: string): Promise<void> {
+      assertWritablePath(filePath);
       files.delete(filePath);
+      binaryFiles.delete(filePath);
     },
     async readTextFile(filePath: string): Promise<string> {
       const content = files.get(filePath);
-      if (content === undefined) {
-        throw new LauncherDomainError('ENOENT', `File not found: ${filePath}`);
+      if (content !== undefined) {
+        return content;
       }
-      return content;
+      const raw = binaryFiles.get(filePath);
+      if (raw !== undefined) {
+        return textDecoder.decode(raw);
+      }
+      throw new LauncherDomainError('ENOENT', `File not found: ${filePath}`);
     },
     async writeTextFile(filePath: string, content: string): Promise<void> {
+      assertWritablePath(filePath);
+      binaryFiles.delete(filePath);
       files.set(filePath, content);
+    },
+    async readBytesFile(filePath: string): Promise<Uint8Array> {
+      const raw = binaryFiles.get(filePath);
+      if (raw !== undefined) {
+        return new Uint8Array(raw);
+      }
+      const content = files.get(filePath);
+      if (content !== undefined) {
+        return textEncoder.encode(content);
+      }
+      throw new LauncherDomainError('ENOENT', `File not found: ${filePath}`);
+    },
+    async writeBytesFile(filePath: string, data: Uint8Array): Promise<void> {
+      assertWritablePath(filePath);
+      const copy = new Uint8Array(data);
+      binaryFiles.set(filePath, copy);
+      files.set(filePath, textDecoder.decode(copy));
     },
     async readdir(dirPath: string): Promise<readonly string[]> {
       const prefix = dirPath.endsWith('/') ? dirPath : `${dirPath}/`;
       const names = new Set<string>();
-      for (const filePath of files.keys()) {
-        if (filePath.startsWith(prefix)) {
-          const rest = filePath.slice(prefix.length);
-          const first = rest.split('/')[0];
-          if (first !== undefined && first.length > 0) {
-            names.add(first);
-          }
+      const collect = (candidatePath: string): void => {
+        if (!candidatePath.startsWith(prefix)) {
+          return;
         }
+        const rest = candidatePath.slice(prefix.length);
+        const first = rest.split('/')[0];
+        if (first !== undefined && first.length > 0) {
+          names.add(first);
+        }
+      };
+      for (const filePath of files.keys()) {
+        collect(filePath);
+      }
+      for (const filePath of binaryFiles.keys()) {
+        collect(filePath);
+      }
+      for (const subdirPath of dirs) {
+        collect(subdirPath);
       }
       return [...names].sort();
     },
@@ -1024,7 +1172,7 @@ export function createTestBridgeHostAdapter(): LauncherHostAdapter {
         },
       );
       activeProcess = controller;
-      if (autoAnnounceUrl !== null) {
+      if (autoAnnounceUrl !== null && !isNpmInstallCommand(command, args)) {
         queueMicrotask(() => {
           if (!controller.killed) {
             controller.emitStdout(`Virtualism WebApp ready at ${autoAnnounceUrl}`);

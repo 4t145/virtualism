@@ -265,7 +265,8 @@ export function SettingsPanel(props: SettingsPanelProps) {
       kind === 'starting' ||
       kind === 'running' ||
       kind === 'stopping' ||
-      kind === 'provisioning-node'
+      kind === 'provisioning-node' ||
+      kind === 'bootstrapping-deps'
     );
   };
   const isManagedReady = () => {

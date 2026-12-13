@@ -30,6 +30,13 @@ function resolveBadgeAppearance(state: ServiceState): BadgeAppearance {
         bgColor: token('status-warning-soft'),
         textColor: token('status-warning'),
       };
+    case 'bootstrapping-deps':
+      return {
+        label: t('status.bootstrappingDeps'),
+        dotColor: token('status-warning'),
+        bgColor: token('status-warning-soft'),
+        textColor: token('status-warning'),
+      };
     case 'starting':
       return {
         label: t('status.starting'),

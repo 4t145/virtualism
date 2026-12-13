@@ -35,12 +35,14 @@ import {
   parseComputedSha256Output,
   parseNodeSemver,
   resolveNodeDistTarget,
+  resolveNpmCommand,
   selectLatestNode24Release,
 } from './src/model/node-runtime';
 import {
   buildLaunchArgs,
   createServiceSupervisor,
   extractAnnouncedEntryUrl,
+  hasInstalledAppDependencies,
   MAX_LOG_LINES,
 } from './src/model/service-supervisor';
 import {
@@ -54,6 +56,7 @@ import {
 interface SpawnRecord {
   readonly command: string;
   readonly args: readonly string[];
+  readonly cwd?: string;
   readonly env: Readonly<Record<string, string>>;
   readonly unsetEnv: readonly string[];
 }
@@ -64,10 +67,12 @@ interface MemoryHostOptions {
   readonly dataDir?: string | null;
   readonly appRootDir?: string;
   readonly discoveredAppRootDir?: string;
+  readonly appRootReadOnly?: boolean;
   readonly hostEnv?: Readonly<Record<string, string>>;
   /** Probe URL -> HEAD result; unlisted URLs are unreachable. */
   readonly probeResults?: Readonly<Record<string, HttpProbeResult>>;
   readonly initialFiles?: Readonly<Record<string, string>>;
+  readonly symlinks?: Readonly<Record<string, string>>;
   readonly initialStorage?: Readonly<Record<string, string>>;
   readonly httpResponses?: Readonly<Record<string, HttpTextResponse>>;
   readonly onRunCommand?: (command: string, args: readonly string[]) => Promise<CommandRunOutput>;
@@ -81,6 +86,7 @@ interface MemoryHostOptions {
 function createMemoryHostAdapter(options: MemoryHostOptions = {}): {
   readonly adapter: LauncherHostAdapter;
   readonly files: Map<string, string>;
+  readonly binaryFiles: Map<string, Uint8Array>;
   readonly unlinked: string[];
   readonly spawned: SpawnRecord[];
   readonly probedUrls: string[];
@@ -90,12 +96,21 @@ function createMemoryHostAdapter(options: MemoryHostOptions = {}): {
 } {
   const platformName = options.platform ?? 'linux';
   const archName = options.arch ?? 'x86_64';
+  const isWindows =
+    platformName.trim().toLowerCase() === 'windows' ||
+    platformName.trim().toLowerCase() === 'win32';
+  const pathSep = isWindows ? '\\' : '/';
   const dataDirPath = options.dataDir !== undefined ? options.dataDir : '/mock/data';
   const appRootDir = options.appRootDir ?? '/mock/app';
   const discoveredAppRootDir = options.discoveredAppRootDir ?? appRootDir;
+  const appRootReadOnly = options.appRootReadOnly === true;
 
   const files = new Map<string, string>(Object.entries(options.initialFiles ?? {}));
+  const binaryFiles = new Map<string, Uint8Array>();
+  const symlinks = new Map<string, string>(Object.entries(options.symlinks ?? {}));
   const dirs = new Set<string>();
+  const textEncoder = new TextEncoder();
+  const textDecoder = new TextDecoder();
   if (dataDirPath !== null && dataDirPath.length > 0) {
     dirs.add(dataDirPath);
   }
@@ -110,11 +125,43 @@ function createMemoryHostAdapter(options: MemoryHostOptions = {}): {
   const storage = new Map<string, string>(Object.entries(options.initialStorage ?? {}));
   let nextPid = 9000;
 
-  const joinPosix = (...segments: readonly string[]): string =>
-    segments
-      .filter((segment) => segment.length > 0)
-      .join('/')
-      .replace(/\/+/g, '/');
+  const joinPaths = (...segments: readonly string[]): string => {
+    const nonEmpty = segments.filter((segment) => segment.length > 0);
+    if (isWindows) {
+      return nonEmpty
+        .map((segment, index) =>
+          index === 0 ? segment.replace(/[\\/]+$/, '') : segment.replace(/^[\\/]+|[\\/]+$/g, ''),
+        )
+        .join('\\');
+    }
+    return nonEmpty.join('/').replace(/\/+/g, '/');
+  };
+
+  const dirnameOf = (filePath: string): string => {
+    if (isWindows) {
+      if (/^[A-Za-z]:[\\/]?$/.test(filePath)) {
+        return filePath;
+      }
+      const idx = Math.max(filePath.lastIndexOf('\\'), filePath.lastIndexOf('/'));
+      if (idx < 0) {
+        return '.';
+      }
+      const parent = filePath.slice(0, idx);
+      return /^[A-Za-z]:$/.test(parent) ? `${parent}\\` : parent;
+    }
+    const idx = filePath.lastIndexOf('/');
+    return idx <= 0 ? '/' : filePath.slice(0, idx);
+  };
+
+  const assertWritable = (targetPath: string): void => {
+    if (!appRootReadOnly || appRootDir.length === 0) {
+      return;
+    }
+    const prefix = appRootDir.endsWith(pathSep) ? appRootDir : `${appRootDir}${pathSep}`;
+    if (targetPath === appRootDir || targetPath.startsWith(prefix)) {
+      throw new LauncherDomainError('EROFS', 'Read-only file system');
+    }
+  };
 
   const adapter: LauncherHostAdapter = {
     platform: () => platformName,
@@ -124,40 +171,97 @@ function createMemoryHostAdapter(options: MemoryHostOptions = {}): {
     env: (name) => options.hostEnv?.[name],
     defaultAppRootDir: () => appRootDir,
     discoverAppRootDir: async () => discoveredAppRootDir,
-    pathJoin: (...segments) => joinPosix(...segments),
-    pathDirname: (filePath) => {
-      const idx = filePath.lastIndexOf('/');
-      return idx <= 0 ? '/' : filePath.slice(0, idx);
+    pathJoin: (...segments) => joinPaths(...segments),
+    pathDirname: (filePath) => dirnameOf(filePath),
+    fileExists: async (filePath) =>
+      files.has(filePath) || binaryFiles.has(filePath) || dirs.has(filePath),
+    readSymlink: async (filePath) => symlinks.get(filePath) ?? null,
+    isDirectory: async (filePath) => {
+      if (dirs.has(filePath)) {
+        return true;
+      }
+      const prefix = filePath.endsWith(pathSep) ? filePath : `${filePath}${pathSep}`;
+      for (const existing of files.keys()) {
+        if (existing.startsWith(prefix)) {
+          return true;
+        }
+      }
+      for (const existing of binaryFiles.keys()) {
+        if (existing.startsWith(prefix)) {
+          return true;
+        }
+      }
+      for (const existing of dirs) {
+        if (existing.startsWith(prefix)) {
+          return true;
+        }
+      }
+      return false;
     },
-    fileExists: async (filePath) => files.has(filePath) || dirs.has(filePath),
     mkdir: async (dirPath) => {
+      assertWritable(dirPath);
       dirs.add(dirPath);
     },
     unlink: async (filePath) => {
+      assertWritable(filePath);
       unlinked.push(filePath);
       files.delete(filePath);
+      binaryFiles.delete(filePath);
     },
     readTextFile: async (filePath) => {
       const content = files.get(filePath);
-      if (content === undefined) {
-        throw new LauncherDomainError('ENOENT', `Not found: ${filePath}`);
+      if (content !== undefined) {
+        return content;
       }
-      return content;
+      const raw = binaryFiles.get(filePath);
+      if (raw !== undefined) {
+        return textDecoder.decode(raw);
+      }
+      throw new LauncherDomainError('ENOENT', `Not found: ${filePath}`);
     },
     writeTextFile: async (filePath, content) => {
+      assertWritable(filePath);
+      binaryFiles.delete(filePath);
       files.set(filePath, content);
     },
+    readBytesFile: async (filePath) => {
+      const raw = binaryFiles.get(filePath);
+      if (raw !== undefined) {
+        return new Uint8Array(raw);
+      }
+      const content = files.get(filePath);
+      if (content !== undefined) {
+        return textEncoder.encode(content);
+      }
+      throw new LauncherDomainError('ENOENT', `Not found: ${filePath}`);
+    },
+    writeBytesFile: async (filePath, data) => {
+      assertWritable(filePath);
+      const copy = new Uint8Array(data);
+      binaryFiles.set(filePath, copy);
+      files.set(filePath, textDecoder.decode(copy));
+    },
     readdir: async (dirPath) => {
-      const prefix = dirPath.endsWith('/') ? dirPath : `${dirPath}/`;
+      const prefix = dirPath.endsWith(pathSep) ? dirPath : `${dirPath}${pathSep}`;
       const names = new Set<string>();
-      for (const filePath of files.keys()) {
-        if (filePath.startsWith(prefix)) {
-          const rest = filePath.slice(prefix.length);
-          const first = rest.split('/')[0];
-          if (first !== undefined && first.length > 0) {
-            names.add(first);
-          }
+      const collect = (candidatePath: string): void => {
+        if (!candidatePath.startsWith(prefix)) {
+          return;
         }
+        const rest = candidatePath.slice(prefix.length);
+        const first = rest.split(pathSep)[0];
+        if (first !== undefined && first.length > 0) {
+          names.add(first);
+        }
+      };
+      for (const filePath of files.keys()) {
+        collect(filePath);
+      }
+      for (const filePath of binaryFiles.keys()) {
+        collect(filePath);
+      }
+      for (const subdirPath of dirs) {
+        collect(subdirPath);
       }
       return [...names].sort();
     },
@@ -182,6 +286,7 @@ function createMemoryHostAdapter(options: MemoryHostOptions = {}): {
       spawned.push({
         command,
         args: [...args],
+        ...(spawnOpts?.cwd !== undefined ? { cwd: spawnOpts.cwd } : {}),
         env: { ...spawnOpts?.env },
         unsetEnv: [...(spawnOpts?.unsetEnv ?? [])],
       });
@@ -222,7 +327,17 @@ function createMemoryHostAdapter(options: MemoryHostOptions = {}): {
     },
   };
 
-  return { adapter, files, unlinked, spawned, probedUrls, openedUrls, copiedTexts, storage };
+  return {
+    adapter,
+    files,
+    binaryFiles,
+    unlinked,
+    spawned,
+    probedUrls,
+    openedUrls,
+    copiedTexts,
+    storage,
+  };
 }
 
 describe('node-runtime pure helpers', () => {
@@ -772,6 +887,7 @@ describe('managed Node 24 installer and supervisor workflows', () => {
     const env = createMemoryHostAdapter({
       initialFiles: {
         '/mock/app/scripts/start-web.mjs': '// fallback entry',
+        '/mock/app/node_modules/@deepseek-ai/dsh/package.json': '{}',
       },
       onRunCommand: async (command, args) => {
         if (command === 'node' && args[0] === '--version') {
@@ -1250,7 +1366,10 @@ describe('service start network environment injection', () => {
     return createMemoryHostAdapter({
       probeResults: FAST_DOMESTIC_PROBES,
       ...(options.hostEnv !== undefined ? { hostEnv: options.hostEnv } : {}),
-      initialFiles: { [entryScript]: '#!/usr/bin/env node' },
+      initialFiles: {
+        [entryScript]: '#!/usr/bin/env node',
+        [`${workspaceRoot}/node_modules/@deepseek-ai/dsh/package.json`]: '{}',
+      },
       initialStorage: {
         [SETTINGS_STORAGE_KEY]: JSON.stringify({
           ...createDefaultSettings(workspaceRoot, 'en-US'),
@@ -1468,6 +1587,7 @@ describe('packaged app-root discovery and self-healing', () => {
       discoveredAppRootDir: realWorkspaceRoot,
       initialFiles: {
         [expectedScript]: '#!/usr/bin/env node',
+        [`${realWorkspaceRoot}/packages/bundle/node_modules/@deepseek-ai/dsh/package.json`]: '{}',
       },
       initialStorage: {
         [SETTINGS_STORAGE_KEY]: JSON.stringify(staleSettings),
@@ -1957,6 +2077,375 @@ describe('Settings network & mirrors section', () => {
           line.includes(
             'Network: proxy mode system, NODE_USE_ENV_PROXY=unset, NPM_CONFIG_REGISTRY=https://registry.npmjs.org',
           ),
+        ),
+    ).toBe(true);
+  });
+});
+
+describe('first-run npm dependency bootstrap and read-only fallback', () => {
+  test('resolveNpmCommand resolves Windows managed Node, NixOS multi-hop symlinks, and PATH fallbacks', async () => {
+    const winNodeDir =
+      'C:\\Users\\alice\\AppData\\Local\\com.virtualism.launcher\\runtime\\node-v24.12.0-win-x64';
+    const winNodeExe = `${winNodeDir}\\node.exe`;
+    const winNpmCli = `${winNodeDir}\\node_modules\\npm\\bin\\npm-cli.js`;
+    const winEnv = createMemoryHostAdapter({
+      platform: 'windows',
+      initialFiles: {
+        [winNodeExe]: 'pe-binary',
+        [winNpmCli]: '// npm-cli',
+      },
+    });
+    expect(await resolveNpmCommand(winEnv.adapter, winNodeExe)).toEqual({
+      command: winNodeExe,
+      prefixArgs: [winNpmCli],
+    });
+
+    const nixProfileNode = '/home/alice/.nix-profile/bin/node';
+    const nixIntermediate = '/etc/profiles/per-user/alice/bin/node';
+    const nixStoreNode = '/nix/store/abc123-nodejs-24.22.2/bin/node';
+    const nixNpmCli = '/nix/store/abc123-nodejs-24.22.2/lib/node_modules/npm/bin/npm-cli.js';
+    const nixEnv = createMemoryHostAdapter({
+      platform: 'linux',
+      initialFiles: {
+        [nixStoreNode]: 'elf-binary',
+        [nixNpmCli]: '// npm-cli',
+      },
+      symlinks: {
+        [nixProfileNode]: nixIntermediate,
+        [nixIntermediate]: '../../../../../nix/store/abc123-nodejs-24.22.2/bin/node',
+      },
+    });
+    expect(await resolveNpmCommand(nixEnv.adapter, nixProfileNode)).toEqual({
+      command: nixProfileNode,
+      prefixArgs: [nixNpmCli],
+    });
+
+    const missingWinEnv = createMemoryHostAdapter({ platform: 'windows' });
+    expect(await resolveNpmCommand(missingWinEnv.adapter, 'C:\\nodejs\\node.exe')).toEqual({
+      command: 'npm.cmd',
+      prefixArgs: [],
+    });
+    expect(await resolveNpmCommand(missingWinEnv.adapter, 'node')).toEqual({
+      command: 'npm.cmd',
+      prefixArgs: [],
+    });
+
+    const missingLinuxEnv = createMemoryHostAdapter({ platform: 'linux' });
+    expect(await resolveNpmCommand(missingLinuxEnv.adapter, '/usr/bin/node')).toEqual({
+      command: 'npm',
+      prefixArgs: [],
+    });
+  });
+
+  test('hasInstalledAppDependencies recognizes hoisted npm, pnpm isolated, and fresh slim skeleton layouts', async () => {
+    const hoistedEnv = createMemoryHostAdapter({
+      initialFiles: {
+        '/app/node_modules/@deepseek-ai/dsh/package.json': '{}',
+      },
+    });
+    expect(await hasInstalledAppDependencies(hoistedEnv.adapter, '/app')).toBe(true);
+
+    const pnpmEnv = createMemoryHostAdapter({
+      initialFiles: {
+        '/repo/packages/bundle/node_modules/@deepseek-ai/dsh/package.json': '{}',
+      },
+    });
+    expect(await hasInstalledAppDependencies(pnpmEnv.adapter, '/repo')).toBe(true);
+
+    const slimEnv = createMemoryHostAdapter({
+      initialFiles: {
+        '/slim/package.json': '{}',
+        '/slim/packages/bundle/bin/virtualism.mjs': '#!/usr/bin/env node',
+      },
+    });
+    expect(await hasInstalledAppDependencies(slimEnv.adapter, '/slim')).toBe(false);
+    expect(await hasInstalledAppDependencies(slimEnv.adapter, '   ')).toBe(false);
+  });
+
+  test('supervisor installs dependencies on first run without --legacy-peer-deps, skips on second run, and supports cancellation', async () => {
+    const appRoot = '/mock/app';
+    const nodeBin = '/usr/local/bin/node';
+    const npmCli = '/usr/local/lib/node_modules/npm/bin/npm-cli.js';
+    const entryScript = `${appRoot}/packages/bundle/bin/virtualism.mjs`;
+    const npmProcs: FakeProcessController[] = [];
+    const hostProcs: FakeProcessController[] = [];
+    let onNextNpmSpawn: ((proc: FakeProcessController) => void) | null = null;
+    const waitForNpmSpawn = (): Promise<FakeProcessController> =>
+      new Promise((resolve) => {
+        onNextNpmSpawn = resolve;
+      });
+
+    const env = createMemoryHostAdapter({
+      appRootDir: appRoot,
+      probeResults: FAST_DOMESTIC_PROBES,
+      initialFiles: {
+        [entryScript]: '#!/usr/bin/env node',
+        [`${appRoot}/package.json`]: '{}',
+        [npmCli]: '// npm cli',
+      },
+      onRunCommand: async (command, args) => {
+        if (command === 'node' && args[0] === '--version') {
+          return { code: 0, signal: null, stdout: 'v24.12.0\n', stderr: '' };
+        }
+        if (command === 'which' && args[0] === 'node') {
+          return { code: 0, signal: null, stdout: `${nodeBin}\n`, stderr: '' };
+        }
+        return { code: 1, signal: null, stdout: '', stderr: '' };
+      },
+      onSpawnProcess: (_command, args, controller) => {
+        if (args.includes('install')) {
+          npmProcs.push(controller);
+          const notify = onNextNpmSpawn;
+          onNextNpmSpawn = null;
+          notify?.(controller);
+        } else {
+          hostProcs.push(controller);
+        }
+      },
+    });
+
+    const runtimeManager = createNodeRuntimeManager(env.adapter);
+    const prober = createNetworkProber(env.adapter);
+    const supervisor = createServiceSupervisor(env.adapter, runtimeManager, prober);
+    const settings = {
+      ...createDefaultSettings(appRoot, 'zh-CN'),
+      autoOpenBrowser: false,
+    };
+
+    // First attempt: cancel while in bootstrapping-deps and ensure npm child is killed cleanly.
+    const firstNpmReady = waitForNpmSpawn();
+    const cancelledStart = supervisor.start(settings);
+    const cancelledNpmProc = await firstNpmReady;
+    expect(supervisor.state()).toEqual({
+      kind: 'bootstrapping-deps',
+      registryUrl: 'https://registry.npmmirror.com',
+    });
+    supervisor.stop();
+    await cancelledStart;
+    expect(cancelledNpmProc.killed).toBe(true);
+    expect(supervisor.state()).toEqual({ kind: 'idle' });
+    expect(env.spawned).toHaveLength(1);
+
+    // Second attempt: complete npm install and verify automatic launch into running.
+    const secondNpmReady = waitForNpmSpawn();
+    const firstInstallStart = supervisor.start(settings);
+    const activeNpmProc = await secondNpmReady;
+    const npmSpawn = env.spawned[1];
+    expect(npmSpawn).toBeDefined();
+    expect(npmSpawn?.command).toBe(nodeBin);
+    expect(npmSpawn?.cwd).toBe(appRoot);
+    expect(npmSpawn?.args).toEqual([
+      npmCli,
+      'install',
+      '--omit=dev',
+      '--ignore-scripts',
+      '--no-audit',
+      '--no-fund',
+      '--registry',
+      'https://registry.npmmirror.com',
+    ]);
+    expect(npmSpawn?.args).not.toContain('--legacy-peer-deps');
+
+    env.files.set(`${appRoot}/node_modules/@deepseek-ai/dsh/package.json`, '{}');
+    activeNpmProc.emitStdout('added 84 packages in 3s');
+    activeNpmProc.emitExit({ code: 0, signal: null });
+    await firstInstallStart;
+
+    expect(supervisor.state().kind).toBe('starting');
+    expect(env.spawned).toHaveLength(3);
+    expect(env.spawned[2]?.command).toBe(nodeBin);
+    expect(env.spawned[2]?.cwd).toBe(appRoot);
+    expect(env.spawned[2]?.args[0]).toBe(entryScript);
+
+    hostProcs[0]?.emitStdout('WebApp listening at http://127.0.0.1:3180/?token=boot-ok');
+    expect(supervisor.state()).toMatchObject({
+      kind: 'running',
+      entryUrl: 'http://127.0.0.1:3180/?token=boot-ok',
+    });
+    expect(npmProcs).toHaveLength(2);
+
+    // Stop and restart: dependencies exist, so npm install must be skipped completely.
+    supervisor.stop();
+    expect(supervisor.state()).toEqual({ kind: 'idle' });
+
+    await supervisor.start(settings);
+    expect(env.spawned).toHaveLength(4);
+    expect(env.spawned[3]?.args[0]).toBe(entryScript);
+    expect(env.spawned[3]?.args).not.toContain('install');
+    supervisor.dispose();
+  });
+
+  test('read-only appRoot mirrors slim skeleton to dataDir/app-runtime, installs there, and reuses mirror on next start', async () => {
+    const readOnlyRoot = '/readonly/app';
+    const dataDir = '/mock/data';
+    const mirroredRoot = `${dataDir}/app-runtime`;
+    const nodeBin = '/usr/local/bin/node';
+    const npmCli = '/usr/local/lib/node_modules/npm/bin/npm-cli.js';
+    let resolveNpmSpawn: ((proc: FakeProcessController) => void) | null = null;
+    const npmSpawned = new Promise<FakeProcessController>((resolve) => {
+      resolveNpmSpawn = resolve;
+    });
+
+    const env = createMemoryHostAdapter({
+      appRootDir: readOnlyRoot,
+      dataDir,
+      appRootReadOnly: true,
+      probeResults: FAST_DOMESTIC_PROBES,
+      initialFiles: {
+        [`${readOnlyRoot}/package.json`]: '{"name":"virtualism-standalone-runtime"}',
+        [`${readOnlyRoot}/stubs/empty/package.json`]: '{"name":"@deepseek-ai/libreoffice-kit"}',
+        [`${readOnlyRoot}/packages/bundle/bin/virtualism.mjs`]: '#!/usr/bin/env node',
+        [`${readOnlyRoot}/packages/bundle/cordis.patch.yml`]: 'plugins: {}',
+        [npmCli]: '// npm cli',
+      },
+      onRunCommand: async (command, args) => {
+        if (command === 'node' && args[0] === '--version') {
+          return { code: 0, signal: null, stdout: 'v24.12.0\n', stderr: '' };
+        }
+        if (command === 'which' && args[0] === 'node') {
+          return { code: 0, signal: null, stdout: `${nodeBin}\n`, stderr: '' };
+        }
+        return { code: 1, signal: null, stdout: '', stderr: '' };
+      },
+      onSpawnProcess: (_command, args, controller) => {
+        if (args.includes('install')) {
+          resolveNpmSpawn?.(controller);
+          resolveNpmSpawn = null;
+        }
+      },
+    });
+
+    const supervisor = createServiceSupervisor(
+      env.adapter,
+      createNodeRuntimeManager(env.adapter),
+      createNetworkProber(env.adapter),
+    );
+    const settings = {
+      ...createDefaultSettings(readOnlyRoot, 'en-US'),
+      autoOpenBrowser: false,
+    };
+
+    const startPromise = supervisor.start(settings);
+    const npmProc = await npmSpawned;
+    expect(env.files.has(`${mirroredRoot}/package.json`)).toBe(true);
+    expect(env.files.has(`${mirroredRoot}/stubs/empty/package.json`)).toBe(true);
+    expect(env.files.has(`${mirroredRoot}/packages/bundle/bin/virtualism.mjs`)).toBe(true);
+    expect(env.files.has(`${mirroredRoot}/packages/bundle/cordis.patch.yml`)).toBe(true);
+    expect(env.spawned[0]?.cwd).toBe(mirroredRoot);
+    expect(env.spawned[0]?.args).toEqual([
+      npmCli,
+      'install',
+      '--omit=dev',
+      '--ignore-scripts',
+      '--no-audit',
+      '--no-fund',
+      '--registry',
+      'https://registry.npmmirror.com',
+    ]);
+
+    env.files.set(`${mirroredRoot}/node_modules/@deepseek-ai/dsh/package.json`, '{}');
+    npmProc.emitExit({ code: 0, signal: null });
+    await startPromise;
+
+    expect(supervisor.state().kind).toBe('starting');
+    expect(env.spawned).toHaveLength(2);
+    expect(env.spawned[1]?.cwd).toBe(mirroredRoot);
+    expect(env.spawned[1]?.args[0]).toBe(`${mirroredRoot}/packages/bundle/bin/virtualism.mjs`);
+    expect(supervisor.lastScriptPath()).toBe(`${mirroredRoot}/packages/bundle/bin/virtualism.mjs`);
+
+    // Second launch on read-only appRoot reuses the installed mirror directly (no npm install).
+    supervisor.stop();
+    await supervisor.start(settings);
+    expect(env.spawned).toHaveLength(3);
+    expect(env.spawned[2]?.cwd).toBe(mirroredRoot);
+    expect(env.spawned[2]?.args[0]).toBe(`${mirroredRoot}/packages/bundle/bin/virtualism.mjs`);
+    supervisor.dispose();
+  });
+
+  test('UI shows bootstrapping-deps status with Cancel action, transitions to running, and skips install on second start', async () => {
+    const app = await open('./App.tsx', {
+      width: 520,
+      height: 420,
+      platform: 'linux',
+      locale: 'zh-CN',
+      host: {
+        params: {
+          testHarness: 'stub',
+          nodeSource: 'system',
+          nodeVersion: 'v24.12.0',
+          appRootDir: '/virtualism-test-app',
+          depsInstalled: 'false',
+        },
+      },
+    });
+
+    await app.waitFor('text:启动服务');
+    await app.press('id:btn-toggle-service');
+    await app.waitFor('text:正在安装服务依赖（首次启动）...');
+    expect(app.texts()).toContain('取消');
+    expect(app.shows('id:btn-open-logs')).toBe(true);
+
+    // Cancel mid-bootstrap returns cleanly to idle.
+    await app.press('id:btn-toggle-service');
+    await app.waitFor('text:服务未启动');
+    expect(app.texts()).toContain('启动服务');
+
+    // Start again and let npm install succeed.
+    await app.press('id:btn-toggle-service');
+    await app.waitFor('text:正在安装服务依赖（首次启动）...');
+    await app.host.send('test.process.exit', { code: 0 });
+    await app.waitFor('text:正在启动服务...');
+
+    const announcedUrl = 'http://127.0.0.1:3180/?token=slim-ui-ready';
+    await app.host.send('test.process.stdout', `WebApp listening at ${announcedUrl}`);
+    await app.waitFor('text:服务运行中');
+    await app.waitFor(`text:${announcedUrl}`);
+
+    // Stopping and starting again takes the instant already-installed path.
+    await app.press('id:btn-toggle-service');
+    await app.waitFor('text:服务未启动');
+    await app.press('id:btn-toggle-service');
+    await app.waitFor('text:正在启动服务...');
+  });
+
+  test('UI handles read-only appRoot by mirroring into dataDir/app-runtime and installing dependencies there', async () => {
+    const app = await open('./App.tsx', {
+      width: 520,
+      height: 420,
+      platform: 'linux',
+      locale: 'en-US',
+      host: {
+        params: {
+          testHarness: 'stub',
+          nodeSource: 'system',
+          nodeVersion: 'v24.12.0',
+          dataDir: '/virtualism-test-data',
+          appRootDir: '/virtualism-readonly-app',
+          depsInstalled: 'false',
+          appRootReadOnly: 'true',
+        },
+      },
+    });
+
+    await app.waitFor('text:Start Service');
+    await app.press('id:btn-toggle-service');
+    await app.waitFor('text:Installing service dependencies (first run)...');
+    expect(app.texts()).toContain('Cancel');
+
+    await app.host.send('test.process.exit', { code: 0 });
+    await app.waitFor('text:Starting service...');
+
+    const announcedUrl = 'http://127.0.0.1:3180/?token=ro-mirror-ok';
+    await app.host.send('test.process.stdout', `WebApp listening at ${announcedUrl}`);
+    await app.waitFor('text:Service running');
+
+    await app.press('id:btn-open-logs');
+    await app.waitFor('id:logs-panel');
+    expect(
+      app
+        .texts()
+        .some((line) =>
+          line.includes('/virtualism-test-data/app-runtime/packages/bundle/bin/virtualism.mjs'),
         ),
     ).toBe(true);
   });

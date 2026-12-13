@@ -30,6 +30,8 @@
     "process": {
       "execute": [
         "node",
+        "npm",
+        "npm.cmd",
         "env",
         "which",
         "where",

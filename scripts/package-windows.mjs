@@ -21,6 +21,10 @@ const LAUNCHER_MANIFEST_PATH = path.join(LAUNCHER_DIR, 'nsh.json');
 const ICON_SIZES = [256, 64, 48, 32, 16];
 const WINDOWS_LANG_EN_US = 1033;
 const WINDOWS_CODEPAGE_UNICODE = 1200;
+const MAX_RELEASE_FILE_COUNT = 250;
+const MAX_ARCHIVE_BYTES = 25 * 1024 * 1024;
+const DEFAULT_SMOKE_NPM_REGISTRY = 'https://registry.npmmirror.com';
+const SOURCE_MAPPING_URL_LINE_RE = /^\s*\/\/# sourceMappingURL=.*$/gm;
 
 const PRODUCTION_WORKSPACE_DIRS = [
   'packages/shared',
@@ -34,17 +38,6 @@ const PRODUCTION_WORKSPACE_DIRS = [
   'packages/bundle',
   'apps/web',
   'profiles/virtualism',
-];
-
-/** Packages explicitly disabled in `@virtualism/bundle/cordis.patch.yml` or for non-win32-x64 OSes. */
-const PRUNED_NODE_MODULE_PATHS = [
-  '@deepseek-ai/libreoffice-kit-win32-x64',
-  '@deepseek-ai/libreoffice-kit',
-  'node-pty/prebuilds/darwin-x64',
-  'node-pty/prebuilds/darwin-arm64',
-  'node-pty/prebuilds/linux-x64',
-  'node-pty/prebuilds/linux-arm64',
-  'node-pty/prebuilds/win32-arm64',
 ];
 
 const ALREADY_COMPRESSED_EXTS = new Set([
@@ -343,6 +336,17 @@ function isExcludedBuildArtifact(filePath) {
   return false;
 }
 
+/**
+ * Copies a compiled JS file while stripping trailing/inline `//# sourceMappingURL=...` directives
+ * (reducing bundled `apps/web/lib/client.js` from ~10.4 MiB to ~3.1 MiB and keeping every file
+ * well below NSH's 8 MiB `fs.writeFile` cap for read-only fallback mirroring).
+ */
+async function copyStrippedJsFile(srcPath, dstPath) {
+  const raw = await fsp.readFile(srcPath, 'utf8');
+  const stripped = raw.replace(SOURCE_MAPPING_URL_LINE_RE, '');
+  await fsp.writeFile(dstPath, stripped, 'utf8');
+}
+
 async function copyCompiledLibDir(srcLibDir, dstLibDir) {
   await fsp.mkdir(dstLibDir, { recursive: true });
   const entries = await fsp.readdir(srcLibDir, { withFileTypes: true });
@@ -352,93 +356,82 @@ async function copyCompiledLibDir(srcLibDir, dstLibDir) {
     if (entry.isDirectory()) {
       await copyCompiledLibDir(srcPath, dstPath);
     } else if (entry.isFile() && !isExcludedBuildArtifact(srcPath)) {
-      await fsp.copyFile(srcPath, dstPath);
-    }
-  }
-}
-
-async function dereferenceAllSymlinks(rootDir) {
-  let dereferenced = 0;
-  const stack = [rootDir];
-  while (stack.length > 0) {
-    const current = stack.pop();
-    if (current === undefined) continue;
-    const entries = await fsp.readdir(current);
-    for (const name of entries) {
-      const fullPath = path.join(current, name);
-      const stat = await fsp.lstat(fullPath);
-      if (stat.isSymbolicLink()) {
-        const realTarget = await fsp.realpath(fullPath);
-        await fsp.unlink(fullPath);
-        await fsp.cp(realTarget, fullPath, { recursive: true, dereference: true });
-        dereferenced += 1;
-      } else if (stat.isDirectory()) {
-        stack.push(fullPath);
-      }
-    }
-  }
-  return dereferenced;
-}
-
-async function removeAllDotBinDirs(rootDir) {
-  const stack = [rootDir];
-  while (stack.length > 0) {
-    const current = stack.pop();
-    if (current === undefined) continue;
-    const entries = await fsp.readdir(current);
-    for (const name of entries) {
-      const fullPath = path.join(current, name);
-      const stat = await fsp.lstat(fullPath);
-      if (name === '.bin') {
-        await fsp.rm(fullPath, { recursive: true, force: true });
-      } else if (stat.isDirectory() && !stat.isSymbolicLink()) {
-        stack.push(fullPath);
+      if (
+        entry.name.endsWith('.js') ||
+        entry.name.endsWith('.mjs') ||
+        entry.name.endsWith('.cjs')
+      ) {
+        await copyStrippedJsFile(srcPath, dstPath);
       }
     }
   }
 }
 
-function isDevNoiseFile(fileName) {
-  return (
-    fileName.endsWith('.d.ts') ||
-    fileName.endsWith('.d.mts') ||
-    fileName.endsWith('.d.cts') ||
-    fileName.endsWith('.d.ts.map') ||
-    fileName.endsWith('.d.mts.map') ||
-    fileName.endsWith('.d.cts.map') ||
-    fileName.endsWith('.js.map') ||
-    fileName.endsWith('.mjs.map') ||
-    fileName.endsWith('.cjs.map')
-  );
+async function copyWebCompiledLib(srcLibDir, dstLibDir) {
+  await fsp.mkdir(dstLibDir, { recursive: true });
+  for (const requiredFile of ['index.js', 'client.js']) {
+    const srcPath = path.join(srcLibDir, requiredFile);
+    if (!fs.existsSync(srcPath)) {
+      throw new Error(`Expected compiled @virtualism/web artifact at ${srcPath}`);
+    }
+    await copyStrippedJsFile(srcPath, path.join(dstLibDir, requiredFile));
+  }
+
+  const entries = await fsp.readdir(srcLibDir, { withFileTypes: true });
+  for (const entry of entries) {
+    if (entry.isFile() && entry.name.startsWith('client') && entry.name.endsWith('.css')) {
+      await fsp.copyFile(path.join(srcLibDir, entry.name), path.join(dstLibDir, entry.name));
+    }
+  }
 }
 
-async function pruneDevTypeAndMapFiles(rootDir) {
-  let removedFiles = 0;
-  let removedBytes = 0;
-  const stack = [rootDir];
-  while (stack.length > 0) {
-    const current = stack.pop();
-    if (current === undefined) continue;
-    const entries = await fsp.readdir(current);
-    for (const name of entries) {
-      const fullPath = path.join(current, name);
-      const stat = await fsp.lstat(fullPath);
-      if (stat.isDirectory() && !stat.isSymbolicLink()) {
-        stack.push(fullPath);
-      } else if (stat.isFile() && isDevNoiseFile(name)) {
-        removedFiles += 1;
-        removedBytes += stat.size;
-        await fsp.unlink(fullPath);
+async function collectWorkspaceVersions() {
+  const versions = new Map();
+  for (const relPkgDir of PRODUCTION_WORKSPACE_DIRS) {
+    const pkgJsonPath = path.join(REPO_ROOT, relPkgDir, 'package.json');
+    const pkgJson = JSON.parse(await fsp.readFile(pkgJsonPath, 'utf8'));
+    if (typeof pkgJson.name !== 'string' || typeof pkgJson.version !== 'string') {
+      throw new Error(`Missing name/version in ${pkgJsonPath}`);
+    }
+    versions.set(pkgJson.name, pkgJson.version);
+  }
+  return versions;
+}
+
+function rewriteWorkspaceSpecifiers(pkgJson, workspaceVersions, relPkgDir) {
+  for (const field of ['dependencies', 'peerDependencies', 'optionalDependencies']) {
+    const deps = pkgJson[field];
+    if (deps === undefined || deps === null || typeof deps !== 'object') {
+      continue;
+    }
+    for (const [depName, rawSpec] of Object.entries(deps)) {
+      if (typeof rawSpec === 'string' && rawSpec.startsWith('workspace:')) {
+        const exactVersion = workspaceVersions.get(depName);
+        if (exactVersion === undefined) {
+          throw new Error(
+            `Cannot resolve workspace specifier "${depName}": "${rawSpec}" in ${relPkgDir}/package.json`,
+          );
+        }
+        deps[depName] = exactVersion;
       }
     }
   }
-  return { removedFiles, removedBytes };
+
+  const serialized = `${JSON.stringify(pkgJson, null, 2)}\n`;
+  if (serialized.includes('workspace:')) {
+    throw new Error(
+      `Unresolved "workspace:" specifier remains in staged ${relPkgDir}/package.json`,
+    );
+  }
+  return serialized;
 }
 
-async function assertZeroSymlinksAndMeasure(rootDir) {
+async function assertSlimReleaseInvariants(rootDir) {
   let fileCount = 0;
   let totalBytes = 0;
   const symlinks = [];
+  const nodeModulesDirs = [];
+  const workspaceSpecFiles = [];
   const stack = [rootDir];
 
   while (stack.length > 0) {
@@ -451,10 +444,19 @@ async function assertZeroSymlinksAndMeasure(rootDir) {
       if (stat.isSymbolicLink()) {
         symlinks.push(path.relative(rootDir, fullPath));
       } else if (stat.isDirectory()) {
+        if (name === 'node_modules') {
+          nodeModulesDirs.push(path.relative(rootDir, fullPath));
+        }
         stack.push(fullPath);
       } else if (stat.isFile()) {
         fileCount += 1;
         totalBytes += stat.size;
+        if (name === 'package.json') {
+          const raw = await fsp.readFile(fullPath, 'utf8');
+          if (raw.includes('workspace:')) {
+            workspaceSpecFiles.push(path.relative(rootDir, fullPath));
+          }
+        }
       }
     }
   }
@@ -464,6 +466,21 @@ async function assertZeroSymlinksAndMeasure(rootDir) {
       `Found ${symlinks.length} symlink(s) in Windows release tree (must be 0): ${symlinks.slice(0, 10).join(', ')}`,
     );
   }
+  if (nodeModulesDirs.length > 0) {
+    throw new Error(
+      `Found ${nodeModulesDirs.length} node_modules directory(ies) in slim release tree (must be 0): ${nodeModulesDirs.join(', ')}`,
+    );
+  }
+  if (workspaceSpecFiles.length > 0) {
+    throw new Error(
+      `Found unresolved "workspace:" specifier(s) in staged package.json: ${workspaceSpecFiles.join(', ')}`,
+    );
+  }
+  if (fileCount >= MAX_RELEASE_FILE_COUNT) {
+    throw new Error(
+      `Slim Windows release file count (${fileCount}) exceeds limit (${MAX_RELEASE_FILE_COUNT})`,
+    );
+  }
   return { fileCount, totalBytes };
 }
 
@@ -471,8 +488,32 @@ async function stageWindowsAppPayload() {
   await fsp.rm(RELEASE_APP_DIR, { recursive: true, force: true });
   await fsp.mkdir(RELEASE_APP_DIR, { recursive: true });
 
-  // Stage sanitized root package.json referencing @virtualism/bundle so pnpm hoists every
-  // runtime dependency cleanly to app/node_modules.
+  const workspaceVersions = await collectWorkspaceVersions();
+  const bundleVersion = workspaceVersions.get('@virtualism/bundle');
+  if (bundleVersion === undefined) {
+    throw new Error('Could not resolve version for @virtualism/bundle');
+  }
+
+  // Stub out disabled LibreOffice kit so first-run `npm install` skips downloading ~75 MiB of
+  // unused binaries on end-user machines.
+  const emptyStubDir = path.join(RELEASE_APP_DIR, 'stubs', 'empty');
+  await fsp.mkdir(emptyStubDir, { recursive: true });
+  await fsp.writeFile(
+    path.join(emptyStubDir, 'package.json'),
+    `${JSON.stringify(
+      {
+        name: '@deepseek-ai/libreoffice-kit',
+        version: '0.0.0-stub',
+        type: 'module',
+        exports: './index.js',
+      },
+      null,
+      2,
+    )}\n`,
+    'utf8',
+  );
+  await fsp.writeFile(path.join(emptyStubDir, 'index.js'), 'export {};\n', 'utf8');
+
   await fsp.writeFile(
     path.join(RELEASE_APP_DIR, 'package.json'),
     `${JSON.stringify(
@@ -480,35 +521,18 @@ async function stageWindowsAppPayload() {
         name: 'virtualism-standalone-runtime',
         private: true,
         type: 'module',
+        workspaces: ['packages/*', 'apps/*', 'profiles/*'],
         dependencies: {
-          '@virtualism/bundle': 'workspace:*',
+          '@virtualism/bundle': bundleVersion,
+        },
+        overrides: {
+          zod: '4.6.6',
+          '@deepseek-ai/libreoffice-kit': 'file:./stubs/empty',
         },
       },
       null,
       2,
     )}\n`,
-    'utf8',
-  );
-
-  await fsp.writeFile(
-    path.join(RELEASE_APP_DIR, 'pnpm-workspace.yaml'),
-    [
-      'packages:',
-      '  - "packages/*"',
-      '  - "apps/*"',
-      '  - "profiles/*"',
-      'nodeLinker: hoisted',
-      'overrides:',
-      '  zod: "4.6.6"',
-      'minimumReleaseAge: 0',
-      'verifyDepsBeforeRun: false',
-      'supportedArchitectures:',
-      '  os:',
-      '    - win32',
-      '  cpu:',
-      '    - x64',
-      '',
-    ].join('\n'),
     'utf8',
   );
 
@@ -526,15 +550,40 @@ async function stageWindowsAppPayload() {
     const pkgJson = JSON.parse(await fsp.readFile(path.join(srcDir, 'package.json'), 'utf8'));
     delete pkgJson.devDependencies;
     delete pkgJson.scripts;
-    await fsp.writeFile(
-      path.join(dstDir, 'package.json'),
-      `${JSON.stringify(pkgJson, null, 2)}\n`,
-      'utf8',
-    );
+
+    if (relPkgDir === 'apps/web') {
+      // apps/web/lib/index.js has zero runtime imports and lib/client.js bundles all browser UI
+      // deps via esbuild, so trim browser-only dependencies to avoid ~50+ MiB of unused downloads.
+      const deps = pkgJson.dependencies ?? {};
+      const cordisVersion = deps['@deepseek-ai/cordis'];
+      const zodVersion = deps['zod'];
+      const sharedVersion = workspaceVersions.get('@virtualism/shared');
+      if (
+        typeof cordisVersion !== 'string' ||
+        typeof zodVersion !== 'string' ||
+        typeof sharedVersion !== 'string'
+      ) {
+        throw new Error(
+          'apps/web/package.json is missing required runtime dependency (@deepseek-ai/cordis, @virtualism/shared, or zod)',
+        );
+      }
+      pkgJson.dependencies = {
+        '@deepseek-ai/cordis': cordisVersion,
+        '@virtualism/shared': sharedVersion,
+        zod: zodVersion,
+      };
+    }
+
+    const sanitizedPkgText = rewriteWorkspaceSpecifiers(pkgJson, workspaceVersions, relPkgDir);
+    await fsp.writeFile(path.join(dstDir, 'package.json'), sanitizedPkgText, 'utf8');
 
     const srcLib = path.join(srcDir, 'lib');
     if (fs.existsSync(srcLib)) {
-      await copyCompiledLibDir(srcLib, path.join(dstDir, 'lib'));
+      if (relPkgDir === 'apps/web') {
+        await copyWebCompiledLib(srcLib, path.join(dstDir, 'lib'));
+      } else {
+        await copyCompiledLibDir(srcLib, path.join(dstDir, 'lib'));
+      }
     }
 
     for (const subdir of ['assets', 'bin', 'locale']) {
@@ -551,151 +600,99 @@ async function stageWindowsAppPayload() {
       }
     }
   }
-
-  console.log('Installing win32-x64 production dependencies into dist/windows/Virtualism/app...');
-  runCommandOrThrow('pnpm', ['install', '--prod', '--ignore-scripts', '--no-frozen-lockfile'], {
-    cwd: RELEASE_APP_DIR,
-    env: { ...process.env, CI: 'true' },
-  });
-
-  // Remove temporary pnpm workspace metadata & symlinked .bin directories.
-  await fsp.rm(path.join(RELEASE_APP_DIR, 'pnpm-workspace.yaml'), { force: true });
-  await fsp.rm(path.join(RELEASE_APP_DIR, 'pnpm-lock.yaml'), { force: true });
-  await fsp.rm(path.join(RELEASE_APP_DIR, 'node_modules', '.modules.yaml'), { force: true });
-  await fsp.rm(path.join(RELEASE_APP_DIR, 'node_modules', '.pnpm'), {
-    recursive: true,
-    force: true,
-  });
-  await removeAllDotBinDirs(RELEASE_APP_DIR);
-
-  // Replace root package.json with clean standalone metadata (no `workspace:*` specifiers left).
-  await fsp.writeFile(
-    path.join(RELEASE_APP_DIR, 'package.json'),
-    `${JSON.stringify(
-      {
-        name: 'virtualism-standalone-runtime',
-        private: true,
-        type: 'module',
-      },
-      null,
-      2,
-    )}\n`,
-    'utf8',
-  );
-
-  // Materialize every production @virtualism/* package as a real directory inside
-  // app/node_modules/@virtualism/* (removing any nested @virtualism symlinks inside them first
-  // so no cyclic copies happen, while preserving any genuine version-conflict nested packages).
-  const virtualismScopeDir = path.join(RELEASE_APP_DIR, 'node_modules', '@virtualism');
-  await fsp.mkdir(virtualismScopeDir, { recursive: true });
-  for (const relPkgDir of PRODUCTION_WORKSPACE_DIRS) {
-    if (relPkgDir === 'profiles/virtualism') {
-      continue;
-    }
-    const stagedPkgDir = path.join(RELEASE_APP_DIR, relPkgDir);
-    const pkgJson = JSON.parse(await fsp.readFile(path.join(stagedPkgDir, 'package.json'), 'utf8'));
-    const pkgName = typeof pkgJson.name === 'string' ? pkgJson.name : '';
-    if (!pkgName.startsWith('@virtualism/')) {
-      throw new Error(`Expected @virtualism/* package name in ${relPkgDir}, got "${pkgName}"`);
-    }
-    const shortName = pkgName.slice('@virtualism/'.length);
-
-    // Drop nested `@virtualism/*` links inside each workspace package's node_modules; those resolve
-    // directly from hoisted `app/node_modules/@virtualism/*`.
-    const nestedVirtualismDir = path.join(stagedPkgDir, 'node_modules', '@virtualism');
-    if (fs.existsSync(nestedVirtualismDir)) {
-      await fsp.rm(nestedVirtualismDir, { recursive: true, force: true });
-    }
-    const nestedNmDir = path.join(stagedPkgDir, 'node_modules');
-    if (fs.existsSync(nestedNmDir) && (await fsp.readdir(nestedNmDir)).length === 0) {
-      await fsp.rm(nestedNmDir, { recursive: true, force: true });
-    }
-
-    const targetDir = path.join(virtualismScopeDir, shortName);
-    await fsp.rm(targetDir, { recursive: true, force: true });
-    await fsp.cp(stagedPkgDir, targetDir, { recursive: true, dereference: true });
-  }
-
-  // Clean nested @virtualism links under profiles/virtualism as well.
-  const profileNestedNm = path.join(RELEASE_APP_DIR, 'profiles', 'virtualism', 'node_modules');
-  if (fs.existsSync(profileNestedNm)) {
-    const nestedVt = path.join(profileNestedNm, '@virtualism');
-    if (fs.existsSync(nestedVt)) {
-      await fsp.rm(nestedVt, { recursive: true, force: true });
-    }
-    if ((await fsp.readdir(profileNestedNm)).length === 0) {
-      await fsp.rm(profileNestedNm, { recursive: true, force: true });
-    }
-  }
-
-  // Dereference any remaining symlinks anywhere under app/.
-  const derefCount = await dereferenceAllSymlinks(RELEASE_APP_DIR);
-  console.log(`Dereferenced ${derefCount} remaining symlink(s) into real directories.`);
-
-  // Remove duplicated non-entry workspace source folders now that real copies live in
-  // app/node_modules/@virtualism/* (keep packages/bundle, profiles/virtualism, scripts/start-web.mjs).
-  for (const relPkgDir of PRODUCTION_WORKSPACE_DIRS) {
-    if (relPkgDir !== 'packages/bundle' && relPkgDir !== 'profiles/virtualism') {
-      await fsp.rm(path.join(RELEASE_APP_DIR, relPkgDir), { recursive: true, force: true });
-    }
-  }
-  await fsp.rm(path.join(RELEASE_APP_DIR, 'apps'), { recursive: true, force: true });
-
-  // Prune packages explicitly disabled in cordis.patch.yml and non-win32-x64 native prebuilds.
-  for (const relPrunePath of PRUNED_NODE_MODULE_PATHS) {
-    const fullPrunePath = path.join(RELEASE_APP_DIR, 'node_modules', relPrunePath);
-    if (fs.existsSync(fullPrunePath)) {
-      await fsp.rm(fullPrunePath, { recursive: true, force: true });
-    }
-  }
-
-  // Prune non-runtime TypeScript declaration and sourcemap files inside app/node_modules to keep
-  // archive size lean and Windows Explorer extraction fast.
-  const pruned = await pruneDevTypeAndMapFiles(path.join(RELEASE_APP_DIR, 'node_modules'));
-  console.log(
-    `Pruned ${pruned.removedFiles} non-runtime .d.ts/.map files (${formatBytes(pruned.removedBytes)}).`,
-  );
 }
 
-function smokeTestStagedPayload() {
-  const cliEntry = path.join(RELEASE_APP_DIR, 'packages', 'bundle', 'bin', 'virtualism.mjs');
-  const versionOut = runCommandOrThrow(process.execPath, [cliEntry, '--version'], {
-    cwd: RELEASE_APP_DIR,
-    capture: true,
-  });
-  const versionText = versionOut.stdout.trim();
-  if (versionText.length === 0) {
-    throw new Error('Staged virtualism.mjs --version returned empty output');
+function locateCoLocatedNpmCli() {
+  const realNode = fs.realpathSync(process.execPath);
+  const candidateNodePaths = [realNode, process.execPath];
+  for (const nodePath of candidateNodePaths) {
+    const nodeDir = path.dirname(nodePath);
+    const posixCandidate = path.join(
+      path.dirname(nodeDir),
+      'lib',
+      'node_modules',
+      'npm',
+      'bin',
+      'npm-cli.js',
+    );
+    if (fs.existsSync(posixCandidate)) {
+      return posixCandidate;
+    }
+    const winCandidate = path.join(nodeDir, 'node_modules', 'npm', 'bin', 'npm-cli.js');
+    if (fs.existsSync(winCandidate)) {
+      return winCandidate;
+    }
   }
+  throw new Error(`Could not locate co-located npm-cli.js next to Node binary ${realNode}`);
+}
 
-  const doctorOut = runCommandOrThrow(process.execPath, [cliEntry, 'doctor', '--json'], {
-    cwd: RELEASE_APP_DIR,
-    capture: true,
-  });
-  const report = JSON.parse(doctorOut.stdout);
-  if (report.ok !== true || report.bundlePatchExists !== true) {
-    throw new Error(`Staged virtualism doctor failed: ${doctorOut.stdout}`);
-  }
-  console.log(
-    `Staged app smoke-test passed: virtualism ${versionText}, DSH ${report.dshRuntimeVersion}, Node ${report.nodeVersion}`,
-  );
-
-  // Verify every production @virtualism/* module resolves cleanly from app/node_modules.
-  runCommandOrThrow(
-    process.execPath,
-    [
-      '--input-type=module',
-      '-e',
+/**
+ * Copies the staged slim `app/` skeleton into an isolated temp directory, runs the exact same
+ * `npm install` command the desktop launcher uses on first launch, and verifies `virtualism.mjs`
+ * CLI, `doctor --json`, and all 10 `@virtualism/*` ESM imports while keeping `dist/` pristine.
+ */
+async function smokeTestStagedSkeleton() {
+  const smokeDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'virtualism-win-smoke-'));
+  try {
+    await fsp.cp(RELEASE_APP_DIR, smokeDir, { recursive: true });
+    const npmCliJs = locateCoLocatedNpmCli();
+    const registryUrl = process.env.NPM_CONFIG_REGISTRY || DEFAULT_SMOKE_NPM_REGISTRY;
+    console.log(`Running isolated first-run npm install smoke test (${registryUrl})...`);
+    runCommandOrThrow(
+      process.execPath,
       [
-        "const pkgs = ['@virtualism/shared', '@virtualism/assets', '@virtualism/prompt-composer',",
-        "  '@virtualism/state-mechanics', '@virtualism/multi-actor', '@virtualism/compaction-rp',",
-        "  '@virtualism/layer-frame', '@virtualism/showcase-changan', '@virtualism/bundle', '@virtualism/web'];",
-        'for (const pkg of pkgs) { await import(pkg); }',
-        "console.log('Verified ' + pkgs.length + ' @virtualism/* ESM modules resolve cleanly.');",
-      ].join(' '),
-    ],
-    { cwd: RELEASE_APP_DIR },
-  );
+        npmCliJs,
+        'install',
+        '--omit=dev',
+        '--ignore-scripts',
+        '--no-audit',
+        '--no-fund',
+        '--registry',
+        registryUrl,
+      ],
+      { cwd: smokeDir },
+    );
+
+    const cliEntry = path.join(smokeDir, 'packages', 'bundle', 'bin', 'virtualism.mjs');
+    const versionOut = runCommandOrThrow(process.execPath, [cliEntry, '--version'], {
+      cwd: smokeDir,
+      capture: true,
+    });
+    const versionText = versionOut.stdout.trim();
+    if (versionText.length === 0) {
+      throw new Error('Smoke-tested virtualism.mjs --version returned empty output');
+    }
+
+    const doctorOut = runCommandOrThrow(process.execPath, [cliEntry, 'doctor', '--json'], {
+      cwd: smokeDir,
+      capture: true,
+    });
+    const report = JSON.parse(doctorOut.stdout);
+    if (report.ok !== true || report.bundlePatchExists !== true) {
+      throw new Error(`Smoke-tested virtualism doctor failed: ${doctorOut.stdout}`);
+    }
+    console.log(
+      `Isolated skeleton smoke-test passed: virtualism ${versionText}, DSH ${report.dshRuntimeVersion}, Node ${report.nodeVersion}`,
+    );
+
+    runCommandOrThrow(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        [
+          "const pkgs = ['@virtualism/shared', '@virtualism/assets', '@virtualism/prompt-composer',",
+          "  '@virtualism/state-mechanics', '@virtualism/multi-actor', '@virtualism/compaction-rp',",
+          "  '@virtualism/layer-frame', '@virtualism/showcase-changan', '@virtualism/bundle', '@virtualism/web'];",
+          'for (const pkg of pkgs) { await import(pkg); }',
+          "console.log('Verified ' + pkgs.length + ' @virtualism/* ESM modules resolve cleanly.');",
+        ].join(' '),
+      ],
+      { cwd: smokeDir },
+    );
+  } finally {
+    await fsp.rm(smokeDir, { recursive: true, force: true });
+  }
 }
 
 async function writeReleaseReadme() {
@@ -709,17 +706,18 @@ async function writeReleaseReadme() {
     '   Extract the entire "Virtualism" folder to a local directory before running.',
     '2. 双击运行 Virtualism.exe，点击「启动服务」。',
     '   Double-click Virtualism.exe and click "Start Service".',
-    '3. 首次启动时，若系统尚未安装 Node.js 24+，启动器会自动下载、校验 SHA-256 并解压独立的 Node.js 24 运行时。',
-    '   On first run, if Node.js 24+ is not installed, the launcher automatically downloads,',
-    '   verifies (SHA-256), and extracts an isolated Node.js 24 runtime.',
-    '4. 如需配置国内镜像源或代理，可在主界面右上角「设置 -> 网络与国内加速」中调整。',
-    '   For domestic mirrors or custom proxy settings, open Settings -> Network & Mirrors.',
+    '3. 首次点击「启动服务」时，启动器会自动配置 Node.js 24（如尚未安装），并通过测速最快的镜像源（npmmirror / npmjs）自动安装运行依赖；后续启动均为秒开。',
+    '   On first click of "Start Service", the launcher automatically provisions Node.js 24',
+    '   (if not installed) and installs Virtualism runtime dependencies using the fastest',
+    '   detected mirror (npmmirror / npmjs). Subsequent starts are instant.',
+    '4. 如需手动指定国内镜像源或配置代理，可在主界面右上角「设置 -> 网络与国内加速」中调整。',
+    '   To pick a mirror or configure a custom proxy, open Settings -> Network & Mirrors.',
     '',
     '目录说明 / Contents',
     '-------------------',
     '- Virtualism.exe  桌面启动器主程序（支持系统托盘后台运行）',
     '- nsh/            启动器界面与资源文件',
-    '- app/            预打包的 Virtualism 生产应用与运行依赖（零符号链接，无需 Git/pnpm）',
+    '- app/            预编译的 Virtualism 运行骨架（零符号链接，首次启动自动安装运行依赖）',
     '',
   ];
   await fsp.writeFile(path.join(RELEASE_DIR, 'README.txt'), lines.join('\r\n'), 'utf8');
@@ -943,6 +941,7 @@ async function verifyZipArchive(zipPath, requiredEntries) {
 }
 
 async function main() {
+  const skipNpmSmoke = process.argv.includes('--skip-npm-smoke');
   const versionInfo = parseLauncherVersion();
 
   console.log('Step A: Building production workspace (pnpm run build:dist)...');
@@ -960,33 +959,45 @@ async function main() {
     `Patched Virtualism.exe: ${formatBytes(peResult.originalSize)} -> ${formatBytes(peResult.patchedSize)} (${peResult.iconFrameCount} icon frames, VersionInfo ${versionInfo.text})`,
   );
 
-  console.log('Step D: Staging zero-symlink win32-x64 production app payload...');
+  console.log('Step D: Staging slim online-bootstrap app skeleton (0 node_modules, 0 symlinks)...');
   await stageWindowsAppPayload();
-  const treeStats = await assertZeroSymlinksAndMeasure(RELEASE_DIR);
-  console.log(
-    `Verified 0 symlinks across ${treeStats.fileCount} files (${formatBytes(treeStats.totalBytes)} uncompressed).`,
-  );
-  smokeTestStagedPayload();
-
-  console.log('Step E: Writing README.txt and creating Virtualism-windows-x64.zip...');
   await writeReleaseReadme();
+  const treeStats = await assertSlimReleaseInvariants(RELEASE_DIR);
+  console.log(
+    `Verified 0 symlinks, 0 node_modules, 0 workspace: specifiers across ${treeStats.fileCount} files (${formatBytes(treeStats.totalBytes)} uncompressed).`,
+  );
+  if (skipNpmSmoke) {
+    console.log('Skipping isolated npm install smoke test (--skip-npm-smoke).');
+  } else {
+    await smokeTestStagedSkeleton();
+  }
+
+  console.log('Step E: Creating and verifying Virtualism-windows-x64.zip...');
   const zipResult = await createZipArchive(RELEASE_DIR, 'Virtualism', RELEASE_ZIP_PATH);
   const verifiedEntries = await verifyZipArchive(RELEASE_ZIP_PATH, [
     'Virtualism/Virtualism.exe',
     'Virtualism/README.txt',
     'Virtualism/nsh/bundle.nshc',
     'Virtualism/nsh/capabilities.json',
+    'Virtualism/app/package.json',
+    'Virtualism/app/stubs/empty/package.json',
+    'Virtualism/app/stubs/empty/index.js',
     'Virtualism/app/packages/bundle/bin/virtualism.mjs',
     'Virtualism/app/packages/bundle/cordis.patch.yml',
     'Virtualism/app/profiles/virtualism/cordis.patch.yml',
     'Virtualism/app/scripts/start-web.mjs',
   ]);
+  if (zipResult.archiveSize >= MAX_ARCHIVE_BYTES) {
+    throw new Error(
+      `Slim Windows ZIP archive (${formatBytes(zipResult.archiveSize)}) exceeds limit (${formatBytes(MAX_ARCHIVE_BYTES)})`,
+    );
+  }
 
   const finalExeSize = (await fsp.stat(RELEASE_EXE_PATH)).size;
   console.log('');
   console.log('Windows x64 Release Package complete:');
   console.log(
-    `  Folder:  ${path.relative(REPO_ROOT, RELEASE_DIR)} (${formatBytes(treeStats.totalBytes)}, 0 symlinks)`,
+    `  Folder:  ${path.relative(REPO_ROOT, RELEASE_DIR)} (${treeStats.fileCount} files, ${formatBytes(treeStats.totalBytes)}, 0 symlinks, 0 node_modules)`,
   );
   console.log(
     `  Exe:     ${path.relative(REPO_ROOT, RELEASE_EXE_PATH)} (${formatBytes(finalExeSize)})`,

@@ -1,12 +1,19 @@
 import { signal } from 'nsh';
-import type { LauncherHostAdapter, ProcessHandle } from './host-adapter';
-import { buildChildNetworkEnv, type NetworkProber, type NetworkProbeState } from './network-probe';
-import type { NodeRuntimeManager, ProvisionPhase } from './node-runtime';
+import type { LauncherHostAdapter, ProcessExitEvent, ProcessHandle } from './host-adapter';
+import {
+  buildChildNetworkEnv,
+  type NetworkProber,
+  type NetworkProbeState,
+  resolveEffectiveNpmRegistryUrl,
+} from './network-probe';
+import { type NodeRuntimeManager, type ProvisionPhase, resolveNpmCommand } from './node-runtime';
 import { type LauncherSettings, parsePublicUrl } from './settings';
 
 export const MAX_LOG_LINES = 300;
 /** Upper bound a service start waits for a first network probe before falling back to defaults. */
 export const START_PROBE_TIMEOUT_MS = 2500;
+const DEPS_INSTALL_TIMEOUT_MS = 10 * 60 * 1000;
+const WRITE_PROBE_FILENAME = '.vt-write-probe';
 
 export type LogStream = 'stdout' | 'stderr' | 'system';
 
@@ -23,6 +30,10 @@ export type ServiceState =
       readonly kind: 'provisioning-node';
       readonly phase: ProvisionPhase;
       readonly detail: string;
+    }
+  | {
+      readonly kind: 'bootstrapping-deps';
+      readonly registryUrl: string;
     }
   | { readonly kind: 'starting'; readonly pid: number; readonly scriptPath: string }
   | {
@@ -182,6 +193,92 @@ export async function resolveLaunchScript(
   return null;
 }
 
+/**
+ * Checks whether runtime dependencies are already installed in `appRootDir`, supporting both
+ * hoisted `npm install` (`node_modules/@deepseek-ai/dsh`) and isolated `pnpm` monorepo layouts
+ * (`packages/bundle/node_modules/@deepseek-ai/dsh`).
+ */
+export async function hasInstalledAppDependencies(
+  hostAdapter: LauncherHostAdapter,
+  appRootDir: string,
+): Promise<boolean> {
+  const trimmedRoot = appRootDir.trim();
+  if (trimmedRoot.length === 0) {
+    return false;
+  }
+  const hoistedSentinel = hostAdapter.pathJoin(
+    trimmedRoot,
+    'node_modules',
+    '@deepseek-ai',
+    'dsh',
+    'package.json',
+  );
+  if (await hostAdapter.fileExists(hoistedSentinel)) {
+    return true;
+  }
+  const pnpmSentinel = hostAdapter.pathJoin(
+    trimmedRoot,
+    'packages',
+    'bundle',
+    'node_modules',
+    '@deepseek-ai',
+    'dsh',
+    'package.json',
+  );
+  return await hostAdapter.fileExists(pnpmSentinel);
+}
+
+async function isDirectoryWritable(
+  hostAdapter: LauncherHostAdapter,
+  dirPath: string,
+): Promise<boolean> {
+  const probePath = hostAdapter.pathJoin(dirPath, WRITE_PROBE_FILENAME);
+  try {
+    await hostAdapter.writeTextFile(probePath, '');
+  } catch (error) {
+    console.debug(`Directory ${dirPath} is not writable`, error);
+    return false;
+  }
+  try {
+    await hostAdapter.unlink(probePath);
+  } catch (cleanupError) {
+    console.debug(`Could not remove write probe ${probePath}`, cleanupError);
+  }
+  return true;
+}
+
+async function mirrorAppSkeleton(
+  hostAdapter: LauncherHostAdapter,
+  sourceDir: string,
+  targetDir: string,
+  isCancelled: () => boolean,
+): Promise<void> {
+  if (isCancelled()) {
+    return;
+  }
+  await hostAdapter.mkdir(targetDir);
+  const entries = await hostAdapter.readdir(sourceDir);
+  for (const name of entries) {
+    if (isCancelled()) {
+      return;
+    }
+    if (name === 'node_modules' || name === WRITE_PROBE_FILENAME) {
+      continue;
+    }
+    const srcPath = hostAdapter.pathJoin(sourceDir, name);
+    const dstPath = hostAdapter.pathJoin(targetDir, name);
+    if (await hostAdapter.isDirectory(srcPath)) {
+      await mirrorAppSkeleton(hostAdapter, srcPath, dstPath, isCancelled);
+    } else {
+      const bytes = await hostAdapter.readBytesFile(srcPath);
+      if (isCancelled()) {
+        return;
+      }
+      await hostAdapter.writeBytesFile(dstPath, bytes);
+    }
+  }
+}
+
 function formatTimeStamp(): string {
   const now = new Date();
   const hh = String(now.getHours()).padStart(2, '0');
@@ -255,6 +352,7 @@ export function createServiceSupervisor(
     const current = serviceState();
     if (
       current.kind === 'provisioning-node' ||
+      current.kind === 'bootstrapping-deps' ||
       current.kind === 'starting' ||
       current.kind === 'running' ||
       current.kind === 'stopping'
@@ -341,13 +439,187 @@ export function createServiceSupervisor(
       `Network: proxy mode ${settings.proxyMode}, NODE_USE_ENV_PROXY=${networkEnv.env['NODE_USE_ENV_PROXY'] ?? 'unset'}, NPM_CONFIG_REGISTRY=${networkEnv.env['NPM_CONFIG_REGISTRY'] ?? 'unset'}`,
     );
 
-    const launchArgs = buildLaunchArgs(scriptPath, settings);
+    let effectiveAppRoot = appRoot;
+    let effectiveScriptPath = scriptPath;
+    const hasDepsInAppRoot = await hasInstalledAppDependencies(hostAdapter, appRoot);
+    if (generation !== runGeneration) {
+      return;
+    }
+
+    if (!hasDepsInAppRoot) {
+      const effectiveRegistryUrl =
+        networkEnv.env['NPM_CONFIG_REGISTRY'] ??
+        resolveEffectiveNpmRegistryUrl(settings.npmRegistry, registryProbeState);
+
+      const writable = await isDirectoryWritable(hostAdapter, appRoot);
+      if (generation !== runGeneration) {
+        return;
+      }
+
+      if (!writable) {
+        const dataDir = hostAdapter.dataDir();
+        if (dataDir === null) {
+          const message = `Application directory ${appRoot} is read-only and no writable data directory is available.`;
+          appendLog('stderr', message);
+          serviceState.set({ kind: 'error', code: 'APP_ROOT_READONLY', message });
+          return;
+        }
+        effectiveAppRoot = hostAdapter.pathJoin(dataDir, 'app-runtime');
+        const existingMirroredScript = await resolveLaunchScript(hostAdapter, effectiveAppRoot);
+        const alreadyMirroredWithDeps =
+          existingMirroredScript !== null &&
+          (await hasInstalledAppDependencies(hostAdapter, effectiveAppRoot));
+        if (generation !== runGeneration) {
+          return;
+        }
+        if (alreadyMirroredWithDeps) {
+          appendLog('system', `Using existing writable runtime mirror at ${effectiveAppRoot}`);
+        } else {
+          serviceState.set({ kind: 'bootstrapping-deps', registryUrl: effectiveRegistryUrl });
+          appendLog(
+            'system',
+            `Application directory ${appRoot} is read-only; mirroring runtime skeleton to ${effectiveAppRoot}`,
+          );
+          try {
+            await mirrorAppSkeleton(
+              hostAdapter,
+              appRoot,
+              effectiveAppRoot,
+              () => generation !== runGeneration,
+            );
+          } catch (error) {
+            if (generation !== runGeneration) {
+              return;
+            }
+            const message = error instanceof Error ? error.message : String(error);
+            appendLog('stderr', `Failed to mirror runtime skeleton: ${message}`);
+            serviceState.set({ kind: 'error', code: 'APP_MIRROR_FAILED', message });
+            return;
+          }
+          if (generation !== runGeneration) {
+            return;
+          }
+        }
+      }
+
+      const resolvedEffectiveScript = await resolveLaunchScript(hostAdapter, effectiveAppRoot);
+      if (generation !== runGeneration) {
+        return;
+      }
+      if (resolvedEffectiveScript === null) {
+        const message = `No Virtualism launch script found under ${effectiveAppRoot}`;
+        appendLog('stderr', message);
+        serviceState.set({ kind: 'error', code: 'ENTRY_SCRIPT_NOT_FOUND', message });
+        return;
+      }
+      effectiveScriptPath = resolvedEffectiveScript;
+      lastScript.set(effectiveScriptPath);
+
+      const hasDepsInEffectiveRoot = await hasInstalledAppDependencies(
+        hostAdapter,
+        effectiveAppRoot,
+      );
+      if (generation !== runGeneration) {
+        return;
+      }
+
+      if (!hasDepsInEffectiveRoot) {
+        serviceState.set({ kind: 'bootstrapping-deps', registryUrl: effectiveRegistryUrl });
+        const npmSpec = await resolveNpmCommand(hostAdapter, runtime.binaryPath);
+        if (generation !== runGeneration) {
+          return;
+        }
+
+        // Do NOT pass `--legacy-peer-deps`: npm v11 skips required peerDependencies (such as
+        // `@deepseek-ai/dsh-scope`) when that flag is set.
+        const npmArgs: readonly string[] = [
+          ...npmSpec.prefixArgs,
+          'install',
+          '--omit=dev',
+          '--ignore-scripts',
+          '--no-audit',
+          '--no-fund',
+          '--registry',
+          effectiveRegistryUrl,
+        ];
+        appendLog(
+          'system',
+          `Installing runtime dependencies (${effectiveRegistryUrl}): ${npmSpec.command} ${npmArgs.join(' ')}`,
+        );
+
+        let npmChild: ProcessHandle;
+        try {
+          npmChild = hostAdapter.spawnProcess(npmSpec.command, npmArgs, {
+            cwd: effectiveAppRoot,
+            env: networkEnv.env,
+            unsetEnv: networkEnv.unsetEnv,
+            timeoutMs: DEPS_INSTALL_TIMEOUT_MS,
+          });
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          appendLog('stderr', `Failed to launch dependency installer: ${message}`);
+          serviceState.set({ kind: 'error', code: 'DEPS_BOOTSTRAP_FAILED', message });
+          return;
+        }
+
+        activeChild = npmChild;
+        const npmExit = await new Promise<ProcessExitEvent>((resolve) => {
+          npmChild.onStdout((line) => {
+            if (generation === runGeneration) {
+              appendLog('stdout', line);
+            }
+          });
+          npmChild.onStderr((line) => {
+            if (generation === runGeneration) {
+              appendLog('stderr', line);
+            }
+          });
+          npmChild.onExit((exitEvent) => {
+            resolve(exitEvent);
+          });
+        });
+
+        if (activeChild === npmChild) {
+          activeChild = null;
+        }
+        if (generation !== runGeneration) {
+          return;
+        }
+
+        if (npmExit.code !== 0) {
+          const codeLabel =
+            npmExit.code !== null
+              ? String(npmExit.code)
+              : (npmExit.signal ?? npmExit.errorCode ?? 'unknown');
+          const message = npmExit.error
+            ? `Dependency installation failed (${codeLabel}): ${npmExit.error}`
+            : `Dependency installation exited with ${codeLabel}`;
+          appendLog('stderr', message);
+          serviceState.set({ kind: 'error', code: 'DEPS_BOOTSTRAP_FAILED', message });
+          return;
+        }
+
+        const verifiedDeps = await hasInstalledAppDependencies(hostAdapter, effectiveAppRoot);
+        if (generation !== runGeneration) {
+          return;
+        }
+        if (!verifiedDeps) {
+          const message = `Dependency installation completed, but @deepseek-ai/dsh is still missing under ${effectiveAppRoot}`;
+          appendLog('stderr', message);
+          serviceState.set({ kind: 'error', code: 'DEPS_BOOTSTRAP_INCOMPLETE', message });
+          return;
+        }
+        appendLog('system', 'Runtime dependencies installed successfully.');
+      }
+    }
+
+    const launchArgs = buildLaunchArgs(effectiveScriptPath, settings);
     appendLog('system', `Launching ${runtime.binaryPath} ${launchArgs.join(' ')}`);
 
     let child: ProcessHandle;
     try {
       child = hostAdapter.spawnProcess(runtime.binaryPath, launchArgs, {
-        cwd: appRoot,
+        cwd: effectiveAppRoot,
         env: networkEnv.env,
         unsetEnv: networkEnv.unsetEnv,
       });
@@ -359,7 +631,7 @@ export function createServiceSupervisor(
     }
 
     activeChild = child;
-    serviceState.set({ kind: 'starting', pid: child.pid, scriptPath });
+    serviceState.set({ kind: 'starting', pid: child.pid, scriptPath: effectiveScriptPath });
 
     const handleOutputLine = (stream: 'stdout' | 'stderr', line: string): void => {
       if (generation !== runGeneration) {
@@ -378,7 +650,7 @@ export function createServiceSupervisor(
         kind: 'running',
         pid: child.pid,
         entryUrl,
-        scriptPath,
+        scriptPath: effectiveScriptPath,
       });
       if (settings.autoOpenBrowser) {
         void hostAdapter.openExternalUrl(entryUrl).catch((openError) => {
@@ -431,6 +703,21 @@ export function createServiceSupervisor(
       }
       return;
     }
+    if (current.kind === 'bootstrapping-deps') {
+      runGeneration += 1;
+      const childToKill = activeChild;
+      activeChild = null;
+      appendLog('system', 'Dependency installation cancelled.');
+      if (childToKill !== null) {
+        try {
+          childToKill.kill();
+        } catch (error) {
+          appendLog('stderr', `Error while stopping dependency installer: ${String(error)}`);
+        }
+      }
+      serviceState.set({ kind: 'idle' });
+      return;
+    }
     if (current.kind === 'provisioning-node') {
       runGeneration += 1;
       serviceState.set({ kind: 'idle' });
@@ -438,10 +725,10 @@ export function createServiceSupervisor(
   }
 
   function dispose(): void {
+    runGeneration += 1;
     if (activeChild !== null) {
       const childToKill = activeChild;
       activeChild = null;
-      runGeneration += 1;
       try {
         childToKill.kill();
       } catch (error) {

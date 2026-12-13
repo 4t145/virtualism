@@ -53,6 +53,13 @@ function resolveStatusVisual(state: ServiceState): HomeStatusVisual {
         bgColor: token('status-warning-soft'),
         textColor: token('status-warning'),
       };
+    case 'bootstrapping-deps':
+      return {
+        label: t('status.bootstrappingDeps'),
+        dotColor: token('status-warning'),
+        bgColor: token('status-warning-soft'),
+        textColor: token('status-warning'),
+      };
     case 'starting':
       return {
         label: t('status.starting'),
@@ -108,7 +115,8 @@ export function HomePanel(props: HomePanelProps) {
   const statusVisual = () => resolveStatusVisual(serviceState());
 
   const isRunning = () => serviceState().kind === 'running';
-  const isProvisioning = () => serviceState().kind === 'provisioning-node';
+  const isCancellableSetup = () =>
+    serviceState().kind === 'provisioning-node' || serviceState().kind === 'bootstrapping-deps';
   const isStarting = () => serviceState().kind === 'starting';
   const isStopping = () => serviceState().kind === 'stopping';
   const isError = () => serviceState().kind === 'error';
@@ -118,6 +126,7 @@ export function HomePanel(props: HomePanelProps) {
     const kind = serviceState().kind;
     return (
       kind === 'provisioning-node' ||
+      kind === 'bootstrapping-deps' ||
       kind === 'starting' ||
       kind === 'running' ||
       (kind === 'idle' && props.store.logs().length > 0)
@@ -131,6 +140,7 @@ export function HomePanel(props: HomePanelProps) {
       case 'error':
         return t('home.startService');
       case 'provisioning-node':
+      case 'bootstrapping-deps':
         return t('home.cancelProvision');
       case 'starting':
         return t('home.startingService');
@@ -154,7 +164,7 @@ export function HomePanel(props: HomePanelProps) {
   };
 
   const handleNonRunningButtonPress = (): void => {
-    if (isProvisioning()) {
+    if (isCancellableSetup()) {
       props.store.stopService();
       return;
     }
@@ -260,14 +270,14 @@ export function HomePanel(props: HomePanelProps) {
               disabled={isStarting() || isStopping()}
               onPress={handleNonRunningButtonPress}
               class={
-                isProvisioning()
+                isCancellableSetup()
                   ? 'mt-1 min-w-40 items-center justify-center rounded-xl border border-border-strong bg-surface-elevated px-6 py-2.5 hover:bg-accent'
                   : 'mt-1 min-w-44 items-center justify-center rounded-xl bg-primary px-8 py-3 active:bg-primary/90 disabled:opacity-55'
               }
             >
               <Text
                 class={
-                  isProvisioning()
+                  isCancellableSetup()
                     ? 'text-sm font-medium text-foreground'
                     : 'text-sm font-semibold text-primary-foreground'
                 }

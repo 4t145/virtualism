@@ -10,6 +10,7 @@
   "status": {
     "idle": "Service stopped",
     "provisioningNode": "Preparing runtime",
+    "bootstrappingDeps": "Installing service dependencies (first run)...",
     "starting": "Starting service...",
     "running": "Service running",
     "stopping": "Stopping service...",

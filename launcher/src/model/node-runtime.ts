@@ -21,6 +21,7 @@ export const MIN_NODE_MAJOR = 24;
 const DOWNLOAD_TIMEOUT_MS = 10 * 60 * 1000;
 const EXTRACT_TIMEOUT_MS = 5 * 60 * 1000;
 const PROBE_TIMEOUT_MS = 10 * 1000;
+const MAX_NPM_SYMLINK_HOPS = 8;
 const CURRENT_MANIFEST_FILENAME = 'current.json';
 /** Hosts curl reaches directly under a custom proxy so domestic mirrors keep full local speed. */
 export const CURL_CUSTOM_PROXY_NO_PROXY =
@@ -46,6 +47,11 @@ export interface NodeSemver {
   readonly minor: number;
   readonly patch: number;
   readonly raw: string;
+}
+
+export interface NpmCommandSpec {
+  readonly command: string;
+  readonly prefixArgs: readonly string[];
 }
 
 export type Sha256Tool = 'sha256sum' | 'shasum' | 'certutil';
@@ -374,6 +380,137 @@ async function probeNodeBinary(
     console.debug(`Node binary probe failed for ${binaryPath}`, error);
     return null;
   }
+}
+
+function isWindowsPlatform(platformName: string): boolean {
+  const normalized = platformName.trim().toLowerCase();
+  return normalized === 'windows' || normalized === 'win32';
+}
+
+function normalizePathSegments(rawPath: string, separator: '/' | '\\'): string {
+  let root = '';
+  let remainder = rawPath;
+  if (/^[A-Za-z]:[\\/]/.test(remainder)) {
+    root = `${remainder.slice(0, 2)}${separator}`;
+    remainder = remainder.slice(3);
+  } else if (remainder.startsWith('\\\\')) {
+    root = '\\\\';
+    remainder = remainder.slice(2);
+  } else if (remainder.startsWith('/') || remainder.startsWith('\\')) {
+    root = separator;
+    remainder = remainder.slice(1);
+  }
+
+  const resolved: string[] = [];
+  for (const segment of remainder.split(/[\\/]+/)) {
+    if (segment.length === 0 || segment === '.') {
+      continue;
+    }
+    if (segment === '..') {
+      if (resolved.length > 0 && resolved[resolved.length - 1] !== '..') {
+        resolved.pop();
+      } else if (root.length === 0) {
+        resolved.push('..');
+      }
+      continue;
+    }
+    resolved.push(segment);
+  }
+
+  if (root.length > 0) {
+    return `${root}${resolved.join(separator)}`;
+  }
+  return resolved.length > 0 ? resolved.join(separator) : '.';
+}
+
+function resolveSymlinkTarget(
+  hostAdapter: Pick<LauncherHostAdapter, 'pathDirname'>,
+  linkPath: string,
+  rawTarget: string,
+): string {
+  const target = rawTarget.trim();
+  const isWinPath =
+    /^[A-Za-z]:[\\/]/.test(target) ||
+    /^[A-Za-z]:[\\/]/.test(linkPath) ||
+    target.includes('\\') ||
+    linkPath.includes('\\');
+  const sep: '/' | '\\' = isWinPath ? '\\' : '/';
+  const isAbsoluteTarget =
+    target.startsWith('/') || /^[A-Za-z]:[\\/]/.test(target) || target.startsWith('\\\\');
+  if (isAbsoluteTarget) {
+    return normalizePathSegments(target, sep);
+  }
+  const baseDir = hostAdapter.pathDirname(linkPath);
+  const combined =
+    baseDir.endsWith('/') || baseDir.endsWith('\\')
+      ? `${baseDir}${target}`
+      : `${baseDir}${sep}${target}`;
+  return normalizePathSegments(combined, sep);
+}
+
+/**
+ * Resolves the `npm` CLI invocation paired with a verified Node 24 binary. Prefers invoking the
+ * co-located `npm-cli.js` directly through `nodeBinaryPath` (following symlinks up to 8 hops) so
+ * first-run dependency bootstrap needs neither `.cmd` wrappers nor `node`/`npm` on system `PATH`.
+ */
+export async function resolveNpmCommand(
+  hostAdapter: LauncherHostAdapter,
+  nodeBinaryPath: string,
+): Promise<NpmCommandSpec> {
+  const trimmedPath = nodeBinaryPath.trim();
+  if (trimmedPath.includes('/') || trimmedPath.includes('\\')) {
+    const chain: string[] = [trimmedPath];
+    const visited = new Set<string>([trimmedPath]);
+    let current = trimmedPath;
+
+    for (let hop = 0; hop < MAX_NPM_SYMLINK_HOPS; hop += 1) {
+      const target = await hostAdapter.readSymlink(current);
+      if (target === null) {
+        break;
+      }
+      const next = resolveSymlinkTarget(hostAdapter, current, target);
+      if (visited.has(next)) {
+        break;
+      }
+      visited.add(next);
+      chain.push(next);
+      current = next;
+    }
+
+    const candidates = [...chain].reverse();
+    for (const candidate of candidates) {
+      if (!candidate.includes('/') && !candidate.includes('\\')) {
+        continue;
+      }
+      const nodeDir = hostAdapter.pathDirname(candidate);
+      const windowsNpmCli = hostAdapter.pathJoin(
+        nodeDir,
+        'node_modules',
+        'npm',
+        'bin',
+        'npm-cli.js',
+      );
+      if (await hostAdapter.fileExists(windowsNpmCli)) {
+        return { command: trimmedPath, prefixArgs: [windowsNpmCli] };
+      }
+      const posixNpmCli = hostAdapter.pathJoin(
+        hostAdapter.pathDirname(nodeDir),
+        'lib',
+        'node_modules',
+        'npm',
+        'bin',
+        'npm-cli.js',
+      );
+      if (await hostAdapter.fileExists(posixNpmCli)) {
+        return { command: trimmedPath, prefixArgs: [posixNpmCli] };
+      }
+    }
+  }
+
+  return {
+    command: isWindowsPlatform(hostAdapter.platform()) ? 'npm.cmd' : 'npm',
+    prefixArgs: [],
+  };
 }
 
 async function resolveSystemNodePath(hostAdapter: LauncherHostAdapter): Promise<string> {

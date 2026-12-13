@@ -20,6 +20,8 @@ function statusLabelForTray(state: ServiceState): string {
       return t('status.idle');
     case 'provisioning-node':
       return t('status.provisioningNode');
+    case 'bootstrapping-deps':
+      return t('status.bootstrappingDeps');
     case 'starting':
       return t('status.starting');
     case 'running':
@@ -90,7 +92,10 @@ export function LauncherApp(props: LauncherAppProps) {
           },
           {
             label: isActive ? t('tray.stopService') : t('tray.startService'),
-            disabled: state.kind === 'provisioning-node' || state.kind === 'stopping',
+            disabled:
+              state.kind === 'provisioning-node' ||
+              state.kind === 'bootstrapping-deps' ||
+              state.kind === 'stopping',
             onSelect: () => {
               if (isActive) {
                 store.stopService();
