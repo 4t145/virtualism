@@ -6097,7 +6097,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
     }
   });
 
-  it('renders WYSIWYG host dialogue preview across modes, surfaces missing-bridge warnings & 1-click AI full-stage design in Studio, and live-syncs sandboxUi + auto-collapses sessions in ChatPage', async () => {
+  it('renders WYSIWYG host dialogue preview across modes, surfaces missing-bridge warnings & uniform @ui AI reference action in Studio, and live-syncs sandboxUi + auto-collapses sessions in ChatPage', async () => {
     const i18nCtrl = createTavernI18nService({ initialLocale: 'en-US' });
     const disposeSlices = registerBuiltInSliceI18nResources(i18nCtrl.service);
     const themeCtrl = createTavernThemeService({ initialPreference: 'dark' });
@@ -6335,21 +6335,22 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         ).not.toBeNull();
       });
 
-      // 5. Clicking 1-click AI Full-Screen UI button opens Copilot & populates @project + @ui prompt draft
-      const aiFullStageBtn = canvasView.container.querySelector(
-        '[data-ai-design-full-stage="true"]',
-      ) as HTMLElement;
-      expect(aiFullStageBtn).not.toBeNull();
-      fireEvent.click(aiFullStageBtn);
+      // 5. Legacy bespoke full-stage AI button is removed; uniform "Reference in AI Chat" button opens Copilot & injects @ui:<projId> non-destructively
+      expect(canvasView.container.querySelector('[data-ai-design-full-stage="true"]')).toBeNull();
+      const uiRefBtn = canvasView.container.querySelector(
+        `[data-reference-mention="@ui:${projId}"]`,
+      ) as HTMLElement | null;
+      expect(uiRefBtn).not.toBeNull();
+      if (uiRefBtn !== null) {
+        fireEvent.click(uiRefBtn);
+      }
 
       await waitFor(() => {
         const agentInput = canvasView.container.querySelector(
           '[data-studio-agent-input="true"]',
         ) as HTMLTextAreaElement | null;
         expect(agentInput).not.toBeNull();
-        expect(agentInput?.value).toContain(`@project:${projId}`);
-        expect(agentInput?.value).toContain(`@ui:${projId}`);
-        expect(agentInput?.value).toContain('mode: "stage"');
+        expect(agentInput?.value).toBe(`@ui:${projId} `);
       });
 
       // 6. Upgrade HTML to include `turns` + `sendPrompt` -> missing-bridge warning & simulated host chat disappear (100% full-bleed preview!)
@@ -7004,6 +7005,480 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       view.unmount();
     } finally {
       navStore.dispose();
+      disposeSlices();
+      i18nCtrl.dispose();
+      themeCtrl.dispose();
+    }
+  });
+
+  it('references every Prompt Studio element non-destructively in AI Chat with deduplication and removes legacy full-stage AI buttons across all views', async () => {
+    const i18nCtrl = createTavernI18nService({ initialLocale: 'zh-CN' });
+    const disposeSlices = registerBuiltInSliceI18nResources(i18nCtrl.service);
+    const themeCtrl = createTavernThemeService({ initialPreference: 'dark' });
+    const a2ui = createTavernA2UIService();
+    const storyUI = createTavernStoryUIService(DefaultStoryRenderer);
+    const studio = createTavernStudioService();
+    const disposeRpCaps = registerBuiltInRpCapabilities(studio, i18nCtrl.service);
+    const liveSession = createTavernLiveSessionBridge();
+
+    const projId = parseLayerId('proj-ref-studio');
+    const localId = parseLayerId('local-harbor-pack');
+    const sharedId = parseLayerId('shared-world-rules');
+    const assetSha = parseCasSha256('b'.repeat(64));
+    const openSettingsCalls: string[] = [];
+
+    const sharedLayer: PromptLayerDef = {
+      id: sharedId,
+      version: '1.0.0',
+      title: '共享世界规则',
+      kind: 'vlayer',
+      sections: {
+        'rules:base': {
+          slot: 'preamble',
+          title: '底层守则',
+          content: '始终保持世界观一致。',
+        },
+      },
+      triggers: {
+        'lore:moon': {
+          channel: 'lore',
+          anchors: ['月光'],
+          content: '银色月光洒在港湾之上。',
+        },
+      },
+      state: {
+        fieldsPatch: {
+          sanity: { kind: 'integer', visibility: 'public', min: 0, max: 100 },
+        },
+      },
+      tables: {
+        weather_table: { clear: '晴朗', rain: '阵雨' },
+      },
+      scripts: {
+        base_roll: {
+          id: 'base_roll',
+          description: '基础骰子检定',
+          code: 'return { ok: true };',
+        },
+      },
+      sandboxUi: {
+        mode: 'hud',
+        title: '基础状态栏',
+        html: '<div id="base-hud">Base HUD</div>',
+      },
+    };
+
+    const localLayer: PromptLayerDef = {
+      id: localId,
+      version: '1.0.0',
+      title: '港口局部层',
+      kind: 'vlayer',
+      ownerProjectId: projId,
+      sections: {
+        'local:harbor': {
+          slot: 'postamble',
+          title: '港口风物',
+          content: '咸湿海风吹过灯塔。',
+        },
+      },
+    };
+
+    const rootProject: PromptLayerDef = {
+      id: projId,
+      version: '1.0.0',
+      title: '星海港湾',
+      kind: 'vrecipe',
+      includes: [sharedId, localId],
+      sections: {
+        'intro:main': {
+          slot: 'preamble',
+          title: '主设定',
+          content: '星海港湾是冒险的起点。',
+        },
+      },
+      triggers: {
+        'rule:storm': {
+          channel: 'rule',
+          anchors: ['风暴'],
+          content: '风暴来袭时能见度降低。',
+        },
+      },
+      state: {
+        fieldsPatch: {
+          hp: { kind: 'integer', visibility: 'public', min: 0, max: 100 },
+        },
+        initialStateMerge: { hp: 80, sanity: 90 },
+      },
+      tables: {
+        loot_table: { common: '星辉徽章' },
+      },
+      scripts: {
+        combat_roll: {
+          id: 'combat_roll',
+          description: '执行战斗骰子检定',
+          code: 'return { hit: true };',
+        },
+      },
+      sandboxUi: {
+        mode: 'hud',
+        title: '星海舞台界面',
+        html: '<main id="harbor-ui">Harbor UI</main>',
+      },
+      capabilities: {
+        [BUILTIN_CAPABILITY_IDS.cast]: {
+          actors: {
+            elena: {
+              id: 'elena',
+              name: '艾琳娜',
+              presentation: {},
+            },
+          },
+        },
+        [BUILTIN_CAPABILITY_IDS.openings]: {
+          items: {
+            'opening-harbor': {
+              id: 'opening-harbor',
+              title: '雨夜归港',
+              segments: [
+                { kind: 'narration', id: 'seg-1', markdown: '欢迎回到星海港湾。', closed: true },
+              ],
+            },
+          },
+        },
+        [BUILTIN_CAPABILITY_IDS.imageGen]: {
+          routeId: 'google-gemini',
+          defaultAspectRatio: '16:9',
+          maxImagesPerTurn: 1,
+        },
+      },
+    };
+
+    const allLayers = [rootProject, localLayer, sharedLayer];
+    const mediaAssets = [
+      {
+        sha256: assetSha,
+        uri: formatCasAssetUri(assetSha),
+        mimeType: 'image/png',
+        sizeBytes: 1024,
+        label: '星海港湾海报',
+        tags: ['poster'],
+        createdAtMs: 1000,
+      },
+    ];
+
+    const rpc = createTavernRpcClient({
+      async call(_channel, endpoint) {
+        if (endpoint === 'layers/list') {
+          return { ok: true, value: { layers: allLayers } };
+        }
+        if (endpoint === 'assets/list') {
+          return {
+            ok: true,
+            value: { packages: [], layers: allLayers, pendingCodeTrust: [] },
+          };
+        }
+        if (endpoint === 'assets/listMedia') {
+          return { ok: true, value: { media: mediaAssets } };
+        }
+        if (endpoint === 'imageGen/getConfig') {
+          return {
+            ok: true,
+            value: {
+              defaultRouteId: 'auto',
+              effectiveRouteId: 'google-gemini',
+              routes: [
+                {
+                  route: {
+                    id: 'google-gemini',
+                    label: 'Google Gemini Image',
+                    protocol: 'google-gemini',
+                    enabled: true,
+                    baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+                    model: 'gemini-2.5-flash-image',
+                    apiKeyEnv: 'GEMINI_API_KEY',
+                  },
+                  builtin: true,
+                  credentialConfigured: true,
+                  ready: true,
+                },
+              ],
+            },
+          };
+        }
+        if (endpoint === 'sandbox/getPermissions') {
+          return { ok: true, value: { targetId: projId, granted: {} } };
+        }
+        if (endpoint === 'layers/previewStack') {
+          const folded = foldLayerStack([sharedLayer, localLayer, rootProject]);
+          return {
+            ok: true,
+            value: {
+              linearizedLayers: [sharedLayer, localLayer, rootProject],
+              folded,
+              compiledTier0: '',
+              estimatedPrefixTokens: 42,
+            },
+          };
+        }
+        if (endpoint === 'studio/setWorkspaceContext') {
+          return { ok: true, value: { updated: true } };
+        }
+        return { ok: false, error: { code: 'UNKNOWN', message: endpoint, details: {} } };
+      },
+    });
+
+    const remote = {
+      session: {
+        list: async () => ({ ok: true, value: { items: [], hasMore: false } }),
+        follow: (_args: unknown, signal?: AbortSignal) => ({
+          async *[Symbol.asyncIterator]() {
+            await new Promise<void>((resolve) => {
+              if (signal?.aborted) {
+                resolve();
+                return;
+              }
+              signal?.addEventListener('abort', () => resolve(), { once: true });
+            });
+          },
+        }),
+        prompt: async () => ({ ok: true, value: {} }),
+        cancel: async () => ({ ok: true, value: {} }),
+      },
+      models: {
+        catalog: async () => ({
+          ok: true,
+          value: {
+            default: { provider: 'mock', model: 'mock-1' },
+            routableProviders: ['mock'],
+            groups: [{ id: 'mock', name: 'Mock', models: [{ id: 'mock-1', name: 'Mock 1' }] }],
+            failures: [],
+          },
+        }),
+      },
+    } as unknown as TavernShellContextValue['remote'];
+
+    const shell: TavernShellContextValue = {
+      theme: themeCtrl.service,
+      i18n: i18nCtrl.service,
+      a2ui,
+      storyUI,
+      tavernStudio: studio,
+      liveSession,
+      rpc,
+      remote,
+      activePanel: 'canvas',
+      previousWorkspacePanel: 'canvas',
+      activeSettingsSection: 'models',
+      setActivePanel: () => undefined,
+      openSettings: (section) => {
+        openSettingsCalls.push(section ?? 'default');
+      },
+      setSettingsSection: () => undefined,
+      exitSettings: () => undefined,
+      activeSessionId: undefined,
+      setActiveSessionId: () => undefined,
+      renderSlot: () => null,
+      SessionProvider: ({ children }) => <>{children}</>,
+    };
+
+    try {
+      const view = render(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <TavernShellProvider value={shell}>
+            <CanvasPage />
+          </TavernShellProvider>
+        </LocalizationProvider>,
+      );
+
+      // Wait for Studio workspace and Explorer media section to hydrate
+      await waitFor(() => {
+        expect(
+          view.container.querySelector(`[data-reference-mention="@project:${projId}"]`),
+        ).not.toBeNull();
+        expect(
+          view.container.querySelector(`[data-reference-mention="@cas:${assetSha}"]`),
+        ).not.toBeNull();
+      });
+
+      const clickRef = (mention: string): void => {
+        const btn = view.container.querySelector(`[data-reference-mention="${mention}"]`);
+        expect(btn, `Expected reference button for ${mention}`).toBeInstanceOf(HTMLButtonElement);
+        if (btn instanceof HTMLButtonElement) {
+          fireEvent.click(btn);
+        }
+      };
+
+      const switchPrimitiveTab = (tab: string): void => {
+        const tabBtn = view.container.querySelector(`[data-primitive-tab="${tab}"]`);
+        expect(tabBtn, `Expected primitive tab ${tab}`).toBeInstanceOf(HTMLElement);
+        if (tabBtn instanceof HTMLElement) {
+          fireEvent.mouseDown(tabBtn);
+          fireEvent.click(tabBtn);
+        }
+      };
+
+      // 1. Click header @project reference -> opens Studio Agent and inserts @project:<projId>
+      clickRef(`@project:${projId}`);
+      const getAgentInput = () =>
+        view.container.querySelector(
+          '[data-studio-agent-input="true"]',
+        ) as HTMLTextAreaElement | null;
+
+      await waitFor(() => {
+        expect(getAgentInput()?.value).toBe(`@project:${projId} `);
+      });
+
+      // 2. User types custom text -> subsequent clicks preserve it non-destructively and deduplicate repeats!
+      const inputEl = getAgentInput();
+      expect(inputEl).not.toBeNull();
+      if (inputEl !== null) {
+        fireEvent.change(inputEl, { target: { value: `请联合优化 @project:${projId} 和` } });
+      }
+      // Repeat click on @project:<projId> must NOT duplicate the token
+      clickRef(`@project:${projId}`);
+      await waitFor(() => {
+        expect(getAgentInput()?.value).toBe(`请联合优化 @project:${projId} 和`);
+      });
+
+      // 3. Click Explorer CAS media, stack layer, and all 5 primitive tab elements in Self view
+      clickRef(`@cas:${assetSha}`);
+      await waitFor(() => {
+        expect(getAgentInput()?.value).toContain(`@cas:${assetSha} `);
+      });
+
+      clickRef(`@layer:${localId}`);
+      await waitFor(() => {
+        expect(getAgentInput()?.value).toContain(`@layer:${localId} `);
+      });
+
+      // Tab 1: Section
+      clickRef(`@section:${projId}/intro:main`);
+      await waitFor(() => {
+        expect(getAgentInput()?.value).toContain(`@section:${projId}/intro:main `);
+      });
+
+      // Tab 2: Trigger
+      switchPrimitiveTab('triggers');
+      await waitFor(() => {
+        expect(
+          view.container.querySelector(`[data-reference-mention="@trigger:${projId}/rule:storm"]`),
+        ).not.toBeNull();
+      });
+      clickRef(`@trigger:${projId}/rule:storm`);
+      await waitFor(() => {
+        expect(getAgentInput()?.value).toContain(`@trigger:${projId}/rule:storm `);
+      });
+
+      // Tab 3: State field & Static table
+      switchPrimitiveTab('state');
+      await waitFor(() => {
+        expect(
+          view.container.querySelector(`[data-reference-mention="@state:${projId}/hp"]`),
+        ).not.toBeNull();
+        expect(
+          view.container.querySelector(`[data-reference-mention="@table:${projId}/loot_table"]`),
+        ).not.toBeNull();
+      });
+      clickRef(`@state:${projId}/hp`);
+      clickRef(`@table:${projId}/loot_table`);
+      await waitFor(() => {
+        expect(getAgentInput()?.value).toContain(`@state:${projId}/hp `);
+        expect(getAgentInput()?.value).toContain(`@table:${projId}/loot_table `);
+      });
+
+      // Tab 4: Script & Custom Sandbox UI (legacy button absent!)
+      switchPrimitiveTab('scripts');
+      await waitFor(() => {
+        expect(
+          view.container.querySelector(`[data-reference-mention="@script:${projId}/combat_roll"]`),
+        ).not.toBeNull();
+        expect(
+          view.container.querySelector(`[data-reference-mention="@ui:${projId}"]`),
+        ).not.toBeNull();
+      });
+      expect(view.container.querySelector('[data-ai-design-full-stage="true"]')).toBeNull();
+      clickRef(`@script:${projId}/combat_roll`);
+      clickRef(`@ui:${projId}`);
+      await waitFor(() => {
+        expect(getAgentInput()?.value).toContain(`@script:${projId}/combat_roll `);
+        expect(getAgentInput()?.value).toContain(`@ui:${projId} `);
+      });
+
+      // Tab 5: Capabilities — Cast actor, Opening, Image Gen model route
+      switchPrimitiveTab('capabilities');
+      await waitFor(() => {
+        expect(
+          view.container.querySelector(`[data-reference-mention="@actor:${projId}/elena"]`),
+        ).not.toBeNull();
+        expect(
+          view.container.querySelector(
+            `[data-reference-mention="@opening:${projId}/opening-harbor"]`,
+          ),
+        ).not.toBeNull();
+        expect(
+          view.container.querySelector('[data-reference-mention="@image-model:google-gemini"]'),
+        ).not.toBeNull();
+      });
+      clickRef(`@actor:${projId}/elena`);
+      clickRef(`@opening:${projId}/opening-harbor`);
+      clickRef('@image-model:google-gemini');
+      await waitFor(() => {
+        const finalText = getAgentInput()?.value ?? '';
+        expect(finalText.startsWith(`请联合优化 @project:${projId} 和`)).toBe(true);
+        expect(finalText).toContain(`@actor:${projId}/elena `);
+        expect(finalText).toContain(`@opening:${projId}/opening-harbor `);
+        expect(finalText).toContain('@image-model:google-gemini ');
+      });
+
+      // 4. Switch to Merged Overview -> State tab exposes @state & @table in folded view, Scripts tab has NO legacy full-stage button and exposes @ui:<projId>
+      const mergedBtn = view.container.querySelector('[data-select-merged-overview="true"]');
+      expect(mergedBtn).toBeInstanceOf(HTMLElement);
+      if (mergedBtn instanceof HTMLElement) {
+        fireEvent.click(mergedBtn);
+      }
+      await waitFor(() => {
+        expect(view.container.querySelector('[data-folded-primitives-view="true"]')).not.toBeNull();
+      });
+      switchPrimitiveTab('state');
+      await waitFor(() => {
+        expect(
+          view.container.querySelector(`[data-reference-mention="@state:${projId}/hp"]`),
+        ).not.toBeNull();
+        expect(
+          view.container.querySelector(`[data-reference-mention="@table:${projId}/loot_table"]`),
+        ).not.toBeNull();
+      });
+      switchPrimitiveTab('scripts');
+      await waitFor(() => {
+        expect(
+          view.container.querySelector(`[data-reference-mention="@ui:${projId}"]`),
+        ).not.toBeNull();
+      });
+      expect(view.container.querySelector('[data-ai-design-full-stage="true"]')).toBeNull();
+
+      // 5. Inspect Read-Only Shared Base Layer -> exposes @ui & @script buttons cleanly without legacy button
+      const baseBtn = view.container.querySelector(`[data-select-layer="${sharedId}"]`);
+      expect(baseBtn).toBeInstanceOf(HTMLElement);
+      if (baseBtn instanceof HTMLElement) {
+        fireEvent.click(baseBtn);
+      }
+      await waitFor(() => {
+        expect(
+          view.container.querySelector(`[data-base-layer-readonly-view="${sharedId}"]`),
+        ).not.toBeNull();
+      });
+      expect(
+        view.container.querySelector(`[data-reference-mention="@ui:${sharedId}"]`),
+      ).not.toBeNull();
+      expect(
+        view.container.querySelector(`[data-reference-mention="@script:${sharedId}/base_roll"]`),
+      ).not.toBeNull();
+      expect(view.container.querySelector('[data-ai-design-full-stage="true"]')).toBeNull();
+
+      expect(openSettingsCalls).toEqual([]);
+      view.unmount();
+    } finally {
+      disposeRpCaps();
       disposeSlices();
       i18nCtrl.dispose();
       themeCtrl.dispose();

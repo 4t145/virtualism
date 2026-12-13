@@ -88,6 +88,10 @@ export function useTavernShell(): TavernShellContextValue {
   return ctx;
 }
 
+export function useOptionalTavernShell(): TavernShellContextValue | null {
+  return useContext(TavernShellContext);
+}
+
 export function useTavernThemeState(): {
   readonly snapshot: TavernThemeSnapshot;
   readonly service: TavernThemeService;

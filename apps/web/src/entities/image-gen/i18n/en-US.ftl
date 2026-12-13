@@ -83,6 +83,10 @@ image-gen-route-save-btn = Save Route
 image-gen-route-set-default-btn = Set Default
 image-gen-route-reset-btn = Reset Preset
 image-gen-route-delete-btn = Delete Route
+image-gen-route-mention-copy-aria = Copy image model handle { $mention }
+image-gen-route-mention-copy-title = Copy { $mention } to reference this image model in Studio AI Chat
+image-gen-route-mention-copied-aria = Copied { $mention }
+image-gen-route-mention-copied-title = Copied { $mention }
 
 # Route Editor Fields
 image-gen-custom-form-title = Add Custom Image Generation Route

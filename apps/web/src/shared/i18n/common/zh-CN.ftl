@@ -18,6 +18,8 @@ common-action-remove = 移除
 common-action-enable = 启用
 common-action-disable = 停用
 common-action-loading = 加载中…
+common-action-reference-in-ai = 在 AI 会话中引用
+common-action-reference-in-ai-aria = 在 AI 会话中引用 { $mention }
 
 common-status-ready = 就绪
 common-status-running = 生成中

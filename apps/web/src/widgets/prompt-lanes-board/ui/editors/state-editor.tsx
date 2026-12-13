@@ -1,8 +1,10 @@
 import { useLocalization } from '@fluent/react';
 import {
+  formatStateFieldMention,
   type JsonObject,
   jsonObjectSchema,
   type LayerId,
+  type LayerProvenanceEntry,
   type PromptLayerDef,
   type StateContractDef,
   type StateFieldSchema,
@@ -24,6 +26,7 @@ import {
   Textarea,
 } from '../../../../shared/ui.ts';
 import type { TreeDiffResult } from '../../model/tree-diff.ts';
+import { AiReferenceButton } from '../ai-reference-button.tsx';
 import { StateTreeDiffExplorer } from '../state-tree-diff-explorer.tsx';
 import { StaticTablesEditor } from './static-tables-editor.tsx';
 
@@ -31,6 +34,7 @@ export interface StateEditorProps {
   readonly draft: PromptLayerDef;
   readonly hasEffectiveState: boolean;
   readonly effectiveTables: Readonly<Record<string, JsonObject>>;
+  readonly tableProvenance?: Readonly<Record<string, LayerProvenanceEntry>>;
   readonly stateTreeDiff?: TreeDiffResult;
   readonly layerTitles?: ReadonlyMap<LayerId, string>;
   readonly inheritedStateContract?: StateContractDef;
@@ -40,6 +44,7 @@ export interface StateEditorProps {
   readonly onUpsertTable: (tableKey: string, data: JsonObject) => void;
   readonly onMaskTable: (tableKey: string) => void;
   readonly onRemoveTableKey: (tableKey: string) => void;
+  readonly onReferenceInAiChat?: (mention: string) => void;
 }
 
 type FieldKind = StateFieldSchema['kind'];
@@ -70,6 +75,7 @@ export function StateEditor({
   draft,
   hasEffectiveState,
   effectiveTables,
+  tableProvenance,
   stateTreeDiff,
   layerTitles,
   inheritedStateContract,
@@ -79,6 +85,7 @@ export function StateEditor({
   onUpsertTable,
   onMaskTable,
   onRemoveTableKey,
+  onReferenceInAiChat,
 }: StateEditorProps) {
   const { l10n } = useLocalization();
   const [addingField, setAddingField] = useState(false);
@@ -438,6 +445,9 @@ export function StateEditor({
           <StateTreeDiffExplorer
             diff={stateTreeDiff}
             {...(layerTitles !== undefined ? { layerTitles } : {})}
+            {...(onReferenceInAiChat !== undefined
+              ? { onReferenceStateField: onReferenceInAiChat }
+              : {})}
             scope="state-editor-preview"
           />
         </section>
@@ -530,6 +540,12 @@ export function StateEditor({
                   </div>
 
                   <div className="flex shrink-0 items-center gap-0.5">
+                    {onReferenceInAiChat !== undefined && (
+                      <AiReferenceButton
+                        mention={formatStateFieldMention(fieldKey, draft.id)}
+                        onReference={onReferenceInAiChat}
+                      />
+                    )}
                     <Button
                       variant="ghost"
                       size="icon"
@@ -615,9 +631,11 @@ export function StateEditor({
       <StaticTablesEditor
         draft={draft}
         effectiveTables={effectiveTables}
+        {...(tableProvenance !== undefined ? { tableProvenance } : {})}
         onUpsertTable={onUpsertTable}
         onMaskTable={onMaskTable}
         onRemoveTableKey={onRemoveTableKey}
+        {...(onReferenceInAiChat !== undefined ? { onReferenceInAiChat } : {})}
       />
     </div>
   );

@@ -1,10 +1,8 @@
 import { useLocalization } from '@fluent/react';
 import {
   assertNever,
+  BUILTIN_CAPABILITY_IDS,
   type ExportBundleFormat,
-  formatLayerMention,
-  formatProjectMention,
-  formatUiMention,
   isProjectLocalLayer,
   isTopLevelProject,
   type LayerId,
@@ -184,6 +182,16 @@ export {
 
 const AUTO_SAVE_DEBOUNCE_MS = 300;
 
+function resolveSandboxUiSourceLayerId(layers: readonly PromptLayerDef[]): LayerId | undefined {
+  for (let i = layers.length - 1; i >= 0; i -= 1) {
+    const candidate = layers[i];
+    if (candidate !== undefined && candidate.sandboxUi !== undefined) {
+      return candidate.sandboxUi === null ? undefined : candidate.id;
+    }
+  }
+  return undefined;
+}
+
 function triggerBase64Download(fileName: string, mimeType: string, bytesBase64: string): void {
   if (typeof document === 'undefined' || typeof atob !== 'function') {
     return;
@@ -322,6 +330,14 @@ export function PromptLanesBoardWidget({
     studioAgentController.getSnapshot,
     studioAgentController.getSnapshot,
   );
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void studioAgentController.refreshMediaAssets(controller.signal);
+    return () => {
+      controller.abort();
+    };
+  }, [studioAgentController]);
 
   useEffect(() => {
     if (!studioAgentOpen) {
@@ -719,87 +735,19 @@ export function PromptLanesBoardWidget({
     setFrontendPreviewOpen(true);
   }, []);
 
-  const handleRequestAiFullStageDesign = useCallback(
-    (targetLayerId?: LayerId): void => {
-      const snap = store.getSnapshot();
-      const rootDraft = snap.activeWork.draft;
-      const rootMention = !snap.activeWork.isNew
-        ? isTopLevelProject(rootDraft)
-          ? formatProjectMention(rootDraft.id)
-          : formatLayerMention(rootDraft.id)
-        : undefined;
-
-      const resolveLayerById = (id: LayerId): PromptLayerDef | undefined => {
-        if (snap.focusedLocalLayer?.layer.id === id) {
-          return snap.focusedLocalLayer.layer;
-        }
-        if (rootDraft.id === id) {
-          return rootDraft;
-        }
-        return snap.catalog.find((item) => item.id === id);
-      };
-
-      let resolvedTargetLayer: PromptLayerDef | undefined;
-      if (targetLayerId !== undefined) {
-        resolvedTargetLayer = resolveLayerById(targetLayerId);
-      } else {
-        for (let i = snap.effectiveLayers.length - 1; i >= 0; i -= 1) {
-          const candidate = snap.effectiveLayers[i];
-          if (candidate !== undefined && candidate.sandboxUi !== undefined) {
-            resolvedTargetLayer = candidate.sandboxUi === null ? undefined : candidate;
-            break;
-          }
-        }
-        if (resolvedTargetLayer === undefined) {
-          resolvedTargetLayer =
-            snap.focus.kind === 'local-layer' && snap.focusedLocalLayer !== undefined
-              ? snap.focusedLocalLayer.layer
-              : rootDraft;
-        }
-      }
-
-      const targetHasUi =
-        resolvedTargetLayer !== undefined &&
-        resolvedTargetLayer.sandboxUi !== undefined &&
-        resolvedTargetLayer.sandboxUi !== null;
-
-      let promptText: string;
-      if (targetHasUi && resolvedTargetLayer !== undefined) {
-        const uiMention = formatUiMention(resolvedTargetLayer.id);
-        const projectMention = rootMention ?? formatLayerMention(resolvedTargetLayer.id);
-        promptText = formatFluentMessage(
-          l10nRef.current,
-          'lanes-ai-design-full-stage-upgrade-prompt',
-          {
-            project: projectMention,
-            ui: uiMention,
-          },
-        );
-      } else {
-        const targetMention =
-          resolvedTargetLayer !== undefined && resolvedTargetLayer.id !== rootDraft.id
-            ? formatLayerMention(resolvedTargetLayer.id)
-            : rootMention;
-        promptText =
-          targetMention !== undefined
-            ? formatFluentMessage(l10nRef.current, 'lanes-ai-design-full-stage-create-prompt', {
-                target: targetMention,
-              })
-            : formatFluentMessage(
-                l10nRef.current,
-                'lanes-ai-design-full-stage-create-prompt-generic',
-              );
-      }
-
-      setStudioAgentOpen(true);
-      composerInjectNonceRef.current += 1;
-      setPendingComposerInject({
-        nonce: composerInjectNonceRef.current,
-        text: promptText,
-      });
-    },
-    [store],
-  );
+  const handleReferenceInAiChat = useCallback((mention: string): void => {
+    const trimmed = mention.trim();
+    if (trimmed.length === 0) {
+      return;
+    }
+    setStudioAgentOpen(true);
+    composerInjectNonceRef.current += 1;
+    setPendingComposerInject({
+      nonce: composerInjectNonceRef.current,
+      text: trimmed,
+      mode: 'append-mention',
+    });
+  }, []);
 
   const handleJumpToEditSandboxUi = useCallback((): void => {
     const snap = store.getSnapshot();
@@ -878,13 +826,22 @@ export function PromptLanesBoardWidget({
         case 'opening':
           navigateToPrimitiveTab('capabilities', mention.layerId);
           return;
+        case 'image-model':
+          if (
+            Object.hasOwn(store.getSnapshot().folded.capabilities, BUILTIN_CAPABILITY_IDS.imageGen)
+          ) {
+            navigateToPrimitiveTab('capabilities');
+          } else {
+            openSettings('models');
+          }
+          return;
         case 'cas':
           return;
         default:
           assertNever(mention);
       }
     },
-    [store, handleStudioPreviewFrontend],
+    [store, handleStudioPreviewFrontend, openSettings],
   );
 
   const handleOpenProjectLocalLayer = (projectId: LayerId, localLayerId: LayerId): void => {
@@ -1401,6 +1358,10 @@ export function PromptLanesBoardWidget({
   const editingLocalLayer =
     state.focus.kind === 'local-layer' && state.focusedLocalLayer !== undefined;
   const activeFrontendPreviewSurface = frontendPreviewOverride ?? state.folded.sandboxUi;
+  const mergedSandboxUiSourceLayerId = useMemo(
+    () => resolveSandboxUiSourceLayerId(state.effectiveLayers),
+    [state.effectiveLayers],
+  );
 
   const renderRightDetailPane = () => {
     switch (state.focus.kind) {
@@ -1455,7 +1416,10 @@ export function PromptLanesBoardWidget({
             onSetRemoteInput={(layerId, lock) => store.setDraftRemoteInput(layerId, lock)}
             {...(isProjectRoot ? { onSaveSelfAsModule: handleOpenSaveSelfAsModule } : {})}
             onOpenFullFrontendPreview={handleOpenFullFrontendPreview}
-            onRequestAiFullStageDesign={handleRequestAiFullStageDesign}
+            {...(mergedSandboxUiSourceLayerId !== undefined
+              ? { sandboxUiSourceLayerId: mergedSandboxUiSourceLayerId }
+              : {})}
+            onReferenceInAiChat={handleReferenceInAiChat}
           />
         );
 
@@ -1464,6 +1428,17 @@ export function PromptLanesBoardWidget({
         if (localCtx === undefined) {
           return null;
         }
+        const localLayerIndex = state.effectiveLayers.findIndex(
+          (item) => item.id === localCtx.layer.id,
+        );
+        const localSandboxUiSourceLayerId =
+          localCtx.layer.sandboxUi !== undefined
+            ? localCtx.layer.sandboxUi === null
+              ? undefined
+              : localCtx.layer.id
+            : localLayerIndex >= 0
+              ? resolveSandboxUiSourceLayerId(state.effectiveLayers.slice(0, localLayerIndex))
+              : mergedSandboxUiSourceLayerId;
         return (
           <LayerEditorView
             layer={localCtx.layer}
@@ -1516,7 +1491,10 @@ export function PromptLanesBoardWidget({
             }
             onExportLocalLayer={(layerId) => handleExportLayer(layerId, 'vlayer')}
             onOpenFullFrontendPreview={handleOpenFullFrontendPreview}
-            onRequestAiFullStageDesign={handleRequestAiFullStageDesign}
+            {...(localSandboxUiSourceLayerId !== undefined
+              ? { sandboxUiSourceLayerId: localSandboxUiSourceLayerId }
+              : {})}
+            onReferenceInAiChat={handleReferenceInAiChat}
           />
         );
       }
@@ -1571,7 +1549,10 @@ export function PromptLanesBoardWidget({
               onPromoteToRecipe={() => store.promoteToRecipe()}
               onOpenFullFrontendPreview={handleOpenFullFrontendPreview}
               onJumpToEditSandboxUi={handleJumpToEditSandboxUi}
-              onRequestAiFullStageDesign={handleRequestAiFullStageDesign}
+              {...(mergedSandboxUiSourceLayerId !== undefined
+                ? { sandboxUiSourceLayerId: mergedSandboxUiSourceLayerId }
+                : {})}
+              onReferenceInAiChat={handleReferenceInAiChat}
             />
           </>
         );
@@ -1591,6 +1572,7 @@ export function PromptLanesBoardWidget({
             onSaveAsModule={handleOpenSaveLayerAsModule}
             onOpenStandalone={handleOpenLayer}
             onOpenFullFrontendPreview={handleOpenFullFrontendPreview}
+            onReferenceInAiChat={handleReferenceInAiChat}
           />
         );
 
@@ -1627,6 +1609,7 @@ export function PromptLanesBoardWidget({
           setFrontendPreviewOpen(true);
         }}
         onStartSession={handleStartSession}
+        onReferenceInAiChat={handleReferenceInAiChat}
       />
 
       {/* Unified Full-Height 4-Zone IDE Body */}
@@ -1692,6 +1675,7 @@ export function PromptLanesBoardWidget({
               void studioAgentController.refreshMediaAssets();
             }}
             onOpenSettings={() => openSettings('models')}
+            onReferenceInAiChat={handleReferenceInAiChat}
             onStatusNotice={(msg) => setStatusNotice(msg)}
             onActionError={(msg) => setActionError(msg)}
           />
@@ -1723,6 +1707,7 @@ export function PromptLanesBoardWidget({
               handleOpenSaveLocalAsModule(state.activeWork.draft.id, layerId)
             }
             onOpenBasePicker={() => setLayerPickerMode('add-base')}
+            onReferenceInAiChat={handleReferenceInAiChat}
           />
         )}
 
@@ -1812,7 +1797,10 @@ export function PromptLanesBoardWidget({
             }}
             onPreviewFrontend={handleStudioPreviewFrontend}
             onNavigateToMention={handleNavigateToMention}
-            onClose={() => setStudioAgentOpen(false)}
+            onClose={() => {
+              setStudioAgentOpen(false);
+              setPendingComposerInject(undefined);
+            }}
           />
         )}
       </div>
@@ -1829,7 +1817,14 @@ export function PromptLanesBoardWidget({
         estimatedPrefixTokens={state.estimatedPrefixTokens}
         onToggleExplorer={() => setExplorerOpen((prev) => !prev)}
         onToggleStackWorkbench={() => setStackWorkbenchOpen((prev) => !prev)}
-        onToggleStudioAgent={() => setStudioAgentOpen((prev) => !prev)}
+        onToggleStudioAgent={() => {
+          setStudioAgentOpen((prev) => {
+            if (prev) {
+              setPendingComposerInject(undefined);
+            }
+            return !prev;
+          });
+        }}
         onRetryAutoSave={() => {
           void flushAutoSave();
         }}

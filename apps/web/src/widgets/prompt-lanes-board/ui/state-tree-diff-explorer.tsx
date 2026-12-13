@@ -1,6 +1,7 @@
 import { useLocalization } from '@fluent/react';
 import {
   assertNever,
+  formatStateFieldMention,
   type JsonValue,
   type LayerId,
   type StateFieldSchema,
@@ -25,6 +26,7 @@ import {
   type TreeDiffResult,
   type TreeDiffStatus,
 } from '../model/tree-diff.ts';
+import { AiReferenceButton } from './ai-reference-button.tsx';
 
 export interface StateTreeDiffExplorerProps {
   readonly diff: TreeDiffResult;
@@ -32,6 +34,7 @@ export interface StateTreeDiffExplorerProps {
   readonly scope?: string;
   readonly defaultFilter?: 'all' | 'changes';
   readonly compact?: boolean;
+  readonly onReferenceStateField?: (mention: string) => void;
 }
 
 const MAX_INLINE_JSON_CHARS = 180;
@@ -169,6 +172,7 @@ interface TreeDiffNodeRowProps {
   readonly expandedPaths: ReadonlySet<string>;
   readonly layerTitles?: ReadonlyMap<LayerId, string>;
   readonly onTogglePath: (path: string) => void;
+  readonly onReferenceStateField?: (mention: string) => void;
 }
 
 function TreeDiffNodeRow({
@@ -177,6 +181,7 @@ function TreeDiffNodeRow({
   expandedPaths,
   layerTitles,
   onTogglePath,
+  onReferenceStateField,
 }: TreeDiffNodeRowProps) {
   const { l10n } = useLocalization();
   const hasChildren = node.children.length > 0;
@@ -349,6 +354,16 @@ function TreeDiffNodeRow({
                 {originTitle}
               </Badge>
             )}
+
+            {onReferenceStateField !== undefined && node.status !== 'removed' && (
+              <AiReferenceButton
+                mention={formatStateFieldMention(
+                  node.path,
+                  node.winningLayerId ?? node.originLayerId,
+                )}
+                onReference={onReferenceStateField}
+              />
+            )}
           </div>
         </div>
 
@@ -436,6 +451,7 @@ function TreeDiffNodeRow({
               expandedPaths={expandedPaths}
               {...(layerTitles !== undefined ? { layerTitles } : {})}
               onTogglePath={onTogglePath}
+              {...(onReferenceStateField !== undefined ? { onReferenceStateField } : {})}
             />
           ))}
         </ul>
@@ -450,6 +466,7 @@ export function StateTreeDiffExplorer({
   scope = 'state',
   defaultFilter = 'all',
   compact = false,
+  onReferenceStateField,
 }: StateTreeDiffExplorerProps) {
   const { l10n } = useLocalization();
   const [filterMode, setFilterMode] = useState<'all' | 'changes'>(defaultFilter);
@@ -621,6 +638,7 @@ export function StateTreeDiffExplorer({
               expandedPaths={expandedPaths}
               {...(layerTitles !== undefined ? { layerTitles } : {})}
               onTogglePath={handleTogglePath}
+              {...(onReferenceStateField !== undefined ? { onReferenceStateField } : {})}
             />
           ))}
         </ul>

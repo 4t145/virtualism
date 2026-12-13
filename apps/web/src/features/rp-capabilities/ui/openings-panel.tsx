@@ -1,12 +1,13 @@
 import { useLocalization } from '@fluent/react';
 import {
+  formatOpeningMention,
   type JsonObject,
   jsonObjectSchema,
   type LayerOpeningDef,
   type NarrativeSegment,
   readOpeningsCapability,
 } from '@virtualism/shared';
-import { Pencil, Play, Plus, Trash2, X } from 'lucide-react';
+import { AtSign, Pencil, Play, Plus, Trash2, X } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { formatFluentAttribute, formatFluentMessage } from '../../../shared/i18n.ts';
 import type { StudioCapabilityPanelProps } from '../../../shared/studio-extensions.ts';
@@ -63,10 +64,12 @@ function makeDefaultOpeningForm(nextIndex: number): OpeningFormState {
  */
 export function OpeningsCapabilityPanel({
   layerKind,
+  layerId,
   config,
   readOnly = false,
   onChangeConfig,
   onPromoteToRecipe,
+  onReferenceInAiChat,
 }: StudioCapabilityPanelProps) {
   const { l10n } = useLocalization();
   const [addingOpening, setAddingOpening] = useState(false);
@@ -85,17 +88,48 @@ export function OpeningsCapabilityPanel({
           </p>
         ) : (
           <ul className="space-y-1.5">
-            {openingsList.map((opening) => (
-              <li
-                key={opening.id}
-                className="rounded border border-border-subtle bg-surface-panel px-2.5 py-1.5"
-              >
-                <div className="font-medium text-fg-primary">{opening.title}</div>
-                <p className="line-clamp-2 text-[11px] text-fg-muted">
-                  {opening.segments.map((seg) => seg.markdown).join(' ')}
-                </p>
-              </li>
-            ))}
+            {openingsList.map((opening) => {
+              const openingMention = formatOpeningMention(opening.id, layerId);
+              return (
+                <li
+                  key={opening.id}
+                  data-opening-row={opening.id}
+                  className="rounded border border-border-subtle bg-surface-panel px-2.5 py-1.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0 truncate font-medium text-fg-primary">
+                      {opening.title}
+                    </div>
+                    {onReferenceInAiChat !== undefined && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        className="h-6 w-6 shrink-0 text-fg-muted hover:text-accent-primary"
+                        data-reference-mention={openingMention}
+                        aria-label={formatFluentMessage(
+                          l10n,
+                          'common-action-reference-in-ai-aria',
+                          { mention: openingMention },
+                        )}
+                        title={formatFluentMessage(l10n, 'common-action-reference-in-ai-aria', {
+                          mention: openingMention,
+                        })}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          onReferenceInAiChat(openingMention);
+                        }}
+                      >
+                        <AtSign className="h-3 w-3" aria-hidden="true" />
+                      </Button>
+                    )}
+                  </div>
+                  <p className="line-clamp-2 text-[11px] text-fg-muted">
+                    {opening.segments.map((seg) => seg.markdown).join(' ')}
+                  </p>
+                </li>
+              );
+            })}
           </ul>
         )}
       </div>
@@ -521,6 +555,27 @@ export function OpeningsCapabilityPanel({
                 </p>
               </div>
               <div className="flex shrink-0 items-center gap-0.5">
+                {onReferenceInAiChat !== undefined && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="h-6 w-6 text-fg-muted hover:text-accent-primary"
+                    data-reference-mention={formatOpeningMention(opening.id, layerId)}
+                    aria-label={formatFluentMessage(l10n, 'common-action-reference-in-ai-aria', {
+                      mention: formatOpeningMention(opening.id, layerId),
+                    })}
+                    title={formatFluentMessage(l10n, 'common-action-reference-in-ai-aria', {
+                      mention: formatOpeningMention(opening.id, layerId),
+                    })}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      onReferenceInAiChat(formatOpeningMention(opening.id, layerId));
+                    }}
+                  >
+                    <AtSign className="h-3 w-3" aria-hidden="true" />
+                  </Button>
+                )}
                 <Button
                   variant="ghost"
                   size="icon"

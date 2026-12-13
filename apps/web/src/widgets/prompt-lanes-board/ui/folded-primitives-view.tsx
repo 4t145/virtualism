@@ -3,6 +3,9 @@ import {
   type CapabilityConfigValue,
   DEFAULT_LAYER_SECTION_SLOT,
   type FoldedLayerComposition,
+  formatScriptMention,
+  formatTableMention,
+  formatUiMention,
   type LayerId,
   type LayerProvenanceEntry,
   type LayerSectionPatch,
@@ -47,6 +50,7 @@ import {
   type TreeDiffResult,
   type TriggerDiffEntry,
 } from '../model/tree-diff.ts';
+import { AiReferenceButton } from './ai-reference-button.tsx';
 import { CapabilitiesHostEditor } from './editors/capabilities-host-editor.tsx';
 import {
   type SectionAnchorOption,
@@ -89,7 +93,8 @@ export interface FoldedPrimitivesViewProps {
   readonly onPromoteToRecipe?: () => void;
   readonly onOpenFullFrontendPreview?: (surface: SandboxUiSurfaceDef) => void;
   readonly onJumpToEditSandboxUi?: () => void;
-  readonly onRequestAiFullStageDesign?: (targetLayerId?: LayerId) => void;
+  readonly sandboxUiSourceLayerId?: LayerId;
+  readonly onReferenceInAiChat?: (mention: string) => void;
 }
 
 function isStudioPrimitiveKey(value: string): value is StudioPrimitiveKey {
@@ -136,7 +141,8 @@ export function FoldedPrimitivesView({
   onPromoteToRecipe,
   onOpenFullFrontendPreview,
   onJumpToEditSandboxUi,
-  onRequestAiFullStageDesign,
+  sandboxUiSourceLayerId,
+  onReferenceInAiChat,
 }: FoldedPrimitivesViewProps) {
   const { l10n } = useLocalization();
   const { service: studioService } = useTavernStudioState();
@@ -426,6 +432,7 @@ export function FoldedPrimitivesView({
                   <SectionCard
                     key={section.id}
                     section={section}
+                    layerId={selfDraft.id}
                     {...(prov !== undefined ? { provenance: prov } : {})}
                     {...(diff !== undefined ? { sectionDiff: diff } : {})}
                     {...(layerTitles !== undefined ? { layerTitles } : {})}
@@ -434,6 +441,7 @@ export function FoldedPrimitivesView({
                     onEdit={openEditSectionDialog}
                     onSuppress={onSuppressSection}
                     onRevertSelf={onRestoreSection}
+                    {...(onReferenceInAiChat !== undefined ? { onReferenceInAiChat } : {})}
                   />
                 );
               })}
@@ -502,6 +510,7 @@ export function FoldedPrimitivesView({
                   <TriggerCard
                     key={trigger.id}
                     trigger={trigger}
+                    layerId={selfDraft.id}
                     {...(prov !== undefined ? { provenance: prov } : {})}
                     {...(diff !== undefined ? { triggerDiff: diff } : {})}
                     {...(layerTitles !== undefined ? { layerTitles } : {})}
@@ -509,6 +518,7 @@ export function FoldedPrimitivesView({
                     onEdit={openEditTriggerDialog}
                     onSuppress={onSuppressTrigger}
                     onRevertSelf={onRestoreTrigger}
+                    {...(onReferenceInAiChat !== undefined ? { onReferenceInAiChat } : {})}
                   />
                 );
               })}
@@ -603,6 +613,9 @@ export function FoldedPrimitivesView({
               diff={stateTreeDiff}
               {...(layerTitles !== undefined ? { layerTitles } : {})}
               scope="folded-state"
+              {...(onReferenceInAiChat !== undefined
+                ? { onReferenceStateField: onReferenceInAiChat }
+                : {})}
             />
           )}
 
@@ -632,18 +645,36 @@ export function FoldedPrimitivesView({
                 </Badge>
               </div>
               <div className="space-y-2">
-                {foldedTables.map(([tableKey, tableData]) => (
-                  <CollapsiblePanel key={tableKey} title={tableKey} defaultOpen={false}>
-                    <div className="max-h-48 overflow-auto">
-                      <TavernJsonTree
-                        data={tableData}
-                        label={tableKey}
-                        copyable={true}
-                        expandTopLevel={true}
-                      />
-                    </div>
-                  </CollapsiblePanel>
-                ))}
+                {foldedTables.map(([tableKey, tableData]) => {
+                  const tableSourceLayerId =
+                    folded.provenance.tables?.[tableKey]?.winningLayerId ?? selfDraft.id;
+                  return (
+                    <CollapsiblePanel
+                      key={tableKey}
+                      title={tableKey}
+                      defaultOpen={false}
+                      {...(onReferenceInAiChat !== undefined
+                        ? {
+                            headerActions: (
+                              <AiReferenceButton
+                                mention={formatTableMention(tableKey, tableSourceLayerId)}
+                                onReference={onReferenceInAiChat}
+                              />
+                            ),
+                          }
+                        : {})}
+                    >
+                      <div className="max-h-48 overflow-auto">
+                        <TavernJsonTree
+                          data={tableData}
+                          label={tableKey}
+                          copyable={true}
+                          expandTopLevel={true}
+                        />
+                      </div>
+                    </CollapsiblePanel>
+                  );
+                })}
               </div>
             </div>
           )}
@@ -662,9 +693,21 @@ export function FoldedPrimitivesView({
               </div>
               <div className="flex flex-wrap gap-1.5">
                 {foldedScripts.map((script) => (
-                  <Badge key={script.id} variant="accent" className="font-mono text-[11px]">
-                    {script.id}
-                  </Badge>
+                  <span key={script.id} className="inline-flex items-center gap-0.5">
+                    <Badge variant="accent" className="font-mono text-[11px]">
+                      {script.id}
+                    </Badge>
+                    {onReferenceInAiChat !== undefined && (
+                      <AiReferenceButton
+                        mention={formatScriptMention(
+                          script.id,
+                          folded.provenance.scripts?.[script.id]?.winningLayerId ?? selfDraft.id,
+                        )}
+                        onReference={onReferenceInAiChat}
+                        className="h-5 w-5"
+                      />
+                    )}
+                  </span>
                 ))}
               </div>
             </div>
@@ -672,7 +715,7 @@ export function FoldedPrimitivesView({
 
           {folded.sandboxUi !== undefined ? (
             <div className="space-y-2">
-              {onRequestAiFullStageDesign !== undefined && (
+              {onReferenceInAiChat !== undefined && (
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border-subtle bg-surface-canvas px-3 py-2">
                   <div className="flex min-w-0 items-center gap-1.5 font-medium text-fg-primary">
                     <LayoutPanelTop
@@ -683,19 +726,11 @@ export function FoldedPrimitivesView({
                       {formatFluentMessage(l10n, 'lanes-sandbox-ui-heading')}
                     </span>
                   </div>
-                  <Button
-                    type="button"
-                    variant="default"
-                    size="sm"
-                    className="h-7 shrink-0 px-2.5 text-xs"
-                    data-ai-design-full-stage="true"
-                    onClick={() => onRequestAiFullStageDesign()}
-                  >
-                    <Sparkles className="h-3 w-3" aria-hidden="true" />
-                    <span>
-                      {formatFluentMessage(l10n, 'lanes-sandbox-ui-ai-upgrade-full-stage-btn')}
-                    </span>
-                  </Button>
+                  <AiReferenceButton
+                    variant="labeled"
+                    mention={formatUiMention(sandboxUiSourceLayerId ?? selfDraft.id)}
+                    onReference={onReferenceInAiChat}
+                  />
                 </div>
               )}
               <SandboxPreviewWorkbench
@@ -732,21 +767,6 @@ export function FoldedPrimitivesView({
                 </div>
               </div>
               <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                {onRequestAiFullStageDesign !== undefined && (
-                  <Button
-                    type="button"
-                    variant="default"
-                    size="sm"
-                    className="h-7 shrink-0 px-2.5 text-xs"
-                    data-ai-design-full-stage="true"
-                    onClick={() => onRequestAiFullStageDesign()}
-                  >
-                    <Sparkles className="h-3 w-3" aria-hidden="true" />
-                    <span>
-                      {formatFluentMessage(l10n, 'lanes-sandbox-ui-ai-design-full-stage-btn')}
-                    </span>
-                  </Button>
-                )}
                 {onJumpToEditSandboxUi !== undefined && (
                   <Button
                     type="button"
@@ -799,6 +819,7 @@ export function FoldedPrimitivesView({
             onMaskCapability={onMaskCapability}
             onRemoveCapabilityKey={onRemoveCapabilityKey}
             {...(onPromoteToRecipe !== undefined ? { onPromoteToRecipe } : {})}
+            {...(onReferenceInAiChat !== undefined ? { onReferenceInAiChat } : {})}
           />
 
           {removedCapDiffs.length > 0 && (

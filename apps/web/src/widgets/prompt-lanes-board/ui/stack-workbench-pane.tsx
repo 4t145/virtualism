@@ -6,6 +6,8 @@ import {
 import { useLocalization } from '@fluent/react';
 import {
   assertNever,
+  formatLayerMention,
+  formatProjectMention,
   isProjectLocalLayer,
   type LayerId,
   type PromptLayerDef,
@@ -35,6 +37,7 @@ import {
   type StackTreeNode,
 } from '../model/geometric-matrix.ts';
 import { hasOwnLayerPatches, type StudioStackFocus } from '../model/layer-algebra-store.ts';
+import { AiReferenceButton } from './ai-reference-button.tsx';
 
 export type StackDropEdge = 'top' | 'bottom';
 
@@ -57,6 +60,7 @@ export interface StackWorkbenchPaneProps {
   readonly onCreateProjectLocalLayer?: () => Promise<void>;
   readonly onSaveSelfAsModule?: () => void;
   readonly onSaveLocalLayerAsModule?: (layerId: LayerId) => void;
+  readonly onReferenceInAiChat?: (mention: string) => void;
   readonly onOpenBasePicker: () => void;
 }
 
@@ -189,6 +193,7 @@ interface StackTreeBranchProps {
   readonly onReorderBaseLayer: (sourceLayerId: LayerId, targetIndex: number) => void;
   readonly onRemoveBaseLayer: (layerId: LayerId) => void;
   readonly onSaveLocalLayerAsModule?: (layerId: LayerId) => void;
+  readonly onReferenceInAiChat?: (mention: string) => void;
 }
 
 function StackTreeBranch({
@@ -204,6 +209,7 @@ function StackTreeBranch({
   onReorderBaseLayer,
   onRemoveBaseLayer,
   onSaveLocalLayerAsModule,
+  onReferenceInAiChat,
 }: StackTreeBranchProps) {
   const { l10n } = useLocalization();
   const rowRef = useRef<HTMLDivElement | null>(null);
@@ -436,64 +442,77 @@ function StackTreeBranch({
           </div>
         </button>
 
-        {node.isExplicit && (
-          <div className="flex shrink-0 items-center gap-0.5">
-            {isOwnedLocal && onSaveLocalLayerAsModule !== undefined && (
+        <div className="flex shrink-0 items-center gap-0.5">
+          {onReferenceInAiChat !== undefined && (
+            <AiReferenceButton
+              mention={formatLayerMention(node.layerId)}
+              onReference={onReferenceInAiChat}
+            />
+          )}
+          {node.isExplicit && (
+            <>
+              {isOwnedLocal && onSaveLocalLayerAsModule !== undefined && (
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="h-6 w-6"
+                  data-stack-save-local-module={node.layerId}
+                  aria-label={formatFluentAttribute(
+                    l10n,
+                    'lanes-stack-save-local-module-aria',
+                    'aria-label',
+                    { title: nodeDisplayTitle },
+                  )}
+                  title={formatFluentAttribute(
+                    l10n,
+                    'lanes-stack-save-local-module-aria',
+                    'title',
+                    {
+                      title: nodeDisplayTitle,
+                    },
+                  )}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onSaveLocalLayerAsModule(node.layerId);
+                  }}
+                >
+                  <Share2 className="h-3 w-3 text-accent-primary" aria-hidden="true" />
+                </Button>
+              )}
               <Button
                 variant="ghost"
                 size="icon"
                 className="h-6 w-6"
-                data-stack-save-local-module={node.layerId}
-                aria-label={formatFluentAttribute(
-                  l10n,
-                  'lanes-stack-save-local-module-aria',
-                  'aria-label',
-                  { title: nodeDisplayTitle },
-                )}
-                title={formatFluentAttribute(l10n, 'lanes-stack-save-local-module-aria', 'title', {
-                  title: nodeDisplayTitle,
-                })}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  onSaveLocalLayerAsModule(node.layerId);
-                }}
+                disabled={!canMoveUp}
+                aria-label={formatFluentAttribute(l10n, 'lanes-stack-move-higher', 'aria-label')}
+                title={formatFluentAttribute(l10n, 'lanes-stack-move-higher', 'title')}
+                onClick={() => onMoveBaseLayer(node.layerId, 'up')}
               >
-                <Share2 className="h-3 w-3 text-accent-primary" aria-hidden="true" />
+                <ArrowUp className="h-3 w-3" aria-hidden="true" />
               </Button>
-            )}
-            <Button
-              variant="ghost"
-              size="icon"
-              className="h-6 w-6"
-              disabled={!canMoveUp}
-              aria-label={formatFluentAttribute(l10n, 'lanes-stack-move-higher', 'aria-label')}
-              title={formatFluentAttribute(l10n, 'lanes-stack-move-higher', 'title')}
-              onClick={() => onMoveBaseLayer(node.layerId, 'up')}
-            >
-              <ArrowUp className="h-3 w-3" aria-hidden="true" />
-            </Button>
-            <Button
-              variant="ghost"
-              size="icon"
-              className="h-6 w-6"
-              disabled={!canMoveDown}
-              aria-label={formatFluentAttribute(l10n, 'lanes-stack-move-lower', 'aria-label')}
-              title={formatFluentAttribute(l10n, 'lanes-stack-move-lower', 'title')}
-              onClick={() => onMoveBaseLayer(node.layerId, 'down')}
-            >
-              <ArrowDown className="h-3 w-3" aria-hidden="true" />
-            </Button>
-            <Button
-              variant="ghost"
-              size="icon"
-              className="h-6 w-6"
-              aria-label={formatFluentAttribute(l10n, 'lanes-stack-remove-layer', 'aria-label')}
-              onClick={() => onRemoveBaseLayer(node.layerId)}
-            >
-              <X className="h-3 w-3 text-status-danger" aria-hidden="true" />
-            </Button>
-          </div>
-        )}
+              <Button
+                variant="ghost"
+                size="icon"
+                className="h-6 w-6"
+                disabled={!canMoveDown}
+                aria-label={formatFluentAttribute(l10n, 'lanes-stack-move-lower', 'aria-label')}
+                title={formatFluentAttribute(l10n, 'lanes-stack-move-lower', 'title')}
+                onClick={() => onMoveBaseLayer(node.layerId, 'down')}
+              >
+                <ArrowDown className="h-3 w-3" aria-hidden="true" />
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="h-6 w-6"
+                aria-label={formatFluentAttribute(l10n, 'lanes-stack-remove-layer', 'aria-label')}
+                onClick={() => onRemoveBaseLayer(node.layerId)}
+              >
+                <X className="h-3 w-3 text-status-danger" aria-hidden="true" />
+              </Button>
+            </>
+          )}
+        </div>
       </div>
 
       {hasChildren && !isCollapsed && (
@@ -513,6 +532,7 @@ function StackTreeBranch({
               onReorderBaseLayer={onReorderBaseLayer}
               onRemoveBaseLayer={onRemoveBaseLayer}
               {...(onSaveLocalLayerAsModule !== undefined ? { onSaveLocalLayerAsModule } : {})}
+              {...(onReferenceInAiChat !== undefined ? { onReferenceInAiChat } : {})}
             />
           ))}
         </ul>
@@ -540,6 +560,7 @@ export function StackWorkbenchPane({
   onCreateProjectLocalLayer,
   onSaveSelfAsModule,
   onSaveLocalLayerAsModule,
+  onReferenceInAiChat,
   onOpenBasePicker,
 }: StackWorkbenchPaneProps) {
   const { l10n } = useLocalization();
@@ -685,26 +706,37 @@ export function StackWorkbenchPane({
                 <FourDotStrip occupancy={selfOccupancy} />
               </div>
             </button>
-            {canSaveSelf && (
-              <Button
-                variant="ghost"
-                size="icon"
-                className="h-6 w-6 shrink-0 text-accent-primary hover:bg-surface-canvas"
-                data-stack-save-self-module="true"
-                aria-label={formatFluentAttribute(
-                  l10n,
-                  'lanes-stack-save-self-module-aria',
-                  'aria-label',
-                )}
-                title={formatFluentAttribute(l10n, 'lanes-stack-save-self-module-aria', 'title')}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  onSaveSelfAsModule();
-                }}
-              >
-                <PackagePlus className="h-3.5 w-3.5" aria-hidden="true" />
-              </Button>
-            )}
+            <div className="flex shrink-0 items-center gap-0.5">
+              {onReferenceInAiChat !== undefined && (
+                <AiReferenceButton
+                  mention={
+                    isProjectRoot ? formatProjectMention(draft.id) : formatLayerMention(draft.id)
+                  }
+                  onReference={onReferenceInAiChat}
+                  className="hover:bg-surface-canvas"
+                />
+              )}
+              {canSaveSelf && (
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="h-6 w-6 shrink-0 text-accent-primary hover:bg-surface-canvas"
+                  data-stack-save-self-module="true"
+                  aria-label={formatFluentAttribute(
+                    l10n,
+                    'lanes-stack-save-self-module-aria',
+                    'aria-label',
+                  )}
+                  title={formatFluentAttribute(l10n, 'lanes-stack-save-self-module-aria', 'title')}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onSaveSelfAsModule();
+                  }}
+                >
+                  <PackagePlus className="h-3.5 w-3.5" aria-hidden="true" />
+                </Button>
+              )}
+            </div>
           </div>
         </div>
 
@@ -803,6 +835,7 @@ export function StackWorkbenchPane({
                     {...(onSaveLocalLayerAsModule !== undefined
                       ? { onSaveLocalLayerAsModule }
                       : {})}
+                    {...(onReferenceInAiChat !== undefined ? { onReferenceInAiChat } : {})}
                   />
                 ))}
               </ul>

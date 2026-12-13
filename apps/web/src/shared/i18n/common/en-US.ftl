@@ -18,6 +18,8 @@ common-action-remove = Remove
 common-action-enable = Enable
 common-action-disable = Disable
 common-action-loading = Loading…
+common-action-reference-in-ai = Reference in AI Chat
+common-action-reference-in-ai-aria = Reference { $mention } in AI Chat
 
 common-status-ready = Ready
 common-status-running = Streaming

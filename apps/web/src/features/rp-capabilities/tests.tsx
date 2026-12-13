@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { LocalizationProvider } from '@fluent/react';
-import { cleanup, fireEvent, render, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import {
   BUILTIN_CAPABILITY_IDS,
   type CapabilityConfigValue,
@@ -9,6 +9,7 @@ import {
   type JsonObject,
   parseCasSha256,
   parseCharacterId,
+  parseLayerId,
   readCastCapability,
   VIRTUALISM_RPC_SCHEMAS,
 } from '@virtualism/shared';
@@ -26,6 +27,7 @@ import {
   buildImageGenCapabilityConfig,
   CastCapabilityPanel,
   ImageGenCapabilityPanel,
+  OpeningsCapabilityPanel,
   registerBuiltInRpCapabilities,
 } from '../rp-capabilities.ts';
 import rpCapsEnUs from './i18n/en-US.ftl';
@@ -69,6 +71,19 @@ function createRpCapabilitiesTestEnv(options?: {
                   baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
                   model: 'gemini-2.5-flash-image',
                   apiKeyEnv: 'GEMINI_API_KEY',
+                },
+                builtin: true,
+                credentialConfigured: true,
+                ready: true,
+              },
+              {
+                route: {
+                  id: 'local-comfyui',
+                  label: 'Local ComfyUI',
+                  protocol: 'comfyui',
+                  enabled: true,
+                  baseUrl: 'http://127.0.0.1:8188',
+                  model: 'flux-dev.safetensors',
                 },
                 builtin: true,
                 credentialConfigured: true,
@@ -129,7 +144,7 @@ afterEach(() => {
 });
 
 describe('features/rp-capabilities image-gen & cast avatar AI generation', () => {
-  it('registers built-in image-gen capability and edits stylePrompt, defaultAspectRatio, maxImagesPerTurn, and routeId', () => {
+  it('registers built-in image-gen capability and edits stylePrompt, defaultAspectRatio, maxImagesPerTurn, routeId dropdown, and @image-model reference button', async () => {
     const env = createRpCapabilitiesTestEnv();
     const disposeCaps = registerBuiltInRpCapabilities(env.studio, env.i18n);
     try {
@@ -144,18 +159,22 @@ describe('features/rp-capabilities image-gen & cast avatar AI generation', () =>
         maxImagesPerTurn: 2,
       };
       const updates: CapabilityConfigValue[] = [];
+      const referencedMentions: string[] = [];
 
       const view = render(
         <LocalizationProvider l10n={env.l10n}>
-          <ImageGenCapabilityPanel
-            capabilityId={BUILTIN_CAPABILITY_IDS.imageGen}
-            layerKind="vrecipe"
-            config={currentConfig}
-            onChangeConfig={(next) => {
-              currentConfig = next;
-              updates.push(next);
-            }}
-          />
+          <TavernShellProvider value={env.shell}>
+            <ImageGenCapabilityPanel
+              capabilityId={BUILTIN_CAPABILITY_IDS.imageGen}
+              layerKind="vrecipe"
+              config={currentConfig}
+              onReferenceInAiChat={(mention) => referencedMentions.push(mention)}
+              onChangeConfig={(next) => {
+                currentConfig = next;
+                updates.push(next);
+              }}
+            />
+          </TavernShellProvider>
         </LocalizationProvider>,
       );
 
@@ -178,11 +197,27 @@ describe('features/rp-capabilities image-gen & cast avatar AI generation', () =>
       }
       expect(updates[1]).toMatchObject({ maxImagesPerTurn: 8 });
 
-      const routeInput = view.container.querySelector('[data-image-gen-cap-route="true"]');
-      if (routeInput instanceof HTMLInputElement) {
-        fireEvent.change(routeInput, { target: { value: 'local-comfyui' } });
+      // Default auto route reference button injects @image-model:auto
+      const autoRefBtn = view.container.querySelector(
+        '[data-reference-mention="@image-model:auto"]',
+      );
+      expect(autoRefBtn instanceof HTMLButtonElement).toBe(true);
+      if (autoRefBtn instanceof HTMLButtonElement) {
+        fireEvent.click(autoRefBtn);
       }
-      expect(updates[2]).toMatchObject({ routeId: 'local-comfyui' });
+      expect(referencedMentions).toEqual(['@image-model:auto']);
+
+      // Route dropdown loads configured routes from imageGen/getConfig and selects local-comfyui
+      const routeTrigger = view.container.querySelector('[data-image-gen-cap-route="true"]');
+      expect(routeTrigger instanceof HTMLElement).toBe(true);
+      if (routeTrigger instanceof HTMLElement) {
+        fireEvent.keyDown(routeTrigger, { key: 'ArrowDown' });
+      }
+      const comfyOption = await screen.findByRole('option', { name: /Local ComfyUI/ });
+      fireEvent.click(comfyOption);
+      await waitFor(() => {
+        expect(updates[2]).toMatchObject({ routeId: 'local-comfyui' });
+      });
 
       expect(
         buildImageGenCapabilityConfig(
@@ -191,28 +226,154 @@ describe('features/rp-capabilities image-gen & cast avatar AI generation', () =>
         ),
       ).toEqual({});
 
-      // Read-only summary view
+      // Read-only summary view also exposes @image-model:<routeId> reference button
       view.rerender(
         <LocalizationProvider l10n={env.l10n}>
-          <ImageGenCapabilityPanel
-            capabilityId={BUILTIN_CAPABILITY_IDS.imageGen}
-            layerKind="vrecipe"
-            config={{
-              stylePrompt: 'cinematic oil painting',
-              defaultAspectRatio: '3:4',
-              maxImagesPerTurn: 4,
-              routeId: 'local-comfyui',
-            }}
-            readOnly={true}
-            onChangeConfig={() => undefined}
-          />
+          <TavernShellProvider value={env.shell}>
+            <ImageGenCapabilityPanel
+              capabilityId={BUILTIN_CAPABILITY_IDS.imageGen}
+              layerKind="vrecipe"
+              config={{
+                stylePrompt: 'cinematic oil painting',
+                defaultAspectRatio: '3:4',
+                maxImagesPerTurn: 4,
+                routeId: 'local-comfyui',
+              }}
+              readOnly={true}
+              onReferenceInAiChat={(mention) => referencedMentions.push(mention)}
+              onChangeConfig={() => undefined}
+            />
+          </TavernShellProvider>
         </LocalizationProvider>,
       );
       expect(view.container.textContent).toContain('cinematic oil painting');
       expect(view.container.textContent).toContain('3:4');
       expect(view.container.textContent).toContain('local-comfyui');
+      const readonlyRefBtn = view.container.querySelector(
+        '[data-reference-mention="@image-model:local-comfyui"]',
+      );
+      expect(readonlyRefBtn instanceof HTMLButtonElement).toBe(true);
+      if (readonlyRefBtn instanceof HTMLButtonElement) {
+        fireEvent.click(readonlyRefBtn);
+      }
+      expect(referencedMentions).toEqual(['@image-model:auto', '@image-model:local-comfyui']);
     } finally {
       disposeCaps();
+      env.dispose();
+    }
+  });
+
+  it('exposes uniform AI reference buttons on Cast actors and Openings in both editable and read-only views', () => {
+    const env = createRpCapabilitiesTestEnv();
+    const layerId = parseLayerId('proj-harbor');
+    const mentions: string[] = [];
+    try {
+      const castConfig: CapabilityConfigValue = {
+        actors: {
+          elena: {
+            id: 'elena',
+            name: '艾琳娜',
+            presentation: {},
+          },
+        },
+      };
+      const openingsConfig: CapabilityConfigValue = {
+        items: {
+          'opening-rain': {
+            id: 'opening-rain',
+            title: '雨夜归港',
+            segments: [
+              { kind: 'narration', id: 'seg-1', markdown: '雨滴敲打着船舷。', closed: true },
+            ],
+          },
+        },
+      };
+
+      const castView = render(
+        <LocalizationProvider l10n={env.l10n}>
+          <TavernShellProvider value={env.shell}>
+            <CastCapabilityPanel
+              capabilityId={BUILTIN_CAPABILITY_IDS.cast}
+              layerKind="vrecipe"
+              layerId={layerId}
+              config={castConfig}
+              onReferenceInAiChat={(mention) => mentions.push(mention)}
+              onChangeConfig={() => undefined}
+            />
+            <OpeningsCapabilityPanel
+              capabilityId={BUILTIN_CAPABILITY_IDS.openings}
+              layerKind="vrecipe"
+              layerId={layerId}
+              config={openingsConfig}
+              onReferenceInAiChat={(mention) => mentions.push(mention)}
+              onChangeConfig={() => undefined}
+            />
+          </TavernShellProvider>
+        </LocalizationProvider>,
+      );
+
+      const actorRef = castView.container.querySelector(
+        '[data-reference-mention="@actor:proj-harbor/elena"]',
+      );
+      const openingRef = castView.container.querySelector(
+        '[data-reference-mention="@opening:proj-harbor/opening-rain"]',
+      );
+      expect(actorRef instanceof HTMLButtonElement).toBe(true);
+      expect(openingRef instanceof HTMLButtonElement).toBe(true);
+      if (actorRef instanceof HTMLButtonElement) {
+        fireEvent.click(actorRef);
+      }
+      if (openingRef instanceof HTMLButtonElement) {
+        fireEvent.click(openingRef);
+      }
+
+      castView.rerender(
+        <LocalizationProvider l10n={env.l10n}>
+          <TavernShellProvider value={env.shell}>
+            <CastCapabilityPanel
+              capabilityId={BUILTIN_CAPABILITY_IDS.cast}
+              layerKind="vrecipe"
+              layerId={layerId}
+              config={castConfig}
+              readOnly={true}
+              onReferenceInAiChat={(mention) => mentions.push(mention)}
+              onChangeConfig={() => undefined}
+            />
+            <OpeningsCapabilityPanel
+              capabilityId={BUILTIN_CAPABILITY_IDS.openings}
+              layerKind="vrecipe"
+              layerId={layerId}
+              config={openingsConfig}
+              readOnly={true}
+              onReferenceInAiChat={(mention) => mentions.push(mention)}
+              onChangeConfig={() => undefined}
+            />
+          </TavernShellProvider>
+        </LocalizationProvider>,
+      );
+
+      const readonlyActorRef = castView.container.querySelector(
+        '[data-reference-mention="@actor:proj-harbor/elena"]',
+      );
+      const readonlyOpeningRef = castView.container.querySelector(
+        '[data-reference-mention="@opening:proj-harbor/opening-rain"]',
+      );
+      expect(readonlyActorRef instanceof HTMLButtonElement).toBe(true);
+      expect(readonlyOpeningRef instanceof HTMLButtonElement).toBe(true);
+      if (readonlyActorRef instanceof HTMLButtonElement) {
+        fireEvent.click(readonlyActorRef);
+      }
+      if (readonlyOpeningRef instanceof HTMLButtonElement) {
+        fireEvent.click(readonlyOpeningRef);
+      }
+
+      expect(mentions).toEqual([
+        '@actor:proj-harbor/elena',
+        '@opening:proj-harbor/opening-rain',
+        '@actor:proj-harbor/elena',
+        '@opening:proj-harbor/opening-rain',
+      ]);
+    } finally {
       env.dispose();
     }
   });

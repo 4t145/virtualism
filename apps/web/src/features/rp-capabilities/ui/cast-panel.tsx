@@ -3,9 +3,10 @@ import {
   type CastActorProfile,
   casAssetUriSchema,
   characterIdSchema,
+  formatActorMention,
   readCastCapability,
 } from '@virtualism/shared';
-import { Pencil, Plus, Sparkles, Trash2 } from 'lucide-react';
+import { AtSign, Pencil, Plus, Sparkles, Trash2 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { ImageGenDialog } from '../../../entities/image-gen.ts';
 import { formatFluentAttribute, formatFluentMessage } from '../../../shared/i18n.ts';
@@ -40,9 +41,11 @@ const EMPTY_ACTOR_FORM: ActorFormState = {
  * and `readOnly` inspection modes cleanly.
  */
 export function CastCapabilityPanel({
+  layerId,
   config,
   readOnly = false,
   onChangeConfig,
+  onReferenceInAiChat,
 }: StudioCapabilityPanelProps) {
   const { l10n } = useLocalization();
   const [addingActor, setAddingActor] = useState(false);
@@ -144,11 +147,41 @@ export function CastCapabilityPanel({
           <>
             {castActors.length > 0 && (
               <div className="flex flex-wrap gap-1.5">
-                {castActors.map((actor) => (
-                  <Badge key={actor.id} variant="muted">
-                    {actor.name}
-                  </Badge>
-                ))}
+                {castActors.map((actor) => {
+                  const actorMention = formatActorMention(actor.id, layerId);
+                  return (
+                    <div
+                      key={actor.id}
+                      data-cast-actor-row={actor.id}
+                      className="inline-flex items-center gap-0.5 rounded-md border border-border-subtle bg-surface-panel pl-2 pr-0.5 py-0.5"
+                    >
+                      <span className="text-[11px] font-medium text-fg-primary">{actor.name}</span>
+                      {onReferenceInAiChat !== undefined && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          className="h-5 w-5 text-fg-muted hover:text-accent-primary"
+                          data-reference-mention={actorMention}
+                          aria-label={formatFluentMessage(
+                            l10n,
+                            'common-action-reference-in-ai-aria',
+                            { mention: actorMention },
+                          )}
+                          title={formatFluentMessage(l10n, 'common-action-reference-in-ai-aria', {
+                            mention: actorMention,
+                          })}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            onReferenceInAiChat(actorMention);
+                          }}
+                        >
+                          <AtSign className="h-3 w-3" aria-hidden="true" />
+                        </Button>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             )}
             {castData.playerPersona !== undefined && (
@@ -333,6 +366,27 @@ export function CastCapabilityPanel({
               </div>
 
               <div className="flex shrink-0 items-center gap-0.5">
+                {onReferenceInAiChat !== undefined && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="h-6 w-6 text-fg-muted hover:text-accent-primary"
+                    data-reference-mention={formatActorMention(actor.id, layerId)}
+                    aria-label={formatFluentMessage(l10n, 'common-action-reference-in-ai-aria', {
+                      mention: formatActorMention(actor.id, layerId),
+                    })}
+                    title={formatFluentMessage(l10n, 'common-action-reference-in-ai-aria', {
+                      mention: formatActorMention(actor.id, layerId),
+                    })}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      onReferenceInAiChat(formatActorMention(actor.id, layerId));
+                    }}
+                  >
+                    <AtSign className="h-3 w-3" aria-hidden="true" />
+                  </Button>
+                )}
                 <Button
                   variant="ghost"
                   size="icon"

@@ -344,6 +344,36 @@ describe('entities/image-gen ImageGenSettingsCard', () => {
         ).not.toBeNull();
       });
 
+      // 1b. Copyable @image-model:<id> handle badge copies canonical mention to clipboard
+      const copiedTexts: string[] = [];
+      const originalClipboard = navigator.clipboard;
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: {
+          writeText: async (text: string) => {
+            copiedTexts.push(text);
+          },
+        },
+      });
+      try {
+        const mentionCopyBtn = container.querySelector(
+          '[data-copy-image-model-mention="google-gemini"]',
+        );
+        expect(mentionCopyBtn instanceof HTMLButtonElement).toBe(true);
+        expect(mentionCopyBtn?.textContent).toContain('@image-model:google-gemini');
+        if (mentionCopyBtn instanceof HTMLButtonElement) {
+          fireEvent.click(mentionCopyBtn);
+        }
+        await waitFor(() => {
+          expect(copiedTexts).toEqual(['@image-model:google-gemini']);
+        });
+      } finally {
+        Object.defineProperty(navigator, 'clipboard', {
+          configurable: true,
+          value: originalClipboard,
+        });
+      }
+
       // 2. Toggle local SD WebUI enabled via Switch
       const sdToggle = container.querySelector('[data-image-gen-route-toggle="local-sd-webui"]');
       expect(sdToggle).not.toBeNull();

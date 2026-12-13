@@ -25,6 +25,7 @@ export {
 } from './rp-capabilities/model/capability-config.ts';
 export { CastCapabilityPanel } from './rp-capabilities/ui/cast-panel.tsx';
 export { ImageGenCapabilityPanel } from './rp-capabilities/ui/image-gen-panel.tsx';
+export { OpeningsCapabilityPanel } from './rp-capabilities/ui/openings-panel.tsx';
 
 const DramaXmlCapabilityPanel = createToggleCapabilityPanel({
   descriptionMessageId: 'rp-cap-drama-xml-desc',

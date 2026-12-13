@@ -1,6 +1,12 @@
 import { useLocalization } from '@fluent/react';
 import {
   foldLayerStack,
+  formatScriptMention,
+  formatSectionMention,
+  formatStateFieldMention,
+  formatTableMention,
+  formatTriggerMention,
+  formatUiMention,
   type LayerId,
   type PromptLayerDef,
   type SandboxUiSurfaceDef,
@@ -12,6 +18,7 @@ import {
   Database,
   ExternalLink,
   Folder,
+  LayoutPanelTop,
   Lock,
   PackagePlus,
   Puzzle,
@@ -33,6 +40,7 @@ import {
 import { resolveLayerKind } from '../model/folder-tags.ts';
 import type { StudioPrimitiveKey } from '../model/geometric-matrix.ts';
 import { resolveLayerDisplayTitle } from '../model/tree-diff.ts';
+import { AiReferenceButton } from './ai-reference-button.tsx';
 import { CapabilitiesHostEditor } from './editors/capabilities-host-editor.tsx';
 import { ExpandablePromptBody } from './expandable-prompt-body.tsx';
 import { SandboxPreviewWorkbench } from './sandbox-preview-workbench.tsx';
@@ -49,6 +57,7 @@ export interface BaseLayerReadonlyViewProps {
   readonly onSaveAsModule?: (layer: PromptLayerDef) => void;
   readonly onOpenStandalone: (layerId: LayerId) => void;
   readonly onOpenFullFrontendPreview?: (surface: SandboxUiSurfaceDef) => void;
+  readonly onReferenceInAiChat?: (mention: string) => void;
 }
 
 function isStudioPrimitiveKey(value: string): value is StudioPrimitiveKey {
@@ -76,6 +85,7 @@ export function BaseLayerReadonlyView({
   onSaveAsModule,
   onOpenStandalone,
   onOpenFullFrontendPreview,
+  onReferenceInAiChat,
 }: BaseLayerReadonlyViewProps) {
   const { l10n } = useLocalization();
 
@@ -292,33 +302,41 @@ export function BaseLayerReadonlyView({
                       data-readonly-section={secId}
                       className="space-y-1.5 rounded-lg border border-border-subtle bg-surface-canvas p-3"
                     >
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="truncate font-mono font-semibold text-fg-primary">
-                          {patch.title ?? secId}
-                        </span>
-                        <SectionPositionBadges
-                          {...(patch.slot !== undefined ? { slot: patch.slot } : {})}
-                          {...(patch.order !== undefined ? { legacyOrder: patch.order } : {})}
-                          {...(patch.before !== undefined ? { before: patch.before } : {})}
-                          {...(patch.after !== undefined ? { after: patch.after } : {})}
-                        />
-                        <Badge
-                          variant={mode === 'replace' ? 'accent' : 'warning'}
-                          className="text-[10px]"
-                        >
-                          {formatFluentMessage(
-                            l10n,
-                            mode === 'append'
-                              ? 'lanes-prov-action-append'
-                              : mode === 'prepend'
-                                ? 'lanes-prov-action-prepend'
-                                : 'lanes-prov-action-replace',
-                          )}
-                        </Badge>
-                        {patch.actor !== undefined && (
-                          <Badge variant="muted" className="font-mono text-[10px]">
-                            {patch.actor}
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                          <span className="truncate font-mono font-semibold text-fg-primary">
+                            {patch.title ?? secId}
+                          </span>
+                          <SectionPositionBadges
+                            {...(patch.slot !== undefined ? { slot: patch.slot } : {})}
+                            {...(patch.order !== undefined ? { legacyOrder: patch.order } : {})}
+                            {...(patch.before !== undefined ? { before: patch.before } : {})}
+                            {...(patch.after !== undefined ? { after: patch.after } : {})}
+                          />
+                          <Badge
+                            variant={mode === 'replace' ? 'accent' : 'warning'}
+                            className="text-[10px]"
+                          >
+                            {formatFluentMessage(
+                              l10n,
+                              mode === 'append'
+                                ? 'lanes-prov-action-append'
+                                : mode === 'prepend'
+                                  ? 'lanes-prov-action-prepend'
+                                  : 'lanes-prov-action-replace',
+                            )}
                           </Badge>
+                          {patch.actor !== undefined && (
+                            <Badge variant="muted" className="font-mono text-[10px]">
+                              {patch.actor}
+                            </Badge>
+                          )}
+                        </div>
+                        {onReferenceInAiChat !== undefined && (
+                          <AiReferenceButton
+                            mention={formatSectionMention(secId, layer.id)}
+                            onReference={onReferenceInAiChat}
+                          />
                         )}
                       </div>
                       {patch.title !== undefined && patch.title !== secId && (
@@ -367,22 +385,30 @@ export function BaseLayerReadonlyView({
                       data-readonly-trigger={trigId}
                       className="space-y-1.5 rounded-lg border border-border-subtle bg-surface-canvas p-3"
                     >
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="truncate font-mono font-semibold text-fg-primary">
-                          {trigId}
-                        </span>
-                        <Badge variant={channel === 'rule' ? 'warning' : 'accent'}>
-                          {formatFluentMessage(
-                            l10n,
-                            channel === 'rule'
-                              ? 'lanes-trigger-channel-rule'
-                              : 'lanes-trigger-channel-lore',
-                          )}
-                        </Badge>
-                        {patch.actor !== undefined && (
-                          <Badge variant="muted" className="font-mono text-[10px]">
-                            {patch.actor}
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                          <span className="truncate font-mono font-semibold text-fg-primary">
+                            {trigId}
+                          </span>
+                          <Badge variant={channel === 'rule' ? 'warning' : 'accent'}>
+                            {formatFluentMessage(
+                              l10n,
+                              channel === 'rule'
+                                ? 'lanes-trigger-channel-rule'
+                                : 'lanes-trigger-channel-lore',
+                            )}
                           </Badge>
+                          {patch.actor !== undefined && (
+                            <Badge variant="muted" className="font-mono text-[10px]">
+                              {patch.actor}
+                            </Badge>
+                          )}
+                        </div>
+                        {onReferenceInAiChat !== undefined && (
+                          <AiReferenceButton
+                            mention={formatTriggerMention(trigId, layer.id)}
+                            onReference={onReferenceInAiChat}
+                          />
                         )}
                       </div>
 
@@ -472,30 +498,38 @@ export function BaseLayerReadonlyView({
                             data-readonly-state-field={fieldKey}
                             className="space-y-0.5 rounded-lg border border-border-subtle bg-surface-canvas px-3 py-2"
                           >
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="font-mono font-semibold text-fg-primary">
-                                {fieldKey}
-                              </span>
-                              <Badge variant="muted" className="font-mono text-[10px]">
-                                {schema.kind}
-                              </Badge>
-                              <Badge
-                                variant={schema.visibility === 'secret' ? 'warning' : 'muted'}
-                                className="text-[10px]"
-                              >
-                                {formatFluentMessage(
-                                  l10n,
-                                  schema.visibility === 'secret'
-                                    ? 'lanes-state-visibility-secret'
-                                    : 'lanes-state-visibility-public',
-                                )}
-                              </Badge>
-                              {(schema.kind === 'integer' || schema.kind === 'number') &&
-                                (schema.min !== undefined || schema.max !== undefined) && (
-                                  <Badge variant="muted" className="font-mono text-[10px]">
-                                    {`${schema.min ?? '−∞'}..${schema.max ?? '+∞'}`}
-                                  </Badge>
-                                )}
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                                <span className="font-mono font-semibold text-fg-primary">
+                                  {fieldKey}
+                                </span>
+                                <Badge variant="muted" className="font-mono text-[10px]">
+                                  {schema.kind}
+                                </Badge>
+                                <Badge
+                                  variant={schema.visibility === 'secret' ? 'warning' : 'muted'}
+                                  className="text-[10px]"
+                                >
+                                  {formatFluentMessage(
+                                    l10n,
+                                    schema.visibility === 'secret'
+                                      ? 'lanes-state-visibility-secret'
+                                      : 'lanes-state-visibility-public',
+                                  )}
+                                </Badge>
+                                {(schema.kind === 'integer' || schema.kind === 'number') &&
+                                  (schema.min !== undefined || schema.max !== undefined) && (
+                                    <Badge variant="muted" className="font-mono text-[10px]">
+                                      {`${schema.min ?? '−∞'}..${schema.max ?? '+∞'}`}
+                                    </Badge>
+                                  )}
+                              </div>
+                              {onReferenceInAiChat !== undefined && (
+                                <AiReferenceButton
+                                  mention={formatStateFieldMention(fieldKey, layer.id)}
+                                  onReference={onReferenceInAiChat}
+                                />
+                              )}
                             </div>
                             {schema.kind !== 'object' && schema.description !== undefined && (
                               <p className="text-[11px] text-fg-muted">{schema.description}</p>
@@ -542,7 +576,21 @@ export function BaseLayerReadonlyView({
                             <span className="font-mono line-through">{tableKey}</span>
                           </div>
                         ) : (
-                          <CollapsiblePanel key={tableKey} title={tableKey} defaultOpen={false}>
+                          <CollapsiblePanel
+                            key={tableKey}
+                            title={tableKey}
+                            defaultOpen={false}
+                            {...(onReferenceInAiChat !== undefined
+                              ? {
+                                  headerActions: (
+                                    <AiReferenceButton
+                                      mention={formatTableMention(tableKey, layer.id)}
+                                      onReference={onReferenceInAiChat}
+                                    />
+                                  ),
+                                }
+                              : {})}
+                          >
                             <div className="max-h-48 overflow-auto">
                               <TavernJsonTree
                                 data={val}
@@ -577,27 +625,55 @@ export function BaseLayerReadonlyView({
                     </div>
                     <div className="flex flex-wrap gap-1.5">
                       {scriptEntries.map(([scriptId, def]) => (
-                        <Badge
-                          key={scriptId}
-                          variant={def === null ? 'danger' : 'accent'}
-                          className="font-mono text-[10px]"
-                        >
-                          {scriptId}
-                        </Badge>
+                        <span key={scriptId} className="inline-flex items-center gap-0.5">
+                          <Badge
+                            variant={def === null ? 'danger' : 'accent'}
+                            className="font-mono text-[10px]"
+                          >
+                            {scriptId}
+                          </Badge>
+                          {def !== null && onReferenceInAiChat !== undefined && (
+                            <AiReferenceButton
+                              mention={formatScriptMention(scriptId, layer.id)}
+                              onReference={onReferenceInAiChat}
+                              className="h-5 w-5"
+                            />
+                          )}
+                        </span>
                       ))}
                     </div>
                   </div>
                 )}
 
                 {layer.sandboxUi !== undefined && layer.sandboxUi !== null && (
-                  <SandboxPreviewWorkbench
-                    surface={layer.sandboxUi}
-                    folded={singleFolded}
-                    worldTitle={layer.title}
-                    {...(onOpenFullFrontendPreview !== undefined
-                      ? { onExpandFullPreview: onOpenFullFrontendPreview }
-                      : {})}
-                  />
+                  <div className="space-y-2">
+                    {onReferenceInAiChat !== undefined && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border-subtle bg-surface-canvas px-3 py-2">
+                        <div className="flex min-w-0 items-center gap-1.5 font-medium text-fg-primary">
+                          <LayoutPanelTop
+                            className="h-3.5 w-3.5 shrink-0 text-accent-primary"
+                            aria-hidden="true"
+                          />
+                          <span className="truncate">
+                            {formatFluentMessage(l10n, 'lanes-sandbox-ui-heading')}
+                          </span>
+                        </div>
+                        <AiReferenceButton
+                          variant="labeled"
+                          mention={formatUiMention(layer.id)}
+                          onReference={onReferenceInAiChat}
+                        />
+                      </div>
+                    )}
+                    <SandboxPreviewWorkbench
+                      surface={layer.sandboxUi}
+                      folded={singleFolded}
+                      worldTitle={layer.title}
+                      {...(onOpenFullFrontendPreview !== undefined
+                        ? { onExpandFullPreview: onOpenFullFrontendPreview }
+                        : {})}
+                    />
+                  </div>
                 )}
               </div>
             )}
@@ -611,6 +687,7 @@ export function BaseLayerReadonlyView({
               effectiveFolded={singleFolded}
               {...(layerTitles !== undefined ? { layerTitles } : {})}
               readOnly={true}
+              {...(onReferenceInAiChat !== undefined ? { onReferenceInAiChat } : {})}
             />
           </TabsContent>
         </Tabs>

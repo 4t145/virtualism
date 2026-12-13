@@ -85,6 +85,7 @@ studio-agent-mention-section-scripts = 脚本与界面
 studio-agent-mention-section-capabilities = 角色与开场
 studio-agent-mention-section-layers = 项目与图层
 studio-agent-mention-section-media = 媒体文件
+studio-agent-mention-section-image-models = 生图模型
 
 studio-agent-mention-slot-preamble = 前置
 studio-agent-mention-slot-body = 主体
@@ -103,7 +104,10 @@ studio-agent-mention-kind-opening = 开场
 studio-agent-mention-kind-project = 项目
 studio-agent-mention-kind-local = 项目内层
 studio-agent-mention-kind-shared = 公共模块
-studio-agent-mention-empty = 未找到匹配的提示词、触发词、状态、脚本、角色、图层或媒体文件。
+studio-agent-mention-image-model-auto = 自动优选生图路由
+studio-agent-mention-image-model-ready = 已就绪
+studio-agent-mention-image-model-unconfigured = 未配置
+studio-agent-mention-empty = 未找到匹配的提示词、触发词、状态、脚本、角色、图层、媒体文件或生图模型。
 
 studio-agent-chip-kind-project = 项目
 studio-agent-chip-kind-layer = 图层
@@ -116,6 +120,7 @@ studio-agent-chip-kind-ui = 前端
 studio-agent-chip-kind-actor = 角色
 studio-agent-chip-kind-opening = 开场
 studio-agent-chip-kind-cas = 媒体
+studio-agent-chip-kind-image-model = 生图模型
 studio-agent-chip-label = { $kind } · { $label }
 studio-agent-chip-jump-aria = 跳转到 { $kind }：{ $label }（{ $canonical }）
 studio-agent-user-mention-layer-aria = 查看图层 { $id }

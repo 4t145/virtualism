@@ -1,5 +1,10 @@
 import { useLocalization } from '@fluent/react';
-import { assertNever, type LayerSectionSlot, type StudioMentionCategory } from '@virtualism/shared';
+import {
+  AUTO_IMAGE_ROUTE_ID,
+  assertNever,
+  type LayerSectionSlot,
+  type StudioMentionCategory,
+} from '@virtualism/shared';
 import {
   BookOpen,
   Code2,
@@ -7,6 +12,7 @@ import {
   FileAudio,
   FileText,
   FolderKanban,
+  Image as ImageIcon,
   Layers,
   LayoutPanelTop,
   Package,
@@ -20,6 +26,7 @@ import { Badge, cn } from '../../../shared/ui.ts';
 import {
   type AssetMentionCandidate,
   type AssetMentionCandidateActor,
+  type AssetMentionCandidateImageModel,
   type AssetMentionCandidateLayer,
   type AssetMentionCandidateMedia,
   type AssetMentionCandidateOpening,
@@ -48,6 +55,7 @@ import {
 export {
   type AssetMentionCandidate,
   type AssetMentionCandidateActor,
+  type AssetMentionCandidateImageModel,
   type AssetMentionCandidateLayer,
   type AssetMentionCandidateMedia,
   type AssetMentionCandidateOpening,
@@ -89,6 +97,8 @@ function resolveCategoryMessageId(category: StudioMentionCategory): string {
       return 'studio-agent-mention-section-layers';
     case 'media':
       return 'studio-agent-mention-section-media';
+    case 'image-models':
+      return 'studio-agent-mention-section-image-models';
     default:
       return assertNever(category);
   }
@@ -481,6 +491,47 @@ export function AssetMentionPopover({
               </div>
               <div className="truncate font-mono text-[10px] text-fg-muted">
                 {item.asset.sha256.slice(0, 10)}
+              </div>
+            </div>
+          </>
+        );
+      }
+
+      case 'image-model': {
+        const displayLabel =
+          item.routeId === AUTO_IMAGE_ROUTE_ID
+            ? formatFluentMessage(l10n, 'studio-agent-mention-image-model-auto')
+            : item.label;
+        return (
+          <>
+            <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-surface-canvas text-accent-primary">
+              <ImageIcon className="h-3.5 w-3.5" aria-hidden="true" />
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5">
+                <span className="truncate font-medium text-fg-primary">{displayLabel}</span>
+                {item.model !== undefined && item.model.trim().length > 0 && (
+                  <Badge
+                    variant="muted"
+                    className="max-w-[112px] shrink-0 truncate px-1.5 py-0.5 font-mono text-[10px] leading-none"
+                  >
+                    {item.model}
+                  </Badge>
+                )}
+                <Badge
+                  variant={item.ready ? 'success' : 'muted'}
+                  className="shrink-0 px-1.5 py-0.5 text-[10px] leading-none"
+                >
+                  {formatFluentMessage(
+                    l10n,
+                    item.ready
+                      ? 'studio-agent-mention-image-model-ready'
+                      : 'studio-agent-mention-image-model-unconfigured',
+                  )}
+                </Badge>
+              </div>
+              <div className="truncate font-mono text-[10px] text-fg-muted">
+                {`@image-model:${item.routeId}`}
               </div>
             </div>
           </>

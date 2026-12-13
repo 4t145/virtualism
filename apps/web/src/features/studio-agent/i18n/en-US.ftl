@@ -89,6 +89,7 @@ studio-agent-mention-section-scripts = Scripts & UI
 studio-agent-mention-section-capabilities = Characters & Openings
 studio-agent-mention-section-layers = Projects & Layers
 studio-agent-mention-section-media = Media Files
+studio-agent-mention-section-image-models = Image Models
 
 studio-agent-mention-slot-preamble = Preamble
 studio-agent-mention-slot-body = Body
@@ -111,7 +112,10 @@ studio-agent-mention-kind-opening = Opening
 studio-agent-mention-kind-project = Project
 studio-agent-mention-kind-local = Local
 studio-agent-mention-kind-shared = Shared
-studio-agent-mention-empty = No matching prompts, triggers, state fields, scripts, characters, layers, or media files.
+studio-agent-mention-image-model-auto = Auto-select Image Route
+studio-agent-mention-image-model-ready = Ready
+studio-agent-mention-image-model-unconfigured = Unconfigured
+studio-agent-mention-empty = No matching prompts, triggers, state fields, scripts, characters, layers, media files, or image models.
 
 studio-agent-chip-kind-project = Project
 studio-agent-chip-kind-layer = Layer
@@ -124,6 +128,7 @@ studio-agent-chip-kind-ui = UI
 studio-agent-chip-kind-actor = Character
 studio-agent-chip-kind-opening = Opening
 studio-agent-chip-kind-cas = Media
+studio-agent-chip-kind-image-model = Image Model
 studio-agent-chip-label = { $kind } · { $label }
 studio-agent-chip-jump-aria = Jump to { $kind }: { $label } ({ $canonical })
 studio-agent-user-mention-layer-aria = View layer { $id }

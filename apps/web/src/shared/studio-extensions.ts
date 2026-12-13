@@ -2,6 +2,7 @@ import {
   type CapabilityConfigValue,
   DomainError,
   type JsonObject,
+  type LayerId,
   type LayerKind,
 } from '@virtualism/shared';
 import type { ComponentType } from 'react';
@@ -10,11 +11,13 @@ import { createObservableStore, type ObservableSnapshot } from './store.ts';
 export interface StudioCapabilityPanelProps {
   readonly capabilityId: string;
   readonly layerKind: LayerKind;
+  readonly layerId?: LayerId;
   readonly config: true | JsonObject;
   readonly inheritedConfig?: true | JsonObject;
   readonly readOnly?: boolean;
   readonly onChangeConfig: (next: CapabilityConfigValue) => void;
   readonly onPromoteToRecipe?: () => void;
+  readonly onReferenceInAiChat?: (mention: string) => void;
 }
 
 export interface StudioCapabilityRegistration {

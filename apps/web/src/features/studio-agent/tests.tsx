@@ -6,6 +6,7 @@ import {
   BUILTIN_CAPABILITY_IDS,
   foldLayerStack,
   formatCasAssetUri,
+  type ImageGenConfigSnapshot,
   type LayerId,
   type MediaAssetSummary,
   type ParsedStudioElementMention,
@@ -20,6 +21,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createTavernI18nService } from '../../shared/i18n.ts';
 import { createTavernRpcClient } from '../../shared/rpc-client.ts';
 import {
+  appendMentionTokenToComposer,
   buildAssetMentionCandidates,
   createStudioAgentStore,
   isStudioAgentSessionSummary,
@@ -1187,6 +1189,40 @@ describe('features/studio-agent', () => {
       [sharedRules.id, '核心规则库'],
     ]);
 
+    const imageGenConfig: ImageGenConfigSnapshot = {
+      defaultRouteId: 'auto',
+      effectiveRouteId: 'google-gemini',
+      routes: [
+        {
+          route: {
+            id: 'google-gemini',
+            label: 'Google Gemini Image',
+            protocol: 'google-gemini',
+            enabled: true,
+            baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+            model: 'gemini-2.5-flash-image',
+            apiKeyEnv: 'GEMINI_API_KEY',
+          },
+          builtin: true,
+          credentialConfigured: true,
+          ready: true,
+        },
+        {
+          route: {
+            id: 'local-comfyui',
+            label: 'Local ComfyUI',
+            protocol: 'comfyui',
+            enabled: false,
+            baseUrl: 'http://127.0.0.1:8188',
+            model: 'flux-dev.safetensors',
+          },
+          builtin: true,
+          credentialConfigured: true,
+          ready: false,
+        },
+      ],
+    };
+
     const workspaceCtx: StudioMentionWorkspaceContext = {
       catalog,
       mediaAssets,
@@ -1194,9 +1230,10 @@ describe('features/studio-agent', () => {
       activeRootDraft,
       focusedLayer: localLayer,
       layerTitles,
+      imageGenConfig,
     };
 
-    // 1. Pure harvester covers all 7 categories and all 11 editable element kinds
+    // 1. Pure harvester covers all 8 categories and all 12 editable element kinds
     const allCandidates = buildAssetMentionCandidates(workspaceCtx, '');
     const summary = summarizeMentionCategories(allCandidates);
     expect(summary.nonEmptyCategories).toEqual(STUDIO_MENTION_CATEGORY_ORDER);
@@ -1207,6 +1244,7 @@ describe('features/studio-agent', () => {
     expect(summary.counts.capabilities).toBe(3); // @actor:elena, @actor:valen, @opening:opening-harbor
     expect(summary.counts.layers).toBe(3); // @project:proj-citadel, @layer:local-harbor-lore, @layer:shared-core-rules
     expect(summary.counts.media).toBe(2); // mapSha, bgmSha
+    expect(summary.counts['image-models']).toBe(3); // google-gemini, local-comfyui, auto
 
     // Verify nested state paths, secret visibility inheritance, unsaved draft section, and exact insert tokens
     expect(allCandidates.map((c) => c.insertText)).toEqual(
@@ -1232,6 +1270,9 @@ describe('features/studio-agent', () => {
         '@layer:shared-core-rules ',
         `@cas:${mapSha} `,
         `@cas:${bgmSha} `,
+        '@image-model:google-gemini ',
+        '@image-model:local-comfyui ',
+        '@image-model:auto ',
       ]),
     );
 
@@ -1263,8 +1304,17 @@ describe('features/studio-agent', () => {
       'layer:local-harbor-lore',
       'layer:shared-core-rules',
     ]);
+    expect(
+      buildAssetMentionCandidates(workspaceCtx, 'image-model:gemini').map((c) => c.key),
+    ).toEqual(['image-model:google-gemini']);
+    expect(buildAssetMentionCandidates(workspaceCtx, 'imgmodel:comfy').map((c) => c.key)).toEqual([
+      'image-model:local-comfyui',
+    ]);
+    expect(buildAssetMentionCandidates(workspaceCtx, 'imagen:auto').map((c) => c.key)).toEqual([
+      'image-model:auto',
+    ]);
 
-    // Verify pure mention chip metadata resolution for actor avatar + section title + ui title
+    // Verify pure mention chip metadata resolution for actor avatar + image model route
     const actorChipMeta = resolveMentionChipMeta(
       {
         kind: 'actor',
@@ -1278,6 +1328,18 @@ describe('features/studio-agent', () => {
     expect(actorChipMeta.imageUri).toBe(formatCasAssetUri(avatarSha));
     expect(actorChipMeta.interactive).toBe(true);
 
+    const imageModelChipMeta = resolveMentionChipMeta(
+      {
+        kind: 'image-model',
+        category: 'image-models',
+        routeId: 'google-gemini',
+        canonical: '@image-model:google-gemini',
+      },
+      workspaceCtx,
+    );
+    expect(imageModelChipMeta.label).toBe('Google Gemini Image');
+    expect(imageModelChipMeta.interactive).toBe(true);
+
     // 2. Render StudioAgentPane and exercise category pills, Tab cycling, prefix insertion, header polish, and clickable chips
     const queue = createManualAsyncQueue<FollowFrame>();
     const studioSessionId = SessionId('vt-studio-cat-1');
@@ -1286,6 +1348,9 @@ describe('features/studio-agent', () => {
       async call(_channel, endpoint) {
         if (endpoint === 'assets/listMedia') {
           return { ok: true, value: { media: [...mediaAssets] } };
+        }
+        if (endpoint === 'imageGen/getConfig') {
+          return { ok: true, value: imageGenConfig };
         }
         if (endpoint === 'studio/createSession') {
           return { ok: true, value: { sessionId: studioSessionId, title: longSessionTitle } };
@@ -1486,7 +1551,24 @@ describe('features/studio-agent', () => {
         );
       });
 
-      // 3. Emit a user turn referencing all 11 mention kinds and verify semantic clickable chips!
+      // Type `@image-model:` -> inserts `@image-model:google-gemini ` via Enter
+      const imgModelTyped = `${input.value}@image-model:`;
+      fireEvent.change(input, {
+        target: { value: imgModelTyped, selectionStart: imgModelTyped.length },
+      });
+      await waitFor(() => {
+        expect(
+          view.container.querySelector('[data-studio-mention-item="image-model:google-gemini"]'),
+        ).not.toBeNull();
+      });
+      fireEvent.keyDown(input, { key: 'Enter' });
+      await waitFor(() => {
+        expect(input.value).toBe(
+          '@ui:proj-citadel @actor:elena @state:pc.hp @section:rules:dm-core @project:proj-citadel @image-model:google-gemini ',
+        );
+      });
+
+      // 3. Emit a user turn referencing all 12 mention kinds and verify semantic clickable chips!
       const allElevenPrompt = [
         '请协同调整',
         '@section:rules:dm-core',
@@ -1500,6 +1582,7 @@ describe('features/studio-agent', () => {
         '@project:proj-citadel',
         '@layer:local-harbor-lore',
         `@cas:${mapSha}`,
+        '@image-model:google-gemini',
       ].join(' ');
 
       queue.push({
@@ -1549,6 +1632,11 @@ describe('features/studio-agent', () => {
           clickable: true,
         },
         { canonical: `@cas:${mapSha}`, labelFragment: '媒体 · 星城海图', clickable: false },
+        {
+          canonical: '@image-model:google-gemini',
+          labelFragment: '生图模型 · Google Gemini Image',
+          clickable: true,
+        },
       ];
 
       await waitFor(() => {
@@ -2190,6 +2278,100 @@ describe('features/studio-agent', () => {
 
       await waitFor(() => {
         expect(textarea.value).toBe(`Custom injected prompt for @project:${projId}`);
+      });
+
+      // append-mention mode preserves pre-existing draft text, inserts spaced mention tokens, and deduplicates repeats
+      expect(appendMentionTokenToComposer('', '@section:intro')).toBe('@section:intro ');
+      expect(appendMentionTokenToComposer('帮我优化', '@section:intro')).toBe(
+        '帮我优化 @section:intro ',
+      );
+      expect(appendMentionTokenToComposer('帮我优化 ', '@section:intro')).toBe(
+        '帮我优化 @section:intro ',
+      );
+      expect(appendMentionTokenToComposer('帮我优化 @section:intro', '@section:intro')).toBe(
+        '帮我优化 @section:intro ',
+      );
+      expect(appendMentionTokenToComposer('帮我优化 @section:intro 语气', '@section:intro')).toBe(
+        '帮我优化 @section:intro 语气',
+      );
+      expect(appendMentionTokenToComposer('帮我优化 @section:intro2', '@section:intro')).toBe(
+        '帮我优化 @section:intro2 @section:intro ',
+      );
+
+      fireEvent.change(textarea, { target: { value: '请帮我调整画风' } });
+
+      rerender(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <StudioAgentPane
+            controller={controller}
+            catalog={[projectWithUi]}
+            activeFolded={folded}
+            activeRootDraft={projectWithUi}
+            focusedLayer={projectWithUi}
+            pendingComposerInject={{
+              nonce: 2,
+              text: `@ui:${projId}`,
+              mode: 'append-mention',
+            }}
+            onFocusLayer={() => undefined}
+            onPreviewFrontend={() => undefined}
+            onClose={() => undefined}
+          />
+        </LocalizationProvider>,
+      );
+
+      await waitFor(() => {
+        expect(textarea.value).toBe(`请帮我调整画风 @ui:${projId} `);
+      });
+
+      // Re-injecting the same mention token does not duplicate it
+      rerender(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <StudioAgentPane
+            controller={controller}
+            catalog={[projectWithUi]}
+            activeFolded={folded}
+            activeRootDraft={projectWithUi}
+            focusedLayer={projectWithUi}
+            pendingComposerInject={{
+              nonce: 3,
+              text: `@ui:${projId}`,
+              mode: 'append-mention',
+            }}
+            onFocusLayer={() => undefined}
+            onPreviewFrontend={() => undefined}
+            onClose={() => undefined}
+          />
+        </LocalizationProvider>,
+      );
+
+      await waitFor(() => {
+        expect(textarea.value).toBe(`请帮我调整画风 @ui:${projId} `);
+      });
+
+      // Injecting a second distinct token appends cleanly after the first
+      rerender(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <StudioAgentPane
+            controller={controller}
+            catalog={[projectWithUi]}
+            activeFolded={folded}
+            activeRootDraft={projectWithUi}
+            focusedLayer={projectWithUi}
+            pendingComposerInject={{
+              nonce: 4,
+              text: '@image-model:google-gemini',
+              mode: 'append-mention',
+            }}
+            onFocusLayer={() => undefined}
+            onPreviewFrontend={() => undefined}
+            onClose={() => undefined}
+          />
+        </LocalizationProvider>,
+      );
+
+      await waitFor(() => {
+        expect(textarea.value).toBe(`请帮我调整画风 @ui:${projId} @image-model:google-gemini `);
       });
     } finally {
       controller.dispose();

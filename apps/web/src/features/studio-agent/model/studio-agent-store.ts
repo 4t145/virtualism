@@ -6,6 +6,7 @@ import type {
 import {
   extractStudioAssetMentions,
   formatCasMention,
+  type ImageGenConfigSnapshot,
   isPlainObject,
   type LayerId,
   layerIdSchema,
@@ -104,6 +105,7 @@ export interface StudioAgentSnapshot {
   readonly creatingSession: boolean;
   readonly uploadingMedia: boolean;
   readonly mediaAssets: readonly MediaAssetSummary[];
+  readonly imageGenConfig?: ImageGenConfigSnapshot;
   readonly selectedModel?: SelectedModelRoute;
   readonly modelCatalog?: StudioModelCatalog;
   readonly workspaceFocus: StudioWorkspaceFocus;
@@ -154,6 +156,7 @@ export interface StudioAgentStore extends ObservableSnapshot<StudioAgentSnapshot
   bootstrap(signal?: AbortSignal): Promise<void>;
   refreshSessions(signal?: AbortSignal): Promise<void>;
   refreshMediaAssets(signal?: AbortSignal): Promise<void>;
+  refreshImageGenConfig(signal?: AbortSignal): Promise<void>;
   selectSession(sessionId: SessionId | undefined): void;
   startNewConversation(): void;
   createNewSession(
@@ -475,6 +478,7 @@ export function createStudioAgentStore(
   let creatingSession = false;
   let uploadingMedia = false;
   let mediaAssets: readonly MediaAssetSummary[] = [];
+  let imageGenConfig: ImageGenConfigSnapshot | undefined;
   let selectedModel: SelectedModelRoute | undefined;
   let modelCatalog: StudioModelCatalog | undefined;
   let workspaceFocus: StudioWorkspaceFocus = {
@@ -608,6 +612,7 @@ export function createStudioAgentStore(
       creatingSession,
       uploadingMedia,
       mediaAssets,
+      ...(imageGenConfig !== undefined ? { imageGenConfig } : {}),
       ...(selectedModel !== undefined ? { selectedModel } : {}),
       ...(modelCatalog !== undefined ? { modelCatalog } : {}),
       workspaceFocus,
@@ -1327,12 +1332,33 @@ export function createStudioAgentStore(
   };
 
   const refreshMediaAssets = async (signal?: AbortSignal): Promise<void> => {
-    const res = await deps.rpc.call('assets/listMedia', {}, signal);
-    if (disposed || signal?.aborted === true || !res.ok) {
-      return;
+    try {
+      const res = await deps.rpc.call('assets/listMedia', {}, signal);
+      if (disposed || signal?.aborted === true || !res.ok) {
+        return;
+      }
+      mediaAssets = res.value.media;
+      publish();
+    } catch {
+      if (signal?.aborted === true) {
+        return;
+      }
     }
-    mediaAssets = res.value.media;
-    publish();
+  };
+
+  const refreshImageGenConfig = async (signal?: AbortSignal): Promise<void> => {
+    try {
+      const res = await deps.rpc.call('imageGen/getConfig', {}, signal);
+      if (disposed || signal?.aborted === true || !res.ok) {
+        return;
+      }
+      imageGenConfig = res.value;
+      publish();
+    } catch {
+      if (signal?.aborted === true) {
+        return;
+      }
+    }
   };
 
   const refreshModelCatalog = async (): Promise<void> => {
@@ -1456,6 +1482,7 @@ export function createStudioAgentStore(
       await Promise.all([
         refreshSessions(signal),
         refreshMediaAssets(signal),
+        refreshImageGenConfig(signal),
         refreshModelCatalog(),
       ]);
       if (disposed || signal?.aborted === true) {
@@ -1468,6 +1495,7 @@ export function createStudioAgentStore(
 
     refreshSessions,
     refreshMediaAssets,
+    refreshImageGenConfig,
 
     selectSession(sessionId: SessionId | undefined): void {
       if (sessionId === undefined) {

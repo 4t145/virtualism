@@ -6,6 +6,7 @@ import {
 import { useLocalization } from '@fluent/react';
 import {
   DEFAULT_LAYER_SECTION_SLOT,
+  formatSectionMention,
   inferSectionSlotFromLegacyOrder,
   type LayerId,
   type LayerSectionPatch,
@@ -28,6 +29,7 @@ import { formatFluentAttribute, formatFluentMessage } from '../../../../shared/i
 import { Badge, Button, cn, Input } from '../../../../shared/ui.ts';
 import { computeListDropTargetIndex, type ListDropEdge } from '../../model/layer-algebra-store.ts';
 import { resolveLayerDisplayTitle, type SectionDiffEntry } from '../../model/tree-diff.ts';
+import { AiReferenceButton } from '../ai-reference-button.tsx';
 import { ExpandablePromptBody } from '../expandable-prompt-body.tsx';
 import { SectionPositionBadges } from '../section-position-badges.tsx';
 import { SectionInlineDiff } from '../text-diff-block.tsx';
@@ -56,6 +58,7 @@ function readDropEdge(data: Readonly<Record<string | symbol, unknown>>): ListDro
 }
 
 interface DraftSectionRowProps {
+  readonly layerId: LayerId;
   readonly secId: string;
   readonly patch: LayerSectionPatch | null;
   readonly allIds: readonly string[];
@@ -66,9 +69,11 @@ interface DraftSectionRowProps {
   readonly onRemoveKey: (secId: string) => void;
   readonly onMoveSection?: (sectionId: string, direction: 'up' | 'down') => void;
   readonly onReorderSection?: (sourceId: string, targetIndex: number) => void;
+  readonly onReferenceInAiChat?: (mention: string) => void;
 }
 
 function DraftSectionRow({
+  layerId,
   secId,
   patch,
   allIds,
@@ -79,6 +84,7 @@ function DraftSectionRow({
   onRemoveKey,
   onMoveSection,
   onReorderSection,
+  onReferenceInAiChat,
 }: DraftSectionRowProps) {
   const { l10n } = useLocalization();
   const rowRef = useRef<HTMLLIElement | null>(null);
@@ -304,6 +310,12 @@ function DraftSectionRow({
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-0.5">
+          {onReferenceInAiChat !== undefined && (
+            <AiReferenceButton
+              mention={formatSectionMention(secId, layerId)}
+              onReference={onReferenceInAiChat}
+            />
+          )}
           {moveButtons}
           <Button
             variant="ghost"
@@ -347,6 +359,7 @@ export interface SectionsEditorProps {
   readonly onRemoveSectionKey: (sectionId: string) => void;
   readonly onMoveSection?: (sectionId: string, direction: 'up' | 'down') => void;
   readonly onReorderSection?: (sourceId: string, targetIndex: number) => void;
+  readonly onReferenceInAiChat?: (mention: string) => void;
 }
 
 export function SectionsEditor({
@@ -360,6 +373,7 @@ export function SectionsEditor({
   onRemoveSectionKey,
   onMoveSection,
   onReorderSection,
+  onReferenceInAiChat,
 }: SectionsEditorProps) {
   const { l10n } = useLocalization();
   const [dialogInitial, setDialogInitial] = useState<SectionEditInitialValue | null>(null);
@@ -497,6 +511,7 @@ export function SectionsEditor({
             return (
               <DraftSectionRow
                 key={secId}
+                layerId={draft.id}
                 secId={secId}
                 patch={patch}
                 allIds={sectionIds}
@@ -507,6 +522,7 @@ export function SectionsEditor({
                 onRemoveKey={onRemoveSectionKey}
                 {...(onMoveSection !== undefined ? { onMoveSection } : {})}
                 {...(onReorderSection !== undefined ? { onReorderSection } : {})}
+                {...(onReferenceInAiChat !== undefined ? { onReferenceInAiChat } : {})}
               />
             );
           })}

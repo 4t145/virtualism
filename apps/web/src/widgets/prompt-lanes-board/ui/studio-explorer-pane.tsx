@@ -3,6 +3,9 @@ import {
   casSha256Schema,
   compareUtf16,
   type ExportBundleFormat,
+  formatCasMention,
+  formatLayerMention,
+  formatProjectMention,
   isProjectLocalLayer,
   isSharedLibraryLayer,
   isTopLevelProject,
@@ -13,12 +16,14 @@ import {
   type PromptLayerDef,
 } from '@virtualism/shared';
 import {
+  AtSign,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   CloudDownload,
   CopyPlus,
   Download,
+  FileAudio,
   FileCode2,
   FilePlus2,
   Folder,
@@ -62,7 +67,7 @@ import {
   type UrlImportSuccessInfo,
 } from '../../../features/bundle-import.ts';
 import { formatFluentAttribute, formatFluentMessage } from '../../../shared/i18n.ts';
-import type { TavernRpcClient } from '../../../shared/rpc-client.ts';
+import { resolveCasAssetUrl, type TavernRpcClient } from '../../../shared/rpc-client.ts';
 import { Button, cn, Input } from '../../../shared/ui.ts';
 import {
   buildFolderTree,
@@ -75,6 +80,7 @@ import {
 import { wouldCreateIncludeCycle } from '../model/geometric-matrix.ts';
 import type { ActiveLayerEditorState, StudioStackFocus } from '../model/layer-algebra-store.ts';
 import { readPersistedWorkspace, writePersistedWorkspace } from '../model/workspace-persistence.ts';
+import { AiReferenceButton } from './ai-reference-button.tsx';
 import { type FolderMoveTarget, MoveFolderDialog } from './move-folder-dialog.tsx';
 
 export type ExplorerSectionKind = 'projects' | 'library';
@@ -112,6 +118,7 @@ export interface StudioExplorerPaneProps {
   readonly onRefreshCatalog: () => void;
   readonly mediaAssets?: readonly MediaAssetSummary[];
   readonly onMediaAssetsChanged?: () => void;
+  readonly onReferenceInAiChat?: (mention: string) => void;
   readonly onOpenSettings?: () => void;
   readonly onStatusNotice: (message: string) => void;
   readonly onActionError?: (message: string) => void;
@@ -228,6 +235,7 @@ interface ExplorerLocalChildRowProps {
   readonly onSaveLocalAsModule?: (projectId: LayerId, layer: PromptLayerDef) => void;
   readonly onExportLayer: (layerId: LayerId, format: ExportBundleFormat) => Promise<void>;
   readonly onDeleteLayer: (layer: PromptLayerDef) => Promise<void>;
+  readonly onReferenceInAiChat?: (mention: string) => void;
 }
 
 function ExplorerLocalChildRow({
@@ -243,9 +251,11 @@ function ExplorerLocalChildRow({
   onSaveLocalAsModule,
   onExportLayer,
   onDeleteLayer,
+  onReferenceInAiChat,
 }: ExplorerLocalChildRowProps) {
   const { l10n } = useLocalization();
   const menuOpen = menuStyle !== undefined;
+  const localMention = formatLayerMention(layer.id);
   const displayTitle =
     layer.title.trim().length > 0
       ? layer.title
@@ -293,6 +303,14 @@ function ExplorerLocalChildRow({
           <span className="min-w-0 flex-1 truncate">{displayTitle}</span>
         </button>
 
+        {onReferenceInAiChat !== undefined && (
+          <AiReferenceButton
+            mention={localMention}
+            onReference={onReferenceInAiChat}
+            className="h-5 w-5 opacity-45 hover:bg-surface-canvas group-hover:opacity-100 focus-visible:opacity-100"
+          />
+        )}
+
         <div data-explorer-popover-root="true" className="relative shrink-0">
           <button
             type="button"
@@ -325,6 +343,24 @@ function ExplorerLocalChildRow({
               style={menuStyle}
               className="fixed z-50 w-44 rounded-lg border border-border-strong bg-surface-panel p-1 text-xs shadow-lg"
             >
+              {onReferenceInAiChat !== undefined && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-file-action-reference-ai={layer.id}
+                  onClick={() => {
+                    onCloseMenu();
+                    onReferenceInAiChat(localMention);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-fg-primary transition-colors hover:bg-surface-elevated cursor-pointer"
+                >
+                  <AtSign className="h-3.5 w-3.5 shrink-0 text-accent-primary" aria-hidden="true" />
+                  <span className="truncate">
+                    {formatFluentMessage(l10n, 'common-action-reference-in-ai')}
+                  </span>
+                </button>
+              )}
+
               {onSaveLocalAsModule !== undefined && (
                 <button
                   type="button"
@@ -434,6 +470,7 @@ interface ExplorerFileRowProps {
   readonly onDeleteLayer: (layer: PromptLayerDef) => Promise<void>;
   readonly onLayerDragStart: (layerId: LayerId, section: ExplorerSectionKind) => void;
   readonly onLayerDragEnd: () => void;
+  readonly onReferenceInAiChat?: (mention: string) => void;
 }
 
 function ExplorerFileRow({
@@ -465,10 +502,14 @@ function ExplorerFileRow({
   onDeleteLayer,
   onLayerDragStart,
   onLayerDragEnd,
+  onReferenceInAiChat,
 }: ExplorerFileRowProps) {
   const { l10n } = useLocalization();
   const kind = resolveLayerKind(layer);
   const isProject = section === 'projects';
+  const rowMention = isTopLevelProject(layer)
+    ? formatProjectMention(layer.id)
+    : formatLayerMention(layer.id);
   const displayTitle =
     layer.title.trim().length > 0
       ? layer.title
@@ -587,6 +628,14 @@ function ExplorerFileRow({
         </button>
 
         <div className="flex shrink-0 items-center gap-0.5">
+          {onReferenceInAiChat !== undefined && (
+            <AiReferenceButton
+              mention={rowMention}
+              onReference={onReferenceInAiChat}
+              className="h-5 w-5 opacity-45 hover:bg-surface-canvas group-hover:opacity-100 focus-visible:opacity-100"
+            />
+          )}
+
           {isProject && (
             <button
               type="button"
@@ -668,6 +717,27 @@ function ExplorerFileRow({
                 style={menuStyle}
                 className="fixed z-50 w-48 rounded-lg border border-border-strong bg-surface-panel p-1 text-xs shadow-lg"
               >
+                {onReferenceInAiChat !== undefined && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-file-action-reference-ai={layer.id}
+                    onClick={() => {
+                      onCloseMenu();
+                      onReferenceInAiChat(rowMention);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-fg-primary transition-colors hover:bg-surface-elevated cursor-pointer"
+                  >
+                    <AtSign
+                      className="h-3.5 w-3.5 shrink-0 text-accent-primary"
+                      aria-hidden="true"
+                    />
+                    <span className="truncate">
+                      {formatFluentMessage(l10n, 'common-action-reference-in-ai')}
+                    </span>
+                  </button>
+                )}
+
                 {isProject && (
                   <button
                     type="button"
@@ -866,6 +936,7 @@ function ExplorerFileRow({
               {...(onSaveLocalAsModule !== undefined ? { onSaveLocalAsModule } : {})}
               onExportLayer={onExportLayer}
               onDeleteLayer={onDeleteLayer}
+              {...(onReferenceInAiChat !== undefined ? { onReferenceInAiChat } : {})}
             />
           ))}
         </ul>
@@ -916,6 +987,7 @@ interface ExplorerFolderBranchProps {
   readonly onRequestMoveLayer: (layer: PromptLayerDef) => void;
   readonly onExportLayer: (layerId: LayerId, format: ExportBundleFormat) => Promise<void>;
   readonly onDeleteLayer: (layer: PromptLayerDef) => Promise<void>;
+  readonly onReferenceInAiChat?: (mention: string) => void;
 }
 
 function ExplorerFolderBranch({
@@ -956,6 +1028,7 @@ function ExplorerFolderBranch({
   onRequestMoveLayer,
   onExportLayer,
   onDeleteLayer,
+  onReferenceInAiChat,
 }: ExplorerFolderBranchProps) {
   const { l10n } = useLocalization();
   const [isDropTarget, setIsDropTarget] = useState(false);
@@ -1209,6 +1282,7 @@ function ExplorerFolderBranch({
               onRequestMoveLayer={onRequestMoveLayer}
               onExportLayer={onExportLayer}
               onDeleteLayer={onDeleteLayer}
+              {...(onReferenceInAiChat !== undefined ? { onReferenceInAiChat } : {})}
             />
           ))}
 
@@ -1243,6 +1317,7 @@ function ExplorerFolderBranch({
               onDeleteLayer={onDeleteLayer}
               onLayerDragStart={onLayerDragStart}
               onLayerDragEnd={onLayerDragEnd}
+              {...(onReferenceInAiChat !== undefined ? { onReferenceInAiChat } : {})}
             />
           ))}
         </ul>
@@ -1287,6 +1362,7 @@ export function StudioExplorerPane({
   onRefreshCatalog,
   mediaAssets,
   onMediaAssetsChanged,
+  onReferenceInAiChat,
   onOpenSettings,
   onStatusNotice,
   onActionError,
@@ -1306,6 +1382,7 @@ export function StudioExplorerPane({
   const [openFileMenu, setOpenFileMenu] = useState<FloatingMenuState | null>(null);
   const [urlImportOpen, setUrlImportOpen] = useState(false);
   const [imageGenOpen, setImageGenOpen] = useState(false);
+  const [mediaSectionOpen, setMediaSectionOpen] = useState(true);
 
   const [activeTab, setActiveTab] = useState<ExplorerSectionKind>(() =>
     !activeWork.isNew && isSharedLibraryLayer(activeWork.draft) ? 'library' : 'projects',
@@ -2381,6 +2458,7 @@ export function StudioExplorerPane({
                       onRequestMoveLayer={handleRequestMoveLayer}
                       onExportLayer={onExportLayer}
                       onDeleteLayer={onDeleteLayer}
+                      {...(onReferenceInAiChat !== undefined ? { onReferenceInAiChat } : {})}
                     />
                   ))}
 
@@ -2417,6 +2495,7 @@ export function StudioExplorerPane({
                         setDraggingLayer({ layerId, section: sec })
                       }
                       onLayerDragEnd={() => setDraggingLayer(null)}
+                      {...(onReferenceInAiChat !== undefined ? { onReferenceInAiChat } : {})}
                     />
                   ))}
                 </ul>
@@ -2488,6 +2567,7 @@ export function StudioExplorerPane({
                       onRequestMoveLayer={handleRequestMoveLayer}
                       onExportLayer={onExportLayer}
                       onDeleteLayer={onDeleteLayer}
+                      {...(onReferenceInAiChat !== undefined ? { onReferenceInAiChat } : {})}
                     />
                   ))}
 
@@ -2524,6 +2604,7 @@ export function StudioExplorerPane({
                         setDraggingLayer({ layerId, section: sec })
                       }
                       onLayerDragEnd={() => setDraggingLayer(null)}
+                      {...(onReferenceInAiChat !== undefined ? { onReferenceInAiChat } : {})}
                     />
                   ))}
                 </ul>
@@ -2532,6 +2613,89 @@ export function StudioExplorerPane({
           </section>
         )}
       </div>
+
+      {/* Collapsible Workspace Media Assets Section */}
+      {mediaAssets !== undefined && mediaAssets.length > 0 && (
+        <section
+          data-explorer-media-section="true"
+          className="flex shrink-0 flex-col border-t border-border-subtle bg-surface-canvas/55"
+        >
+          <button
+            type="button"
+            data-explorer-media-toggle="true"
+            aria-expanded={mediaSectionOpen}
+            aria-label={formatFluentMessage(l10n, 'lanes-explorer-media-toggle-aria')}
+            onClick={() => setMediaSectionOpen((prev) => !prev)}
+            className="flex h-7 w-full items-center justify-between gap-1.5 px-2.5 text-[11px] font-medium text-fg-secondary transition-colors hover:bg-surface-elevated hover:text-fg-primary cursor-pointer"
+          >
+            <div className="flex min-w-0 items-center gap-1.5">
+              {mediaSectionOpen ? (
+                <ChevronDown className="h-3 w-3 shrink-0 text-fg-muted" aria-hidden="true" />
+              ) : (
+                <ChevronRight className="h-3 w-3 shrink-0 text-fg-muted" aria-hidden="true" />
+              )}
+              <ImageIcon className="h-3 w-3 shrink-0 text-accent-primary" aria-hidden="true" />
+              <span className="truncate">
+                {formatFluentMessage(l10n, 'lanes-explorer-media-heading')}
+              </span>
+            </div>
+            <span className="shrink-0 rounded-full bg-surface-panel px-1.5 font-mono text-[10px] leading-4 text-fg-muted ring-1 ring-inset ring-border-subtle">
+              {mediaAssets.length}
+            </span>
+          </button>
+
+          {mediaSectionOpen && (
+            <ul
+              data-explorer-media-list="true"
+              className="max-h-36 space-y-0.5 overflow-y-auto border-t border-border-subtle/70 px-1.5 py-1"
+            >
+              {mediaAssets.map((asset) => {
+                const isImage = asset.mimeType.startsWith('image/');
+                let thumbUrl: string | undefined;
+                if (isImage) {
+                  try {
+                    thumbUrl = resolveCasAssetUrl(asset.uri);
+                  } catch {
+                    thumbUrl = undefined;
+                  }
+                }
+                const casMention = formatCasMention(asset.sha256);
+                return (
+                  <li
+                    key={asset.sha256}
+                    data-explorer-media-item={asset.sha256}
+                    className="group flex items-center justify-between gap-1.5 rounded-md px-1.5 py-1 text-[11px] text-fg-secondary transition-colors hover:bg-surface-elevated/80 hover:text-fg-primary"
+                  >
+                    <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                      {thumbUrl !== undefined ? (
+                        <img
+                          src={thumbUrl}
+                          alt={asset.label}
+                          className="h-5 w-5 shrink-0 rounded border border-border-subtle bg-surface-canvas object-cover"
+                        />
+                      ) : (
+                        <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded border border-border-subtle bg-surface-canvas text-accent-primary">
+                          <FileAudio className="h-3 w-3" aria-hidden="true" />
+                        </span>
+                      )}
+                      <span className="min-w-0 flex-1 truncate" title={asset.label}>
+                        {asset.label}
+                      </span>
+                    </div>
+                    {onReferenceInAiChat !== undefined && (
+                      <AiReferenceButton
+                        mention={casMention}
+                        onReference={onReferenceInAiChat}
+                        className="h-5 w-5 opacity-60 hover:bg-surface-canvas group-hover:opacity-100 focus-visible:opacity-100"
+                      />
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
+      )}
 
       {/* Selected Folder Footer Indicator */}
       {selectedFolder !== undefined && (

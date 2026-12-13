@@ -43,6 +43,7 @@ export interface CapabilitiesHostEditorProps {
   readonly onMaskCapability?: (capId: string) => void;
   readonly onRemoveCapabilityKey?: (capId: string) => void;
   readonly onPromoteToRecipe?: () => void;
+  readonly onReferenceInAiChat?: (mention: string) => void;
 }
 
 interface GenericJsonCapabilityEditorProps {
@@ -196,6 +197,7 @@ export function CapabilitiesHostEditor({
   onMaskCapability,
   onRemoveCapabilityKey,
   onPromoteToRecipe,
+  onReferenceInAiChat,
 }: CapabilitiesHostEditorProps) {
   const { l10n } = useLocalization();
   const { snapshot: studioSnapshot, service: studioService } = useTavernStudioState();
@@ -497,11 +499,13 @@ export function CapabilitiesHostEditor({
                   <PanelComponent
                     capabilityId={capId}
                     layerKind={draftKind}
+                    layerId={hasOwn ? draft.id : (provenance?.winningLayerId ?? draft.id)}
                     config={effectiveVal}
                     {...(inheritedVal !== undefined ? { inheritedConfig: inheritedVal } : {})}
                     readOnly={readOnly}
                     onChangeConfig={(next) => onSetCapabilityConfig?.(capId, next)}
                     {...(onPromoteToRecipe !== undefined ? { onPromoteToRecipe } : {})}
+                    {...(onReferenceInAiChat !== undefined ? { onReferenceInAiChat } : {})}
                   />
                 ) : (
                   <GenericJsonCapabilityEditor

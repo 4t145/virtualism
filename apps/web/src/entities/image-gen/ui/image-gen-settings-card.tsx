@@ -1,6 +1,7 @@
 import { useLocalization } from '@fluent/react';
 import {
   AUTO_IMAGE_ROUTE_ID,
+  formatImageModelMention,
   IMAGE_ASPECT_RATIOS,
   type ImageAspectRatio,
   type ImageGenConfigSnapshot,
@@ -11,13 +12,14 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  Copy,
   Image as ImageIcon,
   Plus,
   RotateCcw,
   Sparkles,
   Trash2,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { formatFluentAttribute, formatFluentMessage } from '../../../shared/i18n.ts';
 import type { TavernRpcClient } from '../../../shared/rpc-client.ts';
 import { Button } from '../../../shared/ui/button.tsx';
@@ -352,6 +354,32 @@ function ImageGenSettingsCardBody({
   const [customValidationError, setCustomValidationError] = useState<string | null>(null);
 
   const [testDialogOpen, setTestDialogOpen] = useState(false);
+  const [copiedMentionRouteId, setCopiedMentionRouteId] = useState<string | null>(null);
+  const copyResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(
+    () => () => {
+      if (copyResetTimerRef.current !== null) {
+        clearTimeout(copyResetTimerRef.current);
+      }
+    },
+    [],
+  );
+
+  const handleCopyImageModelMention = useCallback((routeId: string): void => {
+    const mention = formatImageModelMention(routeId);
+    if (typeof navigator !== 'undefined' && navigator.clipboard !== undefined) {
+      void navigator.clipboard.writeText(mention).catch(() => undefined);
+    }
+    setCopiedMentionRouteId(routeId);
+    if (copyResetTimerRef.current !== null) {
+      clearTimeout(copyResetTimerRef.current);
+    }
+    copyResetTimerRef.current = setTimeout(() => {
+      copyResetTimerRef.current = null;
+      setCopiedMentionRouteId((prev) => (prev === routeId ? null : prev));
+    }, 2000);
+  }, []);
 
   const loadConfig = useCallback(
     async (signal?: AbortSignal): Promise<void> => {
@@ -809,6 +837,8 @@ function ImageGenSettingsCardBody({
               const validationError = routeValidationErrors[id] ?? null;
               const isSelectedDefault = snapshot.defaultRouteId === id;
               const isEffective = snapshot.effectiveRouteId === id;
+              const mentionHandle = formatImageModelMention(id);
+              const isMentionCopied = copiedMentionRouteId === id;
 
               return (
                 <div
@@ -824,7 +854,38 @@ function ImageGenSettingsCardBody({
                       <span className="truncate text-sm font-medium text-fg-primary">
                         {entry.route.label}
                       </span>
-                      <span className="truncate font-mono text-xs text-fg-muted">{id}</span>
+                      <button
+                        type="button"
+                        data-copy-image-model-mention={id}
+                        aria-label={formatFluentMessage(
+                          l10n,
+                          isMentionCopied
+                            ? 'image-gen-route-mention-copied-aria'
+                            : 'image-gen-route-mention-copy-aria',
+                          { mention: mentionHandle },
+                        )}
+                        title={formatFluentMessage(
+                          l10n,
+                          isMentionCopied
+                            ? 'image-gen-route-mention-copied-title'
+                            : 'image-gen-route-mention-copy-title',
+                          { mention: mentionHandle },
+                        )}
+                        onClick={() => handleCopyImageModelMention(id)}
+                        className={cn(
+                          'inline-flex max-w-full items-center gap-1 rounded-md border px-1.5 py-0.5 font-mono text-[11px] transition-colors cursor-pointer',
+                          isMentionCopied
+                            ? 'border-status-success/50 bg-status-success/10 text-status-success'
+                            : 'border-border-subtle bg-surface-panel text-fg-secondary hover:border-accent-primary/50 hover:text-accent-primary',
+                        )}
+                      >
+                        <span className="truncate">{mentionHandle}</span>
+                        {isMentionCopied ? (
+                          <Check className="h-3 w-3 shrink-0" aria-hidden="true" />
+                        ) : (
+                          <Copy className="h-3 w-3 shrink-0 opacity-75" aria-hidden="true" />
+                        )}
+                      </button>
                       <Badge variant="muted">
                         {formatFluentMessage(l10n, protocolLabelMessageId(entry.route.protocol))}
                       </Badge>

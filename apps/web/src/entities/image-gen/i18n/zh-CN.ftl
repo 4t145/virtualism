@@ -83,6 +83,10 @@ image-gen-route-save-btn = 保存路由
 image-gen-route-set-default-btn = 设为默认
 image-gen-route-reset-btn = 恢复默认
 image-gen-route-delete-btn = 删除路由
+image-gen-route-mention-copy-aria = 复制生图模型引用标识 { $mention }
+image-gen-route-mention-copy-title = 点击复制 { $mention }，可在工坊 AI 会话中引用此生图模型
+image-gen-route-mention-copied-aria = 已复制 { $mention }
+image-gen-route-mention-copied-title = 已复制 { $mention }
 
 # Route Editor Fields
 image-gen-custom-form-title = 新增自定义图像生成路由

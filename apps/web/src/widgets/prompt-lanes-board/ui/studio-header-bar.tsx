@@ -1,5 +1,12 @@
 import { useLocalization } from '@fluent/react';
-import type { LayerKind, LayerOpeningDef, PromptLayerDef } from '@virtualism/shared';
+import {
+  formatLayerMention,
+  formatProjectMention,
+  isTopLevelProject,
+  type LayerKind,
+  type LayerOpeningDef,
+  type PromptLayerDef,
+} from '@virtualism/shared';
 import {
   ChevronRight,
   FileCode2,
@@ -22,6 +29,7 @@ import {
 } from '../../../shared/ui.ts';
 import { resolveLayerKind } from '../model/folder-tags.ts';
 import type { ActiveLayerEditorState, StudioStackFocus } from '../model/layer-algebra-store.ts';
+import { AiReferenceButton } from './ai-reference-button.tsx';
 
 export interface StudioHeaderBarProps {
   readonly activeWork: ActiveLayerEditorState;
@@ -39,6 +47,7 @@ export interface StudioHeaderBarProps {
   readonly onOpenCompilePreview: () => void;
   readonly hasSandboxUi?: boolean;
   readonly onOpenFrontendPreview?: () => void;
+  readonly onReferenceInAiChat?: (mention: string) => void;
   readonly onStartSession: () => Promise<void>;
 }
 
@@ -63,6 +72,7 @@ export function StudioHeaderBar({
   onOpenCompilePreview,
   hasSandboxUi = false,
   onOpenFrontendPreview,
+  onReferenceInAiChat,
   onStartSession,
 }: StudioHeaderBarProps) {
   const { l10n } = useLocalization();
@@ -84,6 +94,10 @@ export function StudioHeaderBar({
       : (availableOpenings[0]?.id ?? '');
   const effectiveOpeningTitle = availableOpenings.find((o) => o.id === effectiveOpeningId)?.title;
   const showFrontendPreview = hasSandboxUi && onOpenFrontendPreview !== undefined;
+
+  const activeRootMention = isTopLevelProject(draft)
+    ? formatProjectMention(draft.id)
+    : formatLayerMention(draft.id);
 
   return (
     <header
@@ -188,6 +202,15 @@ export function StudioHeaderBar({
             </span>
           )}
         </Button>
+
+        {onReferenceInAiChat !== undefined && (
+          <AiReferenceButton
+            variant="labeled"
+            mention={activeRootMention}
+            onReference={onReferenceInAiChat}
+            className="h-8 px-2.5 shadow-2xs"
+          />
+        )}
       </div>
 
       {/* Right: Focused 2-Button Hierarchy (Preview Companion + #1 Primary CTA Test Play) */}

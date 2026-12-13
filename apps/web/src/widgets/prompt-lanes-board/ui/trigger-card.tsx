@@ -1,15 +1,22 @@
 import { useLocalization } from '@fluent/react';
-import type { LayerId, LayerProvenanceEntry, ResolvedLayerTrigger } from '@virtualism/shared';
+import {
+  formatTriggerMention,
+  type LayerId,
+  type LayerProvenanceEntry,
+  type ResolvedLayerTrigger,
+} from '@virtualism/shared';
 import { Pencil, RotateCcw, Trash2 } from 'lucide-react';
 import { formatFluentAttribute, formatFluentMessage } from '../../../shared/i18n.ts';
 import { Badge, Button } from '../../../shared/ui.ts';
 import type { TriggerDiffEntry } from '../model/tree-diff.ts';
+import { AiReferenceButton } from './ai-reference-button.tsx';
 import { ExpandablePromptBody } from './expandable-prompt-body.tsx';
 import { ProvenanceBadge } from './provenance-badge.tsx';
 import { TriggerInlineDiff } from './text-diff-block.tsx';
 
 export interface TriggerCardProps {
   readonly trigger: ResolvedLayerTrigger;
+  readonly layerId?: LayerId;
   readonly provenance?: LayerProvenanceEntry;
   readonly triggerDiff?: TriggerDiffEntry;
   readonly layerTitles?: ReadonlyMap<LayerId, string>;
@@ -17,10 +24,12 @@ export interface TriggerCardProps {
   readonly onEdit: (trigger: ResolvedLayerTrigger) => void;
   readonly onSuppress: (triggerId: string) => void;
   readonly onRevertSelf?: (triggerId: string) => void;
+  readonly onReferenceInAiChat?: (mention: string) => void;
 }
 
 export function TriggerCard({
   trigger,
+  layerId,
   provenance,
   triggerDiff,
   layerTitles,
@@ -28,6 +37,7 @@ export function TriggerCard({
   onEdit,
   onSuppress,
   onRevertSelf,
+  onReferenceInAiChat,
 }: TriggerCardProps) {
   const { l10n } = useLocalization();
 
@@ -55,6 +65,12 @@ export function TriggerCard({
         </div>
 
         <div className="flex shrink-0 items-center gap-0.5">
+          {onReferenceInAiChat !== undefined && (
+            <AiReferenceButton
+              mention={formatTriggerMention(trigger.id, provenance?.winningLayerId ?? layerId)}
+              onReference={onReferenceInAiChat}
+            />
+          )}
           {canRevertSelf && onRevertSelf !== undefined && (
             <Button
               variant="ghost"

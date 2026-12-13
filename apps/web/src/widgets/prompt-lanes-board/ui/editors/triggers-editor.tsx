@@ -4,11 +4,12 @@ import {
   dropTargetForElements,
 } from '@atlaskit/pragmatic-drag-and-drop/element/adapter';
 import { useLocalization } from '@fluent/react';
-import type {
-  LayerId,
-  LayerTriggerPatch,
-  PromptLayerDef,
-  ResolvedLayerTrigger,
+import {
+  formatTriggerMention,
+  type LayerId,
+  type LayerTriggerPatch,
+  type PromptLayerDef,
+  type ResolvedLayerTrigger,
 } from '@virtualism/shared';
 import {
   ArrowDown,
@@ -25,6 +26,7 @@ import { formatFluentAttribute, formatFluentMessage } from '../../../../shared/i
 import { Badge, Button, cn, Input } from '../../../../shared/ui.ts';
 import { computeListDropTargetIndex, type ListDropEdge } from '../../model/layer-algebra-store.ts';
 import { resolveLayerDisplayTitle, type TriggerDiffEntry } from '../../model/tree-diff.ts';
+import { AiReferenceButton } from '../ai-reference-button.tsx';
 import { ExpandablePromptBody } from '../expandable-prompt-body.tsx';
 import { TriggerInlineDiff } from '../text-diff-block.tsx';
 import { TriggerEditDialog, type TriggerEditInitialValue } from './trigger-edit-dialog.tsx';
@@ -48,6 +50,7 @@ function readDropEdge(data: Readonly<Record<string | symbol, unknown>>): ListDro
 }
 
 interface DraftTriggerRowProps {
+  readonly layerId: LayerId;
   readonly trigId: string;
   readonly patch: LayerTriggerPatch | null;
   readonly allIds: readonly string[];
@@ -58,9 +61,11 @@ interface DraftTriggerRowProps {
   readonly onRemoveKey: (trigId: string) => void;
   readonly onMoveTrigger?: (triggerId: string, direction: 'up' | 'down') => void;
   readonly onReorderTrigger?: (sourceId: string, targetIndex: number) => void;
+  readonly onReferenceInAiChat?: (mention: string) => void;
 }
 
 function DraftTriggerRow({
+  layerId,
   trigId,
   patch,
   allIds,
@@ -71,6 +76,7 @@ function DraftTriggerRow({
   onRemoveKey,
   onMoveTrigger,
   onReorderTrigger,
+  onReferenceInAiChat,
 }: DraftTriggerRowProps) {
   const { l10n } = useLocalization();
   const rowRef = useRef<HTMLLIElement | null>(null);
@@ -284,6 +290,12 @@ function DraftTriggerRow({
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-0.5">
+          {onReferenceInAiChat !== undefined && (
+            <AiReferenceButton
+              mention={formatTriggerMention(trigId, layerId)}
+              onReference={onReferenceInAiChat}
+            />
+          )}
           {moveButtons}
           <Button
             variant="ghost"
@@ -364,6 +376,7 @@ export interface TriggersEditorProps {
   readonly onRemoveTriggerKey: (triggerId: string) => void;
   readonly onMoveTrigger?: (triggerId: string, direction: 'up' | 'down') => void;
   readonly onReorderTrigger?: (sourceId: string, targetIndex: number) => void;
+  readonly onReferenceInAiChat?: (mention: string) => void;
 }
 
 export function TriggersEditor({
@@ -377,6 +390,7 @@ export function TriggersEditor({
   onRemoveTriggerKey,
   onMoveTrigger,
   onReorderTrigger,
+  onReferenceInAiChat,
 }: TriggersEditorProps) {
   const { l10n } = useLocalization();
   const [dialogInitial, setDialogInitial] = useState<TriggerEditInitialValue | null>(null);
@@ -475,6 +489,7 @@ export function TriggersEditor({
             return (
               <DraftTriggerRow
                 key={trigId}
+                layerId={draft.id}
                 trigId={trigId}
                 patch={patch}
                 allIds={triggerIds}
@@ -485,6 +500,7 @@ export function TriggersEditor({
                 onRemoveKey={onRemoveTriggerKey}
                 {...(onMoveTrigger !== undefined ? { onMoveTrigger } : {})}
                 {...(onReorderTrigger !== undefined ? { onReorderTrigger } : {})}
+                {...(onReferenceInAiChat !== undefined ? { onReferenceInAiChat } : {})}
               />
             );
           })}

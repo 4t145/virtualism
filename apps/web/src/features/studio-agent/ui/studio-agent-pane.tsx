@@ -26,6 +26,7 @@ import {
   FileAudio,
   FileText,
   FolderKanban,
+  Image as ImageIcon,
   ImagePlus,
   Layers,
   LayoutPanelTop,
@@ -189,6 +190,8 @@ function resolveChipKindMessageId(kind: ParsedStudioElementMention['kind']): str
       return 'studio-agent-chip-kind-opening';
     case 'cas':
       return 'studio-agent-chip-kind-cas';
+    case 'image-model':
+      return 'studio-agent-chip-kind-image-model';
     default:
       return assertNever(kind);
   }
@@ -219,6 +222,8 @@ function renderChipIcon(kind: ParsedStudioElementMention['kind']) {
       return <BookOpen className={iconClass} aria-hidden="true" />;
     case 'cas':
       return <FileAudio className={iconClass} aria-hidden="true" />;
+    case 'image-model':
+      return <ImageIcon className={iconClass} aria-hidden="true" />;
     default:
       return assertNever(kind);
   }
@@ -227,6 +232,35 @@ function renderChipIcon(kind: ParsedStudioElementMention['kind']) {
 export interface StudioAgentComposerInject {
   readonly nonce: number;
   readonly text: string;
+  readonly mode?: 'replace' | 'append-mention';
+}
+
+function escapeRegExpLiteral(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Non-destructively appends a canonical `@...` mention token to existing Studio Copilot
+ * composer text while deduplicating standalone occurrences and preserving user draft copy.
+ */
+export function appendMentionTokenToComposer(currentText: string, rawToken: string): string {
+  const token = rawToken.trim();
+  if (token.length === 0) {
+    return currentText;
+  }
+  const escaped = escapeRegExpLiteral(token);
+  const standalonePattern = new RegExp(`(?:^|\\s)${escaped}(?=\\s|$)`);
+  if (standalonePattern.test(currentText)) {
+    const atEndPattern = new RegExp(`(?:^|\\s)${escaped}$`);
+    return atEndPattern.test(currentText) ? `${currentText} ` : currentText;
+  }
+  if (currentText.length === 0) {
+    return `${token} `;
+  }
+  if (/\s$/.test(currentText)) {
+    return `${currentText}${token} `;
+  }
+  return `${currentText} ${token} `;
 }
 
 export interface StudioAgentPaneProps {
@@ -276,8 +310,11 @@ export function StudioAgentPane({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const lastAppliedInjectNonceRef = useRef<number | null>(null);
+  const composerTextRef = useRef(composerText);
+  composerTextRef.current = composerText;
 
   const populateComposerAndFocus = useCallback((nextText: string): void => {
+    composerTextRef.current = nextText;
     setComposerText(nextText);
     setCaretOffset(nextText.length);
     setDismissedAtOffset(null);
@@ -298,7 +335,11 @@ export function StudioAgentPane({
       return;
     }
     lastAppliedInjectNonceRef.current = pendingComposerInject.nonce;
-    populateComposerAndFocus(pendingComposerInject.text);
+    const nextText =
+      pendingComposerInject.mode === 'append-mention'
+        ? appendMentionTokenToComposer(composerTextRef.current, pendingComposerInject.text)
+        : pendingComposerInject.text;
+    populateComposerAndFocus(nextText);
   }, [pendingComposerInject, populateComposerAndFocus]);
 
   const layerById = useMemo(() => {
@@ -319,12 +360,21 @@ export function StudioAgentPane({
     () => ({
       catalog,
       mediaAssets: snapshot.mediaAssets,
+      ...(snapshot.imageGenConfig !== undefined ? { imageGenConfig: snapshot.imageGenConfig } : {}),
       ...(activeFolded !== undefined ? { activeFolded } : {}),
       ...(activeRootDraft !== undefined ? { activeRootDraft } : {}),
       ...(focusedLayerProp !== undefined ? { focusedLayer: focusedLayerProp } : {}),
       ...(layerTitles !== undefined ? { layerTitles } : {}),
     }),
-    [catalog, snapshot.mediaAssets, activeFolded, activeRootDraft, focusedLayerProp, layerTitles],
+    [
+      catalog,
+      snapshot.mediaAssets,
+      snapshot.imageGenConfig,
+      activeFolded,
+      activeRootDraft,
+      focusedLayerProp,
+      layerTitles,
+    ],
   );
 
   const activeAtQuery = useMemo(
@@ -367,6 +417,13 @@ export function StudioAgentPane({
 
   const boundedMentionIndex =
     mentionCandidates.length > 0 ? Math.min(mentionActiveIndex, mentionCandidates.length - 1) : 0;
+
+  useEffect(() => {
+    if (!mentionMenuOpen) {
+      return;
+    }
+    void controller.refreshImageGenConfig();
+  }, [mentionMenuOpen, controller]);
 
   useEffect(() => {
     setSelectedMentionCategory('all');
@@ -502,7 +559,11 @@ export function StudioAgentPane({
         onFocusLayer(mention.layerId);
       } else if (mention.kind === 'ui') {
         onPreviewFrontend(mention.layerId);
-      } else if (mention.kind !== 'cas' && mention.layerId !== undefined) {
+      } else if (
+        mention.kind !== 'cas' &&
+        mention.kind !== 'image-model' &&
+        mention.layerId !== undefined
+      ) {
         onFocusLayer(mention.layerId);
       }
     },

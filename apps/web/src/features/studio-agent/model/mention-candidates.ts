@@ -1,4 +1,5 @@
 import {
+  AUTO_IMAGE_ROUTE_ID,
   assertNever,
   BUILTIN_CAPABILITY_IDS,
   type CapabilityConfigValue,
@@ -7,6 +8,7 @@ import {
   type FoldedLayerComposition,
   formatActorMention,
   formatCasMention,
+  formatImageModelMention,
   formatLayerMention,
   formatOpeningMention,
   formatProjectMention,
@@ -16,6 +18,8 @@ import {
   formatTableMention,
   formatTriggerMention,
   formatUiMention,
+  type ImageGenConfigSnapshot,
+  type ImageProviderProtocol,
   inferSectionSlotFromLegacyOrder,
   isPlainObject,
   isTopLevelProject,
@@ -41,8 +45,8 @@ export type StudioMentionFilterCategory = 'all' | StudioMentionCategory;
 export type MentionStateValueKind = StateFieldSchema['kind'] | 'value';
 
 /**
- * Canonical display order for the 7 Studio IDE asset reference categories so active
- * domain authoring primitives surface ahead of catalog layers and raw media blobs.
+ * Canonical display order for the 8 Studio IDE asset reference categories so active
+ * domain authoring primitives surface ahead of catalog layers, media blobs, and image models.
  */
 export const STUDIO_MENTION_CATEGORY_ORDER: readonly StudioMentionCategory[] = [
   'sections',
@@ -52,6 +56,7 @@ export const STUDIO_MENTION_CATEGORY_ORDER: readonly StudioMentionCategory[] = [
   'capabilities',
   'layers',
   'media',
+  'image-models',
 ] as const;
 
 const MAX_STATE_FIELD_CANDIDATES = 40;
@@ -71,6 +76,8 @@ export interface StudioMentionWorkspaceContext {
   readonly focusedLayer?: PromptLayerDef;
   /** Display title lookup map for layer provenance badges. */
   readonly layerTitles?: ReadonlyMap<LayerId, string>;
+  /** Configured image generation routes for `@image-model:<routeId>` autocomplete & chip labels. */
+  readonly imageGenConfig?: ImageGenConfigSnapshot;
 }
 
 export interface AssetMentionCandidateSection {
@@ -193,6 +200,19 @@ export interface AssetMentionCandidateMedia {
   readonly insertText: string;
 }
 
+export interface AssetMentionCandidateImageModel {
+  readonly kind: 'image-model';
+  readonly category: 'image-models';
+  readonly key: string;
+  readonly routeId: string;
+  readonly label: string;
+  readonly protocol?: ImageProviderProtocol;
+  readonly model?: string;
+  readonly ready: boolean;
+  readonly isDefault: boolean;
+  readonly insertText: string;
+}
+
 export type AssetMentionCandidate =
   | AssetMentionCandidateSection
   | AssetMentionCandidateTrigger
@@ -204,7 +224,8 @@ export type AssetMentionCandidate =
   | AssetMentionCandidateOpening
   | AssetMentionCandidateProject
   | AssetMentionCandidateLayer
-  | AssetMentionCandidateMedia;
+  | AssetMentionCandidateMedia
+  | AssetMentionCandidateImageModel;
 
 export interface BuildAssetMentionOptions {
   readonly category?: StudioMentionFilterCategory;
@@ -264,6 +285,9 @@ const EXPLICIT_PREFIX_ROUTES: Readonly<Record<string, PrefixRoute>> = {
   layer: { kinds: new Set(['layer']), category: 'layers' },
   cas: { kinds: new Set(['media']), category: 'media' },
   media: { kinds: new Set(['media']), category: 'media' },
+  'image-model': { kinds: new Set(['image-model']), category: 'image-models' },
+  imgmodel: { kinds: new Set(['image-model']), category: 'image-models' },
+  imagen: { kinds: new Set(['image-model']), category: 'image-models' },
 };
 
 function truncateSingleLine(raw: string, maxChars: number): string {
@@ -1020,6 +1044,55 @@ function harvestMediaCandidates(
   }));
 }
 
+function harvestImageModelCandidates(
+  context: Readonly<StudioMentionWorkspaceContext>,
+): readonly AssetMentionCandidateImageModel[] {
+  const config = context.imageGenConfig;
+  if (config === undefined || config.routes.length === 0) {
+    return [];
+  }
+
+  const orderedRoutes = [...config.routes].sort((left, right) => {
+    const leftDefault =
+      left.route.id === config.defaultRouteId || left.route.id === config.effectiveRouteId;
+    const rightDefault =
+      right.route.id === config.defaultRouteId || right.route.id === config.effectiveRouteId;
+    const leftScore = (left.ready ? 2 : 0) + (leftDefault ? 1 : 0);
+    const rightScore = (right.ready ? 2 : 0) + (rightDefault ? 1 : 0);
+    return rightScore - leftScore;
+  });
+
+  const configuredCandidates: AssetMentionCandidateImageModel[] = orderedRoutes.map((status) => {
+    const cleanModel = status.route.model.trim();
+    return {
+      kind: 'image-model',
+      category: 'image-models',
+      key: `image-model:${status.route.id}`,
+      routeId: status.route.id,
+      label: status.route.label,
+      protocol: status.route.protocol,
+      ...(cleanModel.length > 0 ? { model: cleanModel } : {}),
+      ready: status.ready,
+      isDefault:
+        status.route.id === config.defaultRouteId || status.route.id === config.effectiveRouteId,
+      insertText: `${formatImageModelMention(status.route.id)} `,
+    };
+  });
+
+  const autoCandidate: AssetMentionCandidateImageModel = {
+    kind: 'image-model',
+    category: 'image-models',
+    key: `image-model:${AUTO_IMAGE_ROUTE_ID}`,
+    routeId: AUTO_IMAGE_ROUTE_ID,
+    label: AUTO_IMAGE_ROUTE_ID,
+    ready: config.effectiveRouteId !== undefined,
+    isDefault: config.defaultRouteId === AUTO_IMAGE_ROUTE_ID,
+    insertText: `${formatImageModelMention(AUTO_IMAGE_ROUTE_ID)} `,
+  };
+
+  return [...configuredCandidates, autoCandidate];
+}
+
 /**
  * Parses an active `@` query to recognize explicit kind prefixes such as `section:`, `sec:`,
  * `state:`, `table:`, `script:`, `ui:`, `actor:`, `opening:`, `project:`, `layer:`, `cas:`.
@@ -1164,6 +1237,14 @@ function matchesCandidateQuery(
         candidate.insertText,
         ...candidate.asset.tags,
       ]);
+    case 'image-model':
+      return matchesAnyField(needle, [
+        candidate.routeId,
+        candidate.label,
+        candidate.protocol,
+        candidate.model,
+        candidate.insertText,
+      ]);
     default:
       return assertNever(candidate);
   }
@@ -1191,6 +1272,7 @@ export function buildAssetMentionCandidates(
     ...harvestCapabilityCandidates(context, layerLookup),
     ...harvestLayerCandidates(context),
     ...harvestMediaCandidates(context),
+    ...harvestImageModelCandidates(context),
   ];
 
   return allCandidates.filter((candidate) => {
@@ -1216,6 +1298,7 @@ export function summarizeMentionCategories(
     capabilities: 0,
     layers: 0,
     media: 0,
+    'image-models': 0,
   };
 
   for (const candidate of candidates) {
@@ -1486,6 +1569,30 @@ export function resolveMentionChipMeta(
         canonical: mention.canonical,
         ...(isImage && media !== undefined ? { imageUri: media.uri } : {}),
         interactive: false,
+      };
+    }
+
+    case 'image-model': {
+      const matched = context.imageGenConfig?.routes.find(
+        (entry) => entry.route.id === mention.routeId,
+      );
+      const effectiveLabel =
+        mention.routeId === AUTO_IMAGE_ROUTE_ID &&
+        context.imageGenConfig?.effectiveRouteId !== undefined
+          ? context.imageGenConfig.routes.find(
+              (entry) => entry.route.id === context.imageGenConfig?.effectiveRouteId,
+            )?.route.label
+          : undefined;
+      return {
+        kind: 'image-model',
+        category: 'image-models',
+        label:
+          matched?.route.label ??
+          (effectiveLabel !== undefined
+            ? `${AUTO_IMAGE_ROUTE_ID} (${effectiveLabel})`
+            : mention.routeId),
+        canonical: mention.canonical,
+        interactive: true,
       };
     }
 

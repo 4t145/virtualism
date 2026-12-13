@@ -97,7 +97,8 @@ export interface LayerEditorViewProps {
   readonly onSaveSelfAsModule?: () => void;
   readonly onExportLocalLayer?: (layerId: LayerId) => Promise<void>;
   readonly onOpenFullFrontendPreview?: (surface: SandboxUiSurfaceDef) => void;
-  readonly onRequestAiFullStageDesign?: (targetLayerId?: LayerId) => void;
+  readonly sandboxUiSourceLayerId?: LayerId;
+  readonly onReferenceInAiChat?: (mention: string) => void;
 }
 
 function isStudioPrimitiveKey(value: string): value is StudioPrimitiveKey {
@@ -161,7 +162,8 @@ export function LayerEditorView({
   onSaveSelfAsModule,
   onExportLocalLayer,
   onOpenFullFrontendPreview,
-  onRequestAiFullStageDesign,
+  sandboxUiSourceLayerId,
+  onReferenceInAiChat,
 }: LayerEditorViewProps) {
   const { l10n } = useLocalization();
   const { service: studioService } = useTavernStudioState();
@@ -349,6 +351,7 @@ export function LayerEditorView({
               onRemoveSectionKey={onRemoveSectionKey}
               {...(onMoveSection !== undefined ? { onMoveSection } : {})}
               {...(onReorderSection !== undefined ? { onReorderSection } : {})}
+              {...(onReferenceInAiChat !== undefined ? { onReferenceInAiChat } : {})}
             />
           </TabsContent>
 
@@ -364,6 +367,7 @@ export function LayerEditorView({
               onRemoveTriggerKey={onRemoveTriggerKey}
               {...(onMoveTrigger !== undefined ? { onMoveTrigger } : {})}
               {...(onReorderTrigger !== undefined ? { onReorderTrigger } : {})}
+              {...(onReferenceInAiChat !== undefined ? { onReferenceInAiChat } : {})}
             />
           </TabsContent>
 
@@ -372,6 +376,9 @@ export function LayerEditorView({
               draft={layer}
               hasEffectiveState={effectiveFolded.hasStateTracking}
               effectiveTables={effectiveFolded.tables}
+              {...(effectiveFolded.provenance.tables !== undefined
+                ? { tableProvenance: effectiveFolded.provenance.tables }
+                : {})}
               stateTreeDiff={stateTreeDiff}
               {...(layerTitles !== undefined ? { layerTitles } : {})}
               {...(inheritedFolded.stateContract !== undefined
@@ -383,6 +390,7 @@ export function LayerEditorView({
               onUpsertTable={onUpsertTable}
               onMaskTable={onMaskTable}
               onRemoveTableKey={onRemoveTableKey}
+              {...(onReferenceInAiChat !== undefined ? { onReferenceInAiChat } : {})}
             />
           </TabsContent>
 
@@ -390,6 +398,7 @@ export function LayerEditorView({
             <AdvancedSandboxEditor
               draft={layer}
               effectiveFolded={effectiveFolded}
+              {...(sandboxUiSourceLayerId !== undefined ? { sandboxUiSourceLayerId } : {})}
               onUpsertScript={onUpsertScript}
               onMaskScript={onMaskScript}
               onRemoveScriptKey={onRemoveScriptKey}
@@ -397,7 +406,7 @@ export function LayerEditorView({
               onSetPermissions={onSetPermissions}
               onSetRemoteInput={onSetRemoteInput}
               {...(onOpenFullFrontendPreview !== undefined ? { onOpenFullFrontendPreview } : {})}
-              {...(onRequestAiFullStageDesign !== undefined ? { onRequestAiFullStageDesign } : {})}
+              {...(onReferenceInAiChat !== undefined ? { onReferenceInAiChat } : {})}
             />
           </TabsContent>
 
@@ -413,6 +422,7 @@ export function LayerEditorView({
               onMaskCapability={onMaskCapability}
               onRemoveCapabilityKey={onRemoveCapabilityKey}
               {...(onPromoteToRecipe !== undefined ? { onPromoteToRecipe } : {})}
+              {...(onReferenceInAiChat !== undefined ? { onReferenceInAiChat } : {})}
             />
           </TabsContent>
         </Tabs>

@@ -1,6 +1,7 @@
 export {
   type AssetMentionCandidate,
   type AssetMentionCandidateActor,
+  type AssetMentionCandidateImageModel,
   type AssetMentionCandidateLayer,
   type AssetMentionCandidateMedia,
   type AssetMentionCandidateOpening,
@@ -49,6 +50,7 @@ export {
   type AssetMentionPopoverProps,
 } from './studio-agent/ui/asset-mention-popover.tsx';
 export {
+  appendMentionTokenToComposer,
   type StudioAgentComposerInject,
   StudioAgentPane,
   type StudioAgentPaneProps,

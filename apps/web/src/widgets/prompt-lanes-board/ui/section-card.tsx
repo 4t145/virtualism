@@ -4,13 +4,19 @@ import {
   dropTargetForElements,
 } from '@atlaskit/pragmatic-drag-and-drop/element/adapter';
 import { useLocalization } from '@fluent/react';
-import type { LayerId, LayerProvenanceEntry, ResolvedLayerSection } from '@virtualism/shared';
+import {
+  formatSectionMention,
+  type LayerId,
+  type LayerProvenanceEntry,
+  type ResolvedLayerSection,
+} from '@virtualism/shared';
 import { ArrowDown, ArrowUp, GripVertical, Pencil, RotateCcw, Trash2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { formatFluentAttribute, formatFluentMessage } from '../../../shared/i18n.ts';
 import { Badge, Button, cn } from '../../../shared/ui.ts';
 import { computeListDropTargetIndex, type ListDropEdge } from '../model/layer-algebra-store.ts';
 import type { SectionDiffEntry } from '../model/tree-diff.ts';
+import { AiReferenceButton } from './ai-reference-button.tsx';
 import { ExpandablePromptBody } from './expandable-prompt-body.tsx';
 import { ProvenanceBadge } from './provenance-badge.tsx';
 import { SectionPositionBadges } from './section-position-badges.tsx';
@@ -43,6 +49,7 @@ export interface SectionCardReorderConfig {
 
 export interface SectionCardProps {
   readonly section: ResolvedLayerSection;
+  readonly layerId?: LayerId;
   readonly provenance?: LayerProvenanceEntry;
   readonly sectionDiff?: SectionDiffEntry;
   readonly layerTitles?: ReadonlyMap<LayerId, string>;
@@ -51,10 +58,12 @@ export interface SectionCardProps {
   readonly onEdit: (section: ResolvedLayerSection) => void;
   readonly onSuppress: (sectionId: string) => void;
   readonly onRevertSelf?: (sectionId: string) => void;
+  readonly onReferenceInAiChat?: (mention: string) => void;
 }
 
 export function SectionCard({
   section,
+  layerId,
   provenance,
   sectionDiff,
   layerTitles,
@@ -63,6 +72,7 @@ export function SectionCard({
   onEdit,
   onSuppress,
   onRevertSelf,
+  onReferenceInAiChat,
 }: SectionCardProps) {
   const { l10n } = useLocalization();
   const cardRef = useRef<HTMLDivElement | null>(null);
@@ -203,6 +213,12 @@ export function SectionCard({
         </div>
 
         <div className="flex shrink-0 items-center gap-0.5">
+          {onReferenceInAiChat !== undefined && (
+            <AiReferenceButton
+              mention={formatSectionMention(section.id, provenance?.winningLayerId ?? layerId)}
+              onReference={onReferenceInAiChat}
+            />
+          )}
           {canReorder && (
             <>
               <Button

@@ -1,5 +1,11 @@
 import { useLocalization } from '@fluent/react';
-import { type JsonObject, jsonObjectSchema, type PromptLayerDef } from '@virtualism/shared';
+import {
+  formatTableMention,
+  type JsonObject,
+  jsonObjectSchema,
+  type LayerProvenanceEntry,
+  type PromptLayerDef,
+} from '@virtualism/shared';
 import { Pencil, Plus, Table2, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { formatFluentAttribute, formatFluentMessage } from '../../../../shared/i18n.ts';
@@ -11,13 +17,16 @@ import {
   TavernJsonTree,
   Textarea,
 } from '../../../../shared/ui.ts';
+import { AiReferenceButton } from '../ai-reference-button.tsx';
 
 export interface StaticTablesEditorProps {
   readonly draft: PromptLayerDef;
   readonly effectiveTables: Readonly<Record<string, JsonObject>>;
+  readonly tableProvenance?: Readonly<Record<string, LayerProvenanceEntry>>;
   readonly onUpsertTable: (tableKey: string, data: JsonObject) => void;
   readonly onMaskTable: (tableKey: string) => void;
   readonly onRemoveTableKey: (tableKey: string) => void;
+  readonly onReferenceInAiChat?: (mention: string) => void;
 }
 
 /**
@@ -27,9 +36,11 @@ export interface StaticTablesEditorProps {
 export function StaticTablesEditor({
   draft,
   effectiveTables,
+  tableProvenance,
   onUpsertTable,
   onMaskTable,
   onRemoveTableKey,
+  onReferenceInAiChat,
 }: StaticTablesEditorProps) {
   const { l10n } = useLocalization();
   const [addingTable, setAddingTable] = useState(false);
@@ -199,6 +210,12 @@ export function StaticTablesEditor({
                   )}
                 </div>
                 <div className="flex items-center gap-0.5">
+                  {tableVal !== null && onReferenceInAiChat !== undefined && (
+                    <AiReferenceButton
+                      mention={formatTableMention(tableKey, draft.id)}
+                      onReference={onReferenceInAiChat}
+                    />
+                  )}
                   {tableVal !== null && (
                     <Button
                       variant="ghost"
@@ -257,6 +274,13 @@ export function StaticTablesEditor({
               <Badge variant="muted" className="font-mono text-[10px]">
                 {key}
               </Badge>
+              {onReferenceInAiChat !== undefined && (
+                <AiReferenceButton
+                  mention={formatTableMention(key, tableProvenance?.[key]?.winningLayerId)}
+                  onReference={onReferenceInAiChat}
+                  className="h-5 w-5"
+                />
+              )}
               <Button
                 variant="ghost"
                 size="sm"
