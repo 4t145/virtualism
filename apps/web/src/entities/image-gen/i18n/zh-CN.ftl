@@ -125,6 +125,11 @@ image-gen-field-workflow-hint = 留空使用内置标准文生图模板；自定
 image-gen-field-workflow-input =
     .placeholder = 粘贴 ComfyUI 「Save (API Format)」导出的 JSON 对象…
     .aria-label = ComfyUI 工作流 JSON 模板
+image-gen-field-ref-workflow-label = ComfyUI 多参考图工作流 JSON 模板（可选，1..4 参考图自动切换）
+image-gen-field-ref-workflow-hint = 当请求附带角色立绘或参考图时自动启用；未填充的 LoadImage 槽位（reference_image_1..4）将自动裁剪。留空则复用上方模板。
+image-gen-field-ref-workflow-input =
+    .placeholder = 粘贴包含 { "{{" }reference_image_1{ "}}" }..{ "{{" }reference_image_4{ "}}" } 的多参考图 API JSON…
+    .aria-label = ComfyUI 多参考图工作流 JSON 模板
 
 # Validation Errors
 image-gen-validation-invalid-id = 路由 ID 仅允许小写字母、数字、点、短横线或下划线，且不可为 auto。

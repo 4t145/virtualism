@@ -135,6 +135,7 @@ export interface ImageGenRouteConfig {
   readonly defaultAspectRatio?: ImageAspectRatio;
   readonly extraParams?: JsonObject;
   readonly workflowTemplateJson?: string;
+  readonly referenceWorkflowTemplateJson?: string;
 }
 
 export interface ImageGenRouteStatus {
@@ -230,6 +231,13 @@ export const imageGenRouteConfigSchema: z.ZodType<ImageGenRouteConfig> = z
         'workflowTemplateJson must be a valid JSON object',
       )
       .optional(),
+    referenceWorkflowTemplateJson: z
+      .string()
+      .refine(
+        (raw) => raw.trim().length === 0 || isValidWorkflowTemplateJson(raw),
+        'referenceWorkflowTemplateJson must be a valid JSON object',
+      )
+      .optional(),
   })
   .strict()
   .transform((raw): ImageGenRouteConfig => {
@@ -238,6 +246,11 @@ export const imageGenRouteConfigSchema: z.ZodType<ImageGenRouteConfig> = z
     const workflowTemplateJson =
       raw.workflowTemplateJson !== undefined && raw.workflowTemplateJson.trim().length > 0
         ? raw.workflowTemplateJson
+        : undefined;
+    const referenceWorkflowTemplateJson =
+      raw.referenceWorkflowTemplateJson !== undefined &&
+      raw.referenceWorkflowTemplateJson.trim().length > 0
+        ? raw.referenceWorkflowTemplateJson
         : undefined;
     return {
       id: raw.id,
@@ -252,6 +265,7 @@ export const imageGenRouteConfigSchema: z.ZodType<ImageGenRouteConfig> = z
         : {}),
       ...(raw.extraParams !== undefined ? { extraParams: raw.extraParams } : {}),
       ...(workflowTemplateJson !== undefined ? { workflowTemplateJson } : {}),
+      ...(referenceWorkflowTemplateJson !== undefined ? { referenceWorkflowTemplateJson } : {}),
     };
   });
 

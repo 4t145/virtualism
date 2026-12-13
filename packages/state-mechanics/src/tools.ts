@@ -822,6 +822,12 @@ export function createVirtualismTools(deps: Readonly<VirtualismToolsDeps>): Virt
         enum: [...IMAGE_ASPECT_RATIOS],
         description: 'Optional aspect ratio ("1:1", "3:4", "4:3", "16:9", "9:16"; default "16:9").',
       },
+      actors: {
+        type: 'array',
+        items: { type: 'string' },
+        description:
+          'Optional cast character IDs (or "character_id:sprite_key" / names) appearing in this scene; their canonical portraits are automatically attached as reference images for visual consistency.',
+      },
       referenceAssets: {
         type: 'array',
         items: { type: 'string' },
@@ -935,7 +941,7 @@ export function createVirtualismTools(deps: Readonly<VirtualismToolsDeps>): Virt
         aspectRatio = parsedRatio.data;
       }
 
-      let parsedRefs: readonly CasAssetUri[] | undefined;
+      const explicitRefs: CasAssetUri[] = [];
       if (args.referenceAssets !== undefined && args.referenceAssets.length > 0) {
         if (args.referenceAssets.length > MAX_IMAGE_GEN_REFERENCE_ASSETS) {
           return {
@@ -945,10 +951,9 @@ export function createVirtualismTools(deps: Readonly<VirtualismToolsDeps>): Virt
             message: `At most ${MAX_IMAGE_GEN_REFERENCE_ASSETS} reference assets may be supplied.`,
           };
         }
-        const refs: CasAssetUri[] = [];
         for (const rawRef of args.referenceAssets) {
           try {
-            refs.push(parseCasAssetUri(rawRef));
+            explicitRefs.push(parseCasAssetUri(rawRef));
           } catch (err: unknown) {
             return {
               ok: false,
@@ -958,8 +963,53 @@ export function createVirtualismTools(deps: Readonly<VirtualismToolsDeps>): Virt
             };
           }
         }
-        parsedRefs = refs;
       }
+
+      const actorRefs: CasAssetUri[] = [];
+      if (args.actors !== undefined && args.actors.length > 0 && scenarioLock !== null) {
+        const rosterEntries = Object.values(scenarioLock.characterSnapshots);
+        for (const rawActorQuery of args.actors) {
+          const trimmed = rawActorQuery.trim();
+          if (trimmed.length === 0) {
+            continue;
+          }
+          const colonIdx = trimmed.indexOf(':');
+          const actorNeedle = (colonIdx >= 0 ? trimmed.slice(0, colonIdx) : trimmed).trim();
+          const spriteKey = colonIdx >= 0 ? trimmed.slice(colonIdx + 1).trim() : '';
+          const lowerNeedle = actorNeedle.toLowerCase();
+
+          const matched =
+            rosterEntries.find((entry) => entry.id === actorNeedle) ??
+            rosterEntries.find(
+              (entry) =>
+                entry.name.trim().toLowerCase() === lowerNeedle ||
+                entry.aliases?.some((alias) => alias.trim().toLowerCase() === lowerNeedle) === true,
+            );
+          if (matched === undefined) {
+            continue;
+          }
+
+          let candidateUri: CasAssetUri | undefined =
+            spriteKey.length > 0 ? matched.presentation.sprites?.[spriteKey] : undefined;
+          if (candidateUri === undefined) {
+            candidateUri = matched.presentation.avatar;
+          }
+          if (candidateUri === undefined && matched.presentation.sprites !== undefined) {
+            const firstSpriteKey = Object.keys(matched.presentation.sprites).sort()[0];
+            if (firstSpriteKey !== undefined) {
+              candidateUri = matched.presentation.sprites[firstSpriteKey];
+            }
+          }
+          if (candidateUri !== undefined) {
+            actorRefs.push(candidateUri);
+          }
+        }
+      }
+
+      const mergedRefSet = new Set<CasAssetUri>([...actorRefs, ...explicitRefs]);
+      const combinedRefs = [...mergedRefSet].slice(0, MAX_IMAGE_GEN_REFERENCE_ASSETS);
+      const parsedRefs: readonly CasAssetUri[] | undefined =
+        combinedRefs.length > 0 ? combinedRefs : undefined;
 
       const finalPrompt =
         imageGenCap.stylePrompt !== undefined

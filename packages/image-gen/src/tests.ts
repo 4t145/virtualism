@@ -711,6 +711,141 @@ describe('@virtualism/image-gen all 5 protocol adapters + CAS + cancellation', (
     });
   });
 
+  it('Family 4b (comfyui): dispatches single route across 0..4 references via referenceWorkflowTemplateJson and prunes unused LoadImage slots', async () => {
+    await withHarness(async ({ ctx, db, assets }) => {
+      const refA = await assets.uploadMediaAsset({
+        label: 'actor-a.png',
+        bytes: createPngBytesWithTag(21),
+      });
+      const refB = await assets.uploadMediaAsset({
+        label: 'actor-b.png',
+        bytes: createPngBytesWithTag(22),
+      });
+
+      let uploadCounter = 0;
+      const submittedGraphs: Array<Readonly<Record<string, unknown>>> = [];
+
+      const service = new VirtualismImageGenService(ctx, {
+        db,
+        assets,
+        pollIntervalMs: 5,
+        fetchImpl: async (input, init) => {
+          const url =
+            typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+          if (url === 'http://127.0.0.1:8188/upload/image') {
+            uploadCounter += 1;
+            return jsonResponse({ name: `char-${uploadCounter}.png`, subfolder: 'cast' });
+          }
+          if (url === 'http://127.0.0.1:8188/prompt') {
+            const parsed = parseJsonRecord(String(init?.body));
+            if (isPlainObject(parsed['prompt'])) {
+              submittedGraphs.push(parsed['prompt']);
+            }
+            return jsonResponse({ prompt_id: 'comfy-multi-ref' });
+          }
+          if (url === 'http://127.0.0.1:8188/history/comfy-multi-ref') {
+            return jsonResponse({
+              'comfy-multi-ref': {
+                outputs: {
+                  '9': {
+                    images: [{ filename: 'MultiRef_01.png', subfolder: '', type: 'output' }],
+                  },
+                },
+              },
+            });
+          }
+          if (url.startsWith('http://127.0.0.1:8188/view?')) {
+            return binaryResponse(createPngBytesWithTag(23), 'image/png');
+          }
+          return new Response('Not Found', { status: 404 });
+        },
+      });
+
+      const t2iTemplate = JSON.stringify({
+        '1': {
+          class_type: 'EmptyFlux2LatentImage',
+          inputs: { width: '{{width}}', height: '{{height}}' },
+        },
+        '9': {
+          class_type: 'SaveImage',
+          inputs: { filename_prefix: 'T2I', prompt_text: '{{prompt}}' },
+        },
+      });
+      const multiRefTemplate = JSON.stringify({
+        '101': { class_type: 'LoadImage', inputs: { image: '{{reference_image_1}}' } },
+        '201': {
+          class_type: 'ImageScaleToTotalPixels',
+          inputs: { image: ['101', 0], megapixels: 1 },
+        },
+        '102': { class_type: 'LoadImage', inputs: { image: '{{reference_image_2}}' } },
+        '202': {
+          class_type: 'ImageScaleToTotalPixels',
+          inputs: { image: ['102', 0], megapixels: 1 },
+        },
+        '103': { class_type: 'LoadImage', inputs: { image: '{{reference_image_3}}' } },
+        '203': {
+          class_type: 'ImageScaleToTotalPixels',
+          inputs: { image: ['103', 0], megapixels: 1 },
+        },
+        '39': {
+          class_type: 'TextEncodeMOSSImageEdit',
+          inputs: {
+            prompt: '{{prompt}}',
+            'images.image_0': ['201', 0],
+            'images.image_1': ['202', 0],
+            'images.image_2': ['203', 0],
+          },
+        },
+        '9': {
+          class_type: 'SaveImage',
+          inputs: { filename_prefix: 'MultiRef', images: ['39', 0] },
+        },
+      });
+
+      await service.saveRoute({
+        id: 'local-comfyui',
+        label: 'Unified Multimodal ComfyUI',
+        protocol: 'comfyui',
+        enabled: true,
+        baseUrl: 'http://127.0.0.1:8188',
+        model: 'moss_image_sft_bf16.safetensors',
+        workflowTemplateJson: t2iTemplate,
+        referenceWorkflowTemplateJson: multiRefTemplate,
+      });
+
+      // 1. 0 reference assets -> uses workflowTemplateJson (T2I)
+      await service.generate({
+        prompt: 'Empty misty street',
+        routeId: 'local-comfyui',
+      });
+      expect(uploadCounter).toBe(0);
+      expect(Object.hasOwn(submittedGraphs[0] ?? {}, '1')).toBe(true);
+      expect(Object.hasOwn(submittedGraphs[0] ?? {}, '39')).toBe(false);
+
+      // 2. 2 reference assets -> switches to referenceWorkflowTemplateJson, uploads both, and prunes slot 3 ('103' & '203')!
+      await service.generate({
+        prompt: 'Two characters facing each other under lanterns',
+        referenceAssets: [refA.asset.uri, refB.asset.uri],
+        routeId: 'local-comfyui',
+      });
+      expect(uploadCounter).toBe(2);
+      const refGraph = submittedGraphs[1] ?? {};
+      expect(Object.hasOwn(refGraph, '101')).toBe(true);
+      expect(Object.hasOwn(refGraph, '201')).toBe(true);
+      expect(Object.hasOwn(refGraph, '102')).toBe(true);
+      expect(Object.hasOwn(refGraph, '202')).toBe(true);
+      expect(Object.hasOwn(refGraph, '103')).toBe(false);
+      expect(Object.hasOwn(refGraph, '203')).toBe(false);
+      const encodeNode = refGraph['39'];
+      expect(isPlainObject(encodeNode) && isPlainObject(encodeNode['inputs'])).toBe(true);
+      if (isPlainObject(encodeNode) && isPlainObject(encodeNode['inputs'])) {
+        expect(encodeNode['inputs']['images.image_0']).toEqual(['201', 0]);
+        expect(encodeNode['inputs']['images.image_1']).toEqual(['202', 0]);
+        expect(Object.hasOwn(encodeNode['inputs'], 'images.image_2')).toBe(false);
+      }
+    });
+  });
+
   it('rejects missing CAS reference assets and supports reversible Cordis plugin + RPC + custom adapter lifecycle', async () => {
     await withHarness(async ({ ctx, rpc, assets }) => {
       const fork = ctx.plugin(imageGenPlugin);

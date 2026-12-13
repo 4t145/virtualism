@@ -36,6 +36,7 @@ import {
   DomainError,
   foldLayerStack,
   isPlainObject,
+  isVirtualismInternalUserSourceKind,
   type LayerId,
   linearizeLayerIncludes,
   mergeWorldState,
@@ -396,7 +397,10 @@ function findTurnOriginalUserEvent(
     if (event.type === 'turn/end' && event.data.turn === turn) {
       break;
     }
-    if (event.type === 'user/message' && event.data.source.kind !== 'virtualism:ephemeral-tail') {
+    if (
+      event.type === 'user/message' &&
+      !isVirtualismInternalUserSourceKind(event.data.source.kind)
+    ) {
       return event;
     }
   }

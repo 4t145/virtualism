@@ -9,6 +9,7 @@ import z from '@deepseek-ai/schemastery';
 import '@virtualism/prompt-composer';
 import { DomainError } from '@virtualism/shared';
 import { VirtualismBranchOrchestrator } from './branches.ts';
+import { createCastVisualHydrator } from './cast-visual-hydrator.ts';
 import { mountRuntimeHostIsolation } from './host-isolation.ts';
 import { VirtualismMechanicsRegistry } from './mechanics.ts';
 import {
@@ -32,6 +33,11 @@ export {
   SESSION_CATALOG_META_MIGRATION_VERSION,
   VirtualismBranchOrchestrator,
 } from './branches.ts';
+export {
+  type CastVisualHydratorDeps,
+  createCastVisualHydrator,
+  MAX_HYDRATED_STORY_CAST_PORTRAITS,
+} from './cast-visual-hydrator.ts';
 export {
   ALLOWED_HOST_TOOL_INFRA_PACKAGES,
   type IsolateEntryOptions,
@@ -302,6 +308,16 @@ export class VirtualismStateService extends Service {
     this.ctx.effect(() => this.ctx.tools.include(studioAgent.toolRegistry));
     this.ctx.effect(() =>
       this.ctx.virtualismPrompts.registerStudioAgentHooks(studioAgent.lifecycleHooks),
+    );
+    this.ctx.effect(() =>
+      this.ctx.virtualismPrompts.registerStoryVisualHydrator(
+        createCastVisualHydrator({
+          assets: this.ctx.virtualismAssets,
+          getAttachments: () => this.ctx.get('attachments'),
+          getLlm: () => this.ctx.get('llm'),
+          getAgentDefaultModel: () => this.ctx.get('agentDefaultModel'),
+        }),
+      ),
     );
 
     this.ctx.effect(() =>

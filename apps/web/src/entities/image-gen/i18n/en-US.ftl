@@ -125,6 +125,11 @@ image-gen-field-workflow-hint = Leave blank for the built-in txt2img workflow; c
 image-gen-field-workflow-input =
     .placeholder = Paste JSON exported via ComfyUI "Save (API Format)"…
     .aria-label = ComfyUI workflow JSON template
+image-gen-field-ref-workflow-label = ComfyUI Multi-Reference Workflow JSON Template (Optional, auto-used for 1..4 refs)
+image-gen-field-ref-workflow-hint = Automatically selected when character portraits or reference images are attached; unused LoadImage slots (reference_image_1..4) are pruned automatically. Leave blank to reuse the template above.
+image-gen-field-ref-workflow-input =
+    .placeholder = Paste multi-reference API JSON using { "{{" }reference_image_1{ "}}" }..{ "{{" }reference_image_4{ "}}" }…
+    .aria-label = ComfyUI multi-reference workflow JSON template
 
 # Validation Errors
 image-gen-validation-invalid-id = Route ID must be a lowercase slug (a-z, 0-9, ., _, -) and cannot be "auto".

@@ -1149,6 +1149,20 @@ declare module '@deepseek-ai/cordis' {
   }
 }
 
+export const VIRTUALISM_INTERNAL_USER_SOURCE_KINDS = Object.freeze([
+  'virtualism:ephemeral-tail',
+  'virtualism:studio-context',
+  'virtualism:cast-visual-roster',
+] as const);
+
+export function isVirtualismInternalUserSourceKind(kind: unknown): boolean {
+  return (
+    kind === 'virtualism:ephemeral-tail' ||
+    kind === 'virtualism:studio-context' ||
+    kind === 'virtualism:cast-visual-roster'
+  );
+}
+
 declare module '@deepseek-ai/dsh-llm' {
   interface MessageSourceMap {
     'virtualism:ephemeral-tail': {
@@ -1157,6 +1171,10 @@ declare module '@deepseek-ai/dsh-llm' {
     };
     'virtualism:studio-context': {
       readonly kind: 'virtualism:studio-context';
+      readonly turn: number;
+    };
+    'virtualism:cast-visual-roster': {
+      readonly kind: 'virtualism:cast-visual-roster';
       readonly turn: number;
     };
   }

@@ -18,8 +18,11 @@ import {
   DomainError,
   formatCasAssetUri,
   type ImageGenGenerateInput,
+  isPlainObject,
   PLUGIN_RECORD_TYPES,
+  parseCasAssetUri,
   parseCasSha256,
+  parseCharacterId,
   parseLayerId,
   parseScenarioId,
   type StateContractDef,
@@ -27,6 +30,7 @@ import {
 } from '@virtualism/shared';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
+import { createCastVisualHydrator } from '../cast-visual-hydrator.ts';
 import { VirtualismMechanicsRegistry } from '../mechanics.ts';
 import { createVirtualismWorldStateProjection } from '../projection.ts';
 import {
@@ -1555,6 +1559,206 @@ describe('commit_turn_effects and resolve_mechanic tools', () => {
       ).toBe(
         '<image_generated status="error" code="IMAGE_GEN_NOT_CONFIGURED" message="No API key set" />',
       );
+    } finally {
+      detach();
+      await ctx.fiber.dispose();
+    }
+  });
+
+  it('auto-attaches cast portraits via generate_image({ actors }) and injects once-per-session multimodal cast visual references for vision-capable LLMs', async () => {
+    const ctx = new Context();
+    await ctx.plugin(SessionStore).await();
+    await ctx.plugin(SessionProjectionRegistry).await();
+    await ctx.plugin(VirtualismPromptsService).await();
+    await ctx.plugin(VirtualismMechanicsRegistry).await();
+
+    const worldStateHandle = await ctx.sessionProjections.register(
+      createVirtualismWorldStateProjection(),
+    );
+
+    const peiAvatar = parseCasAssetUri(`cas://sha256/${'1'.repeat(64)}`);
+    const peiCombat = parseCasAssetUri(`cas://sha256/${'2'.repeat(64)}`);
+    const xieAvatar = parseCasAssetUri(`cas://sha256/${'3'.repeat(64)}`);
+    const extraProp = parseCasAssetUri(`cas://sha256/${'4'.repeat(64)}`);
+    const outSha = parseCasSha256('5'.repeat(64));
+    const outUri = parseCasAssetUri(`cas://sha256/${'5'.repeat(64)}`);
+
+    const capturedInputs: ImageGenGenerateInput[] = [];
+    const mockImageGen: VirtualismImageGenFace = {
+      async getConfig() {
+        return { defaultRouteId: 'auto', routes: [] };
+      },
+      async saveRoute() {
+        return { defaultRouteId: 'auto', routes: [] };
+      },
+      async deleteRoute() {
+        return { defaultRouteId: 'auto', routes: [] };
+      },
+      async setDefaultRoute() {
+        return { defaultRouteId: 'auto', routes: [] };
+      },
+      async generate(input) {
+        capturedInputs.push(input);
+        return {
+          asset: {
+            sha256: outSha,
+            uri: outUri,
+            mimeType: 'image/png',
+            sizeBytes: 512,
+            label: input.label ?? 'Rain Scene',
+            tags: ['ai-generated', 'comfyui'],
+            createdAtMs: 1700000000000,
+          },
+          routeId: 'colab-comfyui',
+          protocol: 'comfyui',
+          model: 'moss_image_sft_bf16.safetensors',
+          aspectRatio: '16:9',
+          elapsedMs: 80,
+        };
+      },
+    };
+
+    const tools = createVirtualismTools({
+      sessions: ctx.sessions,
+      prompts: ctx.virtualismPrompts,
+      mechanics: ctx.virtualismMechanics,
+      worldStateHandle,
+      imageGen: mockImageGen,
+    });
+
+    const session = makeInMemorySession(SessionId('sess-actor-refs-1'));
+    const detach = ctx.sessions.enter(session);
+    ctx.sessions.announce(session);
+
+    try {
+      const lockPayload = {
+        schemaVersion: 1 as const,
+        scenarioId: parseScenarioId('changan-scene'),
+        compiledTier0: 'Changan scene',
+        characterSnapshots: {
+          [parseCharacterId('pei-zhao')]: {
+            id: parseCharacterId('pei-zhao'),
+            version: '1.0.0',
+            name: '裴昭',
+            aliases: ['大理寺少卿'],
+            persona: { coreIdentity: 'Pei Zhao' },
+            presentation: {
+              avatar: peiAvatar,
+              sprites: { combat: peiCombat },
+            },
+          },
+          [parseCharacterId('xie-yunniang')]: {
+            id: parseCharacterId('xie-yunniang'),
+            version: '1.0.0',
+            name: '谢云娘',
+            persona: { coreIdentity: 'Xie Yunniang' },
+            presentation: {
+              avatar: xieAvatar,
+            },
+          },
+        },
+        initialWorldState: {},
+        hasStateTracking: false,
+        capabilities: {
+          [BUILTIN_CAPABILITY_IDS.imageGen]: {
+            maxImagesPerTurn: 4,
+          },
+        },
+        activeToolNames: [GENERATE_IMAGE_TOOL_NAME],
+        mode: 'dm' as const,
+        tailPlacement: 'after-user' as const,
+      };
+      appendPluginRecord(session, PLUGIN_RECORD_TYPES.scenarioLock, lockPayload);
+
+      const run = makeFakeToolRunContext(ctx, session, 'tc-actors-1', GENERATE_IMAGE_TOOL_NAME, {
+        prompt: 'Pei Zhao and Xie Yunniang confronting in rain',
+      });
+      const res = await tools.generateImageTool.execute(
+        {
+          prompt: 'Pei Zhao and Xie Yunniang confronting in rain',
+          actors: ['pei-zhao:combat', '谢云娘', 'unknown-npc'],
+          referenceAssets: [extraProp, xieAvatar],
+        },
+        run.exec,
+      );
+      expect(isPlainObject(res) && res['ok']).toBe(true);
+      expect(capturedInputs[0]?.referenceAssets).toEqual([peiCombat, xieAvatar, extraProp]);
+
+      // Verify narrative vision multimodal hydrator behavior across text-only vs vision-capable models
+      const pngHeader = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+      const fakeAssets = {
+        readCasAsset: async () => ({ bytes: pngHeader, mimeType: 'image/png' }),
+      };
+      let saveImagesCalls = 0;
+      const fakeAttachments = {
+        saveImages: async (
+          inputs: readonly { readonly name?: string; readonly mediaType: string }[],
+        ) => {
+          saveImagesCalls += 1;
+          return inputs.map((item, idx) => ({
+            attachmentId: `att-${saveImagesCalls}-${idx}`,
+            mediaType: item.mediaType,
+            bytes: 8,
+            width: 64,
+            height: 64,
+          }));
+        },
+      };
+      let currentModalities: readonly string[] = ['text'];
+      const fakeLlm = {
+        resolveModelInfo: async () => ({ inputModalities: currentModalities }),
+      };
+
+      const hydrator = createCastVisualHydrator({
+        assets: fakeAssets,
+        getAttachments: () => fakeAttachments,
+        getLlm: () => fakeLlm,
+      });
+
+      const signal = new AbortController().signal;
+      // 1) Text-only model -> skips ImageBlock injection
+      const textOnlyMsg = await hydrator({
+        session,
+        agentOptions: { provider: 'deepseek', model: 'deepseek-chat' },
+        lock: lockPayload,
+        turn: 1,
+        committedEvents: [],
+        messages: [],
+        signal,
+      });
+      expect(textOnlyMsg).toBeUndefined();
+      expect(saveImagesCalls).toBe(0);
+
+      // 2) Vision-capable model on Turn 1 -> injects virtualism:cast-visual-roster with 2 ImageBlocks
+      currentModalities = ['text', 'image'];
+      const visionMsg = await hydrator({
+        session,
+        agentOptions: { provider: 'google', model: 'gemini-4-neon' },
+        lock: lockPayload,
+        turn: 1,
+        committedEvents: [],
+        messages: [],
+        signal,
+      });
+      expect(visionMsg).toBeDefined();
+      expect(visionMsg?.source.kind).toBe('virtualism:cast-visual-roster');
+      expect(visionMsg?.content.filter((b) => b.type === 'image')).toHaveLength(2);
+
+      // 3) Once committed in session history -> Turn 2 emits undefined (100% KV-cache prefix stability)
+      if (visionMsg !== undefined) {
+        session.append('step/start', { turn: 1, step: 1 });
+        session.append('user/message', visionMsg, { surfaceOp: 'append' });
+      }
+      const turn2Msg = await hydrator({
+        session,
+        agentOptions: { provider: 'google', model: 'gemini-4-neon' },
+        lock: lockPayload,
+        turn: 2,
+        committedEvents: await session.readEvents(),
+        messages: [],
+        signal,
+      });
+      expect(turn2Msg).toBeUndefined();
     } finally {
       detach();
       await ctx.fiber.dispose();

@@ -89,7 +89,7 @@ function renderNarrativeProtocolBlock(
     }
     if (hasGenerateImageTool) {
       lines.push(
-        '- When a dramatic visual CG or scene illustration is warranted, call generate_image BEFORE writing prose and embed the returned cas://sha256/... URI via Markdown ![caption](cas://sha256/...) inside <narration> (or commit the URI into public world state for custom stage UIs).',
+        '- When a dramatic visual CG or scene illustration is warranted, call generate_image BEFORE writing prose (passing actors: ["<character_id>", ...] for any cast members appearing in the frame so their canonical portraits guide visual consistency) and embed the returned cas://sha256/... URI via Markdown ![caption](cas://sha256/...) inside <narration> (or commit the URI into public world state for custom stage UIs).',
       );
     }
     if (hasRenderA2UITool) {
@@ -259,6 +259,47 @@ function renderPlayerPersona(persona: Readonly<PlayerPersonaDef>): string {
     return `<player_persona name="${nameAttr}" />`;
   }
   return `<player_persona name="${nameAttr}">\n${persona.description}\n</player_persona>`;
+}
+
+function renderVisualReferenceRosterBlock(
+  characters: Readonly<Record<CharacterId, CharacterDef>>,
+): string | undefined {
+  const sortedActors = Object.values(characters).sort((a, b) => compareUtf16(a.id, b.id));
+  const actorLines: string[] = [];
+
+  for (const actor of sortedActors) {
+    const avatar = actor.presentation.avatar;
+    const spriteEntries = Object.entries(actor.presentation.sprites ?? {}).sort(([kA], [kB]) =>
+      compareUtf16(kA, kB),
+    );
+    if (avatar === undefined && spriteEntries.length === 0) {
+      continue;
+    }
+    const attrs = [
+      `id="${escapeXmlAttr(actor.id)}"`,
+      `name="${escapeXmlAttr(actor.name)}"`,
+      ...(avatar !== undefined ? [`avatar="${escapeXmlAttr(avatar)}"`] : []),
+    ];
+    if (spriteEntries.length === 0) {
+      actorLines.push(`- <actor ${attrs.join(' ')} />`);
+    } else {
+      const spriteTags = spriteEntries
+        .map(([key, uri]) => `  <sprite key="${escapeXmlAttr(key)}" uri="${escapeXmlAttr(uri)}" />`)
+        .join('\n');
+      actorLines.push(`- <actor ${attrs.join(' ')}>\n${spriteTags}\n  </actor>`);
+    }
+  }
+
+  if (actorLines.length === 0) {
+    return undefined;
+  }
+
+  return [
+    '<visual_reference_roster>',
+    'Cast members with canonical visual reference portraits (pass matching character id(s) in generate_image({ actors: [...] }) whenever generating a scene featuring them to preserve visual appearance consistency):',
+    ...actorLines,
+    '</visual_reference_roster>',
+  ].join('\n');
 }
 
 function renderNarrativeSegment(segment: Readonly<NarrativeSegment>): string {
@@ -506,6 +547,13 @@ export function compileLayerStackLock(
       persona: { coreIdentity },
       presentation: actorProfile.presentation,
     };
+  }
+
+  if (hasGenerateImageTool) {
+    const visualRosterXml = renderVisualReferenceRosterBlock(characterSnapshots);
+    if (visualRosterXml !== undefined) {
+      tier0Parts.push(visualRosterXml);
+    }
   }
 
   const hasTables = Object.keys(folded.tables).length > 0;

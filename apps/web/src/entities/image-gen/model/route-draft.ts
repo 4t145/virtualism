@@ -22,6 +22,11 @@ export const COMFYUI_WORKFLOW_PLACEHOLDERS = [
   '{{seed}}',
   '{{model}}',
   '{{reference_image}}',
+  '{{reference_image_1}}',
+  '{{reference_image_2}}',
+  '{{reference_image_3}}',
+  '{{reference_image_4}}',
+  '{{has_reference_image}}',
 ] as const;
 
 export interface ImageProtocolMetadata {
@@ -101,6 +106,7 @@ export interface ImageRouteEditorDraft {
   readonly secretValue: string;
   readonly defaultAspectRatio: ImageAspectRatio | '';
   readonly workflowTemplateJson: string;
+  readonly referenceWorkflowTemplateJson: string;
 }
 
 export type RouteDraftValidationErrorCode =
@@ -210,6 +216,7 @@ export function createRouteDraftFromConfig(
     secretValue: '',
     defaultAspectRatio: route.defaultAspectRatio ?? '',
     workflowTemplateJson: route.workflowTemplateJson ?? '',
+    referenceWorkflowTemplateJson: route.referenceWorkflowTemplateJson ?? '',
   };
 }
 
@@ -228,6 +235,7 @@ export function createNewCustomRouteDraft(
     secretValue: '',
     defaultAspectRatio: '',
     workflowTemplateJson: '',
+    referenceWorkflowTemplateJson: '',
   };
 }
 
@@ -262,6 +270,9 @@ export function applyProtocolDefaultsToNewDraft(
     model,
     apiKeyEnv,
     workflowTemplateJson: nextMeta.supportsWorkflowTemplate ? draft.workflowTemplateJson : '',
+    referenceWorkflowTemplateJson: nextMeta.supportsWorkflowTemplate
+      ? draft.referenceWorkflowTemplateJson
+      : '',
   };
 }
 
@@ -317,6 +328,12 @@ export function buildRouteConfigFromDraft(
     return { ok: false, errorCode: 'INVALID_WORKFLOW_JSON' };
   }
 
+  const refWorkflowRaw =
+    draft.protocol === 'comfyui' ? draft.referenceWorkflowTemplateJson.trim() : '';
+  if (refWorkflowRaw.length > 0 && !validateWorkflowTemplateJson(refWorkflowRaw).ok) {
+    return { ok: false, errorCode: 'INVALID_WORKFLOW_JSON' };
+  }
+
   const candidate = {
     id,
     label,
@@ -327,6 +344,7 @@ export function buildRouteConfigFromDraft(
     ...(apiKeyEnv.length > 0 ? { apiKeyEnv } : {}),
     ...(draft.defaultAspectRatio !== '' ? { defaultAspectRatio: draft.defaultAspectRatio } : {}),
     ...(workflowRaw.length > 0 ? { workflowTemplateJson: workflowRaw } : {}),
+    ...(refWorkflowRaw.length > 0 ? { referenceWorkflowTemplateJson: refWorkflowRaw } : {}),
   };
 
   const parsed = imageGenRouteConfigSchema.safeParse(candidate);

@@ -9,6 +9,7 @@ import '@deepseek-ai/dsh-system-prompt';
 import {
   DomainError,
   isPlainObject,
+  isVirtualismInternalUserSourceKind,
   type JsonObject,
   jsonObjectSchema,
   PLUGIN_RECORD_TYPES,
@@ -126,6 +127,23 @@ export interface StudioAgentLifecycleHooks {
   ) => Promise<readonly UserMessage[]>;
 }
 
+export interface StoryPreStepVisualHydratorInput {
+  readonly session: Session;
+  readonly agentOptions?: Readonly<{
+    readonly provider?: string;
+    readonly model?: string;
+  }>;
+  readonly lock: Readonly<ScenarioLockPayload>;
+  readonly turn: number;
+  readonly committedEvents: readonly SessionEvent[];
+  readonly messages: readonly UserMessage[];
+  readonly signal: AbortSignal;
+}
+
+export type StoryPreStepVisualHydrator = (
+  input: Readonly<StoryPreStepVisualHydratorInput>,
+) => Promise<UserMessage | undefined>;
+
 declare module '@deepseek-ai/cordis' {
   interface Context {
     virtualismPrompts: VirtualismPromptsService;
@@ -165,7 +183,7 @@ function extractTurnTexts(
       continue;
     }
     if (event.type === 'user/message') {
-      if (event.data.source.kind === 'virtualism:ephemeral-tail') {
+      if (isVirtualismInternalUserSourceKind(event.data.source.kind)) {
         continue;
       }
       if (activeTurn > 0) {
@@ -182,7 +200,7 @@ function extractTurnTexts(
   }
 
   for (const message of currentTurnMessages) {
-    if (message.source.kind === 'virtualism:ephemeral-tail') {
+    if (isVirtualismInternalUserSourceKind(message.source.kind)) {
       continue;
     }
     pushText(currentTurn, extractTextContent(message.content, { separator: '\n' }));
@@ -250,6 +268,7 @@ export class VirtualismPromptsService extends Service {
   private readonly pendingChildLocks = new Map<SessionId, ScenarioLockPayload>();
   private worldStateReader: WorldStateSnapshotReader | undefined;
   private studioAgentHooks: Readonly<StudioAgentLifecycleHooks> | undefined;
+  private storyVisualHydrator: StoryPreStepVisualHydrator | undefined;
 
   constructor(ctx: Context) {
     super(ctx, 'virtualismPrompts');
@@ -354,6 +373,25 @@ export class VirtualismPromptsService extends Service {
 
         appendPluginRecord(agent.session, PLUGIN_RECORD_TYPES.loreTick, triggerOutcome.tickPayload);
 
+        let castVisualMessage: UserMessage | undefined;
+        if (this.storyVisualHydrator !== undefined) {
+          castVisualMessage = await this.storyVisualHydrator({
+            session: agent.session,
+            agentOptions: {
+              ...(typeof agent.options.provider === 'string'
+                ? { provider: agent.options.provider }
+                : {}),
+              ...(typeof agent.options.model === 'string' ? { model: agent.options.model } : {}),
+            },
+            lock,
+            turn,
+            committedEvents,
+            messages: downstream.messages,
+            signal,
+          });
+          signal.throwIfAborted();
+        }
+
         // Zero-State Clean Tail: pure conversation sessions without state tracking emit zero
         // <ephemeral_context> noise on turns where no triggers or UI summaries fired.
         if (
@@ -362,7 +400,12 @@ export class VirtualismPromptsService extends Service {
           triggerOutcome.activeRuleTriggers.length === 0 &&
           authoritative.pendingSummaries.length === 0
         ) {
-          return downstream;
+          return castVisualMessage === undefined
+            ? downstream
+            : {
+                ...downstream,
+                messages: [castVisualMessage, ...downstream.messages],
+              };
         }
 
         const includeStateSyncDirective =
@@ -384,13 +427,22 @@ export class VirtualismPromptsService extends Service {
         });
 
         if (xml.length === 0) {
-          return downstream;
+          return castVisualMessage === undefined
+            ? downstream
+            : {
+                ...downstream,
+                messages: [castVisualMessage, ...downstream.messages],
+              };
         }
 
         const ephemeralTailMessage = createEphemeralTailMessage(turn, xml);
+        const prefixMessages =
+          castVisualMessage !== undefined
+            ? [castVisualMessage, ...downstream.messages]
+            : downstream.messages;
         return {
           ...downstream,
-          messages: [...downstream.messages, ephemeralTailMessage],
+          messages: [...prefixMessages, ephemeralTailMessage],
         };
       });
 
@@ -485,6 +537,20 @@ export class VirtualismPromptsService extends Service {
     return () => {
       if (this.studioAgentHooks === hooks) {
         this.studioAgentHooks = undefined;
+      }
+    };
+  }
+
+  /**
+   * Reversible seam allowing `@virtualism/state-mechanics` to prepend a once-per-session
+   * multimodal `virtualism:cast-visual-roster` message when the active narrative LLM supports
+   * vision (`image` input modality) and the scenario defines cast portraits.
+   */
+  registerStoryVisualHydrator(hydrator: StoryPreStepVisualHydrator): () => void {
+    this.storyVisualHydrator = hydrator;
+    return () => {
+      if (this.storyVisualHydrator === hydrator) {
+        this.storyVisualHydrator = undefined;
       }
     };
   }

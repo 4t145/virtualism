@@ -4,6 +4,7 @@ import type { Session, SessionId, SessionSeq } from '@deepseek-ai/dsh-session';
 import {
   createNarrativeStreamParser,
   DomainError,
+  isVirtualismInternalUserSourceKind,
   type JsonObject,
   type SqliteParamValue,
   sessionIdSchema,
@@ -353,7 +354,7 @@ export async function archiveCompactedRange(
 
     if (event.type === 'user/message') {
       if (
-        event.data.source.kind === 'virtualism:ephemeral-tail' ||
+        isVirtualismInternalUserSourceKind(event.data.source.kind) ||
         isCompactCheckpointSource(event.data.source)
       ) {
         continue;

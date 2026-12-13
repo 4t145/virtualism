@@ -282,34 +282,67 @@ function ImageRouteEditorFields({
       </div>
 
       {meta.supportsWorkflowTemplate && (
-        <div className="space-y-1.5" data-image-gen-workflow-section="true">
-          <div className="text-xs font-medium text-fg-secondary">
-            {formatFluentMessage(l10n, 'image-gen-field-workflow-label')}
+        <div className="space-y-3">
+          <div className="space-y-1.5" data-image-gen-workflow-section="true">
+            <div className="text-xs font-medium text-fg-secondary">
+              {formatFluentMessage(l10n, 'image-gen-field-workflow-label')}
+            </div>
+            <p className="text-[11px] text-fg-muted">
+              {formatFluentMessage(l10n, 'image-gen-field-workflow-hint')}
+            </p>
+            <div className="flex flex-wrap gap-1">
+              {COMFYUI_WORKFLOW_PLACEHOLDERS.map((token) => (
+                <Badge key={token} variant="muted" className="font-mono text-[10px]">
+                  {token}
+                </Badge>
+              ))}
+            </div>
+            <Textarea
+              data-image-gen-draft-workflow="true"
+              rows={5}
+              value={draft.workflowTemplateJson}
+              disabled={disabled}
+              onChange={(event) => onUpdate({ workflowTemplateJson: event.target.value })}
+              placeholder={formatFluentAttribute(
+                l10n,
+                'image-gen-field-workflow-input',
+                'placeholder',
+              )}
+              aria-label={formatFluentAttribute(
+                l10n,
+                'image-gen-field-workflow-input',
+                'aria-label',
+              )}
+              className="font-mono text-xs"
+            />
           </div>
-          <p className="text-[11px] text-fg-muted">
-            {formatFluentMessage(l10n, 'image-gen-field-workflow-hint')}
-          </p>
-          <div className="flex flex-wrap gap-1">
-            {COMFYUI_WORKFLOW_PLACEHOLDERS.map((token) => (
-              <Badge key={token} variant="muted" className="font-mono text-[10px]">
-                {token}
-              </Badge>
-            ))}
+
+          <div className="space-y-1.5" data-image-gen-reference-workflow-section="true">
+            <div className="text-xs font-medium text-fg-secondary">
+              {formatFluentMessage(l10n, 'image-gen-field-ref-workflow-label')}
+            </div>
+            <p className="text-[11px] text-fg-muted">
+              {formatFluentMessage(l10n, 'image-gen-field-ref-workflow-hint')}
+            </p>
+            <Textarea
+              data-image-gen-draft-reference-workflow="true"
+              rows={5}
+              value={draft.referenceWorkflowTemplateJson}
+              disabled={disabled}
+              onChange={(event) => onUpdate({ referenceWorkflowTemplateJson: event.target.value })}
+              placeholder={formatFluentAttribute(
+                l10n,
+                'image-gen-field-ref-workflow-input',
+                'placeholder',
+              )}
+              aria-label={formatFluentAttribute(
+                l10n,
+                'image-gen-field-ref-workflow-input',
+                'aria-label',
+              )}
+              className="font-mono text-xs"
+            />
           </div>
-          <Textarea
-            data-image-gen-draft-workflow="true"
-            rows={5}
-            value={draft.workflowTemplateJson}
-            disabled={disabled}
-            onChange={(event) => onUpdate({ workflowTemplateJson: event.target.value })}
-            placeholder={formatFluentAttribute(
-              l10n,
-              'image-gen-field-workflow-input',
-              'placeholder',
-            )}
-            aria-label={formatFluentAttribute(l10n, 'image-gen-field-workflow-input', 'aria-label')}
-            className="font-mono text-xs"
-          />
         </div>
       )}
 

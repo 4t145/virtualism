@@ -686,5 +686,42 @@ describe('tier0-compiler (compileLayerStackLock)', () => {
 
     const roundTripped = parseScenarioLockPayload(JSON.parse(JSON.stringify(withImg.payload)));
     expect(roundTripped).toEqual(withImg.payload);
+
+    // When cast actors carry presentation.avatar / sprites and image-gen is active,
+    // <visual_reference_roster> is compiled deterministically into Tier 0.
+    const avatarA = `cas://sha256/${'a'.repeat(64)}` as const;
+    const spriteCombat = `cas://sha256/${'b'.repeat(64)}` as const;
+    const withCastPortraitsLayer: PromptLayerDef = {
+      ...withImgLayer,
+      id: parseLayerId('illustrated-cast-drama'),
+      capabilities: {
+        ...withImgLayer.capabilities,
+        [BUILTIN_CAPABILITY_IDS.cast]: {
+          actors: {
+            'pei-zhao': {
+              id: 'pei-zhao',
+              name: '裴昭',
+              presentation: {
+                avatar: avatarA,
+                sprites: { combat: spriteCombat },
+              },
+            },
+          },
+        },
+      },
+    };
+    const withRoster = compileLayerStackLock({
+      folded: foldLayerStack([withCastPortraitsLayer]),
+      primaryScenarioId: parseScenarioId('illustrated-cast-drama'),
+    });
+    expect(withRoster.ok).toBe(true);
+    if (!withRoster.ok) return;
+    expect(withRoster.payload.compiledTier0).toContain('<visual_reference_roster>');
+    expect(withRoster.payload.compiledTier0).toContain(
+      `<actor id="pei-zhao" name="裴昭" avatar="${avatarA}">`,
+    );
+    expect(withRoster.payload.compiledTier0).toContain(
+      `<sprite key="combat" uri="${spriteCombat}" />`,
+    );
   });
 });

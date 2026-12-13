@@ -2,6 +2,7 @@ import { extractTextContent } from '@deepseek-ai/dsh-llm/message';
 import type { SessionEvent } from '@deepseek-ai/dsh-session';
 import {
   isPlainObject,
+  isVirtualismInternalUserSourceKind,
   type JsonObject,
   jsonObjectSchema,
   mergeWorldState,
@@ -93,7 +94,7 @@ export function extractSandboxMemoryEntries(
       continue;
     }
     if (event.type === 'user/message') {
-      if (event.data.source.kind === 'virtualism:ephemeral-tail') {
+      if (isVirtualismInternalUserSourceKind(event.data.source.kind)) {
         continue;
       }
       const rawText = extractTextContent(event.data.content, { separator: '\n', trim: true });

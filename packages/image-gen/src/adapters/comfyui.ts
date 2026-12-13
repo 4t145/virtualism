@@ -94,11 +94,54 @@ export interface ComfyWorkflowVars {
   readonly seed: number;
   readonly model: string;
   readonly referenceImage: string;
+  readonly referenceImages?: readonly string[];
+}
+
+interface NormalizedComfyWorkflowVars {
+  readonly prompt: string;
+  readonly negativePrompt: string;
+  readonly width: number;
+  readonly height: number;
+  readonly seed: number;
+  readonly model: string;
+  readonly ref1: string;
+  readonly ref2: string;
+  readonly ref3: string;
+  readonly ref4: string;
+  readonly hasReference: boolean;
+}
+
+function normalizeComfyWorkflowVars(
+  vars: Readonly<ComfyWorkflowVars>,
+): NormalizedComfyWorkflowVars {
+  const list =
+    vars.referenceImages !== undefined
+      ? vars.referenceImages
+      : vars.referenceImage.length > 0
+        ? [vars.referenceImage]
+        : [];
+  const ref1 = list[0] ?? vars.referenceImage ?? '';
+  const ref2 = list[1] ?? '';
+  const ref3 = list[2] ?? '';
+  const ref4 = list[3] ?? '';
+  return {
+    prompt: vars.prompt,
+    negativePrompt: vars.negativePrompt,
+    width: vars.width,
+    height: vars.height,
+    seed: vars.seed,
+    model: vars.model,
+    ref1,
+    ref2,
+    ref3,
+    ref4,
+    hasReference: ref1.length > 0,
+  };
 }
 
 function substituteWorkflowObject(
   record: Readonly<Record<string, unknown>>,
-  vars: Readonly<ComfyWorkflowVars>,
+  vars: Readonly<NormalizedComfyWorkflowVars>,
 ): JsonObject {
   const out: Record<string, JsonValue> = {};
   for (const [k, v] of Object.entries(record)) {
@@ -109,7 +152,10 @@ function substituteWorkflowObject(
   return out;
 }
 
-function substituteWorkflowValue(value: unknown, vars: Readonly<ComfyWorkflowVars>): JsonValue {
+function substituteWorkflowValue(
+  value: unknown,
+  vars: Readonly<NormalizedComfyWorkflowVars>,
+): JsonValue {
   if (typeof value === 'string') {
     if (value === '{{width}}') {
       return vars.width;
@@ -120,6 +166,9 @@ function substituteWorkflowValue(value: unknown, vars: Readonly<ComfyWorkflowVar
     if (value === '{{seed}}') {
       return vars.seed;
     }
+    if (value === '{{has_reference_image}}') {
+      return vars.hasReference;
+    }
     if (value === '{{prompt}}') {
       return vars.prompt;
     }
@@ -129,8 +178,17 @@ function substituteWorkflowValue(value: unknown, vars: Readonly<ComfyWorkflowVar
     if (value === '{{model}}') {
       return vars.model;
     }
-    if (value === '{{reference_image}}') {
-      return vars.referenceImage;
+    if (value === '{{reference_image}}' || value === '{{reference_image_1}}') {
+      return vars.ref1;
+    }
+    if (value === '{{reference_image_2}}') {
+      return vars.ref2;
+    }
+    if (value === '{{reference_image_3}}') {
+      return vars.ref3;
+    }
+    if (value === '{{reference_image_4}}') {
+      return vars.ref4;
     }
     return value
       .replaceAll('{{prompt}}', vars.prompt)
@@ -139,7 +197,12 @@ function substituteWorkflowValue(value: unknown, vars: Readonly<ComfyWorkflowVar
       .replaceAll('{{height}}', String(vars.height))
       .replaceAll('{{seed}}', String(vars.seed))
       .replaceAll('{{model}}', vars.model)
-      .replaceAll('{{reference_image}}', vars.referenceImage);
+      .replaceAll('{{has_reference_image}}', String(vars.hasReference))
+      .replaceAll('{{reference_image}}', vars.ref1)
+      .replaceAll('{{reference_image_1}}', vars.ref1)
+      .replaceAll('{{reference_image_2}}', vars.ref2)
+      .replaceAll('{{reference_image_3}}', vars.ref3)
+      .replaceAll('{{reference_image_4}}', vars.ref4);
   }
   if (typeof value === 'number' || typeof value === 'boolean' || value === null) {
     return value;
@@ -153,9 +216,106 @@ function substituteWorkflowValue(value: unknown, vars: Readonly<ComfyWorkflowVar
   return null;
 }
 
+const SINGLE_IMAGE_PREPROCESS_CLASSES: ReadonlySet<string> = new Set([
+  'ImageScale',
+  'ImageScaleBy',
+  'ImageScaleToTotalPixels',
+  'ImageCrop',
+  'ImagePadForOutpaint',
+  'GetImageSize',
+  'VAEEncode',
+]);
+
+function isComfyNodeLinkTuple(value: unknown): value is readonly [string, number] {
+  return (
+    Array.isArray(value) &&
+    value.length === 2 &&
+    typeof value[0] === 'string' &&
+    typeof value[1] === 'number'
+  );
+}
+
 /**
- * Parses a ComfyUI API-format workflow JSON template and substitutes placeholders
- * safely inside the JSON AST so quotes or newlines in user prompts never corrupt JSON syntax.
+ * Prunes unpopulated `LoadImage` / `LoadImageMask` slots (where `inputs.image` evaluated
+ * to `""`) and their single-input image preprocessing wrappers, disconnecting those
+ * pruned links from downstream multi-reference consumers (e.g. `TextEncodeMOSSImageEdit`
+ * `images.image_1..3`) so one 4-reference template runs cleanly with 1, 2, 3, or 4 images.
+ */
+function pruneEmptyReferenceImageBranches(graph: JsonObject): JsonObject {
+  const prunedNodeIds = new Set<string>();
+
+  for (const [nodeId, nodeVal] of Object.entries(graph)) {
+    if (!isPlainObject(nodeVal)) {
+      continue;
+    }
+    const classType = nodeVal['class_type'];
+    const inputs = nodeVal['inputs'];
+    if (
+      (classType === 'LoadImage' || classType === 'LoadImageMask') &&
+      isPlainObject(inputs) &&
+      typeof inputs['image'] === 'string' &&
+      inputs['image'].trim().length === 0
+    ) {
+      prunedNodeIds.add(nodeId);
+    }
+  }
+
+  if (prunedNodeIds.size === 0) {
+    return graph;
+  }
+
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const [nodeId, nodeVal] of Object.entries(graph)) {
+      if (prunedNodeIds.has(nodeId) || !isPlainObject(nodeVal)) {
+        continue;
+      }
+      const classType = nodeVal['class_type'];
+      const inputs = nodeVal['inputs'];
+      if (
+        typeof classType === 'string' &&
+        SINGLE_IMAGE_PREPROCESS_CLASSES.has(classType) &&
+        isPlainObject(inputs)
+      ) {
+        const primaryLink = inputs['image'] ?? inputs['pixels'];
+        if (isComfyNodeLinkTuple(primaryLink) && prunedNodeIds.has(primaryLink[0])) {
+          prunedNodeIds.add(nodeId);
+          changed = true;
+        }
+      }
+    }
+  }
+
+  const cleanedGraph: Record<string, JsonValue> = {};
+  for (const [nodeId, nodeVal] of Object.entries(graph)) {
+    if (prunedNodeIds.has(nodeId)) {
+      continue;
+    }
+    if (!isPlainObject(nodeVal) || !isPlainObject(nodeVal['inputs'])) {
+      cleanedGraph[nodeId] = nodeVal;
+      continue;
+    }
+    const rawInputs = nodeVal['inputs'];
+    const cleanedInputs: Record<string, JsonValue> = {};
+    for (const [inputKey, inputVal] of Object.entries(rawInputs)) {
+      if (isComfyNodeLinkTuple(inputVal) && prunedNodeIds.has(inputVal[0])) {
+        continue;
+      }
+      cleanedInputs[inputKey] = inputVal;
+    }
+    cleanedGraph[nodeId] = {
+      ...nodeVal,
+      inputs: cleanedInputs,
+    };
+  }
+  return cleanedGraph;
+}
+
+/**
+ * Parses a ComfyUI API-format workflow JSON template, substitutes placeholders
+ * safely inside the JSON AST so quotes or newlines in user prompts never corrupt JSON syntax,
+ * and prunes any unpopulated optional reference-image loader branches.
  *
  * @throws {DomainError} `INVALID_COMFYUI_WORKFLOW`
  */
@@ -179,7 +339,8 @@ export function renderComfyWorkflowGraph(
       'ComfyUI workflow template must be a JSON object mapping node IDs to node definitions',
     );
   }
-  return substituteWorkflowObject(parsed, vars);
+  const normalizedVars = normalizeComfyWorkflowVars(vars);
+  return pruneEmptyReferenceImageBranches(substituteWorkflowObject(parsed, normalizedVars));
 }
 
 interface ComfyOutputImageRef {
@@ -231,13 +392,20 @@ export const comfyUiAdapter: ImageProtocolAdapter = {
       authHeaders['authorization'] = `Bearer ${request.apiKey}`;
     }
 
-    let uploadedRefName = '';
-    const firstRef = request.referenceImages[0];
-    if (firstRef !== undefined) {
+    const uploadedRefNames: string[] = [];
+    for (let idx = 0; idx < request.referenceImages.length; idx += 1) {
+      const refBlob = request.referenceImages[idx];
+      if (refBlob === undefined) {
+        continue;
+      }
       const form = new FormData();
-      const ext = mimeTypeToFileExtension(firstRef.mimeType);
-      const blob = new Blob([toArrayBufferCopy(firstRef.bytes)], { type: firstRef.mimeType });
-      form.append('image', blob, `virtualism-ref.${ext}`);
+      const ext = mimeTypeToFileExtension(refBlob.mimeType);
+      const blob = new Blob([toArrayBufferCopy(refBlob.bytes)], { type: refBlob.mimeType });
+      const fileLabel =
+        request.referenceImages.length === 1
+          ? `virtualism-ref.${ext}`
+          : `virtualism-ref-${idx + 1}.${ext}`;
+      form.append('image', blob, fileLabel);
       form.append('overwrite', 'true');
 
       const uploadResp = await request.fetchImpl(`${baseUrl}/upload/image`, {
@@ -259,17 +427,20 @@ export const comfyUiAdapter: ImageProtocolAdapter = {
       if (isPlainObject(uploadJson) && typeof uploadJson['name'] === 'string') {
         const sub =
           typeof uploadJson['subfolder'] === 'string' ? uploadJson['subfolder'].trim() : '';
-        uploadedRefName = sub.length > 0 ? `${sub}/${uploadJson['name']}` : uploadJson['name'];
+        uploadedRefNames.push(sub.length > 0 ? `${sub}/${uploadJson['name']}` : uploadJson['name']);
       }
     }
 
     const dims = aspectRatioToDimensions(request.aspectRatio);
     const seed = request.seed ?? randomInt(1, 2_147_483_647);
+    const refTemplate = request.route.referenceWorkflowTemplateJson;
+    const baseTemplate = request.route.workflowTemplateJson;
     const templateJson =
-      request.route.workflowTemplateJson !== undefined &&
-      request.route.workflowTemplateJson.trim().length > 0
-        ? request.route.workflowTemplateJson
-        : DEFAULT_COMFYUI_WORKFLOW_TEMPLATE;
+      uploadedRefNames.length > 0 && refTemplate !== undefined && refTemplate.trim().length > 0
+        ? refTemplate
+        : baseTemplate !== undefined && baseTemplate.trim().length > 0
+          ? baseTemplate
+          : DEFAULT_COMFYUI_WORKFLOW_TEMPLATE;
 
     const graph = renderComfyWorkflowGraph(templateJson, {
       prompt: request.prompt,
@@ -278,7 +449,8 @@ export const comfyUiAdapter: ImageProtocolAdapter = {
       height: dims.height,
       seed,
       model: request.model,
-      referenceImage: uploadedRefName,
+      referenceImage: uploadedRefNames[0] ?? '',
+      referenceImages: uploadedRefNames,
     });
 
     const submitResp = await request.fetchImpl(`${baseUrl}/prompt`, {

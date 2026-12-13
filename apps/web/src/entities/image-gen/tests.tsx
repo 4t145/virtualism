@@ -237,18 +237,39 @@ describe('entities/image-gen route-draft model', () => {
       errorCode: 'INVALID_WORKFLOW_JSON',
     });
 
+    expect(
+      buildRouteConfigFromDraft({
+        ...comfyDraft,
+        id: 'lan-comfy',
+        label: 'LAN ComfyUI',
+        referenceWorkflowTemplateJson: '{broken-ref',
+      }),
+    ).toEqual({
+      ok: false,
+      errorCode: 'INVALID_WORKFLOW_JSON',
+    });
+
     const validBuilt = buildRouteConfigFromDraft({
       ...comfyDraft,
       id: 'lan-comfy',
       label: 'LAN ComfyUI',
       baseUrl: 'http://192.168.1.20:8188/',
       workflowTemplateJson: '{"3":{"inputs":{"text":"{{prompt}}"}}}',
+      referenceWorkflowTemplateJson:
+        '{"101":{"class_type":"LoadImage","inputs":{"image":"{{reference_image_1}}"}}}',
     });
     expect(validBuilt.ok).toBe(true);
     if (validBuilt.ok) {
       expect(validBuilt.value.baseUrl).toBe('http://192.168.1.20:8188');
       expect(validBuilt.value.workflowTemplateJson).toBe('{"3":{"inputs":{"text":"{{prompt}}"}}}');
-      expect(createRouteDraftFromConfig(validBuilt.value).id).toBe('lan-comfy');
+      expect(validBuilt.value.referenceWorkflowTemplateJson).toBe(
+        '{"101":{"class_type":"LoadImage","inputs":{"image":"{{reference_image_1}}"}}}',
+      );
+      const roundTripped = createRouteDraftFromConfig(validBuilt.value);
+      expect(roundTripped.id).toBe('lan-comfy');
+      expect(roundTripped.referenceWorkflowTemplateJson).toBe(
+        '{"101":{"class_type":"LoadImage","inputs":{"image":"{{reference_image_1}}"}}}',
+      );
     }
   });
 });
@@ -421,14 +442,25 @@ describe('entities/image-gen ImageGenSettingsCard', () => {
         const validWorkflow = JSON.stringify({
           '6': { inputs: { text: '{{prompt}}' }, class_type: 'CLIPTextEncode' },
         });
+        const validRefWorkflow = JSON.stringify({
+          '101': { inputs: { image: '{{reference_image_1}}' }, class_type: 'LoadImage' },
+          '6': { inputs: { text: '{{prompt}}' }, class_type: 'CLIPTextEncode' },
+        });
+        const refWorkflowTextarea = within(comfyEditor).getByRole('textbox', {
+          name: 'ComfyUI 多参考图工作流 JSON 模板',
+        });
         fireEvent.change(workflowTextarea, { target: { value: validWorkflow } });
+        fireEvent.change(refWorkflowTextarea, { target: { value: validRefWorkflow } });
         if (saveComfyBtn instanceof HTMLElement) {
           fireEvent.click(saveComfyBtn);
         }
         await waitFor(() => {
           expect(
             savedRoutes.some(
-              (r) => r.id === 'local-comfyui' && r.workflowTemplateJson === validWorkflow,
+              (r) =>
+                r.id === 'local-comfyui' &&
+                r.workflowTemplateJson === validWorkflow &&
+                r.referenceWorkflowTemplateJson === validRefWorkflow,
             ),
           ).toBe(true);
         });
