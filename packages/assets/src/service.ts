@@ -17,6 +17,7 @@ import {
   type ImportFromUrlRequest,
   type InstalledPackageSummary,
   isPlainObject,
+  isTopLevelProject,
   type JsonObject,
   type JsonValue,
   type LayerId,
@@ -87,6 +88,95 @@ function deriveBackfillMediaLabel(
   }
   const withExt = base.toLowerCase().endsWith(ext) ? base : `${base}${ext}`;
   return withExt.slice(0, MAX_MEDIA_LABEL_LENGTH);
+}
+
+function collectNormalizedProjectIds(
+  projectId?: LayerId,
+  projectIds?: readonly LayerId[],
+): readonly LayerId[] {
+  const seen = new Set<LayerId>();
+  const out: LayerId[] = [];
+  const addId = (raw: LayerId): void => {
+    const parsed = parseLayerId(raw);
+    if (!seen.has(parsed)) {
+      seen.add(parsed);
+      out.push(parsed);
+    }
+  };
+  if (projectId !== undefined) {
+    addId(projectId);
+  }
+  if (projectIds !== undefined) {
+    for (const id of projectIds) {
+      addId(id);
+    }
+  }
+  return out;
+}
+
+function resolveArchiveMediaOwnerProjectIds(layers: readonly PromptLayerDef[]): readonly LayerId[] {
+  const topLevelIds: LayerId[] = [];
+  const seenTopLevel = new Set<LayerId>();
+  for (const layer of layers) {
+    if (isTopLevelProject(layer) && !seenTopLevel.has(layer.id)) {
+      seenTopLevel.add(layer.id);
+      topLevelIds.push(layer.id);
+    }
+  }
+  if (topLevelIds.length > 0) {
+    return topLevelIds;
+  }
+
+  const fallbackIds: LayerId[] = [];
+  const seenFallback = new Set<LayerId>();
+  for (const layer of layers) {
+    const ownerId = layer.ownerProjectId ?? layer.id;
+    if (!seenFallback.has(ownerId)) {
+      seenFallback.add(ownerId);
+      fallbackIds.push(ownerId);
+    }
+  }
+  return fallbackIds;
+}
+
+function buildIncludingTopLevelProjectsMap(
+  layers: readonly PromptLayerDef[],
+): ReadonlyMap<LayerId, ReadonlySet<LayerId>> {
+  const byId = new Map<LayerId, PromptLayerDef>();
+  for (const layer of layers) {
+    byId.set(layer.id, layer);
+  }
+
+  const result = new Map<LayerId, Set<LayerId>>();
+  for (const project of layers) {
+    if (!isTopLevelProject(project)) {
+      continue;
+    }
+    const visited = new Set<LayerId>([project.id]);
+    const queue: LayerId[] = [...(project.includes ?? [])];
+    while (queue.length > 0) {
+      const currentId = queue.pop();
+      if (currentId === undefined || visited.has(currentId)) {
+        continue;
+      }
+      visited.add(currentId);
+      let projects = result.get(currentId);
+      if (projects === undefined) {
+        projects = new Set<LayerId>();
+        result.set(currentId, projects);
+      }
+      projects.add(project.id);
+      const currentLayer = byId.get(currentId);
+      if (currentLayer?.includes !== undefined) {
+        for (const depId of currentLayer.includes) {
+          if (!visited.has(depId)) {
+            queue.push(depId);
+          }
+        }
+      }
+    }
+  }
+  return result;
 }
 
 export type ArchiveImportOutcome =
@@ -348,7 +438,8 @@ export class VirtualismAssetsService extends Service implements VirtualismAssets
 
   /**
    * Validates, sniffs magic bytes (sanitizing SVGs), stores in CAS, and upserts metadata into
-   * `cas_media_assets` (updating explicit `label` and `tags` on deduplicated re-uploads).
+   * `cas_media_assets` plus any project ownership links into `cas_media_project_links`
+   * (updating explicit `label` and `tags` on deduplicated re-uploads).
    * @throws {DomainError} `EMPTY_MEDIA_ASSET` | `MEDIA_TOO_LARGE` | `UNSUPPORTED_MEDIA_TYPE`
    */
   async uploadMediaAsset(
@@ -366,6 +457,7 @@ export class VirtualismAssetsService extends Service implements VirtualismAssets
       );
     }
 
+    const normalizedProjectIds = collectNormalizedProjectIds(input.projectId, input.projectIds);
     const sniffed = sniffMediaMimeType(input.bytes);
     const bytesToStore =
       sniffed === 'image/svg+xml' ? sanitizeSvgBytes(input.bytes).bytes : input.bytes;
@@ -380,7 +472,7 @@ export class VirtualismAssetsService extends Service implements VirtualismAssets
     const normalizedTags = normalizeLayerTags(input.tags) ?? [];
     const nowMs = Date.now();
 
-    const storedRow = this.database.withTransaction((txDb) => {
+    const persisted = this.database.withTransaction((txDb) => {
       txDb
         .prepare(
           `INSERT INTO cas_media_assets (sha256, mime_type, size_bytes, label, tags_json, created_at_ms)
@@ -400,17 +492,38 @@ export class VirtualismAssetsService extends Service implements VirtualismAssets
           nowMs,
         );
 
-      return txDb
+      if (normalizedProjectIds.length > 0) {
+        const insertLinkStmt = txDb.prepare(
+          `INSERT OR IGNORE INTO cas_media_project_links (sha256, project_id, linked_at_ms)
+           VALUES (?, ?, ?)`,
+        );
+        for (const projectId of normalizedProjectIds) {
+          insertLinkStmt.run(putRes.sha256, projectId, nowMs);
+        }
+      }
+
+      const storedRow = txDb
         .prepare(
           `SELECT created_at_ms
            FROM cas_media_assets
            WHERE sha256 = ?`,
         )
         .get(putRes.sha256);
-    });
 
-    const createdAtMs =
-      storedRow !== undefined ? requireRowNumber(storedRow, 'created_at_ms') : nowMs;
+      const linkRows = txDb
+        .prepare(
+          `SELECT project_id
+           FROM cas_media_project_links
+           WHERE sha256 = ?
+           ORDER BY project_id ASC`,
+        )
+        .all(putRes.sha256);
+
+      return {
+        createdAtMs: storedRow !== undefined ? requireRowNumber(storedRow, 'created_at_ms') : nowMs,
+        projectIds: linkRows.map((row) => parseLayerId(requireRowString(row, 'project_id'))),
+      };
+    });
 
     return {
       asset: {
@@ -420,17 +533,25 @@ export class VirtualismAssetsService extends Service implements VirtualismAssets
         sizeBytes: putRes.sizeBytes,
         label: normalizedLabel,
         tags: normalizedTags,
-        createdAtMs,
+        createdAtMs: persisted.createdAtMs,
+        projectIds: persisted.projectIds,
       },
       deduplicated: putRes.deduplicated,
     };
   }
 
   /**
-   * Lists all indexed CAS media assets ordered newest-first, running an idempotent backfill pass
-   * over stored layers so pre-existing `cas://sha256/...` references become immediately discoverable.
+   * Lists indexed CAS media assets ordered newest-first, running an idempotent backfill pass
+   * over stored layers so pre-existing `cas://sha256/...` references and project ownership links
+   * become immediately discoverable. When `options.projectId` is given, filters results to assets
+   * linked to that project.
    */
-  async listMediaAssets(signal?: AbortSignal): Promise<readonly MediaAssetSummary[]> {
+  async listMediaAssets(
+    signal?: AbortSignal,
+    options?: Readonly<{ readonly projectId?: LayerId }>,
+  ): Promise<readonly MediaAssetSummary[]> {
+    const filterProjectId =
+      options?.projectId !== undefined ? parseLayerId(options.projectId) : undefined;
     await this.backfillLayerMediaAssets(signal);
     signal?.throwIfAborted();
 
@@ -442,7 +563,27 @@ export class VirtualismAssetsService extends Service implements VirtualismAssets
       )
       .all();
 
-    return rows.map((row): MediaAssetSummary => {
+    const linkRows = this.database.db
+      .prepare(
+        `SELECT sha256, project_id
+         FROM cas_media_project_links
+         ORDER BY project_id ASC`,
+      )
+      .all();
+
+    const projectIdsBySha = new Map<CasSha256, LayerId[]>();
+    for (const linkRow of linkRows) {
+      const sha256 = parseCasSha256(requireRowString(linkRow, 'sha256'));
+      const projectId = parseLayerId(requireRowString(linkRow, 'project_id'));
+      let list = projectIdsBySha.get(sha256);
+      if (list === undefined) {
+        list = [];
+        projectIdsBySha.set(sha256, list);
+      }
+      list.push(projectId);
+    }
+
+    const summaries = rows.map((row): MediaAssetSummary => {
       const sha256 = parseCasSha256(requireRowString(row, 'sha256'));
       return {
         sha256,
@@ -452,8 +593,14 @@ export class VirtualismAssetsService extends Service implements VirtualismAssets
         label: requireRowString(row, 'label'),
         tags: parseStringArrayJson(requireRowString(row, 'tags_json'), 'tags_json'),
         createdAtMs: requireRowNumber(row, 'created_at_ms'),
+        projectIds: projectIdsBySha.get(sha256) ?? [],
       };
     });
+
+    if (filterProjectId === undefined) {
+      return summaries;
+    }
+    return summaries.filter((item) => item.projectIds?.includes(filterProjectId) === true);
   }
 
   private async backfillLayerMediaAssets(signal?: AbortSignal): Promise<void> {
@@ -464,8 +611,30 @@ export class VirtualismAssetsService extends Service implements VirtualismAssets
       indexedShas.add(parseCasSha256(requireRowString(row, 'sha256')));
     }
 
+    const allLayers = this.listLayers();
+    const includingProjectsByLayerId = buildIncludingTopLevelProjectsMap(allLayers);
+
     const missingLabelHints = new Map<CasSha256, string>();
-    const recordHint = (sha256: CasSha256, hint: string, preferExisting: boolean): void => {
+    const desiredLinks = new Map<CasSha256, Set<LayerId>>();
+
+    const recordLink = (sha256: CasSha256, ownerRoots: readonly LayerId[]): void => {
+      let projectSet = desiredLinks.get(sha256);
+      if (projectSet === undefined) {
+        projectSet = new Set<LayerId>();
+        desiredLinks.set(sha256, projectSet);
+      }
+      for (const rootId of ownerRoots) {
+        projectSet.add(rootId);
+      }
+    };
+
+    const recordHint = (
+      sha256: CasSha256,
+      hint: string,
+      preferExisting: boolean,
+      ownerRoots: readonly LayerId[],
+    ): void => {
+      recordLink(sha256, ownerRoots);
       if (indexedShas.has(sha256)) {
         return;
       }
@@ -475,13 +644,28 @@ export class VirtualismAssetsService extends Service implements VirtualismAssets
       missingLabelHints.set(sha256, hint);
     };
 
-    for (const layer of this.listLayers()) {
+    for (const layer of allLayers) {
+      const ownerRootId = layer.ownerProjectId ?? layer.id;
+      const ownerRootsSet = new Set<LayerId>([ownerRootId]);
+      const includingProjects = includingProjectsByLayerId.get(layer.id);
+      if (includingProjects !== undefined) {
+        for (const projectId of includingProjects) {
+          ownerRootsSet.add(projectId);
+        }
+      }
+      const ownerRoots = [...ownerRootsSet];
+
       const cast = readCastCapability(layer.capabilities);
       for (const actor of Object.values(cast.actors)) {
         const actorLabel = actor.name.trim().length > 0 ? actor.name.trim() : actor.id;
         const avatar = actor.presentation.avatar;
         if (avatar?.startsWith(CAS_ASSET_URI_PREFIX)) {
-          recordHint(extractCasSha256(parseCasAssetUri(avatar)), `${actorLabel}-avatar`, false);
+          recordHint(
+            extractCasSha256(parseCasAssetUri(avatar)),
+            `${actorLabel}-avatar`,
+            false,
+            ownerRoots,
+          );
         }
         if (actor.presentation.sprites !== undefined) {
           for (const [emotion, spriteUri] of Object.entries(actor.presentation.sprites)) {
@@ -493,6 +677,7 @@ export class VirtualismAssetsService extends Service implements VirtualismAssets
                 extractCasSha256(parseCasAssetUri(spriteUri)),
                 `${actorLabel}-${emotion}`,
                 false,
+                ownerRoots,
               );
             }
           }
@@ -504,13 +689,9 @@ export class VirtualismAssetsService extends Service implements VirtualismAssets
       for (const match of serialized.matchAll(CAS_URI_SCAN_PATTERN)) {
         const rawSha = match[1];
         if (rawSha !== undefined) {
-          recordHint(parseCasSha256(rawSha), fallbackHint, true);
+          recordHint(parseCasSha256(rawSha), fallbackHint, true, ownerRoots);
         }
       }
-    }
-
-    if (missingLabelHints.size === 0) {
-      return;
     }
 
     const discovered: Array<{
@@ -542,19 +723,59 @@ export class VirtualismAssetsService extends Service implements VirtualismAssets
       });
     }
 
-    if (discovered.length === 0) {
+    const knownShas = new Set<CasSha256>(indexedShas);
+    for (const item of discovered) {
+      knownShas.add(item.sha256);
+    }
+
+    const existingLinkKeys = new Set<string>();
+    if (desiredLinks.size > 0) {
+      const existingLinkRows = this.database.db
+        .prepare('SELECT sha256, project_id FROM cas_media_project_links')
+        .all();
+      for (const row of existingLinkRows) {
+        existingLinkKeys.add(
+          `${requireRowString(row, 'sha256')}\0${requireRowString(row, 'project_id')}`,
+        );
+      }
+    }
+
+    const missingLinks: Array<{ readonly sha256: CasSha256; readonly projectId: LayerId }> = [];
+    for (const [sha256, projectIds] of desiredLinks.entries()) {
+      if (!knownShas.has(sha256)) {
+        continue;
+      }
+      for (const projectId of projectIds) {
+        if (!existingLinkKeys.has(`${sha256}\0${projectId}`)) {
+          missingLinks.push({ sha256, projectId });
+        }
+      }
+    }
+
+    if (discovered.length === 0 && missingLinks.length === 0) {
       return;
     }
 
     const nowMs = Date.now();
     this.database.withTransaction((txDb) => {
-      const insertStmt = txDb.prepare(
-        `INSERT OR IGNORE INTO cas_media_assets
-           (sha256, mime_type, size_bytes, label, tags_json, created_at_ms)
-         VALUES (?, ?, ?, ?, '[]', ?)`,
-      );
-      for (const item of discovered) {
-        insertStmt.run(item.sha256, item.mimeType, item.sizeBytes, item.label, nowMs);
+      if (discovered.length > 0) {
+        const insertStmt = txDb.prepare(
+          `INSERT OR IGNORE INTO cas_media_assets
+             (sha256, mime_type, size_bytes, label, tags_json, created_at_ms)
+           VALUES (?, ?, ?, ?, '[]', ?)`,
+        );
+        for (const item of discovered) {
+          insertStmt.run(item.sha256, item.mimeType, item.sizeBytes, item.label, nowMs);
+        }
+      }
+      if (missingLinks.length > 0) {
+        const insertLinkStmt = txDb.prepare(
+          `INSERT OR IGNORE INTO cas_media_project_links (sha256, project_id, linked_at_ms)
+           VALUES (?, ?, ?)`,
+        );
+        for (const link of missingLinks) {
+          insertLinkStmt.run(link.sha256, link.projectId, nowMs);
+        }
       }
     });
   }
@@ -686,6 +907,14 @@ export class VirtualismAssetsService extends Service implements VirtualismAssets
                ELSE excluded.label
              END`,
         );
+        const mediaOwnerProjectIds = resolveArchiveMediaOwnerProjectIds(layersToSave);
+        const insertLinkStmt =
+          mediaOwnerProjectIds.length > 0
+            ? txDb.prepare(
+                `INSERT OR IGNORE INTO cas_media_project_links (sha256, project_id, linked_at_ms)
+                 VALUES (?, ?, ?)`,
+              )
+            : undefined;
         for (const media of ingested.ingestedMedia) {
           upsertMediaStmt.run(
             media.sha256,
@@ -694,6 +923,11 @@ export class VirtualismAssetsService extends Service implements VirtualismAssets
             deriveArchiveMediaLabel(media.archivePath, media.sha256),
             nowMs,
           );
+          if (insertLinkStmt !== undefined) {
+            for (const projectId of mediaOwnerProjectIds) {
+              insertLinkStmt.run(media.sha256, projectId, nowMs);
+            }
+          }
         }
       }
     });

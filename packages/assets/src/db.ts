@@ -12,6 +12,7 @@ import {
 export const DEFAULT_SQLITE_BUSY_TIMEOUT_MS = 5000;
 
 export const ASSETS_SCHEMA_MODULE_ID = 'assets' as const;
+export const LATEST_ASSETS_SCHEMA_VERSION = 5 as const;
 
 export const ASSETS_SCHEMA_V1_SQL = `
 CREATE TABLE IF NOT EXISTS asset_packages (
@@ -87,6 +88,18 @@ CREATE TABLE IF NOT EXISTS cas_media_assets (
 
 CREATE INDEX IF NOT EXISTS idx_cas_media_assets_created
   ON cas_media_assets (created_at_ms DESC, sha256 ASC);
+`;
+
+export const ASSETS_SCHEMA_V5_SQL = `
+CREATE TABLE IF NOT EXISTS cas_media_project_links (
+  sha256 TEXT NOT NULL,
+  project_id TEXT NOT NULL,
+  linked_at_ms INTEGER NOT NULL,
+  PRIMARY KEY (sha256, project_id)
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS idx_cas_media_project_links_project
+  ON cas_media_project_links (project_id, linked_at_ms DESC);
 `;
 
 const SCHEMA_MIGRATIONS_DDL = `
@@ -247,6 +260,7 @@ export function registerAssetsSchema(database: VirtualismDbServiceFace): void {
   database.migrate(ASSETS_SCHEMA_MODULE_ID, 2, ASSETS_SCHEMA_V2_SQL);
   database.migrate(ASSETS_SCHEMA_MODULE_ID, 3, ASSETS_SCHEMA_V3_SQL);
   database.migrate(ASSETS_SCHEMA_MODULE_ID, 4, ASSETS_SCHEMA_V4_SQL);
+  database.migrate(ASSETS_SCHEMA_MODULE_ID, 5, ASSETS_SCHEMA_V5_SQL);
 }
 
 /**

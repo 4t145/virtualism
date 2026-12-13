@@ -387,7 +387,10 @@ export interface VirtualismAssetsServiceFace {
     sha256: CasSha256,
     signal?: AbortSignal,
   ): Promise<{ readonly bytes: Uint8Array; readonly mimeType: string } | undefined>;
-  listMediaAssets?(signal?: AbortSignal): Promise<readonly MediaAssetSummary[]>;
+  listMediaAssets?(
+    signal?: AbortSignal,
+    options?: Readonly<{ readonly projectId?: LayerId }>,
+  ): Promise<readonly MediaAssetSummary[]>;
   uploadMediaAsset?(
     input: Readonly<UploadMediaAssetInput>,
     signal?: AbortSignal,
@@ -596,7 +599,14 @@ export const VIRTUALISM_RPC_SCHEMAS = {
       ),
   },
   'assets/listMedia': {
-    request: emptyRequestSchema,
+    request: z
+      .object({
+        projectId: layerIdSchema.optional(),
+      })
+      .default({})
+      .transform((raw) => ({
+        ...(raw.projectId !== undefined ? { projectId: raw.projectId } : {}),
+      })),
     response: z.object({
       media: z.array(mediaAssetSummarySchema),
     }),
@@ -608,12 +618,14 @@ export const VIRTUALISM_RPC_SCHEMAS = {
         mimeType: z.string().trim().min(1).optional(),
         bytesBase64: z.string().min(1),
         tags: z.array(z.string().trim().min(1).max(32)).max(16).optional(),
+        projectId: layerIdSchema.optional(),
       })
       .transform((raw) => ({
         label: raw.label,
         ...(raw.mimeType !== undefined ? { mimeType: raw.mimeType } : {}),
         bytesBase64: raw.bytesBase64,
         ...(raw.tags !== undefined ? { tags: raw.tags } : {}),
+        ...(raw.projectId !== undefined ? { projectId: raw.projectId } : {}),
       })),
     response: z.object({
       asset: mediaAssetSummarySchema,

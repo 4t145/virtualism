@@ -3,7 +3,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Context } from '@deepseek-ai/cordis';
 import { afterEach, describe, expect, it } from 'vitest';
-import { registerAssetsSchema, VirtualismDatabase, VirtualismDbService } from '../db.ts';
+import {
+  LATEST_ASSETS_SCHEMA_VERSION,
+  registerAssetsSchema,
+  VirtualismDatabase,
+  VirtualismDbService,
+} from '../db.ts';
 
 const tempDirs: string[] = [];
 
@@ -49,6 +54,7 @@ describe('VirtualismDatabase & VirtualismDbService', () => {
       expect(tables).toContain('schema_migrations');
       expect(tables).toContain('asset_packages');
       expect(tables).toContain('cas_media_assets');
+      expect(tables).toContain('cas_media_project_links');
       expect(tables).toContain('prompt_layers');
       expect(tables).toContain('staged_code_bundles');
       expect(tables).not.toContain('worlds');
@@ -61,8 +67,9 @@ describe('VirtualismDatabase & VirtualismDbService', () => {
           'SELECT module_id, version FROM schema_migrations WHERE module_id = ? ORDER BY version ASC',
         )
         .all('assets');
-      expect(migrations).toHaveLength(4);
-      expect(migrations.map((row) => row['version'])).toEqual([1, 2, 3, 4]);
+      expect(LATEST_ASSETS_SCHEMA_VERSION).toBe(5);
+      expect(migrations).toHaveLength(5);
+      expect(migrations.map((row) => row['version'])).toEqual([1, 2, 3, 4, 5]);
 
       const columns = db.db
         .prepare('PRAGMA table_info(prompt_layers)')
@@ -87,6 +94,14 @@ describe('VirtualismDatabase & VirtualismDbService', () => {
         .all()
         .map((row) => row['name']);
       expect(mediaIndexes).toContain('idx_cas_media_assets_created');
+
+      const linkIndexes = db.db
+        .prepare(
+          "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'cas_media_project_links'",
+        )
+        .all()
+        .map((row) => row['name']);
+      expect(linkIndexes).toContain('idx_cas_media_project_links_project');
     } finally {
       db.close();
     }

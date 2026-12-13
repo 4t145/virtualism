@@ -17,6 +17,7 @@ import {
   imageGenRouteConfigSchema,
   parseCasAssetUri,
   parseCasSha256,
+  parseLayerId,
   parsePromptLayerDef,
   readImageGenCapability,
   VIRTUALISM_CORE_TOOL_NAMES,
@@ -138,6 +139,7 @@ describe('@virtualism/shared image-gen contracts', () => {
     expect(genInMinimal).toEqual({ prompt: 'A glowing lantern in mist' });
     expect(Object.hasOwn(genInMinimal, 'negativePrompt')).toBe(false);
     expect(Object.hasOwn(genInMinimal, 'referenceAssets')).toBe(false);
+    expect(Object.hasOwn(genInMinimal, 'projectId')).toBe(false);
 
     const genInFull = imageGenGenerateInputSchema.parse({
       prompt: 'Harbor scene',
@@ -149,8 +151,18 @@ describe('@virtualism/shared image-gen contracts', () => {
       seed: 42,
       label: 'harbor.png',
       tags: ['scene', 'cg'],
+      projectId: 'harbor-chronicle',
     });
     expect(genInFull.referenceAssets).toEqual([VALID_URI]);
+    expect(genInFull.projectId).toBe(parseLayerId('harbor-chronicle'));
+
+    // Rejects invalid projectId
+    expect(() =>
+      imageGenGenerateInputSchema.parse({
+        prompt: 'Bad project',
+        projectId: 'Invalid Upper',
+      }),
+    ).toThrow();
 
     // Rejects >4 referenceAssets
     expect(() =>
@@ -302,7 +314,8 @@ describe('@virtualism/shared image-gen contracts', () => {
     expect(
       VIRTUALISM_RPC_SCHEMAS['imageGen/generate'].request.parse({
         prompt: 'A moonlit courtyard',
+        projectId: 'courtyard-tale',
       }),
-    ).toEqual({ prompt: 'A moonlit courtyard' });
+    ).toEqual({ prompt: 'A moonlit courtyard', projectId: parseLayerId('courtyard-tale') });
   });
 });

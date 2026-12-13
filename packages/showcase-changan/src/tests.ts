@@ -26,6 +26,7 @@ import {
   linearizeLayerIncludes,
   type PromptLayerDef,
   parseCasAssetUri,
+  parseLayerId,
   projectPublicStateView,
   readCastCapability,
   readOpeningsCapability,
@@ -109,14 +110,19 @@ function foldInMemory(): FoldedLayerComposition {
 }
 
 async function withAssets(
-  run: (assets: VirtualismAssetsService, ctx: Context, signal: AbortSignal) => Promise<void>,
+  run: (
+    assets: VirtualismAssetsService,
+    ctx: Context,
+    signal: AbortSignal,
+    db: VirtualismDbService,
+  ) => Promise<void>,
 ): Promise<void> {
   const dir = await mkdtemp(join(tmpdir(), 'vt-showcase-changan-'));
   const ctx = new Context();
   const db = new VirtualismDbService(ctx, { dbPath: join(dir, 'showcase.sqlite') });
   try {
     const assets = new VirtualismAssetsService(ctx, { db, rootDir: dir });
-    await run(assets, ctx, new AbortController().signal);
+    await run(assets, ctx, new AbortController().signal, db);
   } finally {
     db.close();
     await ctx.fiber.dispose();
@@ -142,7 +148,7 @@ describe('@virtualism/showcase-changan seeding & composition', () => {
 
   it('seeds 3 vlayer modules, 1 vrecipe, and 5 CAS WebP assets idempotently and upgrades 1.0.0 seeds', async () => {
     expect(SHOWCASE_VERSION).toBe('2.0.0');
-    await withAssets(async (assets, _ctx, signal) => {
+    await withAssets(async (assets, _ctx, signal, db) => {
       seedFrameLayer(assets);
       const first = await seedShowcase(assets, signal);
       expect(first.kind).toBe('seeded');
@@ -191,6 +197,19 @@ describe('@virtualism/showcase-changan seeding & composition', () => {
 
       const media = await assets.listMediaAssets(signal);
       expect(media.filter((m) => m.mimeType === 'image/webp')).toHaveLength(5);
+      for (const item of media) {
+        expect(item.projectIds).toContain(RECIPE_LAYER_ID);
+      }
+      expect(await assets.listMediaAssets(signal, { projectId: RECIPE_LAYER_ID })).toHaveLength(5);
+      expect(
+        await assets.listMediaAssets(signal, { projectId: parseLayerId('unrelated-project') }),
+      ).toEqual([]);
+
+      // Retroactive backfill: clearing links simulates an upgraded pre-v5 DB; first listMediaAssets
+      // call must re-link all 5 showcase portraits & stage art back to RECIPE_LAYER_ID.
+      db.db.exec('DELETE FROM cas_media_project_links');
+      const retroLinked = await assets.listMediaAssets(signal, { projectId: RECIPE_LAYER_ID });
+      expect(retroLinked).toHaveLength(5);
 
       expect(await seedShowcase(assets, signal)).toEqual({ kind: 'current' });
       const forced = await seedShowcase(assets, signal, { force: true });

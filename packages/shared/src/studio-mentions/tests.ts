@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
+  BUILTIN_CAPABILITY_IDS,
   detectActiveStudioAtQuery,
   extractStudioAssetMentions,
+  filterMediaAssetsForProject,
   foldLayerStack,
   formatActorMention,
+  formatCasAssetUri,
   formatCasMention,
   formatImageModelMention,
   formatLayerMention,
@@ -15,6 +18,8 @@ import {
   formatTableMention,
   formatTriggerMention,
   formatUiMention,
+  type MediaAssetSummary,
+  mediaAssetSummarySchema,
   parseCasSha256,
   parseLayerId,
   parsePromptLayerDef,
@@ -632,5 +637,146 @@ describe('SandboxUiSurfaceDef layout mode schema', () => {
       html: '<main>Custom Stage</main>',
       mode: 'stage',
     });
+  });
+});
+
+describe('project-scoped media filtering and MediaAssetSummary schema', () => {
+  const SHA_C = parseCasSha256('1111111111111111111111111111111111111111111111111111111111111111');
+  const SHA_D = parseCasSha256('2222222222222222222222222222222222222222222222222222222222222222');
+  const SHA_E = parseCasSha256('3333333333333333333333333333333333333333333333333333333333333333');
+  const SHA_F = parseCasSha256('4444444444444444444444444444444444444444444444444444444444444444');
+
+  const makeAsset = (
+    sha256: ReturnType<typeof parseCasSha256>,
+    label: string,
+    projectIds?: readonly ReturnType<typeof parseLayerId>[],
+  ): MediaAssetSummary => ({
+    sha256,
+    uri: formatCasAssetUri(sha256),
+    mimeType: 'image/png',
+    sizeBytes: 128,
+    label,
+    tags: [],
+    createdAtMs: 1700000000000,
+    ...(projectIds !== undefined ? { projectIds } : {}),
+  });
+
+  it('validates optional projectIds on mediaAssetSummarySchema with exactOptionalPropertyTypes hygiene', () => {
+    const legacy = mediaAssetSummarySchema.parse({
+      sha256: SHA_A,
+      uri: formatCasAssetUri(SHA_A),
+      mimeType: 'image/png',
+      sizeBytes: 64,
+      label: 'legacy.png',
+      tags: [],
+      createdAtMs: 1700000000000,
+    });
+    expect(Object.hasOwn(legacy, 'projectIds')).toBe(false);
+
+    const linked = mediaAssetSummarySchema.parse({
+      sha256: SHA_B,
+      uri: formatCasAssetUri(SHA_B),
+      mimeType: 'image/webp',
+      sizeBytes: 256,
+      label: 'linked.webp',
+      tags: ['portrait'],
+      createdAtMs: 1700000000000,
+      projectIds: ['proj-alpha', 'proj-beta'],
+    });
+    expect(linked.projectIds).toEqual([parseLayerId('proj-alpha'), parseLayerId('proj-beta')]);
+
+    expect(() =>
+      mediaAssetSummarySchema.parse({
+        sha256: SHA_B,
+        uri: formatCasAssetUri(SHA_B),
+        mimeType: 'image/webp',
+        sizeBytes: 256,
+        label: 'bad.webp',
+        tags: [],
+        createdAtMs: 1700000000000,
+        projectIds: ['Bad Upper'],
+      }),
+    ).toThrow();
+  });
+
+  it('filters media assets strictly by active project, stack layer links, CAS references, and legacy fallback', () => {
+    const projA = parseLayerId('proj-alpha');
+    const projB = parseLayerId('proj-beta');
+    const sharedCast = parseLayerId('shared-cast');
+
+    const legacyMock = makeAsset(SHA_A, 'legacy-mock.png');
+    const ownedByA = makeAsset(SHA_B, 'alpha-cover.png', [projA]);
+    const ownedBySharedCast = makeAsset(SHA_C, 'shared-portrait.png', [sharedCast]);
+    const unlinkedButReferenced = makeAsset(SHA_D, 'inline-stage-art.png', []);
+    const unlinkedOrphan = makeAsset(SHA_E, 'orphan.png', []);
+    const ownedByBOnly = makeAsset(SHA_F, 'beta-only.png', [projB]);
+
+    const allAssets: readonly MediaAssetSummary[] = [
+      legacyMock,
+      ownedByA,
+      ownedBySharedCast,
+      unlinkedButReferenced,
+      unlinkedOrphan,
+      ownedByBOnly,
+    ];
+
+    // No activeRootId returns input reference unchanged
+    expect(filterMediaAssetsForProject(allAssets, {})).toBe(allAssets);
+
+    const stackLayers = [
+      parsePromptLayerDef({
+        id: sharedCast,
+        version: '1.0.0',
+        title: 'Shared Cast',
+        kind: 'vlayer',
+        capabilities: {
+          [BUILTIN_CAPABILITY_IDS.cast]: {
+            actors: {
+              hero: {
+                id: 'hero',
+                name: 'Hero',
+                presentation: { avatar: formatCasAssetUri(SHA_D) },
+              },
+            },
+          },
+        },
+      }),
+      parsePromptLayerDef({
+        id: projA,
+        version: '1.0.0',
+        title: 'Project Alpha',
+        kind: 'vrecipe',
+        includes: [sharedCast],
+      }),
+    ];
+
+    // Active project A keeps: legacy mock, linked to projA, linked to sharedCast in stack,
+    // and directly referenced in stack layers — excluding orphan and projB-only assets.
+    const forA = filterMediaAssetsForProject(allAssets, {
+      activeRootId: projA,
+      activeStackLayerIds: new Set([sharedCast, projA]),
+      activeStackLayers: stackLayers,
+    });
+    expect(forA.map((a) => a.label)).toEqual([
+      'legacy-mock.png',
+      'alpha-cover.png',
+      'shared-portrait.png',
+      'inline-stage-art.png',
+    ]);
+
+    // Active project B without stack references only sees legacy mock and projB-linked asset
+    const forB = filterMediaAssetsForProject(allAssets, {
+      activeRootId: projB,
+      activeStackLayerIds: new Set([projB]),
+      activeStackLayers: [
+        parsePromptLayerDef({
+          id: projB,
+          version: '1.0.0',
+          title: 'Project Beta',
+          kind: 'vrecipe',
+        }),
+      ],
+    });
+    expect(forB.map((a) => a.label)).toEqual(['legacy-mock.png', 'beta-only.png']);
   });
 });

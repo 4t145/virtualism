@@ -20,6 +20,7 @@ import {
   type ImageGenGenerateInput,
   PLUGIN_RECORD_TYPES,
   parseCasSha256,
+  parseLayerId,
   parseScenarioId,
   type StateContractDef,
   type VirtualismImageGenFace,
@@ -1488,6 +1489,7 @@ describe('commit_turn_effects and resolve_mechanic tools', () => {
         aspectRatio: '3:4',
         routeId: 'google-gemini',
         label: 'Snow Lantern',
+        projectId: parseLayerId('illustrated-tale'),
       });
       expect(out1).toMatchObject({
         ok: true,

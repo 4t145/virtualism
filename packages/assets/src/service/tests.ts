@@ -1307,12 +1307,234 @@ describe('VirtualismAssetsService & Cordis Plugin Integration', () => {
     );
     const archiveOutcome = await assets.importArchive(makeLayerBundleZip(), { signal: ac.signal });
     expect(archiveOutcome.kind).toBe('imported-fast');
+    const dbForArchive = ctx.get('virtualismDb');
+    const directArchiveLinks = dbForArchive?.db
+      .prepare(
+        'SELECT project_id FROM cas_media_project_links WHERE sha256 = ? ORDER BY project_id ASC',
+      )
+      .all(customLabelUpload.asset.sha256)
+      .map((row) => row['project_id']);
+    expect(directArchiveLinks).toEqual([parseLayerId('dockside')]);
     const afterArchiveImport = await assets.listMediaAssets(ac.signal);
     const preserved = afterArchiveImport.find(
       (item) => item.sha256 === customLabelUpload.asset.sha256,
     );
     expect(preserved?.label).toBe('Custom Elena Portrait');
     expect(preserved?.tags).toEqual(['custom']);
+    expect(preserved?.projectIds).toEqual([parseLayerId('dockside'), parseLayerId('elena')]);
+
+    await fiber.dispose();
+  });
+
+  it('persists cas_media_project_links across upload, deduplication, RPC filter, archive import, and retroactive backfill', async () => {
+    const rootDir = createTempDir();
+    const ctx = new Context();
+    const fiber = ctx.plugin(assetsPlugin, {
+      dbPath: join(rootDir, 'media-projects.sqlite'),
+      rootDir,
+    });
+    await fiber;
+
+    const assets = ctx.get('virtualismAssets');
+    const rpc = ctx.get('virtualismRpc');
+    const db = ctx.get('virtualismDb');
+    if (!(assets instanceof VirtualismAssetsService) || rpc === undefined || db === undefined) {
+      throw new Error('Expected initialized assets, rpc, and db services');
+    }
+
+    const ac = new AbortController();
+    const projA = parseLayerId('proj-alpha');
+    const projB = parseLayerId('proj-beta');
+    const projC = parseLayerId('proj-gamma');
+
+    // 1. Direct upload links projectId and preserves union across deduplicated re-uploads
+    const sharedPng = createValidPng(20, 20, 90);
+    const firstUpload = await assets.uploadMediaAsset(
+      { label: 'shared.png', bytes: sharedPng, projectId: projA },
+      ac.signal,
+    );
+    expect(firstUpload.deduplicated).toBe(false);
+    expect(firstUpload.asset.projectIds).toEqual([projA]);
+
+    const secondUpload = await assets.uploadMediaAsset(
+      { label: 'shared.png', bytes: sharedPng, projectId: projB },
+      ac.signal,
+    );
+    expect(secondUpload.deduplicated).toBe(true);
+    expect(secondUpload.asset.projectIds).toEqual([projA, projB]);
+
+    // Multi-project upload deduplicates and sorts projectIds ASC
+    const multiPng = createValidPng(20, 20, 140);
+    const multiUpload = await assets.uploadMediaAsset(
+      { label: 'multi.png', bytes: multiPng, projectId: projB, projectIds: [projA, projB] },
+      ac.signal,
+    );
+    expect(multiUpload.asset.projectIds).toEqual([projA, projB]);
+
+    // Unlinked upload returns empty projectIds array
+    const orphanPng = createValidPng(20, 20, 200);
+    const orphanUpload = await assets.uploadMediaAsset(
+      { label: 'orphan.png', bytes: orphanPng },
+      ac.signal,
+    );
+    expect(orphanUpload.asset.projectIds).toEqual([]);
+
+    // 2. Service & RPC projectId filtering
+    const listA = await assets.listMediaAssets(ac.signal, { projectId: projA });
+    expect(listA.map((item) => item.sha256).sort()).toEqual(
+      [firstUpload.asset.sha256, multiUpload.asset.sha256].sort(),
+    );
+    expect(await assets.listMediaAssets(ac.signal, { projectId: projC })).toEqual([]);
+
+    const gammaPng = createValidPng(20, 20, 15);
+    const rpcUploaded = VIRTUALISM_RPC_SCHEMAS['assets/uploadMedia'].response.parse(
+      await rpc.dispatch(
+        'assets/uploadMedia',
+        {
+          label: 'gamma-cover.png',
+          bytesBase64: Buffer.from(gammaPng).toString('base64'),
+          projectId: projC,
+        },
+        ac.signal,
+      ),
+    );
+    expect(rpcUploaded.asset.projectIds).toEqual([projC]);
+
+    const rpcListedC = VIRTUALISM_RPC_SCHEMAS['assets/listMedia'].response.parse(
+      await rpc.dispatch('assets/listMedia', { projectId: projC }, ac.signal),
+    );
+    expect(rpcListedC.media.map((item) => item.sha256)).toEqual([rpcUploaded.asset.sha256]);
+
+    // 3. Retroactive project-link sync in backfillLayerMediaAssets for already-indexed CAS rows
+    const retroProj = parseLayerId('proj-retro');
+    const retroCastMod = parseLayerId('retro-cast-mod');
+    const retroLocalLayer = parseLayerId('retro-local-stage');
+    const castPng = createValidPng(16, 16, 33);
+    const stagePng = createValidPng(16, 16, 66);
+    const localPng = createValidPng(16, 16, 99);
+
+    // Pre-insert into cas_media_assets with zero cas_media_project_links (simulates v4 DB upgrade)
+    const castUpload = await assets.uploadMediaAsset(
+      { label: 'cast-portrait.png', bytes: castPng },
+      ac.signal,
+    );
+    const stageUpload = await assets.uploadMediaAsset(
+      { label: 'stage-map.png', bytes: stagePng },
+      ac.signal,
+    );
+    const localUpload = await assets.uploadMediaAsset(
+      { label: 'local-scroll.png', bytes: localPng },
+      ac.signal,
+    );
+    expect(castUpload.asset.projectIds).toEqual([]);
+    expect(stageUpload.asset.projectIds).toEqual([]);
+    expect(localUpload.asset.projectIds).toEqual([]);
+
+    assets.saveLayersBatch([
+      {
+        id: retroCastMod,
+        version: '1.0.0',
+        title: 'Retro Cast Module',
+        kind: 'vlayer',
+        capabilities: {
+          [BUILTIN_CAPABILITY_IDS.cast]: {
+            actors: {
+              detective: {
+                id: 'detective',
+                name: 'Detective',
+                presentation: { avatar: castUpload.asset.uri },
+              },
+            },
+          },
+        },
+      },
+      {
+        id: retroLocalLayer,
+        version: '1.0.0',
+        title: 'Retro Local',
+        kind: 'vlayer',
+        ownerProjectId: retroProj,
+        sandboxUi: {
+          title: 'Local HUD',
+          html: `<img src="${localUpload.asset.uri}" />`,
+          mode: 'hud',
+        },
+      },
+      {
+        id: retroProj,
+        version: '1.0.0',
+        title: 'Retro Mystery Project',
+        kind: 'vrecipe',
+        includes: [retroCastMod, retroLocalLayer],
+        sandboxUi: {
+          title: 'Stage',
+          html: `<img src="${stageUpload.asset.uri}" />`,
+          mode: 'stage',
+        },
+      },
+    ]);
+
+    const retroMedia = await assets.listMediaAssets(ac.signal, { projectId: retroProj });
+    expect(retroMedia.map((item) => item.sha256).sort()).toEqual(
+      [castUpload.asset.sha256, stageUpload.asset.sha256, localUpload.asset.sha256].sort(),
+    );
+    const retroCastEntry = retroMedia.find((item) => item.sha256 === castUpload.asset.sha256);
+    expect(retroCastEntry?.projectIds).toEqual([retroProj, retroCastMod].sort());
+
+    // Orphan remains unlinked and invisible to retroProj
+    const allAfterRetro = await assets.listMediaAssets(ac.signal);
+    const orphanAfterRetro = allAfterRetro.find(
+      (item) => item.sha256 === orphanUpload.asset.sha256,
+    );
+    expect(orphanAfterRetro?.projectIds).toEqual([]);
+
+    // 4. Standalone .vlayer archive import links ingested media to layer.ownerProjectId ?? layer.id
+    const standaloneAvatarPng = createValidPng(24, 24, 177);
+    const standaloneZip = zipSync({
+      'package.json': strToU8(
+        JSON.stringify({
+          name: '@community/standalone-cast',
+          version: '1.0.0',
+          virtualism: {
+            schemaVersion: 1,
+            layers: ['./layers/solo-cast.json'],
+          },
+        }),
+      ),
+      'layers/solo-cast.json': strToU8(
+        JSON.stringify({
+          id: 'solo-cast',
+          version: '1.0.0',
+          title: 'Solo Cast',
+          kind: 'vlayer',
+          capabilities: {
+            [BUILTIN_CAPABILITY_IDS.cast]: {
+              actors: {
+                bard: {
+                  id: 'bard',
+                  name: 'Bard',
+                  presentation: { avatar: './media/bard.png' },
+                },
+              },
+            },
+          },
+        }),
+      ),
+      'layers/media/bard.png': standaloneAvatarPng,
+    });
+    const standaloneOutcome = await assets.importArchive(standaloneZip, { signal: ac.signal });
+    expect(standaloneOutcome.kind).toBe('imported-fast');
+    const soloMedia = await assets.listMediaAssets(ac.signal, {
+      projectId: parseLayerId('solo-cast'),
+    });
+    expect(soloMedia).toHaveLength(1);
+    expect(soloMedia[0]?.projectIds).toEqual([parseLayerId('solo-cast')]);
+
+    // Verify SQLite table stores the exact links without duplicates
+    const linkCountRow = db.db
+      .prepare('SELECT COUNT(*) AS cnt FROM cas_media_project_links WHERE sha256 = ?')
+      .get(soloMedia[0]?.sha256 ?? '');
+    expect(linkCountRow?.['cnt']).toBe(1);
 
     await fiber.dispose();
   });

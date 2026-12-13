@@ -1870,6 +1870,55 @@ describe('VirtualismStudioAgent, scoped Studio tools, and multimodal hydration',
         model: 'gemini-2.5-flash-image',
       });
       expect(captured[0]?.referenceAssets).toEqual([refAsset.uri]);
+      expect(Object.hasOwn(captured[0] ?? {}, 'projectId')).toBe(false);
+
+      // When invoked with a Studio agent bound to an activeProjectId, forwards projectId
+      const projectAId = parseLayerId('clockwork-academy');
+      const focusedLayerId = parseLayerId('clockwork-cast');
+      const scopedCreated = await studioWithImg.createSession(
+        { activeProjectId: projectAId, focusedLayerId },
+        new AbortController().signal,
+      );
+      const scopedAgent = fakeAgents.agents.get(scopedCreated.sessionId);
+      expect(scopedAgent).toBeDefined();
+      if (scopedAgent !== undefined) {
+        const scopedExec = makeToolExec(
+          ctx,
+          scopedAgent,
+          'tc-studio-img-scoped',
+          STUDIO_GENERATE_IMAGE_TOOL_NAME,
+          { prompt: 'Clockwork hall' },
+        );
+        const scopedResult = await studioWithImg.tools.generateImageTool.execute(
+          { prompt: 'Clockwork hall', aspectRatio: '16:9' },
+          scopedExec,
+        );
+        expect(scopedResult).toMatchObject({ ok: true });
+        expect(captured[1]?.projectId).toBe(projectAId);
+      }
+
+      // Falls back to focusedLayerId when activeProjectId is absent
+      const focusedOnlyCreated = await studioWithImg.createSession(
+        { focusedLayerId },
+        new AbortController().signal,
+      );
+      const focusedAgent = fakeAgents.agents.get(focusedOnlyCreated.sessionId);
+      expect(focusedAgent).toBeDefined();
+      if (focusedAgent !== undefined) {
+        const focusedExec = makeToolExec(
+          ctx,
+          focusedAgent,
+          'tc-studio-img-focused',
+          STUDIO_GENERATE_IMAGE_TOOL_NAME,
+          { prompt: 'Portrait for focused layer' },
+        );
+        const focusedResult = await studioWithImg.tools.generateImageTool.execute(
+          { prompt: 'Portrait for focused layer' },
+          focusedExec,
+        );
+        expect(focusedResult).toMatchObject({ ok: true });
+        expect(captured[2]?.projectId).toBe(focusedLayerId);
+      }
 
       // Without imageGen wired, studio_generate_image returns graceful { ok: false, code, message }
       const studioWithoutImg = new VirtualismStudioAgent({

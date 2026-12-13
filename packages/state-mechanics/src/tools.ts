@@ -27,6 +27,7 @@ import {
   type JsonObject,
   type JsonValue,
   jsonObjectSchema,
+  layerIdSchema,
   MAX_IMAGE_GEN_REFERENCE_ASSETS,
   mergeWorldState,
   PLUGIN_RECORD_TYPES,
@@ -971,6 +972,9 @@ export function createVirtualismTools(deps: Readonly<VirtualismToolsDeps>): Virt
       const cleanLabel =
         args.label !== undefined && args.label.trim().length > 0 ? args.label.trim() : undefined;
 
+      const parsedProjectId =
+        scenarioLock !== null ? layerIdSchema.safeParse(scenarioLock.scenarioId) : undefined;
+
       try {
         const output = await imageGen.generate(
           {
@@ -981,6 +985,7 @@ export function createVirtualismTools(deps: Readonly<VirtualismToolsDeps>): Virt
             ...(imageGenCap.routeId !== undefined ? { routeId: imageGenCap.routeId } : {}),
             ...(cleanLabel !== undefined ? { label: cleanLabel } : {}),
             tags: ['story-cg'],
+            ...(parsedProjectId?.success === true ? { projectId: parsedProjectId.data } : {}),
           },
           exec.signal,
         );

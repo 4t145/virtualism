@@ -378,6 +378,7 @@ export class VirtualismImageGenService extends Service implements VirtualismImag
           : {}),
         label: parsed.label ?? deriveLabelFromPrompt(parsed.prompt),
         tags: uploadTags,
+        ...(parsed.projectId !== undefined ? { projectId: parsed.projectId } : {}),
       },
       effectiveSignal,
     );

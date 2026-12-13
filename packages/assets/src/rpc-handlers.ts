@@ -287,8 +287,13 @@ export function registerAssetsRpcAndFetchRoutes(
         'assets/listMedia',
         VIRTUALISM_RPC_SCHEMAS['assets/listMedia'].request,
         VIRTUALISM_RPC_SCHEMAS['assets/listMedia'].response,
-        async (_req, signal) => ({
-          media: [...(await assets.listMediaAssets(signal))],
+        async (req, signal) => ({
+          media: [
+            ...(await assets.listMediaAssets(
+              signal,
+              req.projectId !== undefined ? { projectId: req.projectId } : undefined,
+            )),
+          ],
         }),
       ),
       rpc.register(
@@ -303,6 +308,7 @@ export function registerAssetsRpcAndFetchRoutes(
               bytes,
               ...(req.mimeType !== undefined ? { expectedMimeType: req.mimeType } : {}),
               ...(req.tags !== undefined ? { tags: req.tags } : {}),
+              ...(req.projectId !== undefined ? { projectId: req.projectId } : {}),
             },
             signal,
           );

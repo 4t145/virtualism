@@ -8,6 +8,7 @@ import {
   parseLayerId,
   SLUG_ID_PATTERN,
 } from './ids.ts';
+import type { PromptLayerDef } from './layer.ts';
 
 export const STUDIO_PROJECT_MENTION_PREFIX = '@project:' as const;
 export const STUDIO_LAYER_MENTION_PREFIX = '@layer:' as const;
@@ -143,6 +144,7 @@ export interface MediaAssetSummary {
   readonly label: string;
   readonly tags: readonly string[];
   readonly createdAtMs: number;
+  readonly projectIds?: readonly LayerId[];
 }
 
 export interface UploadMediaAssetInput {
@@ -150,6 +152,14 @@ export interface UploadMediaAssetInput {
   readonly bytes: Uint8Array;
   readonly expectedMimeType?: string;
   readonly tags?: readonly string[];
+  readonly projectId?: LayerId;
+  readonly projectIds?: readonly LayerId[];
+}
+
+export interface ProjectMediaFilterScope {
+  readonly activeRootId?: LayerId;
+  readonly activeStackLayerIds?: ReadonlySet<LayerId>;
+  readonly activeStackLayers?: readonly PromptLayerDef[];
 }
 
 export interface StudioAssetMentions {
@@ -183,6 +193,57 @@ const STUDIO_MENTION_TOKEN_PATTERN =
 
 const TRAILING_PUNCTUATION_PATTERN = /[.:]+$/;
 const WHITESPACE_CHAR_PATTERN = /\s/;
+const CAS_URI_SHA256_SCAN_PATTERN = /cas:\/\/sha256\/([0-9a-f]{64})/g;
+
+/**
+ * Filters CAS media assets to those scoped to the active project or layer stack.
+ *
+ * When `scope.activeRootId` is `undefined`, returns `mediaAssets` unchanged. Otherwise retains an
+ * asset iff:
+ * 1. `asset.projectIds === undefined` (backward-compatible fallback for synthetic fixtures),
+ * 2. its SHA-256 is directly referenced via `cas://sha256/<64-hex>` inside `scope.activeStackLayers`, or
+ * 3. any of its linked `projectIds` matches `scope.activeRootId` or `scope.activeStackLayerIds`
+ *    (including layer IDs present in `scope.activeStackLayers`).
+ */
+export function filterMediaAssetsForProject(
+  mediaAssets: readonly MediaAssetSummary[],
+  scope: Readonly<ProjectMediaFilterScope>,
+): readonly MediaAssetSummary[] {
+  const activeRootId = scope.activeRootId;
+  if (activeRootId === undefined) {
+    return mediaAssets;
+  }
+
+  const referencedShas = new Set<CasSha256>();
+  const stackLayerIds = new Set<LayerId>();
+  if (scope.activeStackLayerIds !== undefined) {
+    for (const layerId of scope.activeStackLayerIds) {
+      stackLayerIds.add(layerId);
+    }
+  }
+  if (scope.activeStackLayers !== undefined) {
+    for (const layer of scope.activeStackLayers) {
+      stackLayerIds.add(layer.id);
+      const serialized = JSON.stringify(layer);
+      for (const match of serialized.matchAll(CAS_URI_SHA256_SCAN_PATTERN)) {
+        const rawSha = match[1];
+        if (rawSha !== undefined) {
+          referencedShas.add(parseCasSha256(rawSha));
+        }
+      }
+    }
+  }
+
+  return mediaAssets.filter((asset) => {
+    if (asset.projectIds === undefined) {
+      return true;
+    }
+    if (referencedShas.has(asset.sha256)) {
+      return true;
+    }
+    return asset.projectIds.some((pid) => pid === activeRootId || stackLayerIds.has(pid));
+  });
+}
 
 function formatQualifiedBody(target: string, layerId?: LayerId): string {
   return layerId !== undefined ? `${layerId}/${target}` : target;

@@ -1,10 +1,11 @@
 import { z } from 'zod';
-import { casAssetUriSchema, jsonObjectSchema } from './ids/schemas.ts';
+import { casAssetUriSchema, jsonObjectSchema, layerIdSchema } from './ids/schemas.ts';
 import {
   assertNever,
   type CasAssetUri,
   isPlainObject,
   type JsonObject,
+  type LayerId,
   SLUG_ID_PATTERN,
 } from './ids.ts';
 import { mediaAssetSummarySchema } from './studio-mentions/schemas.ts';
@@ -159,6 +160,7 @@ export interface ImageGenGenerateInput {
   readonly seed?: number;
   readonly label?: string;
   readonly tags?: readonly string[];
+  readonly projectId?: LayerId;
 }
 
 export interface ImageGenGenerateOutput {
@@ -288,6 +290,7 @@ export const imageGenGenerateInputSchema: z.ZodType<ImageGenGenerateInput> = z
     seed: z.number().int().min(0).max(2_147_483_647).optional(),
     label: z.string().trim().min(1).max(160).optional(),
     tags: z.array(z.string().trim().min(1).max(32)).max(16).optional(),
+    projectId: layerIdSchema.optional(),
   })
   .strict()
   .transform((raw): ImageGenGenerateInput => {
@@ -305,6 +308,7 @@ export const imageGenGenerateInputSchema: z.ZodType<ImageGenGenerateInput> = z
       ...(raw.seed !== undefined ? { seed: raw.seed } : {}),
       ...(raw.label !== undefined ? { label: raw.label } : {}),
       ...(raw.tags !== undefined ? { tags: raw.tags } : {}),
+      ...(raw.projectId !== undefined ? { projectId: raw.projectId } : {}),
     };
   });
 

@@ -101,7 +101,13 @@ describe('rpc contracts and structural service faces', () => {
       }).media,
     ).toEqual([sampleMedia]);
 
-    expect(VIRTUALISM_RPC_SCHEMAS['assets/listMedia'].request.parse({})).toEqual({});
+    const listMediaEmpty = VIRTUALISM_RPC_SCHEMAS['assets/listMedia'].request.parse({});
+    expect(listMediaEmpty).toEqual({});
+    expect(Object.hasOwn(listMediaEmpty, 'projectId')).toBe(false);
+    expect(VIRTUALISM_RPC_SCHEMAS['assets/listMedia'].request.parse(undefined)).toEqual({});
+    expect(
+      VIRTUALISM_RPC_SCHEMAS['assets/listMedia'].request.parse({ projectId: 'proj-a' }),
+    ).toEqual({ projectId: parseLayerId('proj-a') });
     expect(
       VIRTUALISM_RPC_SCHEMAS['assets/listMedia'].response.parse({
         media: [sampleMedia],
@@ -118,6 +124,7 @@ describe('rpc contracts and structural service faces', () => {
     });
     expect(Object.hasOwn(uploadReqMinimal, 'mimeType')).toBe(false);
     expect(Object.hasOwn(uploadReqMinimal, 'tags')).toBe(false);
+    expect(Object.hasOwn(uploadReqMinimal, 'projectId')).toBe(false);
 
     expect(
       VIRTUALISM_RPC_SCHEMAS['assets/uploadMedia'].request.parse({
@@ -125,12 +132,14 @@ describe('rpc contracts and structural service faces', () => {
         mimeType: ' image/png ',
         bytesBase64: 'iVBORw0KGgo=',
         tags: [' hero ', 'avatar'],
+        projectId: 'proj-a',
       }),
     ).toEqual({
       label: 'Hero Avatar',
       mimeType: 'image/png',
       bytesBase64: 'iVBORw0KGgo=',
       tags: ['hero', 'avatar'],
+      projectId: parseLayerId('proj-a'),
     });
     expect(
       VIRTUALISM_RPC_SCHEMAS['assets/uploadMedia'].response.parse({

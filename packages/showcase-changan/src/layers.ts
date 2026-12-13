@@ -123,6 +123,7 @@ async function uploadArtSource(
       bytes,
       expectedMimeType: source.mimeType,
       tags: [...SHOWCASE_TAGS, source.tag],
+      projectId: RECIPE_LAYER_ID,
     },
     signal,
   );

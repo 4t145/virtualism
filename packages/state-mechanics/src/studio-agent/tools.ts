@@ -1860,6 +1860,10 @@ export function createStudioTools(deps: Readonly<StudioToolsDeps>): StudioToolsB
             ? args.routeId.trim()
             : undefined;
 
+        const studioLock =
+          exec.agent !== undefined ? deps.prompts.studioSessionStateOf(exec.agent.session) : null;
+        const ownerProjectId = studioLock?.activeProjectId ?? studioLock?.focusedLayerId;
+
         const result = await imageGen.generate(
           {
             prompt,
@@ -1869,6 +1873,7 @@ export function createStudioTools(deps: Readonly<StudioToolsDeps>): StudioToolsB
             ...(label !== undefined ? { label } : {}),
             ...(args.tags !== undefined ? { tags: args.tags } : {}),
             ...(routeId !== undefined ? { routeId } : {}),
+            ...(ownerProjectId !== undefined ? { projectId: ownerProjectId } : {}),
           },
           exec.signal,
         );

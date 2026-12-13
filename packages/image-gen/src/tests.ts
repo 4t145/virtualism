@@ -21,6 +21,7 @@ import {
   DomainError,
   isPlainObject,
   parseCasAssetUri,
+  parseLayerId,
   VIRTUALISM_RPC_SCHEMAS,
 } from '@virtualism/shared';
 import { describe, expect, it } from 'vitest';
@@ -711,7 +712,7 @@ describe('@virtualism/image-gen all 5 protocol adapters + CAS + cancellation', (
   });
 
   it('rejects missing CAS reference assets and supports reversible Cordis plugin + RPC + custom adapter lifecycle', async () => {
-    await withHarness(async ({ ctx, rpc }) => {
+    await withHarness(async ({ ctx, rpc, assets }) => {
       const fork = ctx.plugin(imageGenPlugin);
       await fork.await();
 
@@ -768,17 +769,32 @@ describe('@virtualism/image-gen all 5 protocol adapters + CAS + cancellation', (
         (err: unknown) => err instanceof DomainError && err.code === 'REFERENCE_ASSET_NOT_FOUND',
       );
 
-      // RPC generate succeeds via custom adapter and stores in CAS
+      // RPC generate succeeds via custom adapter, stores in CAS, and forwards projectId link
+      const scopedProjectId = parseLayerId('rpc-scoped-project');
       const genOut = VIRTUALISM_RPC_SCHEMAS['imageGen/generate'].response.parse(
         await rpc.dispatch(
           'imageGen/generate',
-          { prompt: 'Via RPC', label: 'rpc-image', tags: ['rpc-test'] },
+          {
+            prompt: 'Via RPC',
+            label: 'rpc-image',
+            tags: ['rpc-test'],
+            projectId: scopedProjectId,
+          },
           signal,
         ),
       );
       expect(genOut.routeId).toBe('local-sd-webui');
       expect(genOut.asset.label).toBe('rpc-image');
       expect(genOut.asset.tags).toEqual(['ai-generated', 'sd-webui', 'rpc-test']);
+      expect(genOut.asset.projectIds).toEqual([scopedProjectId]);
+      expect(
+        (await assets.listMediaAssets(signal, { projectId: scopedProjectId })).map(
+          (item) => item.sha256,
+        ),
+      ).toEqual([genOut.asset.sha256]);
+      expect(
+        await assets.listMediaAssets(signal, { projectId: parseLayerId('other-project') }),
+      ).toEqual([]);
 
       unregisterAdapter();
 
