@@ -63,10 +63,11 @@ export function LauncherApp(props: LauncherAppProps) {
     });
 
     effect(() => {
-      // Read reactive locale, colorScheme, and serviceState so the tray menu stays current.
+      // Read reactive locale, colorScheme, serviceState, and updateState so the tray menu stays current.
       void store.activeLocale();
       void colorScheme();
       const state = store.serviceState();
+      const isUpdating = store.updateState().kind === 'updating';
       const isActive = state.kind === 'starting' || state.kind === 'running';
       const isRunning = state.kind === 'running';
 
@@ -85,7 +86,7 @@ export function LauncherApp(props: LauncherAppProps) {
         menu: [
           {
             label: t('tray.openWorkspace'),
-            disabled: !isRunning,
+            disabled: !isRunning || isUpdating,
             onSelect: () => {
               void store.openWorkspace();
             },
@@ -93,6 +94,7 @@ export function LauncherApp(props: LauncherAppProps) {
           {
             label: isActive ? t('tray.stopService') : t('tray.startService'),
             disabled:
+              isUpdating ||
               state.kind === 'provisioning-node' ||
               state.kind === 'bootstrapping-deps' ||
               state.kind === 'stopping',

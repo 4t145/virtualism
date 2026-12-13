@@ -39,10 +39,31 @@
     "extracting": "Extracting runtime",
     "verifyingBinary": "Verifying binary"
   },
+  "update": {
+    "availableTitle": "Update available: v%{version}",
+    "applyAction": "Update Now",
+    "downloadLauncherAction": "Download Launcher",
+    "phaseStopping": "Stopping service...",
+    "phaseDownloading": "Downloading update...",
+    "phaseVerifying": "Verifying integrity...",
+    "phaseExtracting": "Extracting update...",
+    "phaseSyncing": "Applying update...",
+    "phaseRestarting": "Restarting service...",
+    "updatedNotice": "Updated to v%{version}",
+    "statusIdle": "Not checked yet",
+    "statusChecking": "Checking for updates...",
+    "statusUpToDate": "You are up to date",
+    "statusAvailable": "New version v%{version} (%{buildId}) available",
+    "statusLauncherUpgradeRequired": "v%{version} requires launcher v%{minLauncher}+",
+    "statusError": "Update failed: [%{code}] %{message}",
+    "versionWithBuild": "Launcher v%{launcherVersion} · App v%{bundleVersion} (%{buildId})",
+    "versionDevOnly": "Launcher v%{launcherVersion} · Local workspace"
+  },
   "settings": {
     "sectionNetwork": "Server & Preferences",
     "sectionMirrors": "Network & Mirrors",
     "sectionRuntime": "Runtime Environment",
+    "sectionUpdates": "Version & Updates",
     "hostLabel": "Host",
     "hostPlaceholder": "127.0.0.1",
     "portLabel": "Port",
@@ -96,6 +117,11 @@
     "appRootLabel": "Application Directory",
     "appRootPlaceholder": "/path/to/virtualism",
     "appRootHint": "Directory containing packages/bundle/bin/virtualism.mjs or scripts/start-web.mjs",
+    "checkUpdates": "Check for Updates",
+    "checkingUpdates": "Checking...",
+    "updateManifestUrlLabel": "Update Manifest URL (blank for official GitHub Releases)",
+    "updateManifestUrlPlaceholder": "https://github.com/4t145/virtualism/releases/latest/download/virtualism-update-manifest.json",
+    "updateManifestUrlHint": "Leave empty to check official GitHub Releases automatically",
     "save": "Save",
     "reset": "Reset Defaults",
     "savedNotice": "Settings saved",
@@ -103,7 +129,8 @@
     "errorHostRequired": "Host cannot be empty or contain spaces",
     "errorPortInvalid": "Port must be an integer between 1 and 65535",
     "errorPublicUrlInvalid": "Public URL must be a valid http:// or https:// address",
-    "errorProxyUrlInvalid": "Proxy URL must be a valid http://, https://, socks5:// or socks5h:// address"
+    "errorProxyUrlInvalid": "Proxy URL must be a valid http://, https://, socks5:// or socks5h:// address",
+    "errorUpdateManifestUrlInvalid": "Update manifest URL must be a valid http:// or https:// address"
   },
   "logs": {
     "title": "Runtime Logs",

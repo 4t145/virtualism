@@ -1,5 +1,14 @@
 import { describe, expect, open, test } from 'nsh/test';
 import {
+  createAppUpdater,
+  DEFAULT_GITHUB_UPDATE_MANIFEST_URL,
+  evaluateUpdateAvailability,
+  LAUNCHER_VERSION,
+  parseUpdateManifest,
+  resolveEffectiveUpdateManifestUrl,
+  type UpdateManifest,
+} from './src/model/app-updater';
+import {
   type CommandRunOutput,
   collectAppRootDiscoverySeeds,
   createFakeProcessHandle,
@@ -45,11 +54,21 @@ import {
   WINDOWS_NODE_PROBE_ARGS,
 } from './src/model/node-runtime';
 import {
+  APP_RUNTIME_SUBDIR,
+  BUNDLE_META_FILENAME,
+  type BundleMeta,
   buildLaunchArgs,
+  compareSemver,
   createServiceSupervisor,
   extractAnnouncedEntryUrl,
   hasInstalledAppDependencies,
+  INSTALLED_DEPS_HASH_FILENAME,
+  isHotUpdatedRuntimePreferred,
   MAX_LOG_LINES,
+  parseBundleMeta,
+  parseSemver,
+  readEffectiveLocalBundleMeta,
+  resolveRuntimeRootDecision,
 } from './src/model/service-supervisor';
 import {
   createDefaultSettings,
@@ -218,6 +237,10 @@ function createMemoryHostAdapter(options: MemoryHostOptions = {}): {
     mkdir: async (dirPath) => {
       assertWritable(dirPath);
       dirs.add(dirPath);
+    },
+    rmdir: async (dirPath) => {
+      assertWritable(dirPath);
+      dirs.delete(dirPath);
     },
     unlink: async (filePath) => {
       assertWritable(filePath);
@@ -808,6 +831,7 @@ describe('service-supervisor, settings, and host-adapter pure helpers', () => {
       proxyUrl: '',
       nodeMirror: 'auto',
       npmRegistry: 'auto',
+      updateManifestUrl: '',
     };
     const invalidHost = validateSettingsDraft({ ...baseDraft, host: 'bad host' });
     expect(invalidHost).toEqual({ ok: false, errorCode: 'INVALID_HOST' });
@@ -840,6 +864,16 @@ describe('service-supervisor, settings, and host-adapter pure helpers', () => {
     });
     // Non-custom modes keep whatever was typed without validating it.
     expect(validateSettingsDraft({ ...baseDraft, proxyUrl: 'not a url' }).ok).toBe(true);
+    expect(
+      validateSettingsDraft({ ...baseDraft, updateManifestUrl: 'ftp://invalid.example/m.json' }),
+    ).toEqual({ ok: false, errorCode: 'INVALID_UPDATE_MANIFEST_URL' });
+    const validUpdateUrl = validateSettingsDraft({
+      ...baseDraft,
+      updateManifestUrl: '  https://mirror.example.com/virtualism-update-manifest.json  ',
+    });
+    expect(validUpdateUrl.ok && validUpdateUrl.settings.updateManifestUrl).toBe(
+      'https://mirror.example.com/virtualism-update-manifest.json',
+    );
 
     const defaults = createDefaultSettings('/default/app', 'zh-CN');
     expect(parsePersistedSettings('{not valid json', defaults)).toEqual(defaults);
@@ -2894,5 +2928,858 @@ describe('first-run npm dependency bootstrap and read-only fallback', () => {
           line.includes('/virtualism-test-data/app-runtime/packages/bundle/bin/virtualism.mjs'),
         ),
     ).toBe(true);
+  });
+});
+
+function makeManifestJson(
+  overrides: Partial<UpdateManifest> & { readonly bundleSha256: string },
+): string {
+  const manifest: UpdateManifest = {
+    schemaVersion: 1,
+    version: '0.2.0',
+    buildId: '2222222222222222',
+    depsHash: 'dddddddddddddddd',
+    minLauncherVersion: LAUNCHER_VERSION,
+    bundleFileName: 'virtualism-app-bundle.tar.gz',
+    bundleUrl:
+      'https://github.com/4t145/virtualism/releases/latest/download/virtualism-app-bundle.tar.gz',
+    releasePageUrl: 'https://github.com/4t145/virtualism/releases/latest',
+    publishedAt: '2026-12-13T12:00:00.000Z',
+    ...overrides,
+  };
+  return JSON.stringify(manifest);
+}
+
+describe('bundle metadata, smart runtime selection, and GitHub Releases hot-updater', () => {
+  test('semver, bundle metadata, manifest parser, and availability helpers handle versions and hotfixes', () => {
+    expect(parseSemver('0.1.0')).toEqual({ major: 0, minor: 1, patch: 0, prerelease: null });
+    expect(parseSemver('v1.2.3-beta.1')).toEqual({
+      major: 1,
+      minor: 2,
+      patch: 3,
+      prerelease: 'beta.1',
+    });
+    expect(parseSemver('not-a-semver')).toBeNull();
+
+    expect(compareSemver('0.2.0', '0.1.0')).toBe(1);
+    expect(compareSemver('0.1.0', '0.2.0')).toBe(-1);
+    expect(compareSemver('0.1.0', '0.1.0')).toBe(0);
+    expect(compareSemver('0.2.0', '0.2.0-rc.1')).toBe(1);
+
+    const parsedMeta = parseBundleMeta(
+      JSON.stringify({
+        schemaVersion: 1,
+        version: '0.1.0',
+        buildId: 'aaaa1111bbbb2222',
+        depsHash: 'dddd3333eeee4444',
+        hotUpdated: true,
+      }),
+    );
+    expect(parsedMeta).toEqual({
+      schemaVersion: 1,
+      version: '0.1.0',
+      buildId: 'aaaa1111bbbb2222',
+      depsHash: 'dddd3333eeee4444',
+      hotUpdated: true,
+    });
+    expect(parseBundleMeta('{"schemaVersion":2}')).toBeNull();
+    expect(parseBundleMeta('{broken')).toBeNull();
+
+    expect(resolveEffectiveUpdateManifestUrl('')).toBe(DEFAULT_GITHUB_UPDATE_MANIFEST_URL);
+    expect(resolveEffectiveUpdateManifestUrl('https://custom.example/manifest.json')).toBe(
+      'https://custom.example/manifest.json',
+    );
+    expect(resolveEffectiveUpdateManifestUrl('ftp://invalid')).toBe(
+      DEFAULT_GITHUB_UPDATE_MANIFEST_URL,
+    );
+
+    const validHash = 'a'.repeat(64);
+    const parsedManifest = parseUpdateManifest(makeManifestJson({ bundleSha256: validHash }));
+    expect(parsedManifest?.bundleSha256).toBe(validHash);
+    expect(parseUpdateManifest(makeManifestJson({ bundleSha256: 'short' }))).toBeNull();
+    expect(
+      parseUpdateManifest(
+        makeManifestJson({ bundleSha256: validHash, bundleUrl: 'ftp://bad.example/a.tar.gz' }),
+      ),
+    ).toBeNull();
+
+    expect(parsedManifest).not.toBeNull();
+    if (parsedManifest !== null) {
+      // Higher semver is always available.
+      expect(evaluateUpdateAvailability(parsedMeta, parsedManifest, '0.1.0')).toEqual({
+        available: true,
+        requiresLauncherUpgrade: false,
+      });
+
+      // Same semver with a distinct buildId qualifies as a hotfix when localMeta exists.
+      const sameVersionHotfix: UpdateManifest = {
+        ...parsedManifest,
+        version: '0.1.0',
+        buildId: 'ffff9999eeee8888',
+      };
+      expect(evaluateUpdateAvailability(parsedMeta, sameVersionHotfix, '0.1.0')).toEqual({
+        available: true,
+        requiresLauncherUpgrade: false,
+      });
+      // Dev checkout without virtualism-bundle.json does not nag for same-version hotfixes.
+      expect(evaluateUpdateAvailability(null, sameVersionHotfix, '0.1.0')).toEqual({
+        available: false,
+        requiresLauncherUpgrade: false,
+      });
+      // Identical version + buildId is up-to-date.
+      expect(
+        evaluateUpdateAvailability(
+          parsedMeta,
+          { ...sameVersionHotfix, buildId: 'aaaa1111bbbb2222' },
+          '0.1.0',
+        ),
+      ).toEqual({
+        available: false,
+        requiresLauncherUpgrade: false,
+      });
+
+      // Higher minLauncherVersion flags requiresLauncherUpgrade.
+      expect(
+        evaluateUpdateAvailability(
+          parsedMeta,
+          { ...parsedManifest, minLauncherVersion: '0.2.0' },
+          '0.1.0',
+        ),
+      ).toEqual({
+        available: true,
+        requiresLauncherUpgrade: true,
+      });
+    }
+  });
+
+  test('resolveRuntimeRootDecision and hasInstalledAppDependencies enforce BundleMeta precedence and depsHash invalidation', async () => {
+    const v1Root: BundleMeta = {
+      schemaVersion: 1,
+      version: '0.1.0',
+      buildId: '1111111111111111',
+      depsHash: 'dddd111111111111',
+    };
+    const v2Hot: BundleMeta = {
+      schemaVersion: 1,
+      version: '0.2.0',
+      buildId: '2222222222222222',
+      depsHash: 'dddd111111111111',
+      hotUpdated: true,
+    };
+    const v1Hotfix: BundleMeta = {
+      schemaVersion: 1,
+      version: '0.1.0',
+      buildId: '1111222233334444',
+      depsHash: 'dddd111111111111',
+      hotUpdated: true,
+    };
+    const v3Full: BundleMeta = {
+      schemaVersion: 1,
+      version: '0.3.0',
+      buildId: '3333333333333333',
+      depsHash: 'dddd111111111111',
+    };
+
+    expect(isHotUpdatedRuntimePreferred(v1Root, v2Hot)).toBe(true);
+    expect(isHotUpdatedRuntimePreferred(v1Root, v1Hotfix)).toBe(true);
+    expect(isHotUpdatedRuntimePreferred(v3Full, v2Hot)).toBe(false);
+    expect(isHotUpdatedRuntimePreferred(v1Root, { ...v1Hotfix, hotUpdated: false })).toBe(false);
+
+    // Case A: hot-updated app-runtime supersedes even a writable appRoot with deps.
+    expect(
+      resolveRuntimeRootDecision({
+        hasAppRuntimeDir: true,
+        appRootMeta: v1Root,
+        appRuntimeMeta: v2Hot,
+        appRuntimeHasLaunchScript: true,
+        appRuntimeHasDeps: true,
+        appRootHasDeps: true,
+        appRootWritable: true,
+      }),
+    ).toEqual({ kind: 'use-app-runtime', reason: 'hot-updated' });
+
+    // Case B1: newer manual full release in appRoot re-syncs over older app-runtime.
+    expect(
+      resolveRuntimeRootDecision({
+        hasAppRuntimeDir: true,
+        appRootMeta: v3Full,
+        appRuntimeMeta: v2Hot,
+        appRuntimeHasLaunchScript: true,
+        appRuntimeHasDeps: true,
+        appRootHasDeps: false,
+        appRootWritable: true,
+      }),
+    ).toEqual({ kind: 'sync-app-root-to-runtime', reason: 'upgraded-release' });
+
+    // Case B2: read-only appRoot with a changed buildId re-syncs stale non-hotUpdated mirror.
+    expect(
+      resolveRuntimeRootDecision({
+        hasAppRuntimeDir: true,
+        appRootMeta: { ...v1Root, buildId: '9999999999999999' },
+        appRuntimeMeta: v1Root,
+        appRuntimeHasLaunchScript: true,
+        appRuntimeHasDeps: true,
+        appRootHasDeps: false,
+        appRootWritable: false,
+      }),
+    ).toEqual({ kind: 'sync-app-root-to-runtime', reason: 'readonly-mirror-stale' });
+
+    // .vt-installed-deps-hash validation when virtualism-bundle.json is present.
+    const depsEnv = createMemoryHostAdapter({
+      initialFiles: {
+        [`/app/${BUNDLE_META_FILENAME}`]: JSON.stringify(v1Root),
+        '/app/node_modules/@deepseek-ai/dsh/package.json': '{}',
+      },
+    });
+    expect(await hasInstalledAppDependencies(depsEnv.adapter, '/app')).toBe(false);
+    depsEnv.files.set(`/app/${INSTALLED_DEPS_HASH_FILENAME}`, 'stale-hash');
+    expect(await hasInstalledAppDependencies(depsEnv.adapter, '/app')).toBe(false);
+    depsEnv.files.set(`/app/${INSTALLED_DEPS_HASH_FILENAME}`, v1Root.depsHash);
+    expect(await hasInstalledAppDependencies(depsEnv.adapter, '/app')).toBe(true);
+  });
+
+  test('supervisor prefers hot-updated app-runtime and re-syncs newer full release while preserving node_modules', async () => {
+    const appRoot = '/mock/app';
+    const dataDir = '/mock/data';
+    const appRuntime = `${dataDir}/${APP_RUNTIME_SUBDIR}`;
+    const nodeBin = '/usr/local/bin/node';
+    const npmCli = '/usr/local/lib/node_modules/npm/bin/npm-cli.js';
+    const v1Meta: BundleMeta = {
+      schemaVersion: 1,
+      version: '0.1.0',
+      buildId: '1111111111111111',
+      depsHash: 'dddd111111111111',
+    };
+    const v2HotMeta: BundleMeta = {
+      schemaVersion: 1,
+      version: '0.2.0',
+      buildId: '2222222222222222',
+      depsHash: 'dddd111111111111',
+      hotUpdated: true,
+    };
+
+    const env = createMemoryHostAdapter({
+      appRootDir: appRoot,
+      dataDir,
+      probeResults: FAST_DOMESTIC_PROBES,
+      initialFiles: {
+        [`${appRoot}/package.json`]: '{"version":"0.1.0"}',
+        [`${appRoot}/${BUNDLE_META_FILENAME}`]: JSON.stringify(v1Meta),
+        [`${appRoot}/packages/bundle/bin/virtualism.mjs`]: '// v1',
+        [`${appRoot}/node_modules/@deepseek-ai/dsh/package.json`]: '{}',
+        [`${appRoot}/${INSTALLED_DEPS_HASH_FILENAME}`]: v1Meta.depsHash,
+        [`${appRuntime}/package.json`]: '{"version":"0.2.0"}',
+        [`${appRuntime}/${BUNDLE_META_FILENAME}`]: JSON.stringify(v2HotMeta),
+        [`${appRuntime}/packages/bundle/bin/virtualism.mjs`]: '// v2 hot',
+        [`${appRuntime}/packages/old-module/stale.js`]: '// should be pruned on resync',
+        [`${appRuntime}/node_modules/@deepseek-ai/dsh/package.json`]: '{}',
+        [`${appRuntime}/node_modules/keep-me/index.js`]: '// preserved',
+        [`${appRuntime}/${INSTALLED_DEPS_HASH_FILENAME}`]: v2HotMeta.depsHash,
+        [npmCli]: '// npm cli',
+      },
+      onRunCommand: async (command, args) => {
+        if (command === 'node' && args[0] === '--version') {
+          return { code: 0, signal: null, stdout: 'v24.12.0\n', stderr: '' };
+        }
+        if (command === 'which' && args[0] === 'node') {
+          return { code: 0, signal: null, stdout: `${nodeBin}\n`, stderr: '' };
+        }
+        return { code: 1, signal: null, stdout: '', stderr: '' };
+      },
+      onSpawnProcess: (_command, args, controller) => {
+        if (args.includes('install')) {
+          env.files.set(`${appRuntime}/node_modules/@deepseek-ai/dsh/package.json`, '{}');
+          queueMicrotask(() => controller.emitExit({ code: 0, signal: null }));
+        }
+      },
+    });
+
+    const supervisor = createServiceSupervisor(
+      env.adapter,
+      createNodeRuntimeManager(env.adapter),
+      createNetworkProber(env.adapter),
+    );
+    const settings = { ...createDefaultSettings(appRoot, 'en-US'), autoOpenBrowser: false };
+
+    // Case A: hot-updated v0.2.0 in app-runtime wins over writable appRoot v0.1.0 with 0 npm installs.
+    expect((await readEffectiveLocalBundleMeta(env.adapter, appRoot))?.version).toBe('0.2.0');
+    await supervisor.start(settings);
+    expect(env.spawned).toHaveLength(1);
+    expect(env.spawned[0]?.cwd).toBe(appRuntime);
+    expect(env.spawned[0]?.args[0]).toBe(`${appRuntime}/packages/bundle/bin/virtualism.mjs`);
+    supervisor.stop();
+
+    // Case B (same depsHash): user extracts full v0.3.0 into appRoot -> re-syncs over app-runtime,
+    // removes stale packages/old-module/stale.js, preserves node_modules, and skips npm install!
+    const v3SameDeps: BundleMeta = {
+      schemaVersion: 1,
+      version: '0.3.0',
+      buildId: '3333333333333333',
+      depsHash: v1Meta.depsHash,
+    };
+    env.files.set(`${appRoot}/${BUNDLE_META_FILENAME}`, JSON.stringify(v3SameDeps));
+    env.files.set(`${appRoot}/packages/bundle/bin/virtualism.mjs`, '// v3');
+    env.files.delete(`${appRoot}/node_modules/@deepseek-ai/dsh/package.json`);
+    env.files.delete(`${appRoot}/${INSTALLED_DEPS_HASH_FILENAME}`);
+
+    await supervisor.start(settings);
+    expect(env.spawned).toHaveLength(2);
+    expect(env.spawned[1]?.cwd).toBe(appRuntime);
+    expect(env.spawned[1]?.args).not.toContain('install');
+    expect(env.files.get(`${appRuntime}/packages/bundle/bin/virtualism.mjs`)).toBe('// v3');
+    expect(env.files.has(`${appRuntime}/packages/old-module/stale.js`)).toBe(false);
+    expect(env.files.has(`${appRuntime}/node_modules/keep-me/index.js`)).toBe(true);
+    supervisor.stop();
+
+    // Case B (new depsHash): v0.4.0 adds a dependency -> re-syncs and triggers npm install automatically.
+    const v4NewDeps: BundleMeta = {
+      schemaVersion: 1,
+      version: '0.4.0',
+      buildId: '4444444444444444',
+      depsHash: 'eeeeeeeeeeeeeeee',
+    };
+    env.files.set(`${appRoot}/${BUNDLE_META_FILENAME}`, JSON.stringify(v4NewDeps));
+    env.files.set(`${appRoot}/packages/bundle/bin/virtualism.mjs`, '// v4');
+
+    await supervisor.start(settings);
+    expect(env.spawned).toHaveLength(4); // index 2 = npm install, index 3 = virtualism.mjs
+    expect(env.spawned[2]?.cwd).toBe(appRuntime);
+    expect(env.spawned[2]?.args).toContain('install');
+    expect(env.spawned[3]?.cwd).toBe(appRuntime);
+    expect(env.spawned[3]?.args[0]).toBe(`${appRuntime}/packages/bundle/bin/virtualism.mjs`);
+    expect(env.files.get(`${appRuntime}/${INSTALLED_DEPS_HASH_FILENAME}`)).toBe(v4NewDeps.depsHash);
+    expect(env.files.has(`${appRuntime}/node_modules/keep-me/index.js`)).toBe(true);
+    supervisor.dispose();
+  });
+
+  test('app-updater silent check stays quiet on 404/offline while explicit check reports errors', async () => {
+    const appRoot = '/mock/app';
+    const localMeta: BundleMeta = {
+      schemaVersion: 1,
+      version: '0.1.0',
+      buildId: '1111111111111111',
+      depsHash: 'dddd111111111111',
+    };
+    const env = createMemoryHostAdapter({
+      appRootDir: appRoot,
+      initialFiles: {
+        [`${appRoot}/${BUNDLE_META_FILENAME}`]: JSON.stringify(localMeta),
+        [`${appRoot}/packages/bundle/bin/virtualism.mjs`]: '#!/usr/bin/env node',
+      },
+      onRunCommand: async (command) => {
+        if (command === 'curl') {
+          return {
+            code: 22,
+            signal: null,
+            stdout: '',
+            stderr: 'curl: (22) The requested URL returned error: 404',
+          };
+        }
+        return { code: 1, signal: null, stdout: '', stderr: 'not stubbed' };
+      },
+    });
+    const supervisor = createServiceSupervisor(
+      env.adapter,
+      createNodeRuntimeManager(env.adapter),
+      createNetworkProber(env.adapter),
+    );
+    const updater = createAppUpdater(env.adapter, supervisor);
+    const settings = createDefaultSettings(appRoot, 'zh-CN');
+
+    const silentResult = await updater.checkForUpdates(settings, { silent: true });
+    expect(silentResult).toEqual({ kind: 'idle', localMeta });
+    expect(supervisor.logs()).toHaveLength(0);
+
+    const explicitResult = await updater.checkForUpdates(settings, { silent: false });
+    expect(explicitResult.kind).toBe('error');
+    if (explicitResult.kind === 'error') {
+      expect(explicitResult.code).toBe('UPDATE_MANIFEST_FETCH_FAILED');
+    }
+    expect(supervisor.logs().length).toBeGreaterThan(0);
+    supervisor.dispose();
+  });
+
+  test('app-updater downloads with proxy, verifies SHA-256 in-process, syncs preserving node_modules, and restarts service', async () => {
+    const appRoot = '/mock/app';
+    const dataDir = '/mock/data';
+    const appRuntime = `${dataDir}/${APP_RUNTIME_SUBDIR}`;
+    const nodeBin = '/usr/local/bin/node';
+    const localMeta: BundleMeta = {
+      schemaVersion: 1,
+      version: '0.1.0',
+      buildId: '1111111111111111',
+      depsHash: 'dddd111111111111',
+    };
+    const bundlePayload = new TextEncoder().encode('verified-tar-gz-bundle-v0.2.0');
+    const bundleSha256 = computeSha256Hex(bundlePayload);
+    const manifestJson = makeManifestJson({
+      version: '0.2.0',
+      buildId: '2222222222222222',
+      depsHash: localMeta.depsHash,
+      bundleSha256,
+    });
+
+    const hostProcs: FakeProcessController[] = [];
+    const env = createMemoryHostAdapter({
+      appRootDir: appRoot,
+      dataDir,
+      probeResults: FAST_DOMESTIC_PROBES,
+      initialFiles: {
+        [`${appRoot}/package.json`]: '{}',
+        [`${appRoot}/${BUNDLE_META_FILENAME}`]: JSON.stringify(localMeta),
+        [`${appRoot}/packages/bundle/bin/virtualism.mjs`]: '// v1',
+        [`${appRoot}/node_modules/@deepseek-ai/dsh/package.json`]: '{}',
+        [`${appRoot}/${INSTALLED_DEPS_HASH_FILENAME}`]: localMeta.depsHash,
+        [`${appRuntime}/packages/obsolete/old.js`]: '// stale file to prune',
+        [`${appRuntime}/node_modules/@deepseek-ai/dsh/package.json`]: '{}',
+        [`${appRuntime}/node_modules/preserved-dep/index.js`]: '// kept intact',
+        [`${appRuntime}/${INSTALLED_DEPS_HASH_FILENAME}`]: localMeta.depsHash,
+      },
+      onRunCommand: async (command, args) => {
+        if (command === 'curl') {
+          return { code: 0, signal: null, stdout: manifestJson, stderr: '' };
+        }
+        if (command === 'node' && args[0] === '--version') {
+          return { code: 0, signal: null, stdout: 'v24.12.0\n', stderr: '' };
+        }
+        if (command === 'which' && args[0] === 'node') {
+          return { code: 0, signal: null, stdout: `${nodeBin}\n`, stderr: '' };
+        }
+        return { code: 1, signal: null, stdout: '', stderr: '' };
+      },
+      onSpawnProcess: (command, args, controller) => {
+        if (command === 'curl') {
+          const outIdx = args.indexOf('-o');
+          const outPath = outIdx >= 0 ? args[outIdx + 1] : undefined;
+          if (outPath !== undefined) {
+            env.binaryFiles.set(outPath, bundlePayload);
+          }
+          queueMicrotask(() => controller.emitExit({ code: 0, signal: null }));
+          return;
+        }
+        if (command === 'tar') {
+          const destIdx = args.indexOf('-C');
+          const destDir = destIdx >= 0 ? args[destIdx + 1] : undefined;
+          if (destDir !== undefined) {
+            env.files.set(`${destDir}/package.json`, '{"version":"0.2.0"}');
+            env.files.set(`${destDir}/packages/bundle/bin/virtualism.mjs`, '// v2 bundle');
+            env.files.set(
+              `${destDir}/${BUNDLE_META_FILENAME}`,
+              JSON.stringify({
+                schemaVersion: 1,
+                version: '0.2.0',
+                buildId: '2222222222222222',
+                depsHash: localMeta.depsHash,
+              }),
+            );
+          }
+          queueMicrotask(() => controller.emitExit({ code: 0, signal: null }));
+          return;
+        }
+        hostProcs.push(controller);
+      },
+    });
+
+    const supervisor = createServiceSupervisor(
+      env.adapter,
+      createNodeRuntimeManager(env.adapter),
+      createNetworkProber(env.adapter),
+    );
+    const updater = createAppUpdater(env.adapter, supervisor);
+    const settings = {
+      ...createDefaultSettings(appRoot, 'zh-CN'),
+      autoOpenBrowser: false,
+      proxyMode: 'custom' as const,
+      proxyUrl: 'http://127.0.0.1:7890',
+    };
+
+    // Start service on v0.1.0 first.
+    await supervisor.start(settings);
+    hostProcs[0]?.emitStdout('WebApp listening at http://127.0.0.1:3180/?token=pre-update');
+    expect(supervisor.state().kind).toBe('running');
+
+    // Check for updates via curl with custom proxy args.
+    const checked = await updater.checkForUpdates(settings, { silent: false });
+    expect(checked.kind).toBe('available');
+    const curlCheck = env.ranCommands.find((entry) => entry.command === 'curl');
+    expect(curlCheck?.args).toContain('--proxy');
+    expect(curlCheck?.args).toContain('http://127.0.0.1:7890');
+
+    // Apply hot-update: stops v0.1.0 host, downloads, verifies, extracts, syncs, restarts from app-runtime.
+    const applied = await updater.applyUpdate(settings);
+    expect(applied).toEqual({
+      kind: 'updated',
+      version: '0.2.0',
+      buildId: '2222222222222222',
+    });
+    expect(hostProcs[0]?.killed).toBe(true);
+    expect(hostProcs).toHaveLength(2);
+    expect(hostProcs[1]?.cwd).toBe(appRuntime);
+    expect(hostProcs[1]?.args[0]).toBe(`${appRuntime}/packages/bundle/bin/virtualism.mjs`);
+
+    // Verify stale files pruned, node_modules preserved, hotUpdated stamped, and temp archive cleaned up.
+    expect(env.files.has(`${appRuntime}/packages/obsolete/old.js`)).toBe(false);
+    expect(env.files.has(`${appRuntime}/node_modules/preserved-dep/index.js`)).toBe(true);
+    const updatedMeta = parseBundleMeta(
+      env.files.get(`${appRuntime}/${BUNDLE_META_FILENAME}`) ?? '',
+    );
+    expect(updatedMeta).toMatchObject({
+      version: '0.2.0',
+      buildId: '2222222222222222',
+      hotUpdated: true,
+    });
+    expect(env.unlinked.some((p) => p.endsWith('virtualism-app-2222222222222222.tar.gz'))).toBe(
+      true,
+    );
+
+    // Subsequent update check sees v0.2.0 as active local meta and reports up-to-date!
+    const recheck = await updater.checkForUpdates(settings, { silent: false });
+    expect(recheck.kind).toBe('up-to-date');
+    supervisor.dispose();
+  });
+
+  test('app-updater applies same-semver hotfix with changed depsHash and triggers npm install on restart', async () => {
+    const appRoot = '/mock/app';
+    const dataDir = '/mock/data';
+    const appRuntime = `${dataDir}/${APP_RUNTIME_SUBDIR}`;
+    const nodeBin = '/usr/local/bin/node';
+    const npmCli = '/usr/local/lib/node_modules/npm/bin/npm-cli.js';
+    const localMeta: BundleMeta = {
+      schemaVersion: 1,
+      version: '0.1.0',
+      buildId: '1111111111111111',
+      depsHash: 'dddd111111111111',
+    };
+    const newDepsHash = 'eeee222222222222';
+    const bundlePayload = new TextEncoder().encode('same-semver-hotfix-payload');
+    const manifestJson = makeManifestJson({
+      version: '0.1.0',
+      buildId: '1111999988887777',
+      depsHash: newDepsHash,
+      bundleSha256: computeSha256Hex(bundlePayload),
+    });
+
+    const hostProcs: FakeProcessController[] = [];
+    const env = createMemoryHostAdapter({
+      appRootDir: appRoot,
+      dataDir,
+      probeResults: FAST_DOMESTIC_PROBES,
+      initialFiles: {
+        [`${appRoot}/package.json`]: '{}',
+        [`${appRoot}/${BUNDLE_META_FILENAME}`]: JSON.stringify(localMeta),
+        [`${appRoot}/packages/bundle/bin/virtualism.mjs`]: '// v1',
+        [`${appRoot}/node_modules/@deepseek-ai/dsh/package.json`]: '{}',
+        [`${appRoot}/${INSTALLED_DEPS_HASH_FILENAME}`]: localMeta.depsHash,
+        [`${appRuntime}/${BUNDLE_META_FILENAME}`]: JSON.stringify(localMeta),
+        [`${appRuntime}/packages/bundle/bin/virtualism.mjs`]: '// v1',
+        [`${appRuntime}/node_modules/@deepseek-ai/dsh/package.json`]: '{}',
+        [`${appRuntime}/${INSTALLED_DEPS_HASH_FILENAME}`]: localMeta.depsHash,
+        [npmCli]: '// npm cli',
+      },
+      httpResponses: {
+        [DEFAULT_GITHUB_UPDATE_MANIFEST_URL]: { ok: true, status: 200, text: manifestJson },
+      },
+      onRunCommand: async (command, args) => {
+        if (command === 'node' && args[0] === '--version') {
+          return { code: 0, signal: null, stdout: 'v24.12.0\n', stderr: '' };
+        }
+        if (command === 'which' && args[0] === 'node') {
+          return { code: 0, signal: null, stdout: `${nodeBin}\n`, stderr: '' };
+        }
+        return { code: 1, signal: null, stdout: '', stderr: 'not stubbed' };
+      },
+      onSpawnProcess: (command, args, controller) => {
+        if (command === 'curl') {
+          const outIdx = args.indexOf('-o');
+          const outPath = outIdx >= 0 ? args[outIdx + 1] : undefined;
+          if (outPath !== undefined) {
+            env.binaryFiles.set(outPath, bundlePayload);
+          }
+          queueMicrotask(() => controller.emitExit({ code: 0, signal: null }));
+          return;
+        }
+        if (command === 'tar') {
+          const destIdx = args.indexOf('-C');
+          const destDir = destIdx >= 0 ? args[destIdx + 1] : undefined;
+          if (destDir !== undefined) {
+            env.files.set(`${destDir}/package.json`, '{"version":"0.1.0"}');
+            env.files.set(`${destDir}/packages/bundle/bin/virtualism.mjs`, '// v1 hotfix');
+          }
+          queueMicrotask(() => controller.emitExit({ code: 0, signal: null }));
+          return;
+        }
+        if (args.includes('install')) {
+          env.files.set(`${appRuntime}/node_modules/@deepseek-ai/dsh/package.json`, '{}');
+          queueMicrotask(() => controller.emitExit({ code: 0, signal: null }));
+          return;
+        }
+        hostProcs.push(controller);
+      },
+    });
+
+    const supervisor = createServiceSupervisor(
+      env.adapter,
+      createNodeRuntimeManager(env.adapter),
+      createNetworkProber(env.adapter),
+    );
+    const updater = createAppUpdater(env.adapter, supervisor);
+    const settings = {
+      ...createDefaultSettings(appRoot, 'en-US'),
+      autoOpenBrowser: false,
+      proxyMode: 'direct' as const,
+    };
+
+    await supervisor.start(settings);
+    hostProcs[0]?.emitStdout('WebApp listening at http://127.0.0.1:3180/?token=hotfix-before');
+    expect(supervisor.state().kind).toBe('running');
+
+    const checked = await updater.checkForUpdates(settings, { silent: false });
+    expect(checked).toMatchObject({
+      kind: 'available',
+      requiresLauncherUpgrade: false,
+    });
+
+    const applied = await updater.applyUpdate(settings);
+    expect(applied).toEqual({
+      kind: 'updated',
+      version: '0.1.0',
+      buildId: '1111999988887777',
+    });
+
+    // Changed depsHash invalidated .vt-installed-deps-hash, ran npm install, and wrote the new hash!
+    expect(
+      env.spawned.some((entry) => entry.args.includes('install') && entry.cwd === appRuntime),
+    ).toBe(true);
+    expect(env.files.get(`${appRuntime}/${INSTALLED_DEPS_HASH_FILENAME}`)).toBe(newDepsHash);
+    expect(hostProcs).toHaveLength(2);
+    expect(hostProcs[1]?.cwd).toBe(appRuntime);
+
+    const afterCheck = await updater.checkForUpdates(settings, { silent: false });
+    expect(afterCheck.kind).toBe('up-to-date');
+    supervisor.dispose();
+  });
+
+  test('app-updater rejects corrupted archive on SHA-256 mismatch and opens release page on launcher upgrade', async () => {
+    const appRoot = '/mock/app';
+    const dataDir = '/mock/data';
+    const expectedSha = computeSha256Hex(new TextEncoder().encode('legitimate-bundle'));
+    const badManifestJson = makeManifestJson({
+      version: '0.2.0',
+      buildId: 'bad00000bad00000',
+      bundleSha256: expectedSha,
+    });
+
+    const env = createMemoryHostAdapter({
+      appRootDir: appRoot,
+      dataDir,
+      initialFiles: {
+        [`${appRoot}/${BUNDLE_META_FILENAME}`]: JSON.stringify({
+          schemaVersion: 1,
+          version: '0.1.0',
+          buildId: '1111111111111111',
+          depsHash: 'dddd111111111111',
+        }),
+        [`${appRoot}/packages/bundle/bin/virtualism.mjs`]: '// v1',
+      },
+      httpResponses: {
+        [DEFAULT_GITHUB_UPDATE_MANIFEST_URL]: { ok: true, status: 200, text: badManifestJson },
+      },
+      onSpawnProcess: (command, args, controller) => {
+        if (command === 'curl') {
+          const outIdx = args.indexOf('-o');
+          const outPath = outIdx >= 0 ? args[outIdx + 1] : undefined;
+          if (outPath !== undefined) {
+            env.binaryFiles.set(outPath, new TextEncoder().encode('tampered-corrupted-bytes'));
+          }
+          queueMicrotask(() => controller.emitExit({ code: 0, signal: null }));
+        }
+      },
+    });
+    const supervisor = createServiceSupervisor(
+      env.adapter,
+      createNodeRuntimeManager(env.adapter),
+      createNetworkProber(env.adapter),
+    );
+    const updater = createAppUpdater(env.adapter, supervisor);
+    const directSettings = {
+      ...createDefaultSettings(appRoot, 'en-US'),
+      proxyMode: 'direct' as const,
+    };
+
+    const checked = await updater.checkForUpdates(directSettings, { silent: false });
+    expect(checked.kind).toBe('available');
+    const failed = await updater.applyUpdate(directSettings);
+    expect(failed.kind).toBe('error');
+    if (failed.kind === 'error') {
+      expect(failed.code).toBe('UPDATE_SHA256_MISMATCH');
+    }
+    expect(env.unlinked.some((p) => p.endsWith('virtualism-app-bad00000bad00000.tar.gz'))).toBe(
+      true,
+    );
+    expect(env.files.has(`${dataDir}/${APP_RUNTIME_SUBDIR}/${BUNDLE_META_FILENAME}`)).toBe(false);
+
+    // minLauncherVersion > LAUNCHER_VERSION opens external release page without downloading.
+    const upgradeManifestJson = makeManifestJson({
+      version: '0.3.0',
+      minLauncherVersion: '0.3.0',
+      bundleSha256: expectedSha,
+      releasePageUrl: 'https://github.com/4t145/virtualism/releases/tag/v0.3.0',
+    });
+    const upgradeEnv = createMemoryHostAdapter({
+      appRootDir: appRoot,
+      dataDir,
+      httpResponses: {
+        [DEFAULT_GITHUB_UPDATE_MANIFEST_URL]: {
+          ok: true,
+          status: 200,
+          text: upgradeManifestJson,
+        },
+      },
+    });
+    const upgradeSupervisor = createServiceSupervisor(
+      upgradeEnv.adapter,
+      createNodeRuntimeManager(upgradeEnv.adapter),
+      createNetworkProber(upgradeEnv.adapter),
+    );
+    const upgradeUpdater = createAppUpdater(upgradeEnv.adapter, upgradeSupervisor);
+    const upgradeChecked = await upgradeUpdater.checkForUpdates(directSettings, { silent: false });
+    expect(upgradeChecked).toMatchObject({
+      kind: 'available',
+      requiresLauncherUpgrade: true,
+    });
+    await upgradeUpdater.applyUpdate(directSettings);
+    expect(upgradeEnv.openedUrls).toEqual([
+      'https://github.com/4t145/virtualism/releases/tag/v0.3.0',
+    ]);
+    expect(upgradeEnv.spawned).toHaveLength(0);
+
+    supervisor.dispose();
+    upgradeSupervisor.dispose();
+  });
+
+  test('UI keeps Home uncluttered on silent 404, renders sleek Home pill on update, and applies 1-click hot-update', async () => {
+    const bundleContent = 'virtualism-ui-update-bundle-v0.2.0';
+    const bundleSha256 = computeSha256Hex(new TextEncoder().encode(bundleContent));
+    const localMetaJson = JSON.stringify({
+      schemaVersion: 1,
+      version: '0.1.0',
+      buildId: '1111111111111111',
+      depsHash: 'dddd111111111111',
+    });
+    const manifestJson = makeManifestJson({
+      version: '0.2.0',
+      buildId: '2222222222222222',
+      depsHash: 'dddd111111111111',
+      bundleSha256,
+    });
+
+    // Offline / 404 startup renders ZERO update elements on Home, while manual check in Settings reports error.
+    const quietApp = await open('./App.tsx', {
+      width: 520,
+      height: 420,
+      platform: 'linux',
+      locale: 'zh-CN',
+      host: {
+        params: {
+          testHarness: 'stub',
+          nodeSource: 'system',
+          nodeVersion: 'v24.12.0',
+          appRootDir: '/virtualism-test-app',
+          localBundleMetaJson: localMetaJson,
+        },
+      },
+    });
+    await quietApp.waitFor('text:启动服务');
+    expect(quietApp.shows('id:home-update-available-bar')).toBe(false);
+    expect(quietApp.shows('id:home-update-error-pill')).toBe(false);
+    expect(quietApp.shows('id:btn-open-logs')).toBe(false);
+
+    await quietApp.press('id:btn-open-settings');
+    await quietApp.waitFor('id:btn-check-updates');
+    await quietApp.press('id:btn-check-updates');
+    await quietApp.waitFor('id:update-status-text');
+    expect(quietApp.texts().some((line) => line.includes('UPDATE_MANIFEST_FETCH_FAILED'))).toBe(
+      true,
+    );
+
+    // Available hot-update displays compact Home pill and applies cleanly on 1-click.
+    const updateApp = await open('./App.tsx', {
+      width: 520,
+      height: 420,
+      platform: 'linux',
+      locale: 'zh-CN',
+      host: {
+        params: {
+          testHarness: 'stub',
+          nodeSource: 'system',
+          nodeVersion: 'v24.12.0',
+          appRootDir: '/virtualism-test-app',
+          localBundleMetaJson: localMetaJson,
+          updateManifestJson: manifestJson,
+          updateBundleContent: bundleContent,
+        },
+      },
+    });
+    await updateApp.waitFor('id:home-update-available-bar');
+    expect(updateApp.texts()).toContain('发现新版本 v0.2.0');
+    expect(updateApp.texts()).toContain('一键更新');
+
+    // Check Settings section displays version/build + update manifest URL validation & save.
+    await updateApp.press('id:btn-open-settings');
+    await updateApp.waitFor('text:版本与自动更新');
+    expect(updateApp.texts()).toContain('启动器 v0.1.0 · 应用包 v0.1.0（1111111111111111）');
+    await updateApp.type('id:input-update-manifest-url', 'ftp://bad-manifest');
+    await updateApp.press('id:btn-save-settings');
+    await updateApp.waitFor('id:config-error-banner');
+    expect(updateApp.texts()).toContain('更新清单地址必须为有效的 http:// 或 https:// 链接');
+
+    await updateApp.clear('id:input-update-manifest-url');
+    await updateApp.type(
+      'id:input-update-manifest-url',
+      'https://mirror.example.com/virtualism-update-manifest.json',
+    );
+    await updateApp.press('id:btn-save-settings');
+    await updateApp.waitFor('id:config-notice-banner');
+    expect(JSON.parse(updateApp.storage()[SETTINGS_STORAGE_KEY] ?? '{}')).toMatchObject({
+      updateManifestUrl: 'https://mirror.example.com/virtualism-update-manifest.json',
+    });
+
+    // Return to Home, click 一键更新, and verify green confirmation notice appears.
+    await updateApp.press('id:btn-back-home');
+    await updateApp.waitFor('id:btn-apply-update');
+    await updateApp.press('id:btn-apply-update');
+    await updateApp.waitFor('id:home-update-done-pill');
+    expect(updateApp.texts()).toContain('已更新至 v0.2.0');
+
+    // Launcher upgrade required shows 下载新版启动器 and opens release page.
+    const launcherUpgradeManifestJson = makeManifestJson({
+      version: '0.3.0',
+      minLauncherVersion: '0.3.0',
+      bundleSha256,
+      releasePageUrl: 'https://github.com/4t145/virtualism/releases/tag/v0.3.0',
+    });
+    const upgradeApp = await open('./App.tsx', {
+      width: 520,
+      height: 420,
+      platform: 'linux',
+      locale: 'zh-CN',
+      host: {
+        params: {
+          testHarness: 'stub',
+          nodeSource: 'system',
+          nodeVersion: 'v24.12.0',
+          appRootDir: '/virtualism-test-app',
+          localBundleMetaJson: localMetaJson,
+          updateManifestJson: launcherUpgradeManifestJson,
+        },
+      },
+    });
+    await upgradeApp.waitFor('id:home-update-available-bar');
+    expect(upgradeApp.texts()).toContain('发现新版本 v0.3.0');
+    expect(upgradeApp.texts()).toContain('下载新版启动器');
+    await upgradeApp.press('id:btn-apply-update');
+    expect(upgradeApp.openedUrls()).toEqual([
+      'https://github.com/4t145/virtualism/releases/tag/v0.3.0',
+    ]);
   });
 });

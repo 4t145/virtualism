@@ -30,6 +30,7 @@ export interface LauncherSettings {
   readonly proxyUrl: string;
   readonly nodeMirror: NodeMirrorPreference;
   readonly npmRegistry: NpmRegistryPreference;
+  readonly updateManifestUrl: string;
 }
 
 export interface SettingsDraft {
@@ -44,13 +45,15 @@ export interface SettingsDraft {
   readonly proxyUrl: string;
   readonly nodeMirror: NodeMirrorPreference;
   readonly npmRegistry: NpmRegistryPreference;
+  readonly updateManifestUrl: string;
 }
 
 export type SettingsValidationErrorCode =
   | 'INVALID_HOST'
   | 'INVALID_PORT'
   | 'INVALID_PUBLIC_URL'
-  | 'INVALID_PROXY_URL';
+  | 'INVALID_PROXY_URL'
+  | 'INVALID_UPDATE_MANIFEST_URL';
 
 export type SettingsValidationResult =
   | { readonly ok: true; readonly settings: LauncherSettings }
@@ -76,6 +79,7 @@ export function createDefaultSettings(
     proxyUrl: '',
     nodeMirror: 'auto',
     npmRegistry: 'auto',
+    updateManifestUrl: '',
   };
 }
 
@@ -92,6 +96,7 @@ export function settingsToDraft(settings: Readonly<LauncherSettings>): SettingsD
     proxyUrl: settings.proxyUrl,
     nodeMirror: settings.nodeMirror,
     npmRegistry: settings.npmRegistry,
+    updateManifestUrl: settings.updateManifestUrl,
   };
 }
 
@@ -138,6 +143,11 @@ export function validateSettingsDraft(draft: Readonly<SettingsDraft>): SettingsV
     return { ok: false, errorCode: 'INVALID_PROXY_URL' };
   }
 
+  const updateManifestUrl = draft.updateManifestUrl.trim();
+  if (updateManifestUrl.length > 0 && parsePublicUrl(updateManifestUrl) === null) {
+    return { ok: false, errorCode: 'INVALID_UPDATE_MANIFEST_URL' };
+  }
+
   return {
     ok: true,
     settings: {
@@ -152,6 +162,7 @@ export function validateSettingsDraft(draft: Readonly<SettingsDraft>): SettingsV
       proxyUrl,
       nodeMirror: draft.nodeMirror,
       npmRegistry: draft.npmRegistry,
+      updateManifestUrl,
     },
   };
 }
@@ -230,6 +241,15 @@ export function parsePersistedSettings(
     ? parsed['npmRegistry']
     : defaults.npmRegistry;
 
+  const rawUpdateManifestUrl =
+    typeof parsed['updateManifestUrl'] === 'string'
+      ? parsed['updateManifestUrl'].trim()
+      : defaults.updateManifestUrl;
+  const updateManifestUrl =
+    rawUpdateManifestUrl.length === 0 || parsePublicUrl(rawUpdateManifestUrl) !== null
+      ? rawUpdateManifestUrl
+      : defaults.updateManifestUrl;
+
   return {
     host,
     port,
@@ -242,6 +262,7 @@ export function parsePersistedSettings(
     proxyUrl,
     nodeMirror,
     npmRegistry,
+    updateManifestUrl,
   };
 }
 

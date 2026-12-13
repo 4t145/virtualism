@@ -82,6 +82,10 @@
         "*.tsinghua.edu.cn",
         "registry.npmjs.org",
         "*.npmjs.org",
+        "github.com",
+        "*.github.com",
+        "githubusercontent.com",
+        "*.githubusercontent.com",
         "127.0.0.1",
         "localhost"
       ]

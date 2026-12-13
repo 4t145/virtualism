@@ -1,5 +1,6 @@
 import { signal } from 'nsh';
 import {
+  assertNever,
   type LauncherHostAdapter,
   type ProcessExitEvent,
   type ProcessHandle,
@@ -17,8 +18,247 @@ import { type LauncherSettings, parsePublicUrl } from './settings';
 export const MAX_LOG_LINES = 300;
 /** Upper bound a service start waits for a first network probe before falling back to defaults. */
 export const START_PROBE_TIMEOUT_MS = 2500;
+export const BUNDLE_META_FILENAME = 'virtualism-bundle.json';
+export const INSTALLED_DEPS_HASH_FILENAME = '.vt-installed-deps-hash';
+export const APP_RUNTIME_SUBDIR = 'app-runtime';
+const MANAGED_SKELETON_SUBDIRS = ['packages', 'apps', 'profiles', 'scripts', 'stubs'] as const;
 const DEPS_INSTALL_TIMEOUT_MS = 10 * 60 * 1000;
 const WRITE_PROBE_FILENAME = '.vt-write-probe';
+
+export interface ParsedSemver {
+  readonly major: number;
+  readonly minor: number;
+  readonly patch: number;
+  readonly prerelease: string | null;
+}
+
+export interface BundleMeta {
+  readonly schemaVersion: 1;
+  readonly version: string;
+  readonly buildId: string;
+  readonly depsHash: string;
+  readonly builtAt?: string;
+  readonly hotUpdated?: boolean;
+}
+
+export interface RuntimeRootDecisionInput {
+  readonly hasAppRuntimeDir: boolean;
+  readonly appRootMeta: BundleMeta | null;
+  readonly appRuntimeMeta: BundleMeta | null;
+  readonly appRuntimeHasLaunchScript: boolean;
+  readonly appRuntimeHasDeps: boolean;
+  readonly appRootHasDeps: boolean;
+  readonly appRootWritable: boolean;
+}
+
+export type RuntimeRootDecision =
+  | { readonly kind: 'use-app-root' }
+  | {
+      readonly kind: 'use-app-runtime';
+      readonly reason: 'hot-updated' | 'readonly-mirror' | 'synced-runtime';
+    }
+  | {
+      readonly kind: 'sync-app-root-to-runtime';
+      readonly reason: 'upgraded-release' | 'readonly-mirror-stale' | 'readonly-initial-mirror';
+    }
+  | { readonly kind: 'error-readonly-no-data-dir' };
+
+const SEMVER_RE = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
+
+export function parseSemver(raw: string): ParsedSemver | null {
+  const match = SEMVER_RE.exec(raw.trim());
+  if (match === null) {
+    return null;
+  }
+  const majorStr = match[1];
+  const minorStr = match[2];
+  const patchStr = match[3];
+  if (majorStr === undefined || minorStr === undefined || patchStr === undefined) {
+    return null;
+  }
+  const major = Number.parseInt(majorStr, 10);
+  const minor = Number.parseInt(minorStr, 10);
+  const patch = Number.parseInt(patchStr, 10);
+  if (!Number.isInteger(major) || !Number.isInteger(minor) || !Number.isInteger(patch)) {
+    return null;
+  }
+  const prerelease = match[4] !== undefined && match[4].length > 0 ? match[4] : null;
+  return { major, minor, patch, prerelease };
+}
+
+/** Compares two semver strings; returns `-1`, `0`, or `1` (returns `0` if either is unparseable). */
+export function compareSemver(left: string, right: string): -1 | 0 | 1 {
+  const a = parseSemver(left);
+  const b = parseSemver(right);
+  if (a === null || b === null) {
+    return 0;
+  }
+  if (a.major !== b.major) return a.major > b.major ? 1 : -1;
+  if (a.minor !== b.minor) return a.minor > b.minor ? 1 : -1;
+  if (a.patch !== b.patch) return a.patch > b.patch ? 1 : -1;
+  if (a.prerelease === b.prerelease) return 0;
+  if (a.prerelease === null) return 1;
+  if (b.prerelease === null) return -1;
+  return a.prerelease > b.prerelease ? 1 : -1;
+}
+
+export function parseBundleMeta(rawJson: string): BundleMeta | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch (error) {
+    console.debug('Ignoring invalid virtualism-bundle.json', error);
+    return null;
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    return null;
+  }
+  const obj = parsed as Record<string, unknown>;
+  if (obj['schemaVersion'] !== 1) {
+    return null;
+  }
+  const version = typeof obj['version'] === 'string' ? obj['version'].trim() : '';
+  const buildId = typeof obj['buildId'] === 'string' ? obj['buildId'].trim() : '';
+  const depsHash = typeof obj['depsHash'] === 'string' ? obj['depsHash'].trim() : '';
+  if (parseSemver(version) === null || buildId.length === 0 || depsHash.length === 0) {
+    return null;
+  }
+  const rawBuiltAt = obj['builtAt'];
+  const builtAt =
+    typeof rawBuiltAt === 'string' && rawBuiltAt.trim().length > 0 ? rawBuiltAt.trim() : undefined;
+  const rawHotUpdated = obj['hotUpdated'];
+  const hotUpdated = typeof rawHotUpdated === 'boolean' ? rawHotUpdated : undefined;
+
+  return {
+    schemaVersion: 1,
+    version,
+    buildId,
+    depsHash,
+    ...(builtAt !== undefined ? { builtAt } : {}),
+    ...(hotUpdated !== undefined ? { hotUpdated } : {}),
+  };
+}
+
+export async function readBundleMeta(
+  hostAdapter: Pick<LauncherHostAdapter, 'pathJoin' | 'fileExists' | 'readTextFile'>,
+  dirPath: string,
+): Promise<BundleMeta | null> {
+  const trimmed = dirPath.trim();
+  if (trimmed.length === 0) {
+    return null;
+  }
+  const metaPath = hostAdapter.pathJoin(trimmed, BUNDLE_META_FILENAME);
+  if (!(await hostAdapter.fileExists(metaPath))) {
+    return null;
+  }
+  try {
+    const raw = await hostAdapter.readTextFile(metaPath);
+    return parseBundleMeta(raw);
+  } catch (error) {
+    console.debug(`Could not read ${metaPath}`, error);
+    return null;
+  }
+}
+
+/**
+ * Returns true when `${dataDir}/app-runtime` holds a hot-updated bundle that supersedes `appRoot`
+ * (higher semver, or same semver with `hotUpdated: true` and a different `buildId`).
+ */
+export function isHotUpdatedRuntimePreferred(
+  appRootMeta: Readonly<BundleMeta> | null,
+  appRuntimeMeta: Readonly<BundleMeta> | null,
+): boolean {
+  if (appRuntimeMeta === null) {
+    return false;
+  }
+  if (appRootMeta === null) {
+    return appRuntimeMeta.hotUpdated === true;
+  }
+  const cmp = compareSemver(appRuntimeMeta.version, appRootMeta.version);
+  if (cmp > 0) {
+    return true;
+  }
+  return (
+    cmp === 0 &&
+    appRuntimeMeta.hotUpdated === true &&
+    appRuntimeMeta.buildId !== appRootMeta.buildId
+  );
+}
+
+/**
+ * Pure runtime root selector reconciling co-bundled `appRoot` with `${dataDir}/app-runtime`:
+ * - Hot-updated `app-runtime` newer than `appRoot` always wins (even on writable installs).
+ * - Manually upgraded `appRoot` newer than an existing `app-runtime` re-syncs over `app-runtime`
+ *   while preserving `node_modules`.
+ * - Read-only `appRoot` mirrors or re-syncs whenever `app-runtime` is absent or stale.
+ */
+export function resolveRuntimeRootDecision(
+  input: Readonly<RuntimeRootDecisionInput>,
+): RuntimeRootDecision {
+  if (input.hasAppRuntimeDir && input.appRuntimeHasLaunchScript && input.appRuntimeMeta !== null) {
+    if (isHotUpdatedRuntimePreferred(input.appRootMeta, input.appRuntimeMeta)) {
+      return { kind: 'use-app-runtime', reason: 'hot-updated' };
+    }
+    if (
+      input.appRootMeta !== null &&
+      compareSemver(input.appRootMeta.version, input.appRuntimeMeta.version) > 0
+    ) {
+      return { kind: 'sync-app-root-to-runtime', reason: 'upgraded-release' };
+    }
+  }
+
+  if (
+    input.appRootWritable &&
+    !input.appRootHasDeps &&
+    input.hasAppRuntimeDir &&
+    input.appRuntimeHasLaunchScript &&
+    input.appRuntimeHasDeps &&
+    input.appRootMeta !== null &&
+    input.appRuntimeMeta !== null
+  ) {
+    if (input.appRootMeta.buildId === input.appRuntimeMeta.buildId) {
+      return { kind: 'use-app-runtime', reason: 'synced-runtime' };
+    }
+    return { kind: 'sync-app-root-to-runtime', reason: 'upgraded-release' };
+  }
+
+  if (input.appRootHasDeps || input.appRootWritable) {
+    return { kind: 'use-app-root' };
+  }
+
+  if (!input.hasAppRuntimeDir) {
+    return { kind: 'error-readonly-no-data-dir' };
+  }
+  if (!input.appRuntimeHasLaunchScript) {
+    return { kind: 'sync-app-root-to-runtime', reason: 'readonly-initial-mirror' };
+  }
+  if (
+    input.appRootMeta !== null &&
+    (input.appRuntimeMeta === null || input.appRootMeta.buildId !== input.appRuntimeMeta.buildId)
+  ) {
+    return { kind: 'sync-app-root-to-runtime', reason: 'readonly-mirror-stale' };
+  }
+  return { kind: 'use-app-runtime', reason: 'readonly-mirror' };
+}
+
+/** Reads the active local bundle metadata, preferring a valid hot-updated `app-runtime`. */
+export async function readEffectiveLocalBundleMeta(
+  hostAdapter: LauncherHostAdapter,
+  appRootDir: string,
+): Promise<BundleMeta | null> {
+  const appRootMeta = await readBundleMeta(hostAdapter, appRootDir);
+  const dataDir = hostAdapter.dataDir();
+  if (dataDir === null) {
+    return appRootMeta;
+  }
+  const appRuntimeDir = hostAdapter.pathJoin(dataDir, APP_RUNTIME_SUBDIR);
+  const hasRuntimeScript = (await resolveLaunchScript(hostAdapter, appRuntimeDir)) !== null;
+  const appRuntimeMeta = hasRuntimeScript ? await readBundleMeta(hostAdapter, appRuntimeDir) : null;
+  if (isHotUpdatedRuntimePreferred(appRootMeta, appRuntimeMeta)) {
+    return appRuntimeMeta;
+  }
+  return appRootMeta ?? appRuntimeMeta;
+}
 
 export type LogStream = 'stdout' | 'stderr' | 'system';
 
@@ -198,18 +438,13 @@ export async function resolveLaunchScript(
   return null;
 }
 
-/**
- * Checks whether runtime dependencies are already installed in `appRootDir`, supporting both
- * hoisted `npm install` (`node_modules/@deepseek-ai/dsh`) and isolated `pnpm` monorepo layouts
- * (`packages/bundle/node_modules/@deepseek-ai/dsh`).
- */
-export async function hasInstalledAppDependencies(
+async function hasDshPackageSentinel(
   hostAdapter: LauncherHostAdapter,
   appRootDir: string,
-): Promise<boolean> {
+): Promise<'hoisted' | 'pnpm' | null> {
   const trimmedRoot = appRootDir.trim();
   if (trimmedRoot.length === 0) {
-    return false;
+    return null;
   }
   const hoistedSentinel = hostAdapter.pathJoin(
     trimmedRoot,
@@ -219,7 +454,7 @@ export async function hasInstalledAppDependencies(
     'package.json',
   );
   if (await hostAdapter.fileExists(hoistedSentinel)) {
-    return true;
+    return 'hoisted';
   }
   const pnpmSentinel = hostAdapter.pathJoin(
     trimmedRoot,
@@ -230,7 +465,45 @@ export async function hasInstalledAppDependencies(
     'dsh',
     'package.json',
   );
-  return await hostAdapter.fileExists(pnpmSentinel);
+  if (await hostAdapter.fileExists(pnpmSentinel)) {
+    return 'pnpm';
+  }
+  return null;
+}
+
+/**
+ * Checks whether runtime dependencies are already installed in `appRootDir`, supporting both
+ * hoisted `npm install` (`node_modules/@deepseek-ai/dsh`) and isolated `pnpm` monorepo layouts
+ * (`packages/bundle/node_modules/@deepseek-ai/dsh`). When `virtualism-bundle.json` is present on a
+ * hoisted install, also verifies `.vt-installed-deps-hash` matches `bundleMeta.depsHash`.
+ */
+export async function hasInstalledAppDependencies(
+  hostAdapter: LauncherHostAdapter,
+  appRootDir: string,
+): Promise<boolean> {
+  const sentinelKind = await hasDshPackageSentinel(hostAdapter, appRootDir);
+  if (sentinelKind === null) {
+    return false;
+  }
+  if (sentinelKind === 'pnpm') {
+    return true;
+  }
+  const trimmedRoot = appRootDir.trim();
+  const bundleMeta = await readBundleMeta(hostAdapter, trimmedRoot);
+  if (bundleMeta === null) {
+    return true;
+  }
+  const hashMarkerPath = hostAdapter.pathJoin(trimmedRoot, INSTALLED_DEPS_HASH_FILENAME);
+  if (!(await hostAdapter.fileExists(hashMarkerPath))) {
+    return false;
+  }
+  try {
+    const recorded = (await hostAdapter.readTextFile(hashMarkerPath)).trim();
+    return recorded === bundleMeta.depsHash;
+  } catch (error) {
+    console.debug(`Could not read installed deps hash marker at ${hashMarkerPath}`, error);
+    return false;
+  }
 }
 
 async function isDirectoryWritable(
@@ -252,6 +525,42 @@ async function isDirectoryWritable(
   return true;
 }
 
+/** Recursively removes a directory tree using only `readdir`, `unlink`, and `rmdir`. */
+export async function removeDirRecursive(
+  hostAdapter: LauncherHostAdapter,
+  dirPath: string,
+  isCancelled: () => boolean = () => false,
+): Promise<void> {
+  if (isCancelled()) {
+    return;
+  }
+  const exists = await hostAdapter.fileExists(dirPath);
+  const isDir = await hostAdapter.isDirectory(dirPath);
+  if (!exists && !isDir) {
+    return;
+  }
+  if (!isDir) {
+    await hostAdapter.unlink(dirPath);
+    return;
+  }
+  const entries = await hostAdapter.readdir(dirPath);
+  for (const name of entries) {
+    if (isCancelled()) {
+      return;
+    }
+    const childPath = hostAdapter.pathJoin(dirPath, name);
+    if (await hostAdapter.isDirectory(childPath)) {
+      await removeDirRecursive(hostAdapter, childPath, isCancelled);
+    } else {
+      await hostAdapter.unlink(childPath);
+    }
+  }
+  if (isCancelled()) {
+    return;
+  }
+  await hostAdapter.rmdir(dirPath);
+}
+
 async function mirrorAppSkeleton(
   hostAdapter: LauncherHostAdapter,
   sourceDir: string,
@@ -267,7 +576,11 @@ async function mirrorAppSkeleton(
     if (isCancelled()) {
       return;
     }
-    if (name === 'node_modules' || name === WRITE_PROBE_FILENAME) {
+    if (
+      name === 'node_modules' ||
+      name === WRITE_PROBE_FILENAME ||
+      name === INSTALLED_DEPS_HASH_FILENAME
+    ) {
       continue;
     }
     const srcPath = hostAdapter.pathJoin(sourceDir, name);
@@ -282,6 +595,33 @@ async function mirrorAppSkeleton(
       await hostAdapter.writeBytesFile(dstPath, bytes);
     }
   }
+}
+
+/**
+ * Replaces managed skeleton trees (`packages`, `apps`, `profiles`, `scripts`, `stubs`) and
+ * top-level metadata in `targetDir` with `sourceDir` while leaving `targetDir/node_modules` and
+ * `.vt-installed-deps-hash` completely intact.
+ */
+export async function syncAppSkeletonPreservingNodeModules(
+  hostAdapter: LauncherHostAdapter,
+  sourceDir: string,
+  targetDir: string,
+  isCancelled: () => boolean = () => false,
+): Promise<void> {
+  if (isCancelled()) {
+    return;
+  }
+  await hostAdapter.mkdir(targetDir);
+  for (const subdir of MANAGED_SKELETON_SUBDIRS) {
+    if (isCancelled()) {
+      return;
+    }
+    const staleSubdir = hostAdapter.pathJoin(targetDir, subdir);
+    if (await hostAdapter.isDirectory(staleSubdir)) {
+      await removeDirRecursive(hostAdapter, staleSubdir, isCancelled);
+    }
+  }
+  await mirrorAppSkeleton(hostAdapter, sourceDir, targetDir, isCancelled);
 }
 
 function formatTimeStamp(): string {
@@ -459,69 +799,129 @@ export function createServiceSupervisor(
       `Network: proxy mode ${settings.proxyMode}, NODE_USE_ENV_PROXY=${networkEnv.env['NODE_USE_ENV_PROXY'] ?? 'unset'}, NPM_CONFIG_REGISTRY=${networkEnv.env['NPM_CONFIG_REGISTRY'] ?? 'unset'}`,
     );
 
-    let effectiveAppRoot = appRoot;
-    let effectiveScriptPath = scriptPath;
+    const dataDir = hostAdapter.dataDir();
+    const appRuntimeDir =
+      dataDir !== null ? hostAdapter.pathJoin(dataDir, APP_RUNTIME_SUBDIR) : null;
+    const appRootMeta = await readBundleMeta(hostAdapter, appRoot);
+    const appRuntimeHasLaunchScript =
+      appRuntimeDir !== null && (await resolveLaunchScript(hostAdapter, appRuntimeDir)) !== null;
+    const appRuntimeMeta =
+      appRuntimeDir !== null && appRuntimeHasLaunchScript
+        ? await readBundleMeta(hostAdapter, appRuntimeDir)
+        : null;
+    const appRuntimeHasDeps =
+      appRuntimeDir !== null && appRuntimeHasLaunchScript
+        ? await hasInstalledAppDependencies(hostAdapter, appRuntimeDir)
+        : false;
     const hasDepsInAppRoot = await hasInstalledAppDependencies(hostAdapter, appRoot);
     if (generation !== runGeneration) {
       return;
     }
 
-    if (!hasDepsInAppRoot) {
-      const effectiveRegistryUrl =
-        networkEnv.env['NPM_CONFIG_REGISTRY'] ??
-        resolveEffectiveNpmRegistryUrl(settings.npmRegistry, registryProbeState);
+    const appRootWritable = hasDepsInAppRoot
+      ? true
+      : await isDirectoryWritable(hostAdapter, appRoot);
+    if (generation !== runGeneration) {
+      return;
+    }
 
-      const writable = await isDirectoryWritable(hostAdapter, appRoot);
-      if (generation !== runGeneration) {
+    const effectiveRegistryUrl =
+      networkEnv.env['NPM_CONFIG_REGISTRY'] ??
+      resolveEffectiveNpmRegistryUrl(settings.npmRegistry, registryProbeState);
+
+    const rootDecision = resolveRuntimeRootDecision({
+      hasAppRuntimeDir: appRuntimeDir !== null,
+      appRootMeta,
+      appRuntimeMeta,
+      appRuntimeHasLaunchScript,
+      appRuntimeHasDeps,
+      appRootHasDeps: hasDepsInAppRoot,
+      appRootWritable,
+    });
+
+    let effectiveAppRoot = appRoot;
+    let effectiveScriptPath = scriptPath;
+
+    switch (rootDecision.kind) {
+      case 'error-readonly-no-data-dir': {
+        const message = `Application directory ${appRoot} is read-only and no writable data directory is available.`;
+        appendLog('stderr', message);
+        serviceState.set({ kind: 'error', code: 'APP_ROOT_READONLY', message });
         return;
       }
-
-      if (!writable) {
-        const dataDir = hostAdapter.dataDir();
-        if (dataDir === null) {
+      case 'use-app-root': {
+        effectiveAppRoot = appRoot;
+        break;
+      }
+      case 'use-app-runtime': {
+        if (appRuntimeDir === null) {
+          const message = `Application directory ${appRoot} requires a writable data directory.`;
+          appendLog('stderr', message);
+          serviceState.set({ kind: 'error', code: 'APP_ROOT_READONLY', message });
+          return;
+        }
+        effectiveAppRoot = appRuntimeDir;
+        if (rootDecision.reason === 'hot-updated') {
+          appendLog(
+            'system',
+            `Using hot-updated runtime v${appRuntimeMeta?.version ?? '?'} (${appRuntimeMeta?.buildId ?? '?'}) at ${effectiveAppRoot}`,
+          );
+        } else {
+          appendLog('system', `Using existing writable runtime mirror at ${effectiveAppRoot}`);
+        }
+        break;
+      }
+      case 'sync-app-root-to-runtime': {
+        if (appRuntimeDir === null) {
           const message = `Application directory ${appRoot} is read-only and no writable data directory is available.`;
           appendLog('stderr', message);
           serviceState.set({ kind: 'error', code: 'APP_ROOT_READONLY', message });
           return;
         }
-        effectiveAppRoot = hostAdapter.pathJoin(dataDir, 'app-runtime');
-        const existingMirroredScript = await resolveLaunchScript(hostAdapter, effectiveAppRoot);
-        const alreadyMirroredWithDeps =
-          existingMirroredScript !== null &&
-          (await hasInstalledAppDependencies(hostAdapter, effectiveAppRoot));
-        if (generation !== runGeneration) {
-          return;
-        }
-        if (alreadyMirroredWithDeps) {
-          appendLog('system', `Using existing writable runtime mirror at ${effectiveAppRoot}`);
+        effectiveAppRoot = appRuntimeDir;
+        serviceState.set({ kind: 'bootstrapping-deps', registryUrl: effectiveRegistryUrl });
+        if (rootDecision.reason === 'upgraded-release') {
+          appendLog(
+            'system',
+            `Detected newer release v${appRootMeta?.version ?? '?'} in ${appRoot}; syncing skeleton into ${effectiveAppRoot}`,
+          );
+        } else if (rootDecision.reason === 'readonly-mirror-stale') {
+          appendLog(
+            'system',
+            `Application directory ${appRoot} updated; re-syncing skeleton into ${effectiveAppRoot}`,
+          );
         } else {
-          serviceState.set({ kind: 'bootstrapping-deps', registryUrl: effectiveRegistryUrl });
           appendLog(
             'system',
             `Application directory ${appRoot} is read-only; mirroring runtime skeleton to ${effectiveAppRoot}`,
           );
-          try {
-            await mirrorAppSkeleton(
-              hostAdapter,
-              appRoot,
-              effectiveAppRoot,
-              () => generation !== runGeneration,
-            );
-          } catch (error) {
-            if (generation !== runGeneration) {
-              return;
-            }
-            const message = error instanceof Error ? error.message : String(error);
-            appendLog('stderr', `Failed to mirror runtime skeleton: ${message}`);
-            serviceState.set({ kind: 'error', code: 'APP_MIRROR_FAILED', message });
-            return;
-          }
+        }
+        try {
+          await syncAppSkeletonPreservingNodeModules(
+            hostAdapter,
+            appRoot,
+            effectiveAppRoot,
+            () => generation !== runGeneration,
+          );
+        } catch (error) {
           if (generation !== runGeneration) {
             return;
           }
+          const message = error instanceof Error ? error.message : String(error);
+          appendLog('stderr', `Failed to mirror runtime skeleton: ${message}`);
+          serviceState.set({ kind: 'error', code: 'APP_MIRROR_FAILED', message });
+          return;
         }
+        if (generation !== runGeneration) {
+          return;
+        }
+        break;
       }
+      default:
+        return assertNever(rootDecision);
+    }
 
+    if (effectiveAppRoot !== appRoot) {
       const resolvedEffectiveScript = await resolveLaunchScript(hostAdapter, effectiveAppRoot);
       if (generation !== runGeneration) {
         return;
@@ -534,120 +934,130 @@ export function createServiceSupervisor(
       }
       effectiveScriptPath = resolvedEffectiveScript;
       lastScript.set(effectiveScriptPath);
+    }
 
-      const hasDepsInEffectiveRoot = await hasInstalledAppDependencies(
-        hostAdapter,
-        effectiveAppRoot,
-      );
+    const hasDepsInEffectiveRoot =
+      effectiveAppRoot === appRoot
+        ? hasDepsInAppRoot
+        : await hasInstalledAppDependencies(hostAdapter, effectiveAppRoot);
+    if (generation !== runGeneration) {
+      return;
+    }
+
+    if (!hasDepsInEffectiveRoot) {
+      serviceState.set({ kind: 'bootstrapping-deps', registryUrl: effectiveRegistryUrl });
+      const npmSpec = await resolveNpmCommand(hostAdapter, runtime.binaryPath);
       if (generation !== runGeneration) {
         return;
       }
 
-      if (!hasDepsInEffectiveRoot) {
-        serviceState.set({ kind: 'bootstrapping-deps', registryUrl: effectiveRegistryUrl });
-        const npmSpec = await resolveNpmCommand(hostAdapter, runtime.binaryPath);
-        if (generation !== runGeneration) {
-          return;
-        }
+      // Do NOT pass `--legacy-peer-deps`: npm v11 skips required peerDependencies (such as
+      // `@deepseek-ai/dsh-scope`) when that flag is set.
+      const npmArgs: readonly string[] = [
+        ...npmSpec.prefixArgs,
+        'install',
+        '--omit=dev',
+        '--ignore-scripts',
+        '--no-audit',
+        '--no-fund',
+        '--registry',
+        effectiveRegistryUrl,
+      ];
+      appendLog(
+        'system',
+        `Installing runtime dependencies (${effectiveRegistryUrl}): ${npmSpec.command} ${npmArgs.join(' ')}`,
+      );
 
-        // Do NOT pass `--legacy-peer-deps`: npm v11 skips required peerDependencies (such as
-        // `@deepseek-ai/dsh-scope`) when that flag is set.
-        const npmArgs: readonly string[] = [
-          ...npmSpec.prefixArgs,
-          'install',
-          '--omit=dev',
-          '--ignore-scripts',
-          '--no-audit',
-          '--no-fund',
-          '--registry',
-          effectiveRegistryUrl,
-        ];
-        appendLog(
-          'system',
-          `Installing runtime dependencies (${effectiveRegistryUrl}): ${npmSpec.command} ${npmArgs.join(' ')}`,
+      let npmChild: ProcessHandle;
+      let npmSpecPath: string | undefined;
+      try {
+        const preparedNpm = await prepareDirectNodeInvocation(
+          hostAdapter,
+          npmSpec.command,
+          npmArgs,
+          {
+            cwd: effectiveAppRoot,
+            env: networkEnv.env,
+            unsetEnv: networkEnv.unsetEnv,
+            timeoutMs: DEPS_INSTALL_TIMEOUT_MS,
+          },
         );
-
-        let npmChild: ProcessHandle;
-        let npmSpecPath: string | undefined;
-        try {
-          const preparedNpm = await prepareDirectNodeInvocation(
-            hostAdapter,
-            npmSpec.command,
-            npmArgs,
-            {
-              cwd: effectiveAppRoot,
-              env: networkEnv.env,
-              unsetEnv: networkEnv.unsetEnv,
-              timeoutMs: DEPS_INSTALL_TIMEOUT_MS,
-            },
-          );
-          npmSpecPath = preparedNpm.specPath;
-          if (generation !== runGeneration) {
-            await cleanupLaunchSpecFile(hostAdapter, npmSpecPath);
-            return;
-          }
-          npmChild = hostAdapter.spawnProcess(
-            preparedNpm.command,
-            preparedNpm.args,
-            preparedNpm.options,
-          );
-        } catch (error) {
+        npmSpecPath = preparedNpm.specPath;
+        if (generation !== runGeneration) {
           await cleanupLaunchSpecFile(hostAdapter, npmSpecPath);
-          const message = error instanceof Error ? error.message : String(error);
-          appendLog('stderr', `Failed to launch dependency installer: ${message}`);
-          serviceState.set({ kind: 'error', code: 'DEPS_BOOTSTRAP_FAILED', message });
           return;
         }
-
-        activeChild = npmChild;
-        const npmExit = await new Promise<ProcessExitEvent>((resolve) => {
-          npmChild.onStdout((line) => {
-            if (generation === runGeneration) {
-              appendLog('stdout', line);
-            }
-          });
-          npmChild.onStderr((line) => {
-            if (generation === runGeneration) {
-              appendLog('stderr', line);
-            }
-          });
-          npmChild.onExit((exitEvent) => {
-            resolve(exitEvent);
-          });
-        });
-
-        if (activeChild === npmChild) {
-          activeChild = null;
-        }
-        if (generation !== runGeneration) {
-          return;
-        }
-
-        if (npmExit.code !== 0) {
-          const codeLabel =
-            npmExit.code !== null
-              ? String(npmExit.code)
-              : (npmExit.signal ?? npmExit.errorCode ?? 'unknown');
-          const message = npmExit.error
-            ? `Dependency installation failed (${codeLabel}): ${npmExit.error}`
-            : `Dependency installation exited with ${codeLabel}`;
-          appendLog('stderr', message);
-          serviceState.set({ kind: 'error', code: 'DEPS_BOOTSTRAP_FAILED', message });
-          return;
-        }
-
-        const verifiedDeps = await hasInstalledAppDependencies(hostAdapter, effectiveAppRoot);
-        if (generation !== runGeneration) {
-          return;
-        }
-        if (!verifiedDeps) {
-          const message = `Dependency installation completed, but @deepseek-ai/dsh is still missing under ${effectiveAppRoot}`;
-          appendLog('stderr', message);
-          serviceState.set({ kind: 'error', code: 'DEPS_BOOTSTRAP_INCOMPLETE', message });
-          return;
-        }
-        appendLog('system', 'Runtime dependencies installed successfully.');
+        npmChild = hostAdapter.spawnProcess(
+          preparedNpm.command,
+          preparedNpm.args,
+          preparedNpm.options,
+        );
+      } catch (error) {
+        await cleanupLaunchSpecFile(hostAdapter, npmSpecPath);
+        const message = error instanceof Error ? error.message : String(error);
+        appendLog('stderr', `Failed to launch dependency installer: ${message}`);
+        serviceState.set({ kind: 'error', code: 'DEPS_BOOTSTRAP_FAILED', message });
+        return;
       }
+
+      activeChild = npmChild;
+      const npmExit = await new Promise<ProcessExitEvent>((resolve) => {
+        npmChild.onStdout((line) => {
+          if (generation === runGeneration) {
+            appendLog('stdout', line);
+          }
+        });
+        npmChild.onStderr((line) => {
+          if (generation === runGeneration) {
+            appendLog('stderr', line);
+          }
+        });
+        npmChild.onExit((exitEvent) => {
+          resolve(exitEvent);
+        });
+      });
+
+      if (activeChild === npmChild) {
+        activeChild = null;
+      }
+      if (generation !== runGeneration) {
+        return;
+      }
+
+      if (npmExit.code !== 0) {
+        const codeLabel =
+          npmExit.code !== null
+            ? String(npmExit.code)
+            : (npmExit.signal ?? npmExit.errorCode ?? 'unknown');
+        const message = npmExit.error
+          ? `Dependency installation failed (${codeLabel}): ${npmExit.error}`
+          : `Dependency installation exited with ${codeLabel}`;
+        appendLog('stderr', message);
+        serviceState.set({ kind: 'error', code: 'DEPS_BOOTSTRAP_FAILED', message });
+        return;
+      }
+
+      const verifiedSentinel = await hasDshPackageSentinel(hostAdapter, effectiveAppRoot);
+      if (generation !== runGeneration) {
+        return;
+      }
+      if (verifiedSentinel === null) {
+        const message = `Dependency installation completed, but @deepseek-ai/dsh is still missing under ${effectiveAppRoot}`;
+        appendLog('stderr', message);
+        serviceState.set({ kind: 'error', code: 'DEPS_BOOTSTRAP_INCOMPLETE', message });
+        return;
+      }
+      const effectiveBundleMeta = await readBundleMeta(hostAdapter, effectiveAppRoot);
+      if (generation !== runGeneration) {
+        return;
+      }
+      if (effectiveBundleMeta !== null) {
+        await hostAdapter.writeTextFile(
+          hostAdapter.pathJoin(effectiveAppRoot, INSTALLED_DEPS_HASH_FILENAME),
+          effectiveBundleMeta.depsHash,
+        );
+      }
+      appendLog('system', 'Runtime dependencies installed successfully.');
     }
 
     const launchArgs = buildLaunchArgs(effectiveScriptPath, settings);

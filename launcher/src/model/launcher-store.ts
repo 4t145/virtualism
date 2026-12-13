@@ -1,9 +1,11 @@
 import { locale as deviceLocale, signal } from 'nsh';
 import { setLocale } from 'nsh/i18n';
+import { type AppUpdateState, type CheckForUpdatesOptions, createAppUpdater } from './app-updater';
 import type { LauncherHostAdapter } from './host-adapter';
 import { createNetworkProber, type NetworkProbeState } from './network-probe';
 import { createNodeRuntimeManager, type NodeRuntimeState } from './node-runtime';
 import {
+  type BundleMeta,
   createServiceSupervisor,
   type LogEntry,
   resolveLaunchScript,
@@ -51,6 +53,10 @@ export interface LauncherStore {
   readonly networkProbeState: () => NetworkProbeState;
   readonly probeNetwork: () => Promise<void>;
   readonly serviceState: () => ServiceState;
+  readonly updateState: () => AppUpdateState;
+  readonly localBundleMeta: () => BundleMeta | null;
+  readonly checkForUpdates: (options?: Readonly<CheckForUpdatesOptions>) => Promise<void>;
+  readonly applyUpdate: () => Promise<void>;
   readonly logs: () => readonly LogEntry[];
   readonly lastScriptPath: () => string | null;
   readonly notice: () => FeedbackNotice;
@@ -80,6 +86,7 @@ export function createLauncherStore(hostAdapter: LauncherHostAdapter): LauncherS
   const runtimeManager = createNodeRuntimeManager(hostAdapter);
   const networkProber = createNetworkProber(hostAdapter);
   const supervisor = createServiceSupervisor(hostAdapter, runtimeManager, networkProber);
+  const appUpdater = createAppUpdater(hostAdapter, supervisor);
 
   setLocale(initialLocale);
 
@@ -149,6 +156,7 @@ export function createLauncherStore(hostAdapter: LauncherHostAdapter): LauncherS
     setLocale(loaded.locale);
     await runtimeManager.probe(loaded.nodeMode, { appRootDir: loaded.appRootDir });
     void probeNetwork();
+    void appUpdater.checkForUpdates(loaded, { silent: true });
   }
 
   async function toggleLocale(): Promise<void> {
@@ -197,6 +205,9 @@ export function createLauncherStore(hostAdapter: LauncherHostAdapter): LauncherS
         appRootDir: validation.settings.appRootDir,
       });
     }
+    if (previousAppRootDir !== validation.settings.appRootDir) {
+      await appUpdater.refreshLocalMeta(validation.settings.appRootDir);
+    }
     return true;
   }
 
@@ -209,6 +220,7 @@ export function createLauncherStore(hostAdapter: LauncherHostAdapter): LauncherS
     await saveSettings(hostAdapter, resetValues);
     flashNotice({ kind: 'settings-reset' });
     await runtimeManager.probe(resetValues.nodeMode, { appRootDir: resetValues.appRootDir });
+    await appUpdater.refreshLocalMeta(resetValues.appRootDir);
   }
 
   async function refreshRuntime(): Promise<void> {
@@ -218,6 +230,14 @@ export function createLauncherStore(hostAdapter: LauncherHostAdapter): LauncherS
 
   async function probeNetwork(): Promise<void> {
     await networkProber.probe();
+  }
+
+  async function checkForUpdates(options?: Readonly<CheckForUpdatesOptions>): Promise<void> {
+    await appUpdater.checkForUpdates(currentSettings(), options);
+  }
+
+  async function applyUpdate(): Promise<void> {
+    await appUpdater.applyUpdate(currentSettings());
   }
 
   async function installManagedNode(): Promise<void> {
@@ -334,6 +354,10 @@ export function createLauncherStore(hostAdapter: LauncherHostAdapter): LauncherS
     networkProbeState: () => networkProber.state(),
     probeNetwork,
     serviceState: () => supervisor.state(),
+    updateState: () => appUpdater.state(),
+    localBundleMeta: () => appUpdater.localMeta(),
+    checkForUpdates,
+    applyUpdate,
     logs: () => supervisor.logs(),
     lastScriptPath: () => supervisor.lastScriptPath(),
     notice: () => notice(),
