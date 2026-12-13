@@ -178,7 +178,7 @@ describe('pages/settings layout, styling invariants, and Fluent parity', () => {
 
   it('truncates 50+ char masked digests in CredentialsSection while keeping status badges, actions, and namespace pills unclipped', () => {
     const i18n = createSettingsTestI18n('zh-CN');
-    const longMaskedDigest = `AQ.Ab${'•'.repeat(43)}RRLg`;
+    const longMaskedDigest = `AIza${'•'.repeat(43)}TEST`;
     expect(longMaskedDigest.length).toBeGreaterThanOrEqual(50);
 
     const namespaceNames = [
@@ -277,7 +277,7 @@ describe('pages/settings layout, styling invariants, and Fluent parity', () => {
 
   it('uses balanced sm:grid-cols-2 rows with justify-end aligned fields in expanded enabled provider editors and AddProviderDialog custom gateway tab', () => {
     const i18n = createSettingsTestI18n('zh-CN');
-    const longMaskedDigest = `AQ.Ab${'•'.repeat(43)}RRLg`;
+    const longMaskedDigest = `AIza${'•'.repeat(43)}TEST`;
 
     const googleRow: ProviderDirectoryRow = {
       provider: 'google',

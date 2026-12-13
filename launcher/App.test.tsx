@@ -759,8 +759,8 @@ describe('service-supervisor, settings, and host-adapter pure helpers', () => {
     ).toBe('http://127.0.0.1:3180/?token=tok-99');
 
     expect(
-      extractAnnouncedEntryUrl('label: https://vt.4t145.com/?token=secret', '127.0.0.1', 3180),
-    ).toBe('https://vt.4t145.com/?token=secret');
+      extractAnnouncedEntryUrl('label: https://play.example.com/?token=secret', '127.0.0.1', 3180),
+    ).toBe('https://play.example.com/?token=secret');
 
     expect(extractAnnouncedEntryUrl('Public: https://studio.example.com/', '127.0.0.1', 3180)).toBe(
       'https://studio.example.com/',
@@ -802,7 +802,7 @@ describe('service-supervisor, settings, and host-adapter pure helpers', () => {
       ...base,
       host: '0.0.0.0',
       port: 4000,
-      publicUrl: 'https://vt.4t145.com/',
+      publicUrl: 'https://play.example.com/',
     };
     expect(buildLaunchArgs('/opt/virtualism/scripts/start-web.mjs', tunneled)).toEqual([
       '/opt/virtualism/scripts/start-web.mjs',
@@ -812,9 +812,9 @@ describe('service-supervisor, settings, and host-adapter pure helpers', () => {
       '4000',
       '--no-open',
       '--public-url',
-      'https://vt.4t145.com/',
+      'https://play.example.com/',
       '--trusted-host',
-      'vt.4t145.com',
+      'play.example.com',
     ]);
   });
 
@@ -1917,7 +1917,7 @@ describe('packaged app-root discovery and self-healing', () => {
       'C:\\Users\\Alice\\Desktop\\Virtualism',
       'C:\\Users\\Alice\\Downloads\\Virtualism',
       'C:\\Users\\Alice\\Virtualism',
-      'C:\\Users\\Alice\\Github\\4t145\\virtualism',
+      'C:\\Users\\Alice\\Projects\\virtualism',
     ]);
     expect(await findVirtualismRootFromSeeds(winEnv.adapter, seeds)).toBe(
       'D:\\AI\\Virtualism\\app',
@@ -1938,8 +1938,8 @@ describe('packaged app-root discovery and self-healing', () => {
   });
 
   test('createLauncherStore heals stale invalid appRootDir persisted in Storage and launches cleanly', async () => {
-    const staleBrokenDir = '/home/atlas/Github/4t145/virtualism/dist/linux/Virtualism';
-    const realWorkspaceRoot = '/home/atlas/Github/4t145/virtualism';
+    const staleBrokenDir = '/opt/virtualism-workspace/dist/linux/Virtualism';
+    const realWorkspaceRoot = '/opt/virtualism-workspace';
     const expectedScript = `${realWorkspaceRoot}/packages/bundle/bin/virtualism.mjs`;
 
     const staleSettings = createDefaultSettings(staleBrokenDir, 'zh-CN');
@@ -2251,8 +2251,8 @@ describe('Launcher minimal Home, Settings, and dedicated Logs UI flows', () => {
   });
 
   test('auto-heals stale broken appRootDir in Storage on packaged binary startup and launches cleanly', async () => {
-    const staleDistDir = '/home/atlas/Github/4t145/virtualism/dist/linux/Virtualism';
-    const realRoot = '/home/atlas/Github/4t145/virtualism';
+    const staleDistDir = '/opt/virtualism-workspace/dist/linux/Virtualism';
+    const realRoot = '/opt/virtualism-workspace';
 
     const app = await open('./App.tsx', {
       width: 520,

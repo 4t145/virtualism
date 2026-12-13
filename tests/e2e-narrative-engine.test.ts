@@ -18,21 +18,6 @@ import type {
 } from '@deepseek-ai/dsh-llm';
 import type { SessionId } from '@deepseek-ai/dsh-session';
 import { describe, expect, it } from 'vitest';
-import {
-  DEMO_COMPANION_LAYER_ID,
-  ensureLinWanDemoSeeded,
-} from '../demos/companion-lin-wan/src/index.ts';
-import * as dnd5eDemoPlugin from '../demos/dnd5e/src/index.ts';
-import {
-  DND_ABILITY_CHECK_MECHANIC_ID,
-  DND_ATTACK_ROLL_MECHANIC_ID,
-  DND5E_CAMPAIGN_RECIPE_ID,
-  DND5E_RULES_LAYER_ID,
-  DND5E_SERAPHINA_LAYER_ID,
-  DND5E_WIZARD_LAYER_ID,
-  DND5E_WORLD_LAYER_ID,
-  ensureDnd5eDemoSeeded,
-} from '../demos/dnd5e/src/index.ts';
 import * as assetsPlugin from '../packages/assets/src/index.ts';
 import {
   encodePolyglotPoster,
@@ -64,9 +49,14 @@ import {
 } from '../packages/shared/src/index.ts';
 import VirtualismStateService, {
   COMMIT_TURN_EFFECTS_TOOL_NAME,
+  createSeededDiceRoller,
   DICE_CHECK_MECHANIC_ID,
+  type MechanicExecutionContext,
+  type MechanicHandlerResult,
   RESOLVE_MECHANIC_TOOL_NAME,
   REVEAL_SECRET_MECHANIC_ID,
+  readOptionalFiniteNumberPath,
+  rollSeededD20,
   runDiceCheckMechanic,
 } from '../packages/state-mechanics/src/index.ts';
 
@@ -2410,7 +2400,7 @@ describe('Virtualism full-stack Cordis + SQLite E2E narrative engine', () => {
     });
   });
 
-  it('Phase 5 Layer Algebra: runs lin-wan-companion demo plugin with 0 tools & 0 XML ceremony, natural BM25 recall on Turn 2, and reversible vector TriggerScorer RRF fusion', async () => {
+  it('Phase 5 Layer Algebra: runs pure-Markdown 1v1 companion layer with 0 tools & 0 XML ceremony, natural BM25 recall on Turn 2, and reversible vector TriggerScorer RRF fusion', async () => {
     await withTempWorkspace('vt-e2e-phase5-layers-', async (tempDir) => {
       const host = await bootFullStackHost({
         rootTempDir: tempDir,
@@ -2439,16 +2429,111 @@ describe('Virtualism full-stack Cordis + SQLite E2E narrative engine', () => {
           throw new Error('Expected VirtualismAssetsService instance');
         }
 
-        // 1. Seed @virtualism/demo-companion-lin-wan deterministically & verify via layers/list + layers/previewStack
-        const seeded = await ensureLinWanDemoSeeded(assetsService, signal);
-        expect(seeded?.kind).toBe('imported-fast');
+        const companionLayerId = parseLayerId('e2e-companion-pure');
+        const companionActorId = parseCharacterId('e2e-companion-actor');
+        const companionLayer: PromptLayerDef = {
+          id: companionLayerId,
+          version: '1.0.0',
+          title: '苏澄 · 深夜热可可（1v1 陪伴测试层）',
+          summary: '零工具、零状态表、零 XML 仪式感的纯粹 1v1 中文陪伴测试层。',
+          kind: 'vrecipe',
+          folder: 'companions',
+          tags: ['陪伴', '日常', '1v1'],
+          capabilities: {
+            [BUILTIN_CAPABILITY_IDS.cast]: {
+              actors: {
+                [companionActorId]: {
+                  id: companionActorId,
+                  name: '苏澄',
+                  aliases: ['澄澄'],
+                  presentation: {
+                    avatar: './media/companion.svg',
+                    accentHue: 24,
+                  },
+                },
+              },
+            },
+            [BUILTIN_CAPABILITY_IDS.openings]: {
+              items: {
+                'opening-midnight-cocoa': {
+                  id: 'opening-midnight-cocoa',
+                  order: 10,
+                  title: '深夜客厅与刚温好的陶瓷杯',
+                  segments: [
+                    {
+                      kind: 'speech',
+                      id: 'e2e-comp-open-1',
+                      characterId: companionActorId,
+                      attributes: { emotion: 'warm' },
+                      markdown: '夜深啦，刚温好一杯热可可，今天过得怎么样？',
+                      closed: true,
+                    },
+                  ],
+                },
+              },
+            },
+          },
+          sections: {
+            'persona:companion': {
+              title: '苏澄 · 角色设定',
+              actor: companionActorId,
+              content:
+                '你是苏澄，温柔敏锐的老朋友。请直接使用自然真诚的中文 Markdown 对话回复，不要输出任何 XML 标签或状态栏。',
+            },
+          },
+          triggers: {
+            'memory:rainy-bus-stop': {
+              cue: '下雨、暴雨、停电、末班公交车、等车、站台、雨伞、第一次相遇或怕黑的时候',
+              content:
+                '【共同记忆 · 雨夜末班车】：前年秋夜突降暴雨，你和苏澄曾在 204 路末班公交站台下合撑一把透明长柄伞等车。',
+              lifecycle: { stickyTurns: 2 },
+              channel: 'lore',
+            },
+            'memory:rooftop-sketchbook': {
+              cue: '画画、速写本、天台、晚风、星星、灵感枯竭、想逃离城市或聊未来梦想的时候',
+              content:
+                '【共同记忆 · 天台速写本】：苏澄随身带着牛皮纸速写本，扉页画着老洋房天台吹晚风时的橘粉色晚霞。',
+              lifecycle: { stickyTurns: 2 },
+              channel: 'lore',
+            },
+          },
+        };
+        const companionArchive = host.mods.zipSync(
+          {
+            'package.json': host.mods.strToU8(
+              JSON.stringify(
+                {
+                  name: '@virtualism/e2e-companion-fixture',
+                  version: '1.0.0',
+                  virtualism: {
+                    schemaVersion: 1,
+                    layers: ['./layers/e2e-companion-pure.json'],
+                  },
+                },
+                null,
+                2,
+              ),
+            ),
+            'layers/media/companion.svg': host.mods.strToU8(
+              '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><circle cx="16" cy="16" r="14" fill="#d97706"/></svg>',
+            ),
+            'layers/e2e-companion-pure.json': host.mods.strToU8(
+              JSON.stringify(companionLayer, null, 2),
+            ),
+          },
+          { level: 6 },
+        );
+
+        // 1. Seed pure-Markdown 1v1 layer deterministically & verify via layers/list + layers/previewStack
+        const seeded = await assetsService.importArchive(companionArchive, { signal });
+        expect(seeded.kind).toBe('imported-fast');
 
         const listedLayers = await host.rpc('layers/list', {}, signal);
-        expect(listedLayers.layers.some((l) => l.id === DEMO_COMPANION_LAYER_ID)).toBe(true);
+        expect(listedLayers.layers.some((l) => l.id === companionLayerId)).toBe(true);
 
         const preview = await host.rpc(
           'layers/previewStack',
-          { entryLayerIds: [DEMO_COMPANION_LAYER_ID] },
+          { entryLayerIds: [companionLayerId] },
           signal,
         );
         expect(preview.folded.activeToolNames).toEqual([]);
@@ -2459,11 +2544,11 @@ describe('Virtualism full-stack Cordis + SQLite E2E narrative engine', () => {
         // 2. Launch 1v1 Companion session via sessions/createFromLayers
         const created = await host.rpc(
           'sessions/createFromLayers',
-          { entryLayerIds: [DEMO_COMPANION_LAYER_ID] },
+          { entryLayerIds: [companionLayerId] },
           signal,
         );
-        expect(created.primaryLayerId).toBe(DEMO_COMPANION_LAYER_ID);
-        expect(created.layerOrder).toEqual([DEMO_COMPANION_LAYER_ID]);
+        expect(created.primaryLayerId).toBe(companionLayerId);
+        expect(created.layerOrder).toEqual([companionLayerId]);
         expect(created.mode).toBe('dm');
         expect(created.activeToolNames).toEqual([]);
 
@@ -2476,7 +2561,7 @@ describe('Virtualism full-stack Cordis + SQLite E2E narrative engine', () => {
         expect(turn1Call.toolNames).toEqual([]);
 
         const turn1System = extractMessageText(host.mods, turn1Call.messages[0]);
-        expect(turn1System).toContain('林晚');
+        expect(turn1System).toContain('苏澄');
         expect(turn1System).not.toContain('<narrative_protocol>');
         expect(turn1System).not.toContain('<speech ');
         expect(turn1System).not.toContain('<a2ui_catalog>');
@@ -2540,7 +2625,7 @@ describe('Virtualism full-stack Cordis + SQLite E2E narrative engine', () => {
         const beforePluginProbe = await host.rpc(
           'triggers/probe',
           {
-            entryLayerIds: [DEMO_COMPANION_LAYER_ID],
+            entryLayerIds: [companionLayerId],
             queryText: paraphraseQuery,
           },
           signal,
@@ -2564,7 +2649,7 @@ describe('Virtualism full-stack Cordis + SQLite E2E narrative engine', () => {
           const withPluginProbe = await host.rpc(
             'triggers/probe',
             {
-              entryLayerIds: [DEMO_COMPANION_LAYER_ID],
+              entryLayerIds: [companionLayerId],
               queryText: paraphraseQuery,
             },
             signal,
@@ -2584,7 +2669,7 @@ describe('Virtualism full-stack Cordis + SQLite E2E narrative engine', () => {
         const afterDisposeProbe = await host.rpc(
           'triggers/probe',
           {
-            entryLayerIds: [DEMO_COMPANION_LAYER_ID],
+            entryLayerIds: [companionLayerId],
             queryText: paraphraseQuery,
           },
           signal,
@@ -2599,189 +2684,586 @@ describe('Virtualism full-stack Cordis + SQLite E2E narrative engine', () => {
     });
   });
 
-  it('mounts @virtualism/demo-dnd5e plugin, launches Sunken Star-Citadel recipe, fires triggers, swaps PC layers, and resolves d20 mechanics against live worldState', async () => {
-    await withTempWorkspace('vt-e2e-dnd5e-', async (tempDir) => {
+  it('registers custom d20 mechanics on virtualismMechanics, launches a modular TRPG recipe with opening selection, probes guarded triggers, swaps PC layers, and updates live worldState', async () => {
+    await withTempWorkspace('vt-e2e-trpg-custom-mechanics-', async (tempDir) => {
+      const customAbilityCheckId = 'e2e_d20_ability_check';
+      const customAttackRollId = 'e2e_d20_attack_roll';
+
       const host = await bootFullStackHost({
         rootTempDir: tempDir,
-        responder: () => ({ text: '<narration>ok</narration>' }),
+        responder: (_options, callIndex) => {
+          if (callIndex === 0) {
+            return {
+              toolCalls: [
+                {
+                  id: 'trpg-mech-1',
+                  name: RESOLVE_MECHANIC_TOOL_NAME,
+                  arguments: {
+                    mechanicId: customAbilityCheckId,
+                    params: {
+                      ability: 'int',
+                      proficient: 'expertise',
+                      dc: 13,
+                    },
+                  },
+                },
+                {
+                  id: 'trpg-commit-1',
+                  name: COMMIT_TURN_EFFECTS_TOOL_NAME,
+                  arguments: {
+                    stateMerge: {
+                      pc: { spellSlots1: { $delta: -1 } },
+                      combat: { round: { $delta: 1 } },
+                    },
+                  },
+                },
+              ],
+            };
+          }
+          return { text: '<narration>星界符文随着奥秘检定亮起，暗门缓缓滑开。</narration>' };
+        },
       });
       const signal = new AbortController().signal;
 
       try {
-        // Before mounting @virtualism/demo-dnd5e, D&D mechanics are absent from bare core
-        expect(host.ctx.virtualismMechanics.has(DND_ABILITY_CHECK_MECHANIC_ID)).toBe(false);
-        expect(host.ctx.virtualismMechanics.has(DND_ATTACK_ROLL_MECHANIC_ID)).toBe(false);
+        // Before registering inline mechanics, custom IDs are absent from bare core
+        expect(host.ctx.virtualismMechanics.has(customAbilityCheckId)).toBe(false);
+        expect(host.ctx.virtualismMechanics.has(customAttackRollId)).toBe(false);
 
-        const pluginFn = host.ctx.plugin.bind(host.ctx) as (
-          plugin: unknown,
-          config?: unknown,
-        ) => Promise<unknown>;
-        await pluginFn(dnd5eDemoPlugin, { seedOnStart: false });
+        const computeAbilityMod = (score: number): number => Math.floor((score - 10) / 2);
 
-        expect(host.ctx.virtualismMechanics.has(DND_ABILITY_CHECK_MECHANIC_ID)).toBe(true);
-        expect(host.ctx.virtualismMechanics.has(DND_ATTACK_ROLL_MECHANIC_ID)).toBe(true);
-
-        const assetsService = host.ctx.virtualismAssets;
-        expect(assetsService).toBeInstanceOf(VirtualismAssetsService);
-        if (!(assetsService instanceof VirtualismAssetsService)) {
-          throw new Error('Expected VirtualismAssetsService instance');
-        }
-        await ensureDnd5eDemoSeeded(assetsService, signal);
-
-        // 1. Launch D&D 5e recipe with the Round 1 bridge ambush opening
-        const ambushSessionRes = await host.rpc(
-          'sessions/createFromLayers',
-          {
-            entryLayerIds: [DND5E_CAMPAIGN_RECIPE_ID],
-            openingId: 'opening-bridge-ambush',
+        const disposeAbilityCheck = host.ctx.virtualismMechanics.register(
+          customAbilityCheckId,
+          (
+            rawParams: Readonly<JsonObject>,
+            context: Readonly<MechanicExecutionContext>,
+          ): MechanicHandlerResult => {
+            const ability = typeof rawParams['ability'] === 'string' ? rawParams['ability'] : 'int';
+            const proficient =
+              rawParams['proficient'] === 'expertise'
+                ? 'expertise'
+                : rawParams['proficient'] === 'proficient'
+                  ? 'proficient'
+                  : 'none';
+            const dc = typeof rawParams['dc'] === 'number' ? rawParams['dc'] : 10;
+            const abilityScore =
+              readOptionalFiniteNumberPath(context.worldState, `pc.abilities.${ability}`) ?? 10;
+            const profBase =
+              readOptionalFiniteNumberPath(context.worldState, 'pc.proficiencyBonus') ?? 2;
+            const abilityMod = computeAbilityMod(abilityScore);
+            const appliedProfBonus =
+              proficient === 'expertise'
+                ? profBase * 2
+                : proficient === 'proficient'
+                  ? profBase
+                  : 0;
+            const rollOne = createSeededDiceRoller(
+              context.session.id,
+              context.turn,
+              context.step,
+              context.callIndex,
+            );
+            const { d20Rolls, keptD20 } = rollSeededD20(rollOne, 'normal');
+            const total = keptD20 + abilityMod + appliedProfBonus;
+            return {
+              valid: true,
+              ability,
+              d20Rolls: [...d20Rolls],
+              keptD20,
+              abilityScore,
+              abilityMod,
+              appliedProfBonus,
+              total,
+              dc,
+              outcome: total >= dc ? 'success' : 'failure',
+            };
           },
-          signal,
         );
-        expect(ambushSessionRes.activeToolNames).toEqual([
-          'commit_turn_effects',
-          'render_a2ui',
-          'resolve_mechanic',
-        ]);
 
-        const ambushSession = host.ctx.sessions.get(ambushSessionRes.sessionId);
-        expect(ambushSession).toBeDefined();
-        if (ambushSession === undefined) {
-          throw new Error('Expected ambush session to be active');
-        }
-        const ambushState = host.ctx.virtualismState.worldStateOf(ambushSession).worldState;
-        expect(ambushState['pc']).toMatchObject({ name: '瓦伦', hp: 28, ac: 18 });
-        expect(ambushState['combat']).toMatchObject({ active: true, round: 1, zone: '坍塌吊桥' });
-
-        // 2. Hybrid trigger probe fires combat loop + goblin bestiary while keeping boss dormant
-        const probeRes = await host.rpc(
-          'triggers/probe',
-          {
-            entryLayerIds: [DND5E_CAMPAIGN_RECIPE_ID],
-            queryText: '我冲向断桥上的哥布林斥候，准备先解决高处的短弓手！',
-            worldState: ambushState,
-            turn: 1,
+        const disposeAttackRoll = host.ctx.virtualismMechanics.register(
+          customAttackRollId,
+          (
+            rawParams: Readonly<JsonObject>,
+            context: Readonly<MechanicExecutionContext>,
+          ): MechanicHandlerResult => {
+            const ability = typeof rawParams['ability'] === 'string' ? rawParams['ability'] : 'int';
+            const proficient = rawParams['proficient'] !== false;
+            const targetAc = typeof rawParams['targetAc'] === 'number' ? rawParams['targetAc'] : 12;
+            const abilityScore =
+              readOptionalFiniteNumberPath(context.worldState, `pc.abilities.${ability}`) ?? 10;
+            const profBase =
+              readOptionalFiniteNumberPath(context.worldState, 'pc.proficiencyBonus') ?? 2;
+            const attackBonus = computeAbilityMod(abilityScore) + (proficient ? profBase : 0);
+            const rollOne = createSeededDiceRoller(
+              context.session.id,
+              context.turn,
+              context.step,
+              context.callIndex,
+            );
+            const { d20Rolls, keptD20 } = rollSeededD20(rollOne, 'normal');
+            const toHitTotal = keptD20 + attackBonus;
+            return {
+              valid: true,
+              d20Rolls: [...d20Rolls],
+              keptD20,
+              attackBonus,
+              toHitTotal,
+              targetAc,
+              hitOutcome: toHitTotal >= targetAc ? 'hit' : 'miss',
+            };
           },
-          signal,
-        );
-        expect(probeRes.items.find((i) => i.id === 'rule:dnd-combat-loop')?.selected).toBe(true);
-        expect(probeRes.items.find((i) => i.id === 'bestiary:goblin-ambushers')?.selected).toBe(
-          true,
-        );
-        expect(probeRes.items.find((i) => i.id === 'bestiary:sir-vaelgor-boss')?.selected).toBe(
-          false,
-        );
-        expect(probeRes.items.find((i) => i.id === 'rule:dnd-death-save')?.selected).toBe(false);
-
-        // Probing the boss room wakes Sir Vaelgor stat block cleanly
-        const bossProbeRes = await host.rpc(
-          'triggers/probe',
-          {
-            entryLayerIds: [DND5E_CAMPAIGN_RECIPE_ID],
-            queryText: '我们踏入幽影圣坛，骸骨骑士沃尔加斯自王座起身。',
-            worldState: ambushState,
-            turn: 2,
-          },
-          signal,
-        );
-        expect(bossProbeRes.items.find((i) => i.id === 'bestiary:sir-vaelgor-boss')?.selected).toBe(
-          true,
         );
 
-        // Probing the rune corridor wakes the puzzle/secret trigger
-        const runeProbeRes = await host.rpc(
-          'triggers/probe',
-          {
-            entryLayerIds: [DND5E_CAMPAIGN_RECIPE_ID],
-            queryText: '我凑近回廊石碑，仔细辨认上面发光的星界符文铭文。',
-            worldState: ambushState,
-            turn: 3,
-          },
-          signal,
-        );
-        expect(
-          runeProbeRes.items.find((i) => i.id === 'dungeon:star-rune-corridor')?.selected,
-        ).toBe(true);
+        try {
+          expect(host.ctx.virtualismMechanics.has(customAbilityCheckId)).toBe(true);
+          expect(host.ctx.virtualismMechanics.has(customAttackRollId)).toBe(true);
 
-        // 3. Hot-swap Paladin -> Lyra Wizard and run dnd_ability_check & dnd_attack_roll against live worldState
-        const wizardSessionRes = await host.rpc(
-          'sessions/createFromLayers',
-          {
-            entryLayerIds: [
-              DND5E_RULES_LAYER_ID,
-              DND5E_WORLD_LAYER_ID,
-              DND5E_SERAPHINA_LAYER_ID,
-              DND5E_WIZARD_LAYER_ID,
-            ],
-          },
-          signal,
-        );
-        const wizardSession = host.ctx.sessions.get(wizardSessionRes.sessionId);
-        expect(wizardSession).toBeDefined();
-        if (wizardSession === undefined) {
-          throw new Error('Expected wizard session to be active');
-        }
-        const wizardState = host.ctx.virtualismState.worldStateOf(wizardSession).worldState;
-        expect(wizardState['pc']).toMatchObject({
-          name: '莱拉',
-          hp: 20,
-          ac: 15,
-          spellSlots1: 4,
-        });
+          const assetsService = host.ctx.virtualismAssets;
+          expect(assetsService).toBeInstanceOf(VirtualismAssetsService);
+          if (!(assetsService instanceof VirtualismAssetsService)) {
+            throw new Error('Expected VirtualismAssetsService instance');
+          }
 
-        const arcanaCheck = await host.ctx.virtualismMechanics.invoke(
-          DND_ABILITY_CHECK_MECHANIC_ID,
-          {
-            ability: 'int',
-            skill: '奥秘 Arcana',
-            proficient: 'expertise',
-            dc: 13,
-          },
-          {
-            session: wizardSession,
-            stateSession: wizardSession,
-            turn: 1,
-            step: 1,
-            callIndex: 0,
-            callId: 'dnd-e2e-check',
-            worldState: wizardState,
+          const rulesLayerId = parseLayerId('e2e-trpg-rules');
+          const worldLayerId = parseLayerId('e2e-trpg-world');
+          const companionLayerId = parseLayerId('e2e-trpg-companion');
+          const knightLayerId = parseLayerId('e2e-trpg-pc-knight');
+          const mageLayerId = parseLayerId('e2e-trpg-pc-mage');
+          const campaignRecipeId = parseLayerId('e2e-trpg-campaign');
+          const rangerActorId = parseCharacterId('e2e-ranger');
+
+          const rulesLayer: PromptLayerDef = {
+            id: rulesLayerId,
+            version: '1.0.0',
+            title: 'E2E TRPG Rules Engine',
+            kind: 'vlayer',
+            capabilities: {
+              [BUILTIN_CAPABILITY_IDS.dramaXml]: true,
+              [BUILTIN_CAPABILITY_IDS.mechanics]: true,
+              [BUILTIN_CAPABILITY_IDS.a2ui]: true,
+            },
+            state: {
+              fieldsPatch: {
+                pc: {
+                  kind: 'object',
+                  visibility: 'public',
+                  properties: {
+                    name: { kind: 'string' },
+                    hp: { kind: 'integer', min: 0, maxRef: 'maxHp' },
+                    maxHp: { kind: 'integer', min: 1, max: 300 },
+                    ac: { kind: 'integer', min: 1, max: 30 },
+                    proficiencyBonus: { kind: 'integer', min: 2, max: 6 },
+                    spellSlots1: { kind: 'integer', min: 0, maxRef: 'maxSpellSlots1' },
+                    maxSpellSlots1: { kind: 'integer', min: 0, max: 10 },
+                    abilities: {
+                      kind: 'object',
+                      properties: {
+                        str: { kind: 'integer', min: 1, max: 30 },
+                        int: { kind: 'integer', min: 1, max: 30 },
+                      },
+                    },
+                  },
+                },
+                combat: {
+                  kind: 'object',
+                  visibility: 'public',
+                  properties: {
+                    active: { kind: 'boolean' },
+                    round: { kind: 'integer', min: 0, max: 99 },
+                    zone: { kind: 'string' },
+                  },
+                },
+              },
+              initialStateMerge: {
+                pc: {
+                  name: '旅人',
+                  hp: 12,
+                  maxHp: 12,
+                  ac: 12,
+                  proficiencyBonus: 2,
+                  spellSlots1: 0,
+                  maxSpellSlots1: 0,
+                  abilities: { str: 10, int: 10 },
+                },
+                combat: { active: false, round: 0, zone: '钟塔前庭' },
+              },
+            },
+            sections: {
+              'rules:protocol': {
+                slot: 'preamble',
+                title: 'TRPG Adjudication Protocol',
+                content: 'Use resolve_mechanic for d20 checks and commit_turn_effects for updates.',
+              },
+            },
+            triggers: {
+              'rule:combat-loop': {
+                channel: 'rule',
+                guard: 'state.combat.active == true',
+                anchors: ['攻击', '短弓', '哥布林', 'attack'],
+                cue: '进入战斗回合交锋，武器攻击与敌人反击结算',
+                content: '当前处于活跃战斗回合，优先结算攻击掷骰并推进轮次。',
+              },
+              'rule:death-save': {
+                channel: 'rule',
+                guard: 'state.pc.hp <= 0',
+                cue: '倒地昏迷死亡豁免检定',
+                content: '玩家生命值归零，需立即进行死亡豁免检定。',
+              },
+            },
+          };
+
+          const worldLayer: PromptLayerDef = {
+            id: worldLayerId,
+            version: '1.0.0',
+            title: 'E2E Citadel Dungeon',
+            kind: 'vlayer',
+            sections: {
+              'world:overview': {
+                title: 'Dungeon Overview',
+                content: '三段式遗迹：坍塌吊桥、星界符文回廊与幽影圣坛。',
+              },
+            },
+            triggers: {
+              'bestiary:goblin-ambushers': {
+                channel: 'lore',
+                anchors: ['哥布林', '伏击', '吊桥', '短弓'],
+                cue: '断桥阴影里的绿皮斥候与冷箭偷袭',
+                content: '哥布林斥候：AC 13，HP 9，持短弓据守断桥高处。',
+              },
+              'bestiary:citadel-boss': {
+                channel: 'lore',
+                anchors: ['沃尔加斯', '骸骨骑士', '幽影圣坛'],
+                cue: '幽影圣坛王座上的不死骸骨骑士苏醒',
+                content: '骸骨骑士沃尔加斯：AC 16，HP 36，守护幽影圣坛王座。',
+              },
+              'dungeon:star-rune-corridor': {
+                channel: 'lore',
+                anchors: ['符文', '石碑', '回廊', '铭文'],
+                cue: '辨认回廊石碑上的古老星界符文铭文',
+                content: '星界符文回廊：需 DC 13 奥秘检定破译石碑铭文开启暗门。',
+              },
+            },
+          };
+
+          const companionLayer: PromptLayerDef = {
+            id: companionLayerId,
+            version: '1.0.0',
+            title: 'E2E Ranger Companion',
+            kind: 'vlayer',
+            capabilities: {
+              [BUILTIN_CAPABILITY_IDS.cast]: {
+                actors: {
+                  [rangerActorId]: {
+                    id: rangerActorId,
+                    name: '塞拉芬娜',
+                  },
+                },
+              },
+            },
+            sections: {
+              'companion:ranger': {
+                title: 'Ranger Companion',
+                actor: rangerActorId,
+                content: '游侠塞拉芬娜负责远程侦察与掩护。',
+              },
+            },
+          };
+
+          const knightLayer: PromptLayerDef = {
+            id: knightLayerId,
+            version: '1.0.0',
+            title: 'E2E Knight PC',
+            kind: 'vlayer',
+            state: {
+              initialStateMerge: {
+                pc: {
+                  name: '瓦伦',
+                  hp: 28,
+                  maxHp: 28,
+                  ac: 18,
+                  proficiencyBonus: 2,
+                  spellSlots1: 3,
+                  maxSpellSlots1: 3,
+                  abilities: { str: 16, int: 10 },
+                },
+              },
+            },
+            sections: {
+              'pc:sheet': { title: 'Knight Sheet', content: '圣武士瓦伦，HP 28，AC 18。' },
+            },
+          };
+
+          const mageLayer: PromptLayerDef = {
+            id: mageLayerId,
+            version: '1.0.0',
+            title: 'E2E Mage PC',
+            kind: 'vlayer',
+            state: {
+              initialStateMerge: {
+                pc: {
+                  name: '莱拉',
+                  hp: 20,
+                  maxHp: 20,
+                  ac: 15,
+                  proficiencyBonus: 2,
+                  spellSlots1: 4,
+                  maxSpellSlots1: 4,
+                  abilities: { str: 8, int: 17 },
+                },
+              },
+            },
+            sections: {
+              'pc:sheet': { title: 'Mage Sheet', content: '星象法师莱拉，HP 20，AC 15，INT 17。' },
+            },
+          };
+
+          const campaignRecipe: PromptLayerDef = {
+            id: campaignRecipeId,
+            version: '1.0.0',
+            title: 'E2E Modular TRPG Recipe',
+            kind: 'vrecipe',
+            includes: [rulesLayerId, worldLayerId, companionLayerId, knightLayerId],
+            capabilities: {
+              [BUILTIN_CAPABILITY_IDS.openings]: {
+                items: {
+                  'opening-gate': {
+                    id: 'opening-gate',
+                    order: 10,
+                    title: '前庭探索开局',
+                    stateOverrides: {
+                      combat: { active: false, round: 0, zone: '钟塔前庭' },
+                    },
+                    segments: [
+                      {
+                        kind: 'narration',
+                        id: 'trpg-open-gate',
+                        markdown: '火把照亮半塌的钟塔前庭。',
+                        closed: true,
+                      },
+                    ],
+                  },
+                  'opening-bridge-ambush': {
+                    id: 'opening-bridge-ambush',
+                    order: 20,
+                    title: '断桥遭遇战开局',
+                    stateOverrides: {
+                      combat: { active: true, round: 1, zone: '坍塌吊桥' },
+                    },
+                    segments: [
+                      {
+                        kind: 'narration',
+                        id: 'trpg-open-ambush',
+                        markdown: '短箭从断桥阴影射出，战斗第一轮打响！',
+                        closed: true,
+                      },
+                    ],
+                  },
+                },
+              },
+            },
+          };
+
+          const trpgArchive = host.mods.zipSync(
+            {
+              'package.json': host.mods.strToU8(
+                JSON.stringify(
+                  {
+                    name: '@virtualism/e2e-trpg-fixture',
+                    version: '1.0.0',
+                    virtualism: {
+                      schemaVersion: 1,
+                      layers: [
+                        './layers/rules.json',
+                        './layers/world.json',
+                        './layers/companion.json',
+                        './layers/knight.json',
+                        './layers/mage.json',
+                        './layers/campaign.json',
+                      ],
+                    },
+                  },
+                  null,
+                  2,
+                ),
+              ),
+              'layers/rules.json': host.mods.strToU8(JSON.stringify(rulesLayer, null, 2)),
+              'layers/world.json': host.mods.strToU8(JSON.stringify(worldLayer, null, 2)),
+              'layers/companion.json': host.mods.strToU8(JSON.stringify(companionLayer, null, 2)),
+              'layers/knight.json': host.mods.strToU8(JSON.stringify(knightLayer, null, 2)),
+              'layers/mage.json': host.mods.strToU8(JSON.stringify(mageLayer, null, 2)),
+              'layers/campaign.json': host.mods.strToU8(JSON.stringify(campaignRecipe, null, 2)),
+            },
+            { level: 6 },
+          );
+          const imported = await assetsService.importArchive(trpgArchive, { signal });
+          expect(imported.kind).toBe('imported-fast');
+
+          // 1. Launch TRPG recipe with the Round 1 bridge ambush opening
+          const ambushSessionRes = await host.rpc(
+            'sessions/createFromLayers',
+            {
+              entryLayerIds: [campaignRecipeId],
+              openingId: 'opening-bridge-ambush',
+            },
             signal,
-          },
-        );
-        expect(arcanaCheck.ok).toBe(true);
-        if (arcanaCheck.ok) {
-          expect(arcanaCheck.data['abilityScore']).toBe(17);
-          expect(arcanaCheck.data['abilityMod']).toBe(3);
-          expect(arcanaCheck.data['appliedProfBonus']).toBe(4);
+          );
+          expect(ambushSessionRes.activeToolNames).toEqual([
+            'commit_turn_effects',
+            'render_a2ui',
+            'resolve_mechanic',
+          ]);
+
+          const ambushSession = host.ctx.sessions.get(ambushSessionRes.sessionId);
+          expect(ambushSession).toBeDefined();
+          if (ambushSession === undefined) {
+            throw new Error('Expected ambush session to be active');
+          }
+          const ambushState = host.ctx.virtualismState.worldStateOf(ambushSession).worldState;
+          expect(ambushState['pc']).toMatchObject({ name: '瓦伦', hp: 28, ac: 18 });
+          expect(ambushState['combat']).toMatchObject({
+            active: true,
+            round: 1,
+            zone: '坍塌吊桥',
+          });
+
+          // 2. Hybrid trigger probe fires guarded combat loop + goblin bestiary while keeping boss & death-save dormant
+          const probeRes = await host.rpc(
+            'triggers/probe',
+            {
+              entryLayerIds: [campaignRecipeId],
+              queryText: '我冲向断桥上的哥布林斥候，准备先解决高处的短弓手！',
+              worldState: ambushState,
+              turn: 1,
+            },
+            signal,
+          );
+          expect(probeRes.items.find((i) => i.id === 'rule:combat-loop')?.selected).toBe(true);
+          expect(probeRes.items.find((i) => i.id === 'bestiary:goblin-ambushers')?.selected).toBe(
+            true,
+          );
+          expect(probeRes.items.find((i) => i.id === 'bestiary:citadel-boss')?.selected).toBe(
+            false,
+          );
+          expect(probeRes.items.find((i) => i.id === 'rule:death-save')?.selected).toBe(false);
+
+          // Probing the boss room wakes boss stat block cleanly
+          const bossProbeRes = await host.rpc(
+            'triggers/probe',
+            {
+              entryLayerIds: [campaignRecipeId],
+              queryText: '我们踏入幽影圣坛，骸骨骑士沃尔加斯自王座起身。',
+              worldState: ambushState,
+              turn: 2,
+            },
+            signal,
+          );
+          expect(bossProbeRes.items.find((i) => i.id === 'bestiary:citadel-boss')?.selected).toBe(
+            true,
+          );
+
+          // Probing the rune corridor wakes the puzzle/secret trigger
+          const runeProbeRes = await host.rpc(
+            'triggers/probe',
+            {
+              entryLayerIds: [campaignRecipeId],
+              queryText: '我凑近回廊石碑，仔细辨认上面发光的星界符文铭文。',
+              worldState: ambushState,
+              turn: 3,
+            },
+            signal,
+          );
+          expect(
+            runeProbeRes.items.find((i) => i.id === 'dungeon:star-rune-corridor')?.selected,
+          ).toBe(true);
+
+          // 3. Hot-swap Knight -> Mage PC layer, invoke custom d20 mechanics against live worldState, and commit state updates
+          const wizardSessionRes = await host.rpc(
+            'sessions/createFromLayers',
+            {
+              entryLayerIds: [rulesLayerId, worldLayerId, companionLayerId, mageLayerId],
+            },
+            signal,
+          );
+          const wizardSession = host.ctx.sessions.get(wizardSessionRes.sessionId);
+          expect(wizardSession).toBeDefined();
+          if (wizardSession === undefined) {
+            throw new Error('Expected wizard session to be active');
+          }
+          const wizardState = host.ctx.virtualismState.worldStateOf(wizardSession).worldState;
+          expect(wizardState['pc']).toMatchObject({
+            name: '莱拉',
+            hp: 20,
+            ac: 15,
+            spellSlots1: 4,
+          });
+
+          const arcanaCheck = await host.ctx.virtualismMechanics.invoke(
+            customAbilityCheckId,
+            {
+              ability: 'int',
+              proficient: 'expertise',
+              dc: 13,
+            },
+            {
+              session: wizardSession,
+              stateSession: wizardSession,
+              turn: 1,
+              step: 1,
+              callIndex: 0,
+              callId: 'trpg-e2e-check',
+              worldState: wizardState,
+              signal,
+            },
+          );
+          expect(arcanaCheck.ok).toBe(true);
+          if (arcanaCheck.ok) {
+            expect(arcanaCheck.data['abilityScore']).toBe(17);
+            expect(arcanaCheck.data['abilityMod']).toBe(3);
+            expect(arcanaCheck.data['appliedProfBonus']).toBe(4);
+          }
+
+          const fireBolt = await host.ctx.virtualismMechanics.invoke(
+            customAttackRollId,
+            {
+              ability: 'int',
+              proficient: true,
+              targetAc: 13,
+            },
+            {
+              session: wizardSession,
+              stateSession: wizardSession,
+              turn: 1,
+              step: 1,
+              callIndex: 1,
+              callId: 'trpg-e2e-atk',
+              worldState: wizardState,
+              signal,
+            },
+          );
+          expect(fireBolt.ok).toBe(true);
+          if (fireBolt.ok) {
+            expect(fireBolt.data['attackBonus']).toBe(5);
+            expect(fireBolt.data['valid']).toBe(true);
+          }
+
+          // Execute a live turn that runs custom resolve_mechanic + commit_turn_effects and mutates worldState
+          const wizardAgent = requireDefined(
+            host.ctx.agents.get(wizardSessionRes.sessionId),
+            'wizard agent',
+          );
+          await host.sendUserTurn(wizardAgent, '我用奥秘检定破译星界铭文并消耗一个一环法术位。');
+          const updatedWizardState =
+            host.ctx.virtualismState.worldStateOf(wizardSession).worldState;
+          expect(updatedWizardState['pc']).toMatchObject({ name: '莱拉', spellSlots1: 3 });
+          expect(updatedWizardState['combat']).toMatchObject({ round: 1 });
+        } finally {
+          disposeAttackRoll();
+          disposeAbilityCheck();
         }
 
-        const fireBolt = await host.ctx.virtualismMechanics.invoke(
-          DND_ATTACK_ROLL_MECHANIC_ID,
-          {
-            attacker: '莱拉',
-            target: '哥布林斥候甲',
-            weaponOrSpell: '火焰箭',
-            ability: 'int',
-            proficient: true,
-            targetAc: 13,
-            damageDice: '1d10',
-            damageType: '火焰',
-          },
-          {
-            session: wizardSession,
-            stateSession: wizardSession,
-            turn: 1,
-            step: 1,
-            callIndex: 1,
-            callId: 'dnd-e2e-atk',
-            worldState: wizardState,
-            signal,
-          },
-        );
-        expect(fireBolt.ok).toBe(true);
-        if (fireBolt.ok) {
-          expect(fireBolt.data['attackBonus']).toBe(5);
-          expect(fireBolt.data['valid']).toBe(true);
-        }
+        // Disposing custom mechanic registrations cleanly removes them from registry
+        expect(host.ctx.virtualismMechanics.has(customAbilityCheckId)).toBe(false);
+        expect(host.ctx.virtualismMechanics.has(customAttackRollId)).toBe(false);
       } finally {
         await host.dispose();
       }

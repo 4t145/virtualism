@@ -632,9 +632,9 @@ export function collectAppRootDiscoverySeeds(
       seeds.push(hostAdapter.pathJoin(home, 'Desktop', 'Virtualism'));
       seeds.push(hostAdapter.pathJoin(home, 'Downloads', 'Virtualism'));
       seeds.push(hostAdapter.pathJoin(home, 'Virtualism'));
-      seeds.push(hostAdapter.pathJoin(home, 'Github', '4t145', 'virtualism'));
+      seeds.push(hostAdapter.pathJoin(home, 'Projects', 'virtualism'));
     } else {
-      seeds.push(hostAdapter.pathJoin(home, 'Github', '4t145', 'virtualism'));
+      seeds.push(hostAdapter.pathJoin(home, 'Projects', 'virtualism'));
       seeds.push(hostAdapter.pathJoin(home, 'virtualism'));
     }
   }

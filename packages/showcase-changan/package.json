@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "description": "Virtualism flagship built-in showcase: 长安十二刻 · 上元灯劫",
   "private": true,
+  "license": "Apache-2.0",
   "type": "module",
   "exports": {
     ".": {

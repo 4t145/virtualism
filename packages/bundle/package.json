@@ -2,6 +2,7 @@
   "name": "@virtualism/bundle",
   "version": "0.1.0",
   "description": "Virtualism modular prompt studio and interactive workspace bundle for DSH",
+  "license": "Apache-2.0",
   "type": "module",
   "icon": "./icon.svg",
   "bin": {

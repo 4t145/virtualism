@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "description": "Virtualism standard library narrative frame layer",
   "private": true,
+  "license": "Apache-2.0",
   "type": "module",
   "exports": {
     ".": {

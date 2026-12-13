@@ -226,13 +226,13 @@ describe('static architecture gate (scripts/verify-architecture.mjs)', () => {
       writeFile(
         root,
         'packages/state-mechanics/src/bad-import.ts',
-        "import { x } from '@virtualism/demo-dnd5e';\nexport const v = x;\n",
+        "import { x } from '@virtualism/demo-sample';\nexport const v = x;\n",
       );
       writeFile(
         root,
         'apps/web/src/pages/bad-demo-ref.tsx',
         [
-          "import * as mod from '../../../demos/dnd5e/src/client.ts';",
+          "import * as mod from '../../../demos/sample/src/client.ts';",
           'export const id1 = "lin-wan-companion";',
           'export const id2 = "dnd_attack_roll";',
           'export const id3 = "plugin:dnd5e-crpg";',
@@ -388,105 +388,6 @@ describe('dsh.client bundle builder (scripts/build-client-bundle.mjs)', () => {
     expect(loadedManifests).toHaveLength(1);
     expect(loadedManifests[0]?.id).toBe('@virtualism/web');
     expect(bundleCode).not.toContain('require("@deepseek-ai/dsh-session")');
-  });
-
-  it('builds real @virtualism/demo-dnd5e dsh.client bundle externalizing @virtualism/web/client with zero Node builtins', async () => {
-    const repoRoot = path.resolve(import.meta.dirname, '..');
-    const builtDnd = await buildClientBundle(path.join(repoRoot, 'demos/dnd5e'));
-    expect(builtDnd.id).toBe('@virtualism/demo-dnd5e');
-    expect(builtDnd.stylesheetCount).toBe(1);
-
-    const bundleCode = fs.readFileSync(builtDnd.outPath, 'utf8');
-    expect(bundleCode).not.toMatch(/require\(["']node:/);
-
-    const loadedManifests: Array<{
-      readonly id: string;
-      readonly factory: (req: (id: string) => unknown) => Record<string, unknown>;
-      readonly meta?: () => {
-        readonly stylesheets?: Readonly<Record<string, { readonly text: () => string }>>;
-      };
-    }> = [];
-
-    vm.runInNewContext(bundleCode, {
-      window: {
-        __ModuleLoader__: {
-          load(manifest: (typeof loadedManifests)[number]) {
-            loadedManifests.push(manifest);
-          },
-        },
-      },
-    });
-
-    expect(loadedManifests).toHaveLength(1);
-    const manifest = loadedManifests[0];
-    expect(manifest?.id).toBe('@virtualism/demo-dnd5e');
-
-    const dndRequire = createRequire(path.join(repoRoot, 'demos/dnd5e/package.json'));
-    const requestedExternals: string[] = [];
-    const exportsObj = manifest?.factory((spec) => {
-      requestedExternals.push(spec);
-      if (spec === 'zod' || spec === 'react' || spec === 'react/jsx-runtime') {
-        return dndRequire(spec);
-      }
-      if (spec === '@virtualism/web/client' || spec === '@virtualism/web') {
-        return {};
-      }
-      throw new Error(`Unexpected external specifier in @virtualism/demo-dnd5e bundle: ${spec}`);
-    });
-
-    expect(requestedExternals).toContain('@virtualism/web/client');
-    expect(requestedExternals).toContain('react');
-    expect(requestedExternals).toContain('react/jsx-runtime');
-    expect(requestedExternals).toContain('zod');
-    expect(requestedExternals.every((spec) => !spec.startsWith('node:'))).toBe(true);
-    expect(exportsObj?.['name']).toBe('@virtualism/demo-dnd5e');
-    expect(exportsObj?.['inject']).toEqual(['tavernI18n', 'tavernStoryUI']);
-    expect(typeof exportsObj?.['apply']).toBe('function');
-
-    const cssEntry = manifest?.meta?.().stylesheets?.['src/client/styles.css'];
-    expect(cssEntry).toBeDefined();
-    const compiledCss = cssEntry?.text() ?? '';
-    expect(compiledCss).toContain('var(--vt-');
-    expect(compiledCss).toContain('@scope ([data-dnd5e-ui="true"])');
-
-    const parsedCss = postcss.parse(compiledCss);
-    const topLevelStyleRules = parsedCss.nodes.filter((node) => node.type === 'rule');
-    expect(topLevelStyleRules).toEqual([]);
-
-    const unlayeredFlexCol = parsedCss.nodes.filter(
-      (node) => node.type === 'rule' && node.selector.includes('.flex-col'),
-    );
-    expect(unlayeredFlexCol).toEqual([]);
-
-    const blockLayers = parsedCss.nodes.filter(
-      (node) => node.type === 'atrule' && node.name === 'layer' && Array.isArray(node.nodes),
-    );
-    expect(blockLayers.length).toBeGreaterThan(0);
-    for (const layerNode of blockLayers) {
-      if (layerNode.type === 'atrule' && Array.isArray(layerNode.nodes)) {
-        expect(layerNode.nodes).toHaveLength(1);
-        const firstChild = layerNode.nodes[0];
-        expect(firstChild?.type).toBe('atrule');
-        if (firstChild?.type === 'atrule') {
-          expect(firstChild.name).toBe('scope');
-          expect(firstChild.params).toBe('([data-dnd5e-ui="true"])');
-        }
-        if (layerNode.params.trim() === 'theme') {
-          let sawScopeSelector = false;
-          layerNode.walkRules((rule) => {
-            expect(rule.selector).not.toContain(':root');
-            expect(rule.selector).not.toContain(':host');
-            if (rule.selector.includes(':scope')) {
-              sawScopeSelector = true;
-            }
-          });
-          expect(sawScopeSelector).toBe(true);
-        }
-      }
-    }
-
-    // Also verify raw bundle file on disk contains the scoped stylesheet marker and no unlayered `.flex-col`
-    expect(bundleCode).toContain('@scope ([data-dnd5e-ui=\\"true\\"])');
   });
 
   it('scopeCompiledCss wraps unlayered rules and @media blocks into @layer utilities + @scope while preserving @property/@keyframes/@font-face', () => {

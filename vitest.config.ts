@@ -88,10 +88,6 @@ export default defineConfig({
         find: /^@virtualism\/web\/client$/,
         replacement: path.resolve(import.meta.dirname, 'apps/web/src/client.ts'),
       },
-      {
-        find: /^@virtualism\/demo-dnd5e\/client$/,
-        replacement: path.resolve(import.meta.dirname, 'demos/dnd5e/src/client.ts'),
-      },
     ],
   },
   plugins: [
@@ -192,12 +188,7 @@ export default defineConfig({
     },
   ],
   test: {
-    include: [
-      'packages/*/src/**/tests.ts',
-      'apps/*/src/**/tests.{ts,tsx}',
-      'demos/*/src/**/tests.{ts,tsx}',
-      'tests/**/*.test.ts',
-    ],
+    include: ['packages/*/src/**/tests.ts', 'apps/*/src/**/tests.{ts,tsx}', 'tests/**/*.test.ts'],
     environment: 'node',
     passWithNoTests: false,
   },

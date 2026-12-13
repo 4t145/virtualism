@@ -26,3 +26,13 @@ agent-workspace/*
 *.sqlite-wal
 .env
 .env.*
+
+# Local Personal Scripts, Configs & Exported Bundles
+*.local.*
+.local/
+scripts/colab-*.mjs
+scripts/*.local.*
+*.vrecipe
+*.vlayer
+*.vtavern
+
