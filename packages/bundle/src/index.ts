@@ -34,6 +34,7 @@ export {
   writeBundleHostIsolationOverlay,
 } from './host-isolation.ts';
 export {
+  extractInheritableDshProfilePatchYaml,
   type InitVirtualismProfileOptions,
   type InitVirtualismProfileResult,
   initVirtualismProfile,

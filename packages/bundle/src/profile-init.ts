@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { isMap, isScalar, isSeq, parseDocument, type YAMLMap } from 'yaml';
 import {
   BUNDLE_PACKAGE_NAME,
   DEFAULT_BASE_BUNDLES,
@@ -9,6 +10,7 @@ import {
 
 const PROFILE_ROOT_CONFIG = '[]\n';
 const PROFILE_PATCH_TEMPLATE = '[]\n';
+const DEFAULT_INHERIT_SOURCE_PROFILES: readonly string[] = ['web', 'headless'];
 const PROFILE_PNPM_WORKSPACE = `packages:
   - .
 
@@ -22,6 +24,11 @@ export interface InitVirtualismProfileOptions {
   readonly includeBundle?: string;
   /** Override the local package directory symlinked into `node_modules/<includeBundle>`. */
   readonly bundleDir?: string;
+  /**
+   * Ordered sibling DSH profile names under `<dshHome>/profiles/<name>` to inspect
+   * when seeding a brand-new `cordis.patch.yml`. Defaults to `['web', 'headless']`.
+   */
+  readonly inheritFromProfiles?: readonly string[];
 }
 
 export interface InitVirtualismProfileResult {
@@ -34,21 +41,126 @@ export interface InitVirtualismProfileResult {
   readonly createdManifest: boolean;
   readonly createdPatch: boolean;
   readonly linkedBundle: boolean;
+  /** Sibling profile name whose inheritable LLM/theme/locale rows seeded `cordis.patch.yml`, if any. */
+  readonly inheritedPatchFrom?: string;
+}
+
+function isSafeProfileName(name: string): boolean {
+  return (
+    name.length > 0 &&
+    !name.includes('/') &&
+    !name.includes('\\') &&
+    name !== '.' &&
+    name !== '..' &&
+    name !== 'node_modules'
+  );
 }
 
 function assertValidProfileName(profileName: string): string {
   const trimmed = profileName.trim();
-  if (
-    trimmed.length === 0 ||
-    trimmed.includes('/') ||
-    trimmed.includes('\\') ||
-    trimmed === '.' ||
-    trimmed === '..' ||
-    trimmed === 'node_modules'
-  ) {
+  if (!isSafeProfileName(trimmed)) {
     throw new Error(`Invalid Virtualism profile name: ${JSON.stringify(profileName)}`);
   }
   return trimmed;
+}
+
+function readScalarString(map: YAMLMap, key: string): string | undefined {
+  const node: unknown = map.get(key, true);
+  return isScalar(node) && typeof node.value === 'string' ? node.value : undefined;
+}
+
+function isInheritableProfilePatchEntry(id: string | undefined, name: string | undefined): boolean {
+  if (id === 'agent-default-model' || name === '@deepseek-ai/dsh-agent-default-model') {
+    return true;
+  }
+  if (
+    id === 'llm-pi-ai' ||
+    id?.startsWith('llm-') === true ||
+    name?.startsWith('@deepseek-ai/dsh-llm-') === true
+  ) {
+    return true;
+  }
+  if (id === 'ui-theme' || name === '@deepseek-ai/dsh-client-ui-theme') {
+    return true;
+  }
+  if (id === 'locale' || name === '@deepseek-ai/dsh-client-locale') {
+    return true;
+  }
+  return false;
+}
+
+function shouldInheritPatchItem(item: unknown): boolean {
+  if (!isMap(item)) {
+    return false;
+  }
+  if (item.has('insert') || item.get('insert') !== undefined) {
+    return false;
+  }
+  const disabledNode: unknown = item.get('disabled', true);
+  if (isScalar(disabledNode) && disabledNode.value === true) {
+    return false;
+  }
+  const id = readScalarString(item, 'id');
+  const name = readScalarString(item, 'name');
+  return isInheritableProfilePatchEntry(id, name);
+}
+
+/**
+ * Extracts safe user-preference patch entries (LLM providers, default model,
+ * UI theme, and locale) from a sibling DSH profile's `cordis.patch.yml` without
+ * evaluating custom YAML tags (such as `!!js`) or leaking host coding/UI rows.
+ *
+ * Returns `null` when the YAML has parse errors, is not a top-level sequence,
+ * or contains no inheritable entries.
+ */
+export function extractInheritableDshProfilePatchYaml(rawYaml: string): string | null {
+  const doc = parseDocument(rawYaml, { prettyErrors: true });
+  if (doc.errors.length > 0 || !isSeq(doc.contents)) {
+    return null;
+  }
+
+  const keptItems = doc.contents.items.filter(shouldInheritPatchItem);
+  if (keptItems.length === 0) {
+    return null;
+  }
+
+  doc.contents.items = keptItems;
+  return doc.toString();
+}
+
+function findInheritableSiblingPatch(
+  resolvedHome: string,
+  targetProfileName: string,
+  candidates: readonly string[],
+): Readonly<{ readonly sourceProfile: string; readonly yaml: string }> | undefined {
+  for (const rawCandidate of candidates) {
+    const candidate = rawCandidate.trim();
+    if (candidate === targetProfileName || !isSafeProfileName(candidate)) {
+      continue;
+    }
+    const candidatePatchPath = path.join(resolvedHome, 'profiles', candidate, 'cordis.patch.yml');
+    if (!fs.existsSync(candidatePatchPath)) {
+      continue;
+    }
+    try {
+      const rawYaml = fs.readFileSync(candidatePatchPath, 'utf8');
+      const inheritedYaml = extractInheritableDshProfilePatchYaml(rawYaml);
+      if (inheritedYaml !== null) {
+        return { sourceProfile: candidate, yaml: inheritedYaml };
+      }
+    } catch {
+      // Ignore unreadable or malformed sibling patches so Virtualism boot never blocks.
+    }
+  }
+  return undefined;
+}
+
+function isSameRealPath(linkPath: string, targetPath: string): boolean {
+  try {
+    return fs.realpathSync(linkPath) === fs.realpathSync(targetPath);
+  } catch {
+    return false;
+  }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -98,8 +210,8 @@ function ensureLocalBundleLink(
   try {
     const stat = fs.lstatSync(linkPath);
     if (stat.isSymbolicLink()) {
-      // Preserve valid existing links; repair broken/stale symlinks cleanly.
-      if (fs.existsSync(linkPath)) {
+      // Preserve valid existing links pointing to the active bundle; repair broken or moved links.
+      if (fs.existsSync(linkPath) && isSameRealPath(linkPath, targetBundleDir)) {
         return false;
       }
       fs.unlinkSync(linkPath);
@@ -210,8 +322,19 @@ export function initVirtualismProfile(
   }
 
   let createdPatch = false;
+  let inheritedPatchFrom: string | undefined;
   if (!fs.existsSync(patchPath)) {
-    fs.writeFileSync(patchPath, PROFILE_PATCH_TEMPLATE, 'utf8');
+    const inherited = findInheritableSiblingPatch(
+      resolvedHome,
+      profileName,
+      options.inheritFromProfiles ?? DEFAULT_INHERIT_SOURCE_PROFILES,
+    );
+    if (inherited !== undefined) {
+      fs.writeFileSync(patchPath, inherited.yaml, 'utf8');
+      inheritedPatchFrom = inherited.sourceProfile;
+    } else {
+      fs.writeFileSync(patchPath, PROFILE_PATCH_TEMPLATE, 'utf8');
+    }
     createdPatch = true;
   }
 
@@ -241,5 +364,6 @@ export function initVirtualismProfile(
     createdManifest,
     createdPatch,
     linkedBundle,
+    ...(inheritedPatchFrom !== undefined ? { inheritedPatchFrom } : {}),
   };
 }

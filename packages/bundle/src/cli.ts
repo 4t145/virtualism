@@ -1,4 +1,3 @@
-import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { runVirtualismDoctor, type VirtualismDoctorReport } from './doctor.ts';
@@ -305,19 +304,14 @@ function formatDoctorText(report: Readonly<VirtualismDoctorReport>): string {
 function formatInitProfileText(result: Readonly<InitVirtualismProfileResult>): string {
   return [
     `Initialized Virtualism profile "${result.profileName}" at ${result.profileDir}`,
-    `  Bundles:  ${result.bundles.join(', ')}`,
-    `  Manifest: ${result.manifestPath}`,
-    `  Patch:    ${result.patchPath}`,
+    `  Bundles:   ${result.bundles.join(', ')}`,
+    `  Manifest:  ${result.manifestPath}`,
+    `  Patch:     ${result.patchPath}`,
+    ...(result.inheritedPatchFrom !== undefined
+      ? [`  Inherited: ${result.inheritedPatchFrom}`]
+      : []),
     '',
   ].join('\n');
-}
-
-function detectDevRepoProfileDir(cwd: string, profileName: string): string | undefined {
-  const candidateDir = path.join(cwd, 'profiles', profileName);
-  if (fs.existsSync(path.join(candidateDir, 'package.json'))) {
-    return candidateDir;
-  }
-  return undefined;
 }
 
 async function launchVirtualismProfile(
@@ -337,19 +331,11 @@ async function launchVirtualismProfile(
   if (invocation.profileDir !== undefined) {
     resolvedProfileDir = path.resolve(cwd, invocation.profileDir);
   } else {
-    const devRepoProfileDir =
-      invocation.dshHome === undefined
-        ? detectDevRepoProfileDir(cwd, invocation.profileName)
-        : undefined;
-    if (devRepoProfileDir !== undefined) {
-      resolvedProfileDir = devRepoProfileDir;
-    } else {
-      const initialized = initVirtualismProfile({
-        dshHome,
-        profileName: invocation.profileName,
-      });
-      resolvedProfileDir = initialized.profileDir;
-    }
+    const initialized = initVirtualismProfile({
+      dshHome,
+      profileName: invocation.profileName,
+    });
+    resolvedProfileDir = initialized.profileDir;
   }
 
   const resolved = runtime.loadProfileDirectory(

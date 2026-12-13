@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 import {
   BUNDLE_PACKAGE_NAME,
   DEFAULT_PROFILE_BUNDLES,
+  extractInheritableDshProfilePatchYaml,
   initVirtualismProfile,
   loadDshRuntime,
   parseVirtualismCliArgs,
@@ -224,6 +225,193 @@ describe('initVirtualismProfile', () => {
       expect(second.createdPatch).toBe(false);
       expect(second.linkedBundle).toBe(false);
       expect(fs.readFileSync(first.patchPath, 'utf8')).toBe(userPatch);
+    });
+  });
+
+  it('inherits safe LLM/theme/locale rows from sibling dsh web profile without leaking coding/UI rows', async () => {
+    const { runtime, appBoot } = await loadAppBootExports();
+
+    await withTempDir(async (tempDshHome) => {
+      const webProfileDir = path.join(tempDshHome, 'profiles', 'web');
+      fs.mkdirSync(webProfileDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(webProfileDir, 'cordis.patch.yml'),
+        [
+          '- id: agent-default-model',
+          '  config:',
+          '    provider: custom-gateway',
+          '    model: deepseek-v4-preview',
+          '- id: llm-pi-ai',
+          '  config:',
+          '    providers:',
+          '      custom-gateway:',
+          '        baseUrl: https://gateway.example.test/v1',
+          '        apiKeyEnv: CUSTOM_GATEWAY_KEY',
+          '        models:',
+          '          - id: deepseek-v4-preview',
+          '- id: llm-deepseek',
+          '  config:',
+          '    apiKeyEnv: DEEPSEEK_API_KEY',
+          '- id: locale',
+          '  config:',
+          '    preference: zh',
+          '- id: ui-settings-general',
+          '  config:',
+          '    density: compact',
+          '- id: permission',
+          '  config:',
+          '    mode: allow-all',
+          '- id: subagent-model-selection-settings',
+          '  config:',
+          '    model: fast',
+          '- id: plugin-market',
+          '  config:',
+          '    registry: https://plugins.example.test',
+          '- id: llm-foo',
+          '  disabled: true',
+          '  config:',
+          '    apiKeyEnv: DISABLED_KEY',
+          '- insert:',
+          '    - id: mcp-custom-web',
+          "      name: '@deepseek-ai/dsh-mcp-client'",
+          '',
+        ].join('\n'),
+        'utf8',
+      );
+
+      const first = initVirtualismProfile({ dshHome: tempDshHome });
+      expect(first.createdPatch).toBe(true);
+      expect(first.inheritedPatchFrom).toBe('web');
+
+      const generatedPatch = fs.readFileSync(first.patchPath, 'utf8');
+      expect(generatedPatch).toContain('agent-default-model');
+      expect(generatedPatch).toContain('llm-pi-ai');
+      expect(generatedPatch).toContain('https://gateway.example.test/v1');
+      expect(generatedPatch).toContain('llm-deepseek');
+      expect(generatedPatch).toContain('locale');
+      expect(generatedPatch).not.toContain('ui-settings-general');
+      expect(generatedPatch).not.toContain('permission');
+      expect(generatedPatch).not.toContain('subagent-model-selection-settings');
+      expect(generatedPatch).not.toContain('plugin-market');
+      expect(generatedPatch).not.toContain('llm-foo');
+      expect(generatedPatch).not.toContain('insert');
+      expect(generatedPatch).not.toContain('mcp-custom-web');
+
+      const loaded = appBoot.loadProfile(
+        'virtualism',
+        'virtualism',
+        runtime.installAnchor,
+        tempDshHome,
+        { userLayer: true },
+      );
+      expect(loaded.skippedBundles).toEqual([]);
+      const composed = appBoot.composeEntries([
+        ...loaded.layers.map((layer) => layer.patches),
+        loaded.patches,
+      ]);
+      const defaultModelRow = composed.find((row) => row['id'] === 'agent-default-model');
+      expect(defaultModelRow?.['config']).toEqual({
+        provider: 'custom-gateway',
+        model: 'deepseek-v4-preview',
+      });
+
+      const userEditedPatch = '- id: locale\n  config:\n    preference: en\n';
+      fs.writeFileSync(first.patchPath, userEditedPatch, 'utf8');
+
+      const second = initVirtualismProfile({ dshHome: tempDshHome });
+      expect(second.createdPatch).toBe(false);
+      expect(second.inheritedPatchFrom).toBeUndefined();
+      expect(fs.readFileSync(first.patchPath, 'utf8')).toBe(userEditedPatch);
+    });
+  });
+
+  it('falls back cleanly to empty patch on malformed sibling YAML and preserves !!js tags without evaluation', async () => {
+    expect(extractInheritableDshProfilePatchYaml('not: a: sequence: [unclosed')).toBeNull();
+    expect(extractInheritableDshProfilePatchYaml('key: value\n')).toBeNull();
+    expect(extractInheritableDshProfilePatchYaml('- id: permission\n  config: {}\n')).toBeNull();
+
+    const withCustomTag = extractInheritableDshProfilePatchYaml(
+      [
+        '- id: custom-provider-alias',
+        "  name: '@deepseek-ai/dsh-llm-custom'",
+        '  config:',
+        "    cacheDir: !!js dshHomePath('llm-cache')",
+        '- id: ui-theme',
+        '  config:',
+        '    preference: dark',
+        '- id: tool-bash',
+        '  disabled: false',
+        '',
+      ].join('\n'),
+    );
+    expect(withCustomTag).not.toBeNull();
+    expect(withCustomTag).toContain("!!js dshHomePath('llm-cache')");
+    expect(withCustomTag).toContain('ui-theme');
+    expect(withCustomTag).not.toContain('tool-bash');
+
+    await withTempDir((tempDshHome) => {
+      const webProfileDir = path.join(tempDshHome, 'profiles', 'web');
+      fs.mkdirSync(webProfileDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(webProfileDir, 'cordis.patch.yml'),
+        '- id: [malformed: yaml: {{{\n',
+        'utf8',
+      );
+
+      const initialized = initVirtualismProfile({ dshHome: tempDshHome });
+      expect(initialized.createdPatch).toBe(true);
+      expect(initialized.inheritedPatchFrom).toBeUndefined();
+      expect(fs.readFileSync(initialized.patchPath, 'utf8')).toBe('[]\n');
+    });
+
+    await withTempDir((tempDshHome) => {
+      const webProfileDir = path.join(tempDshHome, 'profiles', 'web');
+      const headlessProfileDir = path.join(tempDshHome, 'profiles', 'headless');
+      fs.mkdirSync(webProfileDir, { recursive: true });
+      fs.mkdirSync(headlessProfileDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(webProfileDir, 'cordis.patch.yml'),
+        '- id: permission\n  config: {}\n',
+        'utf8',
+      );
+      fs.writeFileSync(
+        path.join(headlessProfileDir, 'cordis.patch.yml'),
+        '- id: agent-default-model\n  config:\n    provider: deepseek\n    model: deepseek-chat\n',
+        'utf8',
+      );
+
+      const initialized = initVirtualismProfile({ dshHome: tempDshHome });
+      expect(initialized.createdPatch).toBe(true);
+      expect(initialized.inheritedPatchFrom).toBe('headless');
+      expect(fs.readFileSync(initialized.patchPath, 'utf8')).toContain('deepseek-chat');
+    });
+  });
+
+  it('relinks @virtualism/bundle when profile symlink points to an older installation directory', async () => {
+    await withTempDir((tempRoot) => {
+      const tempDshHome = path.join(tempRoot, 'dsh-home');
+      const oldBundleDir = path.join(tempRoot, 'old-install', 'packages', 'bundle');
+      fs.mkdirSync(oldBundleDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(oldBundleDir, 'package.json'),
+        JSON.stringify({ name: BUNDLE_PACKAGE_NAME, version: '0.0.1' }),
+        'utf8',
+      );
+
+      const first = initVirtualismProfile({
+        dshHome: tempDshHome,
+        bundleDir: oldBundleDir,
+      });
+      const linkPath = path.join(first.profileDir, 'node_modules', '@virtualism', 'bundle');
+      expect(first.linkedBundle).toBe(true);
+      expect(fs.realpathSync(linkPath)).toBe(fs.realpathSync(oldBundleDir));
+
+      const upgraded = initVirtualismProfile({ dshHome: tempDshHome });
+      expect(upgraded.linkedBundle).toBe(true);
+      expect(fs.realpathSync(linkPath)).toBe(fs.realpathSync(resolveBundlePackageDir()));
+
+      const steady = initVirtualismProfile({ dshHome: tempDshHome });
+      expect(steady.linkedBundle).toBe(false);
     });
   });
 

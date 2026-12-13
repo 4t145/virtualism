@@ -46,7 +46,8 @@
     "@virtualism/prompt-composer": "workspace:*",
     "@virtualism/showcase-changan": "workspace:*",
     "@virtualism/state-mechanics": "workspace:*",
-    "@virtualism/web": "workspace:*"
+    "@virtualism/web": "workspace:*",
+    "yaml": "^2.9.1"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "~4.2.0-alpha.3"
