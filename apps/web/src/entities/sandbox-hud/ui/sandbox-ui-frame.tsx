@@ -1,6 +1,7 @@
 import { useLocalization } from '@fluent/react';
 import {
   assertNever,
+  type CasAssetUri,
   type CharacterDef,
   type JsonObject,
   type SandboxUiLayoutMode,
@@ -18,6 +19,8 @@ import {
   parseSandboxInboundMessage,
   readHostThemeSnapshot,
   SANDBOX_HUD_SURFACE_ID,
+  type SandboxGenerateImageInput,
+  type SandboxImageGeneratedHostMessage,
   type SandboxNarrativeTurnView,
   type SandboxResolvedCasHostMessage,
   type SandboxStateHostMessage,
@@ -50,6 +53,9 @@ export interface SandboxUiFrameProps {
   readonly onSendPrompt: (prompt: string) => Promise<void> | void;
   readonly onCancelTurn?: () => Promise<void> | void;
   readonly onRegenerateTurn?: (turn: number) => Promise<void> | void;
+  readonly onGenerateImage?: (
+    input: Readonly<SandboxGenerateImageInput>,
+  ) => Promise<{ readonly uri: CasAssetUri }>;
   readonly onEscape?: () => void;
   readonly defaultOpen?: boolean;
   readonly className?: string;
@@ -83,6 +89,7 @@ export function SandboxUiFrame({
   onSendPrompt,
   onCancelTurn,
   onRegenerateTurn,
+  onGenerateImage,
   onEscape,
   defaultOpen = true,
   className,
@@ -230,6 +237,8 @@ export function SandboxUiFrame({
   onCancelTurnRef.current = onCancelTurn;
   const onRegenerateTurnRef = useRef(onRegenerateTurn);
   onRegenerateTurnRef.current = onRegenerateTurn;
+  const onGenerateImageRef = useRef(onGenerateImage);
+  onGenerateImageRef.current = onGenerateImage;
   const onEscapeRef = useRef(onEscape);
   onEscapeRef.current = onEscape;
   const fetchImplRef = useRef(fetchImpl);
@@ -370,6 +379,93 @@ export function SandboxUiFrame({
             };
             currentWindow.postMessage(reply, '*');
           });
+          return;
+        }
+        case 'virtualism:generate-image': {
+          const handler = onGenerateImageRef.current;
+          if (handler === undefined) {
+            const reply: SandboxImageGeneratedHostMessage = {
+              type: 'virtualism:image-generated',
+              requestId: parsed.requestId,
+              ok: false,
+              error: 'IMAGE_GEN_NOT_ENABLED',
+            };
+            iframeWindow.postMessage(reply, '*');
+            return;
+          }
+          const genInput: SandboxGenerateImageInput = {
+            prompt: parsed.prompt,
+            ...(parsed.negativePrompt !== undefined
+              ? { negativePrompt: parsed.negativePrompt }
+              : {}),
+            ...(parsed.aspectRatio !== undefined ? { aspectRatio: parsed.aspectRatio } : {}),
+            ...(parsed.referenceAssets !== undefined
+              ? { referenceAssets: parsed.referenceAssets }
+              : {}),
+            ...(parsed.label !== undefined ? { label: parsed.label } : {}),
+          };
+          void Promise.resolve(handler(genInput))
+            .then(async ({ uri }) => {
+              if (resolveController.signal.aborted) {
+                return;
+              }
+              const sha256 = extractCasSha256FromUri(uri);
+              let resolvedUrl = '';
+              if (sha256 !== undefined) {
+                const cached = resolvedCasByShaRef.current.get(sha256);
+                if (cached !== undefined) {
+                  resolvedUrl = cached;
+                } else {
+                  const hydrated = await fetchCasAsDataUri(sha256, {
+                    ...(fetchImplRef.current !== undefined
+                      ? { fetchImpl: fetchImplRef.current }
+                      : {}),
+                    signal: resolveController.signal,
+                  });
+                  resolvedUrl = hydrated ?? '';
+                }
+              }
+              if (resolveController.signal.aborted) {
+                return;
+              }
+              const currentWindow = iframeRef.current?.contentWindow;
+              if (
+                currentWindow === null ||
+                currentWindow === undefined ||
+                currentWindow !== iframeWindow
+              ) {
+                return;
+              }
+              const reply: SandboxImageGeneratedHostMessage = {
+                type: 'virtualism:image-generated',
+                requestId: parsed.requestId,
+                ok: true,
+                uri,
+                resolvedUrl,
+              };
+              currentWindow.postMessage(reply, '*');
+            })
+            .catch((err: unknown) => {
+              if (resolveController.signal.aborted) {
+                return;
+              }
+              const currentWindow = iframeRef.current?.contentWindow;
+              if (
+                currentWindow === null ||
+                currentWindow === undefined ||
+                currentWindow !== iframeWindow
+              ) {
+                return;
+              }
+              const message = err instanceof Error ? err.message : String(err);
+              const reply: SandboxImageGeneratedHostMessage = {
+                type: 'virtualism:image-generated',
+                requestId: parsed.requestId,
+                ok: false,
+                error: message.trim().length > 0 ? message : 'IMAGE_GEN_FAILED',
+              };
+              currentWindow.postMessage(reply, '*');
+            });
           return;
         }
         case 'virtualism:escape':

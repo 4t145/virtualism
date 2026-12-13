@@ -33,6 +33,9 @@ export const COMMON_CREDENTIAL_REFS = [
   'OPENROUTER_API_KEY',
   'GROQ_API_KEY',
   'XAI_API_KEY',
+  'SILICONFLOW_API_KEY',
+  'DASHSCOPE_API_KEY',
+  'FAL_KEY',
 ] as const;
 
 export const FEATURED_PROVIDER_ORDER = [

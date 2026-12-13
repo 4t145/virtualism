@@ -654,6 +654,10 @@ export function ChatPage() {
       ...(timeline.scenarioId !== undefined ? { scenarioId: timeline.scenarioId } : {}),
       ...(timeline.layerOrder !== undefined ? { layerOrder: timeline.layerOrder } : {}),
       hasStateTracking: timeline.hasStateTracking ?? Object.keys(worldState.publicState).length > 0,
+      ...(timeline.activeToolNames !== undefined
+        ? { activeToolNames: timeline.activeToolNames }
+        : {}),
+      ...(timeline.capabilities !== undefined ? { capabilities: timeline.capabilities } : {}),
       conversation: {
         turns: timeline.turns,
         isStreaming,
@@ -673,6 +677,8 @@ export function ChatPage() {
       timeline.scenarioId,
       timeline.layerOrder,
       timeline.hasStateTracking,
+      timeline.activeToolNames,
+      timeline.capabilities,
       timeline.turns,
       timeline.dramaXmlEnabled,
       timeline.characters,

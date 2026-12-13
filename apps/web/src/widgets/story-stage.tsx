@@ -1,7 +1,13 @@
 import { useLocalization } from '@fluent/react';
-import { assertNever, type SandboxUiLayoutMode } from '@virtualism/shared';
+import {
+  assertNever,
+  type CasAssetUri,
+  readImageGenCapability,
+  type SandboxUiLayoutMode,
+} from '@virtualism/shared';
 import { BookOpen, LayoutTemplate, Maximize2, Minimize2 } from 'lucide-react';
-import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { SandboxGenerateImageInput } from '../entities/sandbox-hud.ts';
 import { formatFluentAttribute, formatFluentMessage } from '../shared/i18n.ts';
 import {
   DEFAULT_STORY_RENDERER_ID,
@@ -100,8 +106,38 @@ export function StoryStageWidget({
   className,
 }: StoryStageWidgetProps) {
   const { l10n } = useLocalization();
-  const { renderSlot, setImmersiveFullscreen } = useTavernShell();
+  const { renderSlot, setImmersiveFullscreen, rpc } = useTavernShell();
   const { service: storyUI } = useTavernStoryUIState(DefaultStoryRenderer);
+
+  const imageGenCap = useMemo(() => readImageGenCapability(data.capabilities), [data.capabilities]);
+  const isImageGenEnabled =
+    imageGenCap.enabled || (data.activeToolNames?.includes('generate_image') ?? false);
+
+  const handleSandboxGenerateImage = useCallback(
+    async (input: Readonly<SandboxGenerateImageInput>): Promise<{ readonly uri: CasAssetUri }> => {
+      const mergedPrompt =
+        imageGenCap.stylePrompt !== undefined && imageGenCap.stylePrompt.length > 0
+          ? `${imageGenCap.stylePrompt}\n\n${input.prompt}`
+          : input.prompt;
+      const aspectRatio = input.aspectRatio ?? imageGenCap.defaultAspectRatio;
+      const res = await rpc.call('imageGen/generate', {
+        prompt: mergedPrompt,
+        ...(input.negativePrompt !== undefined ? { negativePrompt: input.negativePrompt } : {}),
+        ...(aspectRatio !== undefined ? { aspectRatio } : {}),
+        ...(input.referenceAssets !== undefined
+          ? { referenceAssets: [...input.referenceAssets] }
+          : {}),
+        ...(imageGenCap.routeId !== undefined ? { routeId: imageGenCap.routeId } : {}),
+        ...(input.label !== undefined ? { label: input.label } : {}),
+        tags: ['sandbox-stage'],
+      });
+      if (!res.ok) {
+        throw new Error(res.error.message || res.error.code);
+      }
+      return { uri: res.value.asset.uri };
+    },
+    [rpc, imageGenCap.stylePrompt, imageGenCap.defaultAspectRatio, imageGenCap.routeId],
+  );
 
   const pluginResolved = storyUI.resolveRenderer(data);
   const effectiveSandboxUiMode: SandboxUiLayoutMode | undefined =
@@ -325,6 +361,7 @@ export function StoryStageWidget({
             stageClassicOverride={resolvedView.activeSurface.kind === 'classic'}
             hideStageChrome={true}
             immersiveStage={isImmersiveStageActive}
+            {...(isImageGenEnabled ? { onGenerateImage: handleSandboxGenerateImage } : {})}
             onEscape={() => dispatchStageEvent({ type: 'EXIT_IMMERSIVE' })}
             onToggleStageClassic={() => {
               dispatchStageEvent({

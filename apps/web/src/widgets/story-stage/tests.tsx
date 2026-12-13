@@ -1,7 +1,15 @@
 // @vitest-environment happy-dom
 import { LocalizationProvider } from '@fluent/react';
-import { act, cleanup, fireEvent, render } from '@testing-library/react';
-import { parseCharacterId, type SandboxUiSurfaceDef, SessionId } from '@virtualism/shared';
+import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
+import {
+  BUILTIN_CAPABILITY_IDS,
+  formatCasAssetUri,
+  parseCasSha256,
+  parseCharacterId,
+  type SandboxUiSurfaceDef,
+  SessionId,
+  VIRTUALISM_RPC_SCHEMAS,
+} from '@virtualism/shared';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createTavernA2UIService } from '../../entities/a2ui-surface.ts';
 import narrativeTurnEnUs from '../../entities/narrative-turn/i18n/en-US.ftl';
@@ -1309,5 +1317,156 @@ describe('widgets/story-stage orthogonal state machine & i18n parity', () => {
     });
     expect(resolvedB.activeSurface).toEqual({ kind: 'project-stage' });
     expect(resolvedB.chrome).toBe('workspace');
+  });
+
+  it('wires StoryStageWidget onGenerateImage to imageGen/generate RPC when capabilities[image-gen] is enabled', async () => {
+    const i18nCtrl = createTavernI18nService({ initialLocale: 'en-US' });
+    const disposeHud = i18nCtrl.service.registerResources({
+      namespace: 'entities.sandbox-hud',
+      resources: { 'en-US': sandboxHudEnUs, 'zh-CN': sandboxHudZhCn },
+    });
+    const disposeStage = i18nCtrl.service.registerResources({
+      namespace: 'widgets.story-stage',
+      resources: { 'en-US': storyStageEnUs, 'zh-CN': storyStageZhCn },
+    });
+    const themeCtrl = createTavernThemeService({ initialPreference: 'dark' });
+    const a2ui = createTavernA2UIService();
+    const storyUI = createTavernStoryUIService(DefaultStoryRenderer);
+    const liveSession = createTavernLiveSessionBridge();
+
+    const genSha = parseCasSha256('f'.repeat(64));
+    const genUri = formatCasAssetUri(genSha);
+    const rpcPayloads: unknown[] = [];
+
+    const shellValue: TavernShellContextValue = {
+      theme: themeCtrl.service,
+      i18n: i18nCtrl.service,
+      a2ui,
+      storyUI,
+      liveSession,
+      rpc: createTavernRpcClient({
+        call: async (_channel, endpoint, payload) => {
+          if (endpoint === 'imageGen/generate') {
+            const parsed = VIRTUALISM_RPC_SCHEMAS['imageGen/generate'].request.parse(payload);
+            rpcPayloads.push(parsed);
+            return {
+              ok: true,
+              value: {
+                asset: {
+                  sha256: genSha,
+                  uri: genUri,
+                  mimeType: 'image/png',
+                  sizeBytes: 128,
+                  label: 'Stage CG',
+                  tags: ['sandbox-stage'],
+                  createdAtMs: 1_700_000_000_000,
+                },
+                routeId: 'local-comfyui',
+                protocol: 'comfyui',
+                model: 'sdxl',
+                aspectRatio: '16:9',
+                elapsedMs: 320,
+              },
+            };
+          }
+          return { ok: false, error: { code: 'UNUSED', message: endpoint, details: {} } };
+        },
+      }),
+      remote: {} as TavernShellContextValue['remote'],
+      activePanel: 'chat',
+      previousWorkspacePanel: 'chat',
+      activeSettingsSection: 'appearance',
+      setActivePanel: () => undefined,
+      openSettings: () => undefined,
+      setSettingsSection: () => undefined,
+      exitSettings: () => undefined,
+      activeSessionId: undefined,
+      setActiveSessionId: () => undefined,
+      renderSlot: () => null,
+      SessionProvider: ({ children }) => <>{children}</>,
+    };
+
+    const actions = createStubActions();
+    const parts = {
+      conversationStream: <div />,
+      composer: <div />,
+    };
+    const stageSurface: SandboxUiSurfaceDef = {
+      title: 'CG Stage',
+      mode: 'stage',
+      html: '<main>Stage</main><script>window.Virtualism.onState(s => s.turns); window.Virtualism.sendPrompt("hi");</script>',
+    };
+
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(
+      async () =>
+        new Response(new Uint8Array([1, 2, 3]), { headers: { 'Content-Type': 'image/png' } }),
+    ) as unknown as typeof fetch;
+
+    try {
+      const enabledData: StoryRenderData = {
+        ...createStageData(stageSurface, 'sess-img-enabled'),
+        capabilities: {
+          [BUILTIN_CAPABILITY_IDS.imageGen]: {
+            stylePrompt: 'watercolor anime',
+            defaultAspectRatio: '16:9',
+            routeId: 'local-comfyui',
+          },
+        },
+      };
+
+      const { container } = render(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <TavernShellProvider value={shellValue}>
+            <StoryStageWidget data={enabledData} actions={actions} parts={parts} />
+          </TavernShellProvider>
+        </LocalizationProvider>,
+      );
+
+      const iframe = container.querySelector('iframe');
+      expect(iframe).not.toBeNull();
+      const posted: unknown[] = [];
+      const fakeWin = { postMessage: (msg: unknown) => posted.push(msg) };
+      if (iframe !== null) {
+        Object.defineProperty(iframe, 'contentWindow', { configurable: true, value: fakeWin });
+      }
+
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          source: fakeWin as unknown as MessageEventSource,
+          data: {
+            type: 'virtualism:generate-image',
+            requestId: 'stage-gen-1',
+            prompt: 'Harbor lantern in rain',
+          },
+        }),
+      );
+
+      await waitFor(() => {
+        expect(posted).toContainEqual(
+          expect.objectContaining({
+            type: 'virtualism:image-generated',
+            requestId: 'stage-gen-1',
+            ok: true,
+            uri: genUri,
+          }),
+        );
+      });
+
+      expect(rpcPayloads).toEqual([
+        {
+          prompt: 'watercolor anime\n\nHarbor lantern in rain',
+          aspectRatio: '16:9',
+          routeId: 'local-comfyui',
+          tags: ['sandbox-stage'],
+        },
+      ]);
+    } finally {
+      globalThis.fetch = originalFetch;
+      disposeStage();
+      disposeHud();
+      i18nCtrl.dispose();
+      themeCtrl.dispose();
+    }
   });
 });

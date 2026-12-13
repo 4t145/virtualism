@@ -240,7 +240,7 @@ export function PromptLanesBoardWidget({
   const l10nRef = useRef(l10n);
   l10nRef.current = l10n;
 
-  const { rpc, remote, setActiveSessionId, setActivePanel } = useTavernShell();
+  const { rpc, remote, setActiveSessionId, setActivePanel, openSettings } = useTavernShell();
   const store = useMemo(
     () => externalAlgebraStore ?? createLayerAlgebraStore(),
     [externalAlgebraStore],
@@ -315,6 +315,12 @@ export function PromptLanesBoardWidget({
       studioAgentController.dispose();
     },
     [studioAgentController],
+  );
+
+  const studioAgentSnapshot = useSyncExternalStore(
+    studioAgentController.subscribe,
+    studioAgentController.getSnapshot,
+    studioAgentController.getSnapshot,
   );
 
   useEffect(() => {
@@ -1679,6 +1685,13 @@ export function PromptLanesBoardWidget({
             onRefreshCatalog={() => {
               onRefreshCatalog?.();
             }}
+            {...(studioAgentSnapshot.mediaAssets.length > 0
+              ? { mediaAssets: studioAgentSnapshot.mediaAssets }
+              : {})}
+            onMediaAssetsChanged={() => {
+              void studioAgentController.refreshMediaAssets();
+            }}
+            onOpenSettings={() => openSettings('models')}
             onStatusNotice={(msg) => setStatusNotice(msg)}
             onActionError={(msg) => setActionError(msg)}
           />

@@ -3,6 +3,7 @@ import type {
   LlmDiscoveredModel,
   SettingsDescribeValue,
 } from '@deepseek-ai/dsh-api-remotes/client';
+import type { TavernRpcClient } from '../../../shared/rpc-client.ts';
 import type { CustomWireProtocol, ProviderDirectoryRow } from './provider-directory.ts';
 
 export interface ModelReasoningEffortView {
@@ -93,6 +94,8 @@ export interface SettingsModelsProps {
     secretValue: string,
   ) => Promise<readonly LlmDiscoveredModel[] | null>;
   readonly onAddCustomGateway: (draft: Readonly<CustomGatewayDraft>) => Promise<boolean>;
+  readonly rpc?: TavernRpcClient;
+  readonly onSaveCredential?: (ref: string, value: string) => Promise<boolean>;
 }
 
 export interface SettingsCredentialsProps {

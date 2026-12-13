@@ -22,7 +22,11 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { type CSSProperties, type ReactNode, useEffect, useMemo, useState } from 'react';
-import { type SandboxNarrativeTurnView, SandboxUiFrame } from '../../../entities/sandbox-hud.ts';
+import {
+  type SandboxNarrativeTurnView,
+  SandboxUiFrame,
+  type SandboxUiFrameProps,
+} from '../../../entities/sandbox-hud.ts';
 import { formatFluentAttribute, formatFluentMessage } from '../../../shared/i18n.ts';
 import { resolveCasAssetUrl } from '../../../shared/rpc-client.ts';
 import type { StateChangeEntry, StoryRendererProps } from '../../../shared/story-ui.ts';
@@ -422,6 +426,8 @@ export interface DefaultStoryRendererProps extends StoryRendererProps {
   readonly hideStageChrome?: boolean;
   /** When true, immersive fullscreen mode collapses any fallback right dialogue pane & restore pill. */
   readonly immersiveStage?: boolean;
+  /** Invoked when a custom HTML UI calls `window.Virtualism.generateImage(...)` in an image-gen-enabled session. */
+  readonly onGenerateImage?: SandboxUiFrameProps['onGenerateImage'];
   /** Invoked when an isolated stage iframe forwards an unhandled Escape keypress. */
   readonly onEscape?: () => void;
 }
@@ -444,6 +450,7 @@ export function DefaultStoryRenderer({
   onToggleStageClassic,
   hideStageChrome = false,
   immersiveStage = false,
+  onGenerateImage,
   onEscape,
 }: DefaultStoryRendererProps) {
   const { l10n } = useLocalization();
@@ -582,6 +589,7 @@ export function DefaultStoryRenderer({
         onRegenerateTurn={(turn) => {
           void actions.regenerateTurn(turn);
         }}
+        {...(onGenerateImage !== undefined ? { onGenerateImage } : {})}
         {...(onEscape !== undefined ? { onEscape } : {})}
         {...(!hideStageChrome
           ? {
@@ -963,6 +971,7 @@ export function DefaultStoryRenderer({
               onRegenerateTurn={(turn) => {
                 void actions.regenerateTurn(turn);
               }}
+              {...(onGenerateImage !== undefined ? { onGenerateImage } : {})}
               headerActions={
                 <Button
                   type="button"
@@ -1057,6 +1066,7 @@ export function DefaultStoryRenderer({
               onRegenerateTurn={(turn) => {
                 void actions.regenerateTurn(turn);
               }}
+              {...(onGenerateImage !== undefined ? { onGenerateImage } : {})}
             />
           </div>
         </div>

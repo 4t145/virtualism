@@ -1,0 +1,220 @@
+// @vitest-environment happy-dom
+import { LocalizationProvider } from '@fluent/react';
+import { cleanup, fireEvent, render, waitFor } from '@testing-library/react';
+import {
+  formatCasAssetUri,
+  type ImageGenGenerateOutput,
+  type MediaAssetSummary,
+  parseCasSha256,
+  parseLayerId,
+  VIRTUALISM_RPC_SCHEMAS,
+} from '@virtualism/shared';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import imageGenEnUs from '../../../entities/image-gen/i18n/en-US.ftl';
+import imageGenZhCn from '../../../entities/image-gen/i18n/zh-CN.ftl';
+import bundleImportEnUs from '../../../features/bundle-import/i18n/en-US.ftl';
+import bundleImportZhCn from '../../../features/bundle-import/i18n/zh-CN.ftl';
+import {
+  createBundleImportApi,
+  createBundleImportFlowStore,
+} from '../../../features/bundle-import.ts';
+import { createTavernI18nService } from '../../../shared/i18n.ts';
+import { createTavernRpcClient } from '../../../shared/rpc-client.ts';
+import lanesEnUs from '../i18n/en-US.ftl';
+import lanesZhCn from '../i18n/zh-CN.ftl';
+import { StudioExplorerPane } from './studio-explorer-pane.tsx';
+
+const REF_SHA = parseCasSha256('4'.repeat(64));
+const OUT_SHA = parseCasSha256('9'.repeat(64));
+
+afterEach(() => {
+  cleanup();
+});
+
+describe('widgets/prompt-lanes-board StudioExplorerPane AI Image Generation', () => {
+  it('opens ImageGenDialog with workspace media assets, invokes imageGen/generate, and refreshes media catalog', async () => {
+    const i18nCtrl = createTavernI18nService({ initialLocale: 'zh-CN' });
+    const disposeLanes = i18nCtrl.service.registerResources({
+      namespace: 'widgets.prompt-lanes-board',
+      resources: { 'zh-CN': lanesZhCn, 'en-US': lanesEnUs },
+    });
+    const disposeImg = i18nCtrl.service.registerResources({
+      namespace: 'entities.image-gen',
+      resources: { 'zh-CN': imageGenZhCn, 'en-US': imageGenEnUs },
+    });
+    const disposeImport = i18nCtrl.service.registerResources({
+      namespace: 'features.bundle-import',
+      resources: { 'zh-CN': bundleImportZhCn, 'en-US': bundleImportEnUs },
+    });
+
+    const generateRequests: unknown[] = [];
+    const generatedUri = formatCasAssetUri(OUT_SHA);
+    const existingRef: MediaAssetSummary = {
+      sha256: REF_SHA,
+      uri: formatCasAssetUri(REF_SHA),
+      mimeType: 'image/png',
+      sizeBytes: 512,
+      label: 'Existing Bg',
+      tags: ['studio'],
+      createdAtMs: 1_700_000_000_000,
+    };
+
+    const output: ImageGenGenerateOutput = {
+      asset: {
+        sha256: OUT_SHA,
+        uri: generatedUri,
+        mimeType: 'image/png',
+        sizeBytes: 2048,
+        label: 'Generated Bg',
+        tags: ['studio'],
+        createdAtMs: 1_700_000_000_100,
+      },
+      routeId: 'google-gemini',
+      protocol: 'google-gemini',
+      model: 'gemini-2.5-flash-image',
+      aspectRatio: '16:9',
+      elapsedMs: 800,
+    };
+
+    const rpc = createTavernRpcClient({
+      call: async (_channel, endpoint, payload) => {
+        if (endpoint === 'imageGen/getConfig') {
+          return {
+            ok: true,
+            value: {
+              defaultRouteId: 'auto',
+              effectiveRouteId: 'google-gemini',
+              routes: [
+                {
+                  route: {
+                    id: 'google-gemini',
+                    label: 'Google Gemini Image',
+                    protocol: 'google-gemini',
+                    enabled: true,
+                    baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+                    model: 'gemini-2.5-flash-image',
+                    apiKeyEnv: 'GEMINI_API_KEY',
+                  },
+                  builtin: true,
+                  credentialConfigured: true,
+                  ready: true,
+                },
+              ],
+            },
+          };
+        }
+        if (endpoint === 'imageGen/generate') {
+          const parsed = VIRTUALISM_RPC_SCHEMAS['imageGen/generate'].request.parse(payload);
+          generateRequests.push(parsed);
+          return { ok: true, value: output };
+        }
+        return { ok: false, error: { code: 'UNUSED', message: endpoint, details: {} } };
+      },
+    });
+
+    const importStore = createBundleImportFlowStore({ api: createBundleImportApi(rpc) });
+    const onMediaAssetsChanged = vi.fn();
+    const onStatusNotice = vi.fn();
+    const projectId = parseLayerId('demo-studio-project');
+
+    try {
+      const { container } = render(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <StudioExplorerPane
+            catalog={[]}
+            activeWork={{
+              draft: {
+                id: projectId,
+                version: '1.0.0',
+                kind: 'vrecipe',
+                title: 'Studio Project',
+                includes: [],
+                sections: {},
+                triggers: {},
+              },
+              isNew: true,
+              hasCustomId: false,
+              isDirty: false,
+            }}
+            focus={{ kind: 'self' }}
+            baseEntryIds={[]}
+            pendingCodeTrust={[]}
+            loadingCatalog={false}
+            deletingLayerId={null}
+            rpc={rpc}
+            importStore={importStore}
+            mediaAssets={[existingRef]}
+            onMediaAssetsChanged={onMediaAssetsChanged}
+            onCreateProject={async () => undefined}
+            onCreateLibraryLayer={async () => undefined}
+            onCreateLocalLayerForProject={async () => undefined}
+            onOpenLayer={() => undefined}
+            onOpenProjectLocalLayer={() => undefined}
+            onAddBaseLayer={() => undefined}
+            onForkIntoCurrentProject={async () => undefined}
+            onPublishLocalToLibrary={async () => undefined}
+            onExportLayer={async () => undefined}
+            onDeleteLayer={async () => undefined}
+            onRefreshCatalog={() => undefined}
+            onStatusNotice={onStatusNotice}
+          />
+        </LocalizationProvider>,
+      );
+
+      const aiImageBtn = container.querySelector('[data-explorer-ai-image-btn="true"]');
+      expect(aiImageBtn instanceof HTMLButtonElement).toBe(true);
+      if (aiImageBtn instanceof HTMLButtonElement) {
+        fireEvent.click(aiImageBtn);
+      }
+
+      await waitFor(() => {
+        expect(document.querySelector('[data-image-gen-dialog="true"]')).not.toBeNull();
+      });
+
+      const dialog = document.querySelector('[data-image-gen-dialog="true"]');
+      expect(dialog instanceof HTMLElement).toBe(true);
+      if (dialog instanceof HTMLElement) {
+        // Existing media asset appears as selectable reference chip
+        const refChip = dialog.querySelector(`[data-image-gen-ref-chip="${REF_SHA}"]`);
+        expect(refChip instanceof HTMLButtonElement).toBe(true);
+        if (refChip instanceof HTMLButtonElement) {
+          fireEvent.click(refChip);
+        }
+
+        const promptTextarea = dialog.querySelector('[data-image-gen-prompt-input="true"]');
+        if (promptTextarea instanceof HTMLTextAreaElement) {
+          fireEvent.change(promptTextarea, { target: { value: 'Rainy cyber neon alley' } });
+        }
+
+        const aspectBtn = dialog.querySelector('[data-image-gen-aspect="16:9"]');
+        if (aspectBtn instanceof HTMLButtonElement) {
+          fireEvent.click(aspectBtn);
+        }
+
+        const submitBtn = dialog.querySelector('[data-image-gen-submit-btn="true"]');
+        if (submitBtn instanceof HTMLButtonElement) {
+          fireEvent.click(submitBtn);
+        }
+
+        await waitFor(() => {
+          expect(onMediaAssetsChanged).toHaveBeenCalledTimes(1);
+        });
+      }
+
+      expect(generateRequests).toEqual([
+        {
+          prompt: 'Rainy cyber neon alley',
+          aspectRatio: '16:9',
+          referenceAssets: [existingRef.uri],
+          tags: ['studio'],
+        },
+      ]);
+      expect(onStatusNotice).toHaveBeenCalledWith(expect.stringContaining(generatedUri));
+    } finally {
+      disposeImport();
+      disposeImg();
+      disposeLanes();
+      i18nCtrl.dispose();
+    }
+  });
+});

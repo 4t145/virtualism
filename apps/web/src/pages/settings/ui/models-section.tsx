@@ -14,6 +14,7 @@ import {
   UserCheck,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
+import { ImageGenSettingsCard } from '../../../entities/image-gen.ts';
 import { formatFluentMessage } from '../../../shared/i18n.ts';
 import {
   Badge,
@@ -58,6 +59,8 @@ export function ModelsSection({
   onDiscoverProviderModels,
   onDiscoverCustomGateway,
   onAddCustomGateway,
+  rpc,
+  onSaveCredential,
 }: SettingsModelsProps) {
   const { l10n } = useLocalization();
 
@@ -610,6 +613,15 @@ export function ModelsSection({
           )}
         </CardContent>
       </Card>
+
+      {/* 4. Universal Image Generation Services */}
+      {rpc !== undefined && (
+        <ImageGenSettingsCard
+          rpc={rpc}
+          busy={busy}
+          {...(onSaveCredential !== undefined ? { onSaveCredential } : {})}
+        />
+      )}
 
       <AddProviderDialog
         open={addDialogOpen}

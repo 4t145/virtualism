@@ -7,6 +7,8 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { parseThemeId, SessionId, VIRTUALISM_RPC_SCHEMAS } from '@virtualism/shared';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createTavernA2UIService } from '../../entities/a2ui-surface.ts';
+import imageGenEnUs from '../../entities/image-gen/i18n/en-US.ftl';
+import imageGenZhCn from '../../entities/image-gen/i18n/zh-CN.ftl';
 import pluginMarketEnUs from '../../features/plugin-market/i18n/en-US.ftl';
 import pluginMarketZhCn from '../../features/plugin-market/i18n/zh-CN.ftl';
 import { PluginMarketWorkspace } from '../../features/plugin-market.ts';
@@ -27,7 +29,7 @@ import { Badge, type TavernShellContextValue, TavernShellProvider } from '../../
 import { SettingsPage } from '../settings.tsx';
 import settingsEnUs from './i18n/en-US.ftl';
 import settingsZhCn from './i18n/zh-CN.ftl';
-import type { ProviderDirectoryRow } from './model/provider-directory.ts';
+import { COMMON_CREDENTIAL_REFS, type ProviderDirectoryRow } from './model/provider-directory.ts';
 import { CredentialsSection } from './ui/credentials-section.tsx';
 import { ModelsSection } from './ui/models-section.tsx';
 
@@ -37,6 +39,10 @@ function createSettingsTestI18n(locale: 'zh-CN' | 'en-US') {
     controller.service.registerResources({
       namespace: 'pages.settings',
       resources: { 'zh-CN': settingsZhCn, 'en-US': settingsEnUs },
+    }),
+    controller.service.registerResources({
+      namespace: 'entities.image-gen',
+      resources: { 'zh-CN': imageGenZhCn, 'en-US': imageGenEnUs },
     }),
     controller.service.registerResources({
       namespace: 'features.plugin-market',
@@ -1258,6 +1264,96 @@ describe('pages/settings layout, styling invariants, and Fluent parity', () => {
       for (const id of zhIds) {
         expect(zhInv.get(id)).toEqual(enInv.get(id));
       }
+    }
+  });
+
+  it('exposes image-gen credential refs in COMMON_CREDENTIAL_REFS and mounts ImageGenSettingsCard inside SettingsPage models section', async () => {
+    expect(COMMON_CREDENTIAL_REFS).toContain('SILICONFLOW_API_KEY');
+    expect(COMMON_CREDENTIAL_REFS).toContain('DASHSCOPE_API_KEY');
+    expect(COMMON_CREDENTIAL_REFS).toContain('FAL_KEY');
+
+    const { shell, dispose } = createTestShellContext({
+      locale: 'zh-CN',
+      section: 'models',
+      rpcCall: async (_channel, endpoint) => {
+        if (endpoint === 'imageGen/getConfig') {
+          return {
+            ok: true,
+            value: {
+              defaultRouteId: 'auto',
+              effectiveRouteId: 'google-gemini',
+              routes: [
+                {
+                  route: {
+                    id: 'google-gemini',
+                    label: 'Google Gemini Image',
+                    protocol: 'google-gemini',
+                    enabled: true,
+                    baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+                    model: 'gemini-2.5-flash-image',
+                    apiKeyEnv: 'GEMINI_API_KEY',
+                  },
+                  builtin: true,
+                  credentialConfigured: true,
+                  ready: true,
+                },
+              ],
+            },
+          };
+        }
+        return { ok: false, error: { code: 'UNUSED', message: endpoint, details: {} } };
+      },
+      remote: {
+        models: {
+          catalog: async () => ({
+            ok: true,
+            value: {
+              default: { provider: '', model: '' },
+              routableProviders: [],
+              groups: [],
+              failures: [],
+            },
+          }),
+        },
+        account: {
+          getState: async () => ({
+            ok: true,
+            value: { status: 'signed-out', links: { usageUrl: 'https://platform.deepseek.com' } },
+          }),
+        },
+        settings: {
+          describe: async () => ({
+            ok: true,
+            value: { writable: true, hasDocument: true, namespaces: [] },
+          }),
+        },
+        llm: {
+          listProviders: async () => ({ ok: true, value: [] }),
+          listConfigurableProviders: async () => ({ ok: true, value: [] }),
+        },
+        credentials: {
+          describe: async () => ({ ok: true, value: {} }),
+        },
+      },
+    });
+
+    try {
+      const { container } = render(
+        <LocalizationProvider l10n={shell.i18n.getSnapshot().l10n}>
+          <TavernShellProvider value={shell}>
+            <SettingsPage />
+          </TavernShellProvider>
+        </LocalizationProvider>,
+      );
+
+      await waitFor(() => {
+        expect(container.querySelector('[data-image-gen-settings-card="true"]')).not.toBeNull();
+        expect(
+          container.querySelector('[data-image-gen-route-row="google-gemini"]'),
+        ).not.toBeNull();
+      });
+    } finally {
+      dispose();
     }
   });
 });

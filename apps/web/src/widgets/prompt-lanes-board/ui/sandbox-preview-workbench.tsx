@@ -2,6 +2,7 @@ import { useLocalization } from '@fluent/react';
 import {
   assertNever,
   BUILTIN_CAPABILITY_IDS,
+  type CasAssetUri,
   type CharacterDef,
   characterDefSchema,
   type FoldedLayerComposition,
@@ -9,6 +10,7 @@ import {
   type JsonObject,
   mergeWorldState,
   readCastCapability,
+  readImageGenCapability,
   readOpeningsCapability,
   type SandboxUiLayoutMode,
   type SandboxUiSurfaceDef,
@@ -31,7 +33,11 @@ import {
   Terminal,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { type SandboxNarrativeTurnView, SandboxUiFrame } from '../../../entities/sandbox-hud.ts';
+import {
+  type SandboxGenerateImageInput,
+  type SandboxNarrativeTurnView,
+  SandboxUiFrame,
+} from '../../../entities/sandbox-hud.ts';
 import { formatFluentAttribute, formatFluentMessage } from '../../../shared/i18n.ts';
 import type { StoryLocalActionInput } from '../../../shared/story-ui.ts';
 import {
@@ -44,6 +50,7 @@ import {
   TabsList,
   TabsTrigger,
   TavernJsonTree,
+  useTavernShell,
 } from '../../../shared/ui.ts';
 
 export type SandboxPreviewViewportPreset = 'fluid' | 'desktop' | 'mobile';
@@ -183,6 +190,7 @@ export function SandboxPreviewWorkbench({
   className,
 }: SandboxPreviewWorkbenchProps) {
   const { l10n } = useLocalization();
+  const { rpc } = useTavernShell();
   const [reloadNonce, setReloadNonce] = useState(0);
   const [viewportPreset, setViewportPreset] = useState<SandboxPreviewViewportPreset>('fluid');
   const [inspectorOpen, setInspectorOpen] = useState(false);
@@ -322,6 +330,44 @@ export function SandboxPreviewWorkbench({
       );
     },
     [l10n, appendLogEntry],
+  );
+
+  const previewImageGenCap = useMemo(
+    () => readImageGenCapability(folded.capabilities),
+    [folded.capabilities],
+  );
+
+  const handlePreviewGenerateImage = useCallback(
+    async (input: Readonly<SandboxGenerateImageInput>): Promise<{ readonly uri: CasAssetUri }> => {
+      const mergedPrompt =
+        previewImageGenCap.stylePrompt !== undefined && previewImageGenCap.stylePrompt.length > 0
+          ? `${previewImageGenCap.stylePrompt}\n\n${input.prompt}`
+          : input.prompt;
+      const aspectRatio = input.aspectRatio ?? previewImageGenCap.defaultAspectRatio;
+      const res = await rpc.call('imageGen/generate', {
+        prompt: mergedPrompt,
+        ...(input.negativePrompt !== undefined ? { negativePrompt: input.negativePrompt } : {}),
+        ...(aspectRatio !== undefined ? { aspectRatio } : {}),
+        ...(input.referenceAssets !== undefined
+          ? { referenceAssets: [...input.referenceAssets] }
+          : {}),
+        ...(previewImageGenCap.routeId !== undefined
+          ? { routeId: previewImageGenCap.routeId }
+          : {}),
+        ...(input.label !== undefined ? { label: input.label } : {}),
+        tags: ['sandbox-preview'],
+      });
+      if (!res.ok) {
+        throw new Error(res.error.message || res.error.code);
+      }
+      return { uri: res.value.asset.uri };
+    },
+    [
+      rpc,
+      previewImageGenCap.stylePrompt,
+      previewImageGenCap.defaultAspectRatio,
+      previewImageGenCap.routeId,
+    ],
   );
 
   const handleHostChatSubmit = useCallback((): void => {
@@ -702,6 +748,7 @@ export function SandboxPreviewWorkbench({
               onSendPrompt={handlePreviewSendPrompt}
               onCancelTurn={handlePreviewCancelTurn}
               onRegenerateTurn={handlePreviewRegenerateTurn}
+              onGenerateImage={handlePreviewGenerateImage}
             />
           </div>
         ) : previewMode === 'stage' ? (
@@ -728,6 +775,7 @@ export function SandboxPreviewWorkbench({
                 onSendPrompt={handlePreviewSendPrompt}
                 onCancelTurn={handlePreviewCancelTurn}
                 onRegenerateTurn={handlePreviewRegenerateTurn}
+                onGenerateImage={handlePreviewGenerateImage}
               />
             </div>
             <div className="flex min-h-[220px] min-w-0 flex-1 flex-col overflow-hidden border-t border-border-subtle md:w-[340px] md:flex-none md:border-t-0 md:border-l xl:w-[380px]">
@@ -757,6 +805,7 @@ export function SandboxPreviewWorkbench({
                 onSendPrompt={handlePreviewSendPrompt}
                 onCancelTurn={handlePreviewCancelTurn}
                 onRegenerateTurn={handlePreviewRegenerateTurn}
+                onGenerateImage={handlePreviewGenerateImage}
               />
             </div>
             <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
@@ -786,6 +835,7 @@ export function SandboxPreviewWorkbench({
                 onSendPrompt={handlePreviewSendPrompt}
                 onCancelTurn={handlePreviewCancelTurn}
                 onRegenerateTurn={handlePreviewRegenerateTurn}
+                onGenerateImage={handlePreviewGenerateImage}
               />
             </div>
             <div className="flex min-h-[220px] flex-1 flex-col overflow-hidden">

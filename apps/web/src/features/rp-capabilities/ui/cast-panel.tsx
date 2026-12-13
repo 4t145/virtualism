@@ -5,9 +5,11 @@ import {
   characterIdSchema,
   readCastCapability,
 } from '@virtualism/shared';
-import { Pencil, Plus, Trash2 } from 'lucide-react';
+import { Pencil, Plus, Sparkles, Trash2 } from 'lucide-react';
 import { useMemo, useState } from 'react';
+import { ImageGenDialog } from '../../../entities/image-gen.ts';
 import { formatFluentAttribute, formatFluentMessage } from '../../../shared/i18n.ts';
+import { resolveCasAssetUrl } from '../../../shared/rpc-client.ts';
 import type { StudioCapabilityPanelProps } from '../../../shared/studio-extensions.ts';
 import { Badge, Button, Input } from '../../../shared/ui.ts';
 import {
@@ -47,9 +49,18 @@ export function CastCapabilityPanel({
   const [editingActorId, setEditingActorId] = useState<string | null>(null);
   const [actorForm, setActorForm] = useState<ActorFormState>(EMPTY_ACTOR_FORM);
   const [actorError, setActorError] = useState<string | null>(null);
+  const [avatarGenOpen, setAvatarGenOpen] = useState(false);
 
   const castData = useMemo(() => readCastCapability({ cast: config }), [config]);
   const castActors = Object.values(castData.actors);
+  const parsedDraftAvatar = useMemo(() => {
+    const trimmed = actorForm.avatar.trim();
+    if (trimmed.length === 0) {
+      return undefined;
+    }
+    const res = casAssetUriSchema.safeParse(trimmed);
+    return res.success ? res.data : undefined;
+  }, [actorForm.avatar]);
 
   const handleSaveActor = (): void => {
     setActorError(null);
@@ -223,13 +234,36 @@ export function CastCapabilityPanel({
             />
           </div>
 
-          <Input
-            value={actorForm.avatar}
-            onChange={(event) => setActorForm((prev) => ({ ...prev, avatar: event.target.value }))}
-            placeholder={formatFluentAttribute(l10n, 'rp-cast-actor-avatar-input', 'placeholder')}
-            aria-label={formatFluentAttribute(l10n, 'rp-cast-actor-avatar-input', 'aria-label')}
-            className="font-mono text-xs"
-          />
+          <div className="flex items-center gap-2">
+            {parsedDraftAvatar !== undefined && (
+              <img
+                src={resolveCasAssetUrl(parsedDraftAvatar)}
+                data-cast-avatar-preview="true"
+                alt={formatFluentMessage(l10n, 'rp-cast-avatar-preview-alt')}
+                className="h-9 w-9 shrink-0 rounded-md border border-border-subtle bg-surface-canvas object-cover"
+              />
+            )}
+            <Input
+              value={actorForm.avatar}
+              onChange={(event) =>
+                setActorForm((prev) => ({ ...prev, avatar: event.target.value }))
+              }
+              placeholder={formatFluentAttribute(l10n, 'rp-cast-actor-avatar-input', 'placeholder')}
+              aria-label={formatFluentAttribute(l10n, 'rp-cast-actor-avatar-input', 'aria-label')}
+              className="font-mono text-xs"
+            />
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              data-cast-generate-avatar-btn="true"
+              className="h-9 shrink-0 whitespace-nowrap"
+              onClick={() => setAvatarGenOpen(true)}
+            >
+              <Sparkles className="h-3.5 w-3.5 text-accent-primary" aria-hidden="true" />
+              <span>{formatFluentMessage(l10n, 'rp-cast-generate-avatar-btn')}</span>
+            </Button>
+          </div>
 
           {actorError !== null && <Badge variant="danger">{actorError}</Badge>}
 
@@ -269,23 +303,33 @@ export function CastCapabilityPanel({
               data-cast-actor-row={actor.id}
               className="flex items-center justify-between gap-2 rounded-lg border border-border-subtle bg-surface-panel px-3 py-2"
             >
-              <div className="min-w-0 space-y-0.5">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="font-medium text-fg-primary">{actor.name}</span>
-                  <Badge variant="muted" className="font-mono text-[10px]">
-                    {actor.id}
-                  </Badge>
-                  {actor.presentation.accentHue !== undefined && (
+              <div className="flex min-w-0 items-center gap-2.5">
+                {actor.presentation.avatar !== undefined && (
+                  <img
+                    src={resolveCasAssetUrl(actor.presentation.avatar)}
+                    alt={formatFluentMessage(l10n, 'rp-cast-avatar-preview-alt')}
+                    className="h-8 w-8 shrink-0 rounded-md border border-border-subtle bg-surface-canvas object-cover"
+                    loading="lazy"
+                  />
+                )}
+                <div className="min-w-0 space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-medium text-fg-primary">{actor.name}</span>
                     <Badge variant="muted" className="font-mono text-[10px]">
-                      {formatFluentMessage(l10n, 'rp-cast-hue-badge', {
-                        hue: actor.presentation.accentHue,
-                      })}
+                      {actor.id}
                     </Badge>
+                    {actor.presentation.accentHue !== undefined && (
+                      <Badge variant="muted" className="font-mono text-[10px]">
+                        {formatFluentMessage(l10n, 'rp-cast-hue-badge', {
+                          hue: actor.presentation.accentHue,
+                        })}
+                      </Badge>
+                    )}
+                  </div>
+                  {actor.aliases !== undefined && actor.aliases.length > 0 && (
+                    <div className="text-[10px] text-fg-muted">{actor.aliases.join(' · ')}</div>
                   )}
                 </div>
-                {actor.aliases !== undefined && actor.aliases.length > 0 && (
-                  <div className="text-[10px] text-fg-muted">{actor.aliases.join(' · ')}</div>
-                )}
               </div>
 
               <div className="flex shrink-0 items-center gap-0.5">
@@ -357,6 +401,22 @@ export function CastCapabilityPanel({
           />
         </div>
       </div>
+      {avatarGenOpen && (
+        <ImageGenDialog
+          open={avatarGenOpen}
+          onOpenChange={setAvatarGenOpen}
+          initialAspectRatio="3:4"
+          initialPrompt={actorForm.name}
+          {...(actorForm.name.trim().length > 0 || actorForm.id.trim().length > 0
+            ? { initialLabel: actorForm.name.trim() || actorForm.id.trim() }
+            : {})}
+          defaultTags={['avatar']}
+          onGenerated={(output) => {
+            setActorForm((prev) => ({ ...prev, avatar: output.asset.uri }));
+            setActorError(null);
+          }}
+        />
+      )}
     </div>
   );
 }

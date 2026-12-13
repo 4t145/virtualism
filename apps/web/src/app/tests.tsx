@@ -627,6 +627,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       'drama-xml',
       'mechanics',
       'a2ui',
+      'image-gen',
     ]);
     expect(slotCore.entries('root')).toHaveLength(1);
     expect(slotCore.entries('tavern.main.panel')).toHaveLength(4);

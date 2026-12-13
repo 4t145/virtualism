@@ -3,6 +3,7 @@ import {
   type CharacterDef,
   createNarrativeStreamParser,
   isPlainObject,
+  type JsonObject,
   type LayerId,
   type NarrativeSegment,
   type NarrativeStreamParser,
@@ -230,6 +231,7 @@ export function createTurnStreamStore(): TurnStreamStore {
   let dramaXmlEnabled = true;
   let hasStateTracking: boolean | undefined;
   let activeToolNames: readonly VirtualismCoreToolName[] | undefined;
+  let capabilities: Readonly<Record<string, true | JsonObject>> | undefined;
   let layerOrder: readonly LayerId[] | undefined;
   let sandboxUi: SandboxUiSurfaceDef | undefined;
   let revision = 0;
@@ -275,6 +277,7 @@ export function createTurnStreamStore(): TurnStreamStore {
       dramaXmlEnabled,
       ...(hasStateTracking !== undefined ? { hasStateTracking } : {}),
       ...(activeToolNames !== undefined ? { activeToolNames } : {}),
+      ...(capabilities !== undefined ? { capabilities } : {}),
       ...(layerOrder !== undefined ? { layerOrder } : {}),
       ...(sandboxUi !== undefined ? { sandboxUi } : {}),
       revision,
@@ -301,6 +304,8 @@ export function createTurnStreamStore(): TurnStreamStore {
           Object.keys(event.data.initialWorldState).length > 0);
       activeToolNames =
         event.data.activeToolNames !== undefined ? [...event.data.activeToolNames] : undefined;
+      capabilities =
+        event.data.capabilities !== undefined ? { ...event.data.capabilities } : undefined;
       layerOrder = event.data.layerOrder !== undefined ? [...event.data.layerOrder] : undefined;
       const parsedSandboxUi =
         event.data.sandboxUiSnapshot !== undefined
@@ -701,6 +706,7 @@ export function createTurnStreamStore(): TurnStreamStore {
       dramaXmlEnabled = true;
       hasStateTracking = undefined;
       activeToolNames = undefined;
+      capabilities = undefined;
       layerOrder = undefined;
       sandboxUi = undefined;
       revision = 0;

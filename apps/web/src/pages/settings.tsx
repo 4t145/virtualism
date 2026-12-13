@@ -618,6 +618,8 @@ export function SettingsPage() {
             onDiscoverProviderModels={handleDiscoverProviderModels}
             onDiscoverCustomGateway={handleDiscoverCustomGateway}
             onAddCustomGateway={handleAddCustomGateway}
+            rpc={rpc}
+            onSaveCredential={handleSaveCredential}
           />
         );
       case 'plugins':

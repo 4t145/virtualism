@@ -1,5 +1,7 @@
 import a2uiSurfaceEnUs from '../entities/a2ui-surface/i18n/en-US.ftl';
 import a2uiSurfaceZhCn from '../entities/a2ui-surface/i18n/zh-CN.ftl';
+import imageGenEnUs from '../entities/image-gen/i18n/en-US.ftl';
+import imageGenZhCn from '../entities/image-gen/i18n/zh-CN.ftl';
 import mechanicRollEnUs from '../entities/mechanic-roll/i18n/en-US.ftl';
 import mechanicRollZhCn from '../entities/mechanic-roll/i18n/zh-CN.ftl';
 import narrativeTurnEnUs from '../entities/narrative-turn/i18n/en-US.ftl';
@@ -44,6 +46,10 @@ export const BUILT_IN_SLICE_I18N_CONTRIBUTIONS: readonly FluentResourceContribut
   {
     namespace: 'entities.a2ui-surface',
     resources: { 'zh-CN': a2uiSurfaceZhCn, 'en-US': a2uiSurfaceEnUs },
+  },
+  {
+    namespace: 'entities.image-gen',
+    resources: { 'zh-CN': imageGenZhCn, 'en-US': imageGenEnUs },
   },
   {
     namespace: 'entities.narrative-turn',

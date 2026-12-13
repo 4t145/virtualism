@@ -1,4 +1,15 @@
-import { type JsonObject, jsonObjectSchema, type NarrativeSegment } from '@virtualism/shared';
+import {
+  type CasAssetUri,
+  casAssetUriSchema,
+  type ImageAspectRatio,
+  imageAspectRatioSchema,
+  type JsonObject,
+  jsonObjectSchema,
+  MAX_IMAGE_GEN_NEGATIVE_PROMPT_LENGTH,
+  MAX_IMAGE_GEN_PROMPT_LENGTH,
+  MAX_IMAGE_GEN_REFERENCE_ASSETS,
+  type NarrativeSegment,
+} from '@virtualism/shared';
 import { z } from 'zod';
 import type { NarrativeTurnStatus } from '../../../shared/story-ui.ts';
 import { DEFAULT_THEME_ID, THEME_SEMANTIC_TOKEN_CSS_VARS } from '../../../shared/theme.ts';
@@ -47,7 +58,27 @@ export interface SandboxResolvedCasHostMessage {
   readonly resolvedUrl: string | null;
 }
 
-export type SandboxHostMessage = SandboxStateHostMessage | SandboxResolvedCasHostMessage;
+export interface SandboxImageGeneratedHostMessage {
+  readonly type: 'virtualism:image-generated';
+  readonly requestId: string;
+  readonly ok: boolean;
+  readonly uri?: string;
+  readonly resolvedUrl?: string;
+  readonly error?: string;
+}
+
+export interface SandboxGenerateImageInput {
+  readonly prompt: string;
+  readonly negativePrompt?: string;
+  readonly aspectRatio?: ImageAspectRatio;
+  readonly referenceAssets?: readonly CasAssetUri[];
+  readonly label?: string;
+}
+
+export type SandboxHostMessage =
+  | SandboxStateHostMessage
+  | SandboxResolvedCasHostMessage
+  | SandboxImageGeneratedHostMessage;
 
 export type SandboxInboundMessage =
   | {
@@ -71,6 +102,15 @@ export type SandboxInboundMessage =
       readonly type: 'virtualism:resolve-cas';
       readonly requestId: string;
       readonly uri: string;
+    }
+  | {
+      readonly type: 'virtualism:generate-image';
+      readonly requestId: string;
+      readonly prompt: string;
+      readonly negativePrompt?: string;
+      readonly aspectRatio?: ImageAspectRatio;
+      readonly referenceAssets?: readonly CasAssetUri[];
+      readonly label?: string;
     }
   | {
       readonly type: 'virtualism:escape';
@@ -140,6 +180,34 @@ const resolveCasInboundSchema = z
     }),
   );
 
+const generateImageInboundSchema = z
+  .object({
+    type: z.literal('virtualism:generate-image'),
+    requestId: z.string().trim().min(1).max(128),
+    prompt: z.string().trim().min(1).max(MAX_IMAGE_GEN_PROMPT_LENGTH),
+    negativePrompt: z.string().trim().max(MAX_IMAGE_GEN_NEGATIVE_PROMPT_LENGTH).optional(),
+    aspectRatio: imageAspectRatioSchema.optional(),
+    referenceAssets: z.array(casAssetUriSchema).max(MAX_IMAGE_GEN_REFERENCE_ASSETS).optional(),
+    label: z.string().trim().min(1).max(160).optional(),
+  })
+  .transform(
+    (raw): Extract<SandboxInboundMessage, { readonly type: 'virtualism:generate-image' }> => {
+      const negativePrompt =
+        raw.negativePrompt !== undefined && raw.negativePrompt.length > 0
+          ? raw.negativePrompt
+          : undefined;
+      return {
+        type: raw.type,
+        requestId: raw.requestId,
+        prompt: raw.prompt,
+        ...(negativePrompt !== undefined ? { negativePrompt } : {}),
+        ...(raw.aspectRatio !== undefined ? { aspectRatio: raw.aspectRatio } : {}),
+        ...(raw.referenceAssets !== undefined ? { referenceAssets: raw.referenceAssets } : {}),
+        ...(raw.label !== undefined ? { label: raw.label } : {}),
+      };
+    },
+  );
+
 const escapeInboundSchema = z
   .object({
     type: z.literal('virtualism:escape'),
@@ -158,6 +226,7 @@ export const sandboxInboundMessageSchema: z.ZodType<SandboxInboundMessage> = z.d
     cancelTurnInboundSchema,
     regenerateTurnInboundSchema,
     resolveCasInboundSchema,
+    generateImageInboundSchema,
     escapeInboundSchema,
   ],
 );
@@ -319,7 +388,7 @@ function buildHostThemePreamble(
   return `<style id="vt-host-theme-vars">${styleBody}</style><script>(function(){var r=document.documentElement;if(!r){return;}${scriptStatements.join('')}})();</script>`;
 }
 
-const VIRTUALISM_BRIDGE_INLINE_SCRIPT = `<script>(function(){if(window.Virtualism){return;}var listeners=[];var latestState=null;var casCache=new Map();var pendingCas=new Map();var casSeq=0;var propRe=/^--[a-zA-Z0-9_-]+$/;var valRe=/^[^;{}\\x3c\\x3e\\r\\n]+$/;function notify(payload){for(var i=0;i<listeners.length;i+=1){try{listeners[i](payload);}catch(_err){}}}function toHostVar(k){if(k.indexOf('--vt-host-')===0){return k;}if(k.indexOf('--vt-')===0){return '--vt-host-'+k.slice(5);}return '--vt-host-'+k.slice(2);}function applyTheme(theme){if(!theme||typeof theme!=='object'){return;}var root=document.documentElement;if(!root){return;}var syncAttr=(root.dataset&&typeof root.dataset.vtThemeSync==='string'?root.dataset.vtThemeSync:'')||(typeof root.getAttribute==='function'?String(root.getAttribute('data-vt-theme-sync')||''):'');var syncHost=syncAttr.toLowerCase()==='host';var scheme=theme.scheme==='light'||theme.scheme==='dark'?theme.scheme:'';var themeId=typeof theme.themeId==='string'&&theme.themeId.length>0?theme.themeId:'';if(root.dataset){if(scheme){root.dataset.vtHostScheme=scheme;if(syncHost){root.dataset.vtScheme=scheme;}}if(themeId){root.dataset.vtHostTheme=themeId;if(syncHost){root.dataset.vtTheme=themeId;}}}var decls=[];if(syncHost&&scheme){decls.push('color-scheme:'+scheme);}if(theme.tokens&&typeof theme.tokens==='object'){var keys=Object.keys(theme.tokens);for(var i=0;i<keys.length;i+=1){var k=keys[i];var rawV=theme.tokens[k];if(!k||typeof rawV!=='string'){continue;}var v=rawV.trim();if(!propRe.test(k)||v.length===0||!valRe.test(v)){continue;}var hk=toHostVar(k);decls.push(hk+':'+v);if(syncHost&&hk!==k){decls.push(k+':'+v);}}}var styleEl=typeof document.getElementById==='function'?document.getElementById('vt-host-theme-vars'):null;if(!styleEl&&typeof document.createElement==='function'){var container=document.head||root;if(container&&typeof container.appendChild==='function'){styleEl=document.createElement('style');styleEl.id='vt-host-theme-vars';if(typeof container.insertBefore==='function'&&container.firstChild){container.insertBefore(styleEl,container.firstChild);}else{container.appendChild(styleEl);}}}if(styleEl){styleEl.textContent=decls.length>0?':root{'+decls.join(';')+';}':'';}}window.addEventListener('keydown',function(ev){if(ev&&ev.key==='Escape'&&!ev.defaultPrevented){window.parent.postMessage({type:'virtualism:escape'},'*');}});window.addEventListener('message',function(event){var data=event&&event.data;if(!data||typeof data!=='object'){return;}if(data.type==='virtualism:state'){if(data.theme&&typeof data.theme==='object'){applyTheme(data.theme);}latestState={publicWorldState:data.publicWorldState||{},turn:typeof data.turn==='number'?data.turn:0,actors:data.actors||{},turns:Array.isArray(data.turns)?data.turns:[],isStreaming:Boolean(data.isStreaming),worldTitle:typeof data.worldTitle==='string'?data.worldTitle:'',theme:data.theme&&typeof data.theme==='object'?data.theme:null};notify(latestState);return;}if(data.type==='virtualism:cas-resolved'){var reqId=typeof data.requestId==='string'?data.requestId:'';var pending=pendingCas.get(reqId);if(!pending){return;}pendingCas.delete(reqId);clearTimeout(pending.timer);var resolvedUrl=typeof data.resolvedUrl==='string'?data.resolvedUrl:'';if(resolvedUrl.length>0){casCache.set(pending.uri,resolvedUrl);}pending.resolve(resolvedUrl);}});window.Virtualism=Object.freeze({onState:function(cb){if(typeof cb!=='function'){return function(){};}listeners.push(cb);if(latestState!==null){try{cb(latestState);}catch(_err){}}return function(){var idx=listeners.indexOf(cb);if(idx!==-1){listeners.splice(idx,1);}};},commitLocalAction:function(input){if(!input||typeof input!=='object'){return;}var payload={type:'virtualism:local-action',actionId:String(input.actionId||''),summaryForNextTurn:String(input.summaryForNextTurn||'')};if(input.stateMerge&&typeof input.stateMerge==='object'&&!Array.isArray(input.stateMerge)){payload.stateMerge=input.stateMerge;}window.parent.postMessage(payload,'*');},sendPrompt:function(promptText){if(typeof promptText!=='string'||promptText.trim().length===0){return;}window.parent.postMessage({type:'virtualism:prompt',prompt:promptText},'*');},cancelTurn:function(){window.parent.postMessage({type:'virtualism:cancel-turn'},'*');},regenerateTurn:function(turnNum){var n=Math.trunc(Number(turnNum));if(!Number.isFinite(n)||n<1){return;}window.parent.postMessage({type:'virtualism:regenerate-turn',turn:n},'*');},resolveAsset:function(uri){if(typeof uri!=='string'||uri.indexOf('cas://sha256/')!==0){return Promise.resolve(uri);}if(casCache.has(uri)){return Promise.resolve(casCache.get(uri));}casSeq+=1;var requestId='cas-'+casSeq+'-'+Date.now();return new Promise(function(resolve){var timer=setTimeout(function(){if(pendingCas.has(requestId)){pendingCas.delete(requestId);resolve('');}},10000);pendingCas.set(requestId,{uri:uri,resolve:resolve,timer:timer});window.parent.postMessage({type:'virtualism:resolve-cas',requestId:requestId,uri:uri},'*');});}});})();</script>`;
+const VIRTUALISM_BRIDGE_INLINE_SCRIPT = `<script>(function(){if(window.Virtualism){return;}var listeners=[];var latestState=null;var casCache=new Map();var pendingCas=new Map();var casSeq=0;var pendingImageGen=new Map();var imageGenSeq=0;var propRe=/^--[a-zA-Z0-9_-]+$/;var valRe=/^[^;{}\\x3c\\x3e\\r\\n]+$/;function notify(payload){for(var i=0;i<listeners.length;i+=1){try{listeners[i](payload);}catch(_err){}}}function toHostVar(k){if(k.indexOf('--vt-host-')===0){return k;}if(k.indexOf('--vt-')===0){return '--vt-host-'+k.slice(5);}return '--vt-host-'+k.slice(2);}function applyTheme(theme){if(!theme||typeof theme!=='object'){return;}var root=document.documentElement;if(!root){return;}var syncAttr=(root.dataset&&typeof root.dataset.vtThemeSync==='string'?root.dataset.vtThemeSync:'')||(typeof root.getAttribute==='function'?String(root.getAttribute('data-vt-theme-sync')||''):'');var syncHost=syncAttr.toLowerCase()==='host';var scheme=theme.scheme==='light'||theme.scheme==='dark'?theme.scheme:'';var themeId=typeof theme.themeId==='string'&&theme.themeId.length>0?theme.themeId:'';if(root.dataset){if(scheme){root.dataset.vtHostScheme=scheme;if(syncHost){root.dataset.vtScheme=scheme;}}if(themeId){root.dataset.vtHostTheme=themeId;if(syncHost){root.dataset.vtTheme=themeId;}}}var decls=[];if(syncHost&&scheme){decls.push('color-scheme:'+scheme);}if(theme.tokens&&typeof theme.tokens==='object'){var keys=Object.keys(theme.tokens);for(var i=0;i<keys.length;i+=1){var k=keys[i];var rawV=theme.tokens[k];if(!k||typeof rawV!=='string'){continue;}var v=rawV.trim();if(!propRe.test(k)||v.length===0||!valRe.test(v)){continue;}var hk=toHostVar(k);decls.push(hk+':'+v);if(syncHost&&hk!==k){decls.push(k+':'+v);}}}var styleEl=typeof document.getElementById==='function'?document.getElementById('vt-host-theme-vars'):null;if(!styleEl&&typeof document.createElement==='function'){var container=document.head||root;if(container&&typeof container.appendChild==='function'){styleEl=document.createElement('style');styleEl.id='vt-host-theme-vars';if(typeof container.insertBefore==='function'&&container.firstChild){container.insertBefore(styleEl,container.firstChild);}else{container.appendChild(styleEl);}}}if(styleEl){styleEl.textContent=decls.length>0?':root{'+decls.join(';')+';}':'';}}window.addEventListener('keydown',function(ev){if(ev&&ev.key==='Escape'&&!ev.defaultPrevented){window.parent.postMessage({type:'virtualism:escape'},'*');}});window.addEventListener('message',function(event){var data=event&&event.data;if(!data||typeof data!=='object'){return;}if(data.type==='virtualism:state'){if(data.theme&&typeof data.theme==='object'){applyTheme(data.theme);}latestState={publicWorldState:data.publicWorldState||{},turn:typeof data.turn==='number'?data.turn:0,actors:data.actors||{},turns:Array.isArray(data.turns)?data.turns:[],isStreaming:Boolean(data.isStreaming),worldTitle:typeof data.worldTitle==='string'?data.worldTitle:'',theme:data.theme&&typeof data.theme==='object'?data.theme:null};notify(latestState);return;}if(data.type==='virtualism:cas-resolved'){var reqId=typeof data.requestId==='string'?data.requestId:'';var pending=pendingCas.get(reqId);if(!pending){return;}pendingCas.delete(reqId);clearTimeout(pending.timer);var resolvedUrl=typeof data.resolvedUrl==='string'?data.resolvedUrl:'';if(resolvedUrl.length>0){casCache.set(pending.uri,resolvedUrl);}pending.resolve(resolvedUrl);return;}if(data.type==='virtualism:image-generated'){var genReqId=typeof data.requestId==='string'?data.requestId:'';var genPending=pendingImageGen.get(genReqId);if(!genPending){return;}pendingImageGen.delete(genReqId);clearTimeout(genPending.timer);if(data.ok===true&&typeof data.uri==='string'&&data.uri.length>0){var genResolved=typeof data.resolvedUrl==='string'?data.resolvedUrl:'';if(genResolved.length>0){casCache.set(data.uri,genResolved);}genPending.resolve({uri:data.uri,resolvedUrl:genResolved});}else{var genError=typeof data.error==='string'&&data.error.length>0?data.error:'IMAGE_GEN_FAILED';genPending.reject(new Error(genError));}}});window.Virtualism=Object.freeze({onState:function(cb){if(typeof cb!=='function'){return function(){};}listeners.push(cb);if(latestState!==null){try{cb(latestState);}catch(_err){}}return function(){var idx=listeners.indexOf(cb);if(idx!==-1){listeners.splice(idx,1);}};},commitLocalAction:function(input){if(!input||typeof input!=='object'){return;}var payload={type:'virtualism:local-action',actionId:String(input.actionId||''),summaryForNextTurn:String(input.summaryForNextTurn||'')};if(input.stateMerge&&typeof input.stateMerge==='object'&&!Array.isArray(input.stateMerge)){payload.stateMerge=input.stateMerge;}window.parent.postMessage(payload,'*');},sendPrompt:function(promptText){if(typeof promptText!=='string'||promptText.trim().length===0){return;}window.parent.postMessage({type:'virtualism:prompt',prompt:promptText},'*');},cancelTurn:function(){window.parent.postMessage({type:'virtualism:cancel-turn'},'*');},regenerateTurn:function(turnNum){var n=Math.trunc(Number(turnNum));if(!Number.isFinite(n)||n<1){return;}window.parent.postMessage({type:'virtualism:regenerate-turn',turn:n},'*');},resolveAsset:function(uri){if(typeof uri!=='string'||uri.indexOf('cas://sha256/')!==0){return Promise.resolve(uri);}if(casCache.has(uri)){return Promise.resolve(casCache.get(uri));}casSeq+=1;var requestId='cas-'+casSeq+'-'+Date.now();return new Promise(function(resolve){var timer=setTimeout(function(){if(pendingCas.has(requestId)){pendingCas.delete(requestId);resolve('');}},10000);pendingCas.set(requestId,{uri:uri,resolve:resolve,timer:timer});window.parent.postMessage({type:'virtualism:resolve-cas',requestId:requestId,uri:uri},'*');});},generateImage:function(input){if(!input||typeof input!=='object'||typeof input.prompt!=='string'||input.prompt.trim().length===0){return Promise.reject(new Error('INVALID_IMAGE_PROMPT'));}imageGenSeq+=1;var requestId='img-'+imageGenSeq+'-'+Date.now();var payload={type:'virtualism:generate-image',requestId:requestId,prompt:input.prompt.trim()};if(typeof input.negativePrompt==='string'&&input.negativePrompt.trim().length>0){payload.negativePrompt=input.negativePrompt.trim();}if(typeof input.aspectRatio==='string'&&input.aspectRatio.trim().length>0){payload.aspectRatio=input.aspectRatio.trim();}if(Array.isArray(input.referenceAssets)&&input.referenceAssets.length>0){payload.referenceAssets=input.referenceAssets;}if(typeof input.label==='string'&&input.label.trim().length>0){payload.label=input.label.trim();}return new Promise(function(resolve,reject){var timer=setTimeout(function(){if(pendingImageGen.has(requestId)){pendingImageGen.delete(requestId);reject(new Error('IMAGE_GEN_TIMEOUT'));}},120000);pendingImageGen.set(requestId,{resolve:resolve,reject:reject,timer:timer});window.parent.postMessage(payload,'*');});}});})();</script>`;
 
 /**
  * Composes an isolated `srcDoc` HTML document by prepending non-colliding `--vt-host-*` host

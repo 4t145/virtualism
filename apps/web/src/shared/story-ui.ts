@@ -90,6 +90,7 @@ export interface NarrativeTimelineSnapshot {
   readonly dramaXmlEnabled: boolean;
   readonly hasStateTracking?: boolean;
   readonly activeToolNames?: readonly VirtualismCoreToolName[];
+  readonly capabilities?: Readonly<Record<string, true | JsonObject>>;
   readonly layerOrder?: readonly LayerId[];
   readonly sandboxUi?: SandboxUiSurfaceDef;
   readonly revision: number;
@@ -119,6 +120,8 @@ export interface StoryRenderData {
   readonly scenarioId?: ScenarioId;
   readonly layerOrder?: readonly LayerId[];
   readonly hasStateTracking: boolean;
+  readonly activeToolNames?: readonly VirtualismCoreToolName[];
+  readonly capabilities?: Readonly<Record<string, true | JsonObject>>;
   readonly conversation: StoryConversationSnapshot;
   readonly characters: Readonly<Record<string, CharacterDef>>;
   readonly worldState: WorldStateSnapshot;

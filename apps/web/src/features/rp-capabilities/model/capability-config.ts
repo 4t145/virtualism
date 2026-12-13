@@ -3,11 +3,15 @@ import {
   type CapabilityConfigValue,
   type CastActorProfile,
   type CharacterId,
+  DEFAULT_IMAGE_GEN_MAX_PER_TURN,
+  type ImageAspectRatio,
   isPlainObject,
   type JsonObject,
   type JsonValue,
   jsonObjectSchema,
   type LayerOpeningDef,
+  MAX_IMAGE_GEN_MAX_PER_TURN,
+  MIN_IMAGE_GEN_MAX_PER_TURN,
   type PlayerPersonaDef,
 } from '@virtualism/shared';
 
@@ -187,4 +191,57 @@ export function removeOpeningFromConfig(
     ...base,
     items: prevItems,
   };
+}
+
+export interface ImageGenCapabilityPatch {
+  readonly stylePrompt?: string;
+  readonly defaultAspectRatio?: ImageAspectRatio | '';
+  readonly maxImagesPerTurn?: number;
+  readonly routeId?: string;
+}
+
+export function buildImageGenCapabilityConfig(
+  currentValue: CapabilityConfigValue | null | undefined,
+  patch: Readonly<ImageGenCapabilityPatch>,
+): JsonObject {
+  const base = cloneJsonObjectOrEmpty(currentValue);
+  delete base['enabled'];
+
+  if (patch.stylePrompt !== undefined) {
+    const trimmed = patch.stylePrompt.trim();
+    if (trimmed.length > 0) {
+      base['stylePrompt'] = trimmed;
+    } else {
+      delete base['stylePrompt'];
+    }
+  }
+
+  if (patch.defaultAspectRatio !== undefined) {
+    if (patch.defaultAspectRatio === '') {
+      delete base['defaultAspectRatio'];
+    } else {
+      base['defaultAspectRatio'] = patch.defaultAspectRatio;
+    }
+  }
+
+  if (patch.maxImagesPerTurn !== undefined) {
+    const raw = Number.isFinite(patch.maxImagesPerTurn)
+      ? Math.trunc(patch.maxImagesPerTurn)
+      : DEFAULT_IMAGE_GEN_MAX_PER_TURN;
+    base['maxImagesPerTurn'] = Math.min(
+      MAX_IMAGE_GEN_MAX_PER_TURN,
+      Math.max(MIN_IMAGE_GEN_MAX_PER_TURN, raw),
+    );
+  }
+
+  if (patch.routeId !== undefined) {
+    const trimmed = patch.routeId.trim();
+    if (trimmed.length > 0) {
+      base['routeId'] = trimmed;
+    } else {
+      delete base['routeId'];
+    }
+  }
+
+  return base;
 }

@@ -1172,4 +1172,203 @@ describe('entities/sandbox-hud', () => {
       i18nCtrl.dispose();
     }
   });
+
+  it('parses virtualism:generate-image inbound messages, embeds window.Virtualism.generateImage bridge, and hydrates returned CAS assets to data URIs', async () => {
+    const srcDoc = composeSandboxSrcDoc('<main>Stage</main>');
+    expect(srcDoc).toContain('generateImage:function(input)');
+    expect(srcDoc).toContain("data.type==='virtualism:image-generated'");
+
+    const refUri = formatCasAssetUri(parseCasSha256(SHA_A));
+    const parsedValid = parseSandboxInboundMessage({
+      type: 'virtualism:generate-image',
+      requestId: 'img-1',
+      prompt: 'Lantern lit harbor at dusk',
+      negativePrompt: 'blurry',
+      aspectRatio: '16:9',
+      referenceAssets: [refUri],
+      label: 'Harbor Scene',
+    });
+    expect(parsedValid).toEqual({
+      type: 'virtualism:generate-image',
+      requestId: 'img-1',
+      prompt: 'Lantern lit harbor at dusk',
+      negativePrompt: 'blurry',
+      aspectRatio: '16:9',
+      referenceAssets: [refUri],
+      label: 'Harbor Scene',
+    });
+    expect(
+      parseSandboxInboundMessage({
+        type: 'virtualism:generate-image',
+        requestId: 'img-2',
+        prompt: '   ',
+      }),
+    ).toBeUndefined();
+
+    const i18nCtrl = createTavernI18nService({ initialLocale: 'en-US' });
+    const disposeSlices = i18nCtrl.service.registerResources({
+      namespace: 'entities.sandbox-hud',
+      resources: { 'en-US': sandboxHudEnUs, 'zh-CN': sandboxHudZhCn },
+    });
+
+    try {
+      // 1. When onGenerateImage is omitted -> replies with IMAGE_GEN_NOT_ENABLED
+      const disabledView = render(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <SandboxUiFrame
+            surface={{ title: 'Stage', mode: 'stage', html: '<main>Stage</main>' }}
+            publicWorldState={{}}
+            turn={1}
+            actors={{}}
+            onLocalAction={vi.fn()}
+            onSendPrompt={vi.fn()}
+          />
+        </LocalizationProvider>,
+      );
+
+      const disabledIframe = disabledView.container.querySelector('iframe');
+      expect(disabledIframe).not.toBeNull();
+      const disabledPosted: unknown[] = [];
+      const disabledFakeWin = {
+        postMessage: (msg: unknown) => disabledPosted.push(msg),
+      };
+      if (disabledIframe !== null) {
+        Object.defineProperty(disabledIframe, 'contentWindow', {
+          configurable: true,
+          value: disabledFakeWin,
+        });
+      }
+
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          source: disabledFakeWin as unknown as MessageEventSource,
+          data: {
+            type: 'virtualism:generate-image',
+            requestId: 'req-disabled',
+            prompt: 'A quiet lighthouse',
+          },
+        }),
+      );
+
+      expect(disabledPosted).toContainEqual({
+        type: 'virtualism:image-generated',
+        requestId: 'req-disabled',
+        ok: false,
+        error: 'IMAGE_GEN_NOT_ENABLED',
+      });
+      disabledView.unmount();
+
+      // 2. When onGenerateImage succeeds -> hydrates CAS URI into data: URL and replies ok: true
+      const generatedUri = formatCasAssetUri(parseCasSha256(SHA_B));
+      const fetchStub = vi.fn(async () => makeTextResponse('PNGDATA', 'image/png', 200));
+      const onGenerateImage = vi.fn(async () => ({ uri: generatedUri }));
+
+      const enabledView = render(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <SandboxUiFrame
+            surface={{ title: 'Stage', mode: 'stage', html: '<main>Stage</main>' }}
+            publicWorldState={{}}
+            turn={1}
+            actors={{}}
+            fetchImpl={fetchStub as unknown as typeof fetch}
+            onLocalAction={vi.fn()}
+            onSendPrompt={vi.fn()}
+            onGenerateImage={onGenerateImage}
+          />
+        </LocalizationProvider>,
+      );
+
+      const enabledIframe = enabledView.container.querySelector('iframe');
+      const enabledPosted: unknown[] = [];
+      const enabledFakeWin = {
+        postMessage: (msg: unknown) => enabledPosted.push(msg),
+      };
+      if (enabledIframe !== null) {
+        Object.defineProperty(enabledIframe, 'contentWindow', {
+          configurable: true,
+          value: enabledFakeWin,
+        });
+      }
+
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          source: enabledFakeWin as unknown as MessageEventSource,
+          data: {
+            type: 'virtualism:generate-image',
+            requestId: 'req-ok',
+            prompt: 'Moonlit tower',
+            aspectRatio: '16:9',
+          },
+        }),
+      );
+
+      await waitFor(() => {
+        expect(enabledPosted).toContainEqual({
+          type: 'virtualism:image-generated',
+          requestId: 'req-ok',
+          ok: true,
+          uri: generatedUri,
+          resolvedUrl: 'data:image/png;base64,UE5HREFUQQ==',
+        });
+      });
+
+      expect(onGenerateImage).toHaveBeenCalledWith({
+        prompt: 'Moonlit tower',
+        aspectRatio: '16:9',
+      });
+      enabledView.unmount();
+
+      // 3. When onGenerateImage rejects -> replies ok: false with error message
+      const failingView = render(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <SandboxUiFrame
+            surface={{ title: 'Stage', mode: 'stage', html: '<main>Stage</main>' }}
+            publicWorldState={{}}
+            turn={1}
+            actors={{}}
+            onLocalAction={vi.fn()}
+            onSendPrompt={vi.fn()}
+            onGenerateImage={async () => {
+              throw new Error('NO_IMAGE_ROUTE_READY');
+            }}
+          />
+        </LocalizationProvider>,
+      );
+
+      const failingIframe = failingView.container.querySelector('iframe');
+      const failingPosted: unknown[] = [];
+      const failingFakeWin = {
+        postMessage: (msg: unknown) => failingPosted.push(msg),
+      };
+      if (failingIframe !== null) {
+        Object.defineProperty(failingIframe, 'contentWindow', {
+          configurable: true,
+          value: failingFakeWin,
+        });
+      }
+
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          source: failingFakeWin as unknown as MessageEventSource,
+          data: {
+            type: 'virtualism:generate-image',
+            requestId: 'req-fail',
+            prompt: 'Stormy sea',
+          },
+        }),
+      );
+
+      await waitFor(() => {
+        expect(failingPosted).toContainEqual({
+          type: 'virtualism:image-generated',
+          requestId: 'req-fail',
+          ok: false,
+          error: 'NO_IMAGE_ROUTE_READY',
+        });
+      });
+    } finally {
+      disposeSlices();
+      i18nCtrl.dispose();
+    }
+  });
 });

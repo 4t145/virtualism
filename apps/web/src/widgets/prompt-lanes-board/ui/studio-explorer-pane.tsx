@@ -7,6 +7,7 @@ import {
   isSharedLibraryLayer,
   isTopLevelProject,
   type LayerId,
+  type MediaAssetSummary,
   normalizeFolderPath,
   type PendingCodeTrustSummary,
   type PromptLayerDef,
@@ -38,6 +39,7 @@ import {
   Search,
   Share2,
   ShieldAlert,
+  Sparkles,
   Trash2,
   Upload,
   X,
@@ -51,6 +53,7 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react';
+import { ImageGenDialog } from '../../../entities/image-gen.ts';
 import {
   type BundleImportFlowStore,
   CodeTrustDialog,
@@ -107,6 +110,9 @@ export interface StudioExplorerPaneProps {
   readonly onDeleteLayer: (layer: PromptLayerDef) => Promise<void>;
   readonly onLayersMovedFolder?: (layerIds: readonly LayerId[], folder: string) => void;
   readonly onRefreshCatalog: () => void;
+  readonly mediaAssets?: readonly MediaAssetSummary[];
+  readonly onMediaAssetsChanged?: () => void;
+  readonly onOpenSettings?: () => void;
   readonly onStatusNotice: (message: string) => void;
   readonly onActionError?: (message: string) => void;
 }
@@ -1279,6 +1285,9 @@ export function StudioExplorerPane({
   onDeleteLayer,
   onLayersMovedFolder,
   onRefreshCatalog,
+  mediaAssets,
+  onMediaAssetsChanged,
+  onOpenSettings,
   onStatusNotice,
   onActionError,
 }: StudioExplorerPaneProps) {
@@ -1296,6 +1305,7 @@ export function StudioExplorerPane({
   const [importMenuOpen, setImportMenuOpen] = useState(false);
   const [openFileMenu, setOpenFileMenu] = useState<FloatingMenuState | null>(null);
   const [urlImportOpen, setUrlImportOpen] = useState(false);
+  const [imageGenOpen, setImageGenOpen] = useState(false);
 
   const [activeTab, setActiveTab] = useState<ExplorerSectionKind>(() =>
     !activeWork.isNew && isSharedLibraryLayer(activeWork.draft) ? 'library' : 'projects',
@@ -1868,6 +1878,24 @@ export function StudioExplorerPane({
         </span>
 
         <div className="flex shrink-0 items-center gap-0.5">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-6 gap-1 px-1.5 text-[11px] text-fg-secondary hover:text-fg-primary"
+            data-explorer-ai-image-btn="true"
+            aria-label={formatFluentAttribute(l10n, 'lanes-explorer-ai-image-btn', 'aria-label')}
+            title={formatFluentAttribute(l10n, 'lanes-explorer-ai-image-btn', 'title')}
+            onClick={() => {
+              setImportMenuOpen(false);
+              setOpenFileMenu(null);
+              setImageGenOpen(true);
+            }}
+          >
+            <Sparkles className="h-3 w-3 shrink-0 text-accent-primary" aria-hidden="true" />
+            <span>{formatFluentMessage(l10n, 'lanes-explorer-ai-image-btn')}</span>
+          </Button>
+
           <Button
             variant="ghost"
             size="icon"
@@ -2549,6 +2577,34 @@ export function StudioExplorerPane({
       />
 
       <CodeTrustDialog store={importStore} />
+
+      <ImageGenDialog
+        open={imageGenOpen}
+        onOpenChange={setImageGenOpen}
+        rpc={rpc}
+        {...(onOpenSettings !== undefined ? { onOpenSettings } : {})}
+        {...(mediaAssets !== undefined ? { availableMediaAssets: mediaAssets } : {})}
+        defaultTags={['studio']}
+        onMediaSaved={(output) => {
+          onMediaAssetsChanged?.();
+          onStatusNotice(
+            formatFluentMessage(l10n, 'lanes-explorer-ai-image-saved', {
+              uri: output.asset.uri,
+            }),
+          );
+        }}
+        onGenerated={(output) => {
+          onMediaAssetsChanged?.();
+          if (typeof navigator !== 'undefined' && navigator.clipboard) {
+            void navigator.clipboard.writeText(output.asset.uri).catch(() => undefined);
+          }
+          onStatusNotice(
+            formatFluentMessage(l10n, 'lanes-explorer-ai-image-copied', {
+              uri: output.asset.uri,
+            }),
+          );
+        }}
+      />
     </aside>
   );
 }
