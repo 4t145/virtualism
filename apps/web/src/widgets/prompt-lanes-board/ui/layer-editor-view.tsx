@@ -54,6 +54,8 @@ export interface LayerEditorViewProps {
   readonly isProjectLocal?: boolean;
   /** True when editing the root entry layer of a top-level Project (`vrecipe`). */
   readonly isProjectRoot?: boolean;
+  /** Owning root project ID for project-scoped asset generation inside editors. */
+  readonly projectId?: LayerId;
   readonly activeTab: StudioPrimitiveKey;
   readonly inheritedFolded: FoldedLayerComposition;
   readonly effectiveFolded: FoldedLayerComposition;
@@ -120,6 +122,7 @@ export function LayerEditorView({
   layer,
   isProjectLocal = false,
   isProjectRoot = false,
+  projectId,
   activeTab,
   inheritedFolded,
   effectiveFolded,
@@ -398,6 +401,7 @@ export function LayerEditorView({
             <AdvancedSandboxEditor
               draft={layer}
               effectiveFolded={effectiveFolded}
+              {...(projectId !== undefined ? { projectId } : {})}
               {...(sandboxUiSourceLayerId !== undefined ? { sandboxUiSourceLayerId } : {})}
               onUpsertScript={onUpsertScript}
               onMaskScript={onMaskScript}
@@ -413,6 +417,7 @@ export function LayerEditorView({
           <TabsContent value="capabilities" className="pt-2.5">
             <CapabilitiesHostEditor
               draft={layer}
+              {...(projectId !== undefined ? { projectId } : {})}
               inheritedCapabilities={inheritedFolded.capabilities}
               effectiveFolded={effectiveFolded}
               capabilityDiffs={capabilityDiffs}

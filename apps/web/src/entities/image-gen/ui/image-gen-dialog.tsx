@@ -3,10 +3,12 @@ import {
   AUTO_IMAGE_ROUTE_ID,
   type CasAssetUri,
   DEFAULT_IMAGE_ASPECT_RATIO,
+  filterMediaAssetsForProject,
   IMAGE_ASPECT_RATIOS,
   type ImageAspectRatio,
   type ImageGenConfigSnapshot,
   type ImageGenGenerateOutput,
+  type LayerId,
   MAX_IMAGE_GEN_REFERENCE_ASSETS,
   type MediaAssetSummary,
 } from '@virtualism/shared';
@@ -51,6 +53,8 @@ export interface ImageGenDialogProps {
   readonly initialAspectRatio?: ImageAspectRatio;
   readonly initialLabel?: string;
   readonly defaultTags?: readonly string[];
+  /** Optional owning project ID linked onto generated CAS media assets and reference filtering. */
+  readonly projectId?: LayerId;
   /** Optional workspace CAS media assets available as reference images (up to 4). */
   readonly availableMediaAssets?: readonly MediaAssetSummary[];
   /** Invoked when the user clicks the primary "Apply / Use Image" button after generation. */
@@ -72,6 +76,7 @@ function ImageGenDialogBody({
   initialAspectRatio,
   initialLabel,
   defaultTags,
+  projectId,
   availableMediaAssets,
   onGenerated,
   onMediaSaved,
@@ -186,9 +191,16 @@ function ImageGenDialogBody({
   ]);
 
   const readyRoutes = useMemo(() => findReadyImageRoutes(config), [config]);
+  const scopedFetchedMediaAssets = useMemo(
+    () =>
+      projectId !== undefined
+        ? filterMediaAssetsForProject(fetchedMediaAssets, { activeRootId: projectId })
+        : fetchedMediaAssets,
+    [fetchedMediaAssets, projectId],
+  );
   const imageCandidates = useMemo(
-    () => (availableMediaAssets ?? fetchedMediaAssets).filter(isImageMediaAsset),
-    [availableMediaAssets, fetchedMediaAssets],
+    () => (availableMediaAssets ?? scopedFetchedMediaAssets).filter(isImageMediaAsset),
+    [availableMediaAssets, scopedFetchedMediaAssets],
   );
 
   const effectiveAutoLabel = useMemo(() => {
@@ -241,6 +253,7 @@ function ImageGenDialogBody({
           ...(defaultTags !== undefined && defaultTags.length > 0
             ? { tags: [...defaultTags] }
             : {}),
+          ...(projectId !== undefined ? { projectId } : {}),
         },
         controller.signal,
       );

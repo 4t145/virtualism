@@ -33,6 +33,8 @@ import { StateTreeDiffExplorer } from '../state-tree-diff-explorer.tsx';
 
 export interface CapabilitiesHostEditorProps {
   readonly draft: PromptLayerDef;
+  /** Optional owning root project ID threaded into registered capability panels. */
+  readonly projectId?: LayerId;
   readonly inheritedCapabilities: Readonly<Record<string, true | JsonObject>>;
   readonly effectiveFolded: FoldedLayerComposition;
   readonly capabilityDiffs?: readonly CapabilityDiffEntry[];
@@ -187,6 +189,7 @@ function GenericJsonCapabilityEditor({
  */
 export function CapabilitiesHostEditor({
   draft,
+  projectId,
   inheritedCapabilities,
   effectiveFolded,
   capabilityDiffs,
@@ -500,6 +503,7 @@ export function CapabilitiesHostEditor({
                     capabilityId={capId}
                     layerKind={draftKind}
                     layerId={hasOwn ? draft.id : (provenance?.winningLayerId ?? draft.id)}
+                    projectId={projectId ?? draft.ownerProjectId ?? draft.id}
                     config={effectiveVal}
                     {...(inheritedVal !== undefined ? { inheritedConfig: inheritedVal } : {})}
                     readOnly={readOnly}

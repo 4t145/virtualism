@@ -54,6 +54,7 @@ import { SandboxPreviewWorkbench } from '../sandbox-preview-workbench.tsx';
 export interface AdvancedSandboxEditorProps {
   readonly draft: PromptLayerDef;
   readonly effectiveFolded: FoldedLayerComposition;
+  readonly projectId?: LayerId;
   readonly sandboxUiSourceLayerId?: LayerId;
   readonly onUpsertScript: (scriptId: string, script: Readonly<SandboxMechanicScriptDef>) => void;
   readonly onMaskScript: (scriptId: string) => void;
@@ -101,6 +102,7 @@ function resolveSandboxUiModeTitleKey(mode: SandboxUiLayoutMode): string {
 export function AdvancedSandboxEditor({
   draft,
   effectiveFolded,
+  projectId,
   sandboxUiSourceLayerId,
   onUpsertScript,
   onMaskScript,
@@ -1099,6 +1101,7 @@ export function AdvancedSandboxEditor({
           <SandboxPreviewWorkbench
             surface={previewSurface}
             folded={effectiveFolded}
+            projectId={projectId ?? draft.ownerProjectId ?? draft.id}
             {...(previewWorldTitle !== undefined ? { worldTitle: previewWorldTitle } : {})}
             {...(onOpenFullFrontendPreview !== undefined
               ? { onExpandFullPreview: onOpenFullFrontendPreview }

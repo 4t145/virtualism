@@ -3,11 +3,13 @@ import {
   assertNever,
   BUILTIN_CAPABILITY_IDS,
   type ExportBundleFormat,
+  filterMediaAssetsForProject,
   isProjectLocalLayer,
   isTopLevelProject,
   type LayerId,
   type ParsedStudioElementMention,
   type PendingCodeTrustSummary,
+  type ProjectMediaFilterScope,
   type PromptLayerDef,
   promptLayerDefSchema,
   readOpeningsCapability,
@@ -274,35 +276,66 @@ export function PromptLanesBoardWidget({
     [rpc],
   );
 
+  const [initialPersisted] = useState<PersistedIdeWorkspace | undefined>(() =>
+    readPersistedWorkspace(),
+  );
   const [explorerOpen, setExplorerOpen] = useState<boolean>(true);
   const [stackWorkbenchOpen, setStackWorkbenchOpen] = useState<boolean>(true);
   const [studioAgentOpen, setStudioAgentOpen] = useState<boolean>(
-    () => readPersistedWorkspace()?.studioAgentOpen ?? false,
+    () => initialPersisted?.studioAgentOpen ?? false,
   );
-  const [studioAgentSessionId, setStudioAgentSessionId] = useState<SessionId | undefined>(
-    () => readPersistedWorkspace()?.studioAgentSessionId,
+  const initialActiveRootId: LayerId | undefined =
+    initialRecipeId ??
+    (navigationIntent?.kind === 'edit-recipe'
+      ? navigationIntent.recipeId
+      : navigationIntent?.kind === 'edit-layer'
+        ? navigationIntent.layerId
+        : undefined) ??
+    initialPersisted?.activeRootId;
+  const [studioAgentSessionsByRoot, setStudioAgentSessionsByRoot] = useState<
+    Readonly<Record<string, SessionId>>
+  >(() => initialPersisted?.studioAgentSessionsByRoot ?? {});
+  const [studioAgentSessionId, setStudioAgentSessionId] = useState<SessionId | undefined>(() =>
+    initialActiveRootId !== undefined
+      ? (initialPersisted?.studioAgentSessionsByRoot?.[initialActiveRootId] ??
+        initialPersisted?.studioAgentSessionId)
+      : initialPersisted?.studioAgentSessionId,
   );
   const [customFoldersBySection, setCustomFoldersBySection] =
-    useState<ExplorerCustomFoldersBySection>(() => {
-      const persisted = readPersistedWorkspace();
-      return {
-        projects: persisted?.customProjectFolders ?? [],
-        library: persisted?.customLibraryFolders ?? [],
-      };
-    });
+    useState<ExplorerCustomFoldersBySection>(() => ({
+      projects: initialPersisted?.customProjectFolders ?? [],
+      library: initialPersisted?.customLibraryFolders ?? [],
+    }));
   const [pendingComposerInject, setPendingComposerInject] = useState<
     StudioAgentComposerInject | undefined
   >(undefined);
   const composerInjectNonceRef = useRef(0);
   const initialStudioSessionIdRef = useRef<SessionId | undefined>(studioAgentSessionId);
+  const initialStudioSessionsByRootRef = useRef<Readonly<Record<string, SessionId>> | undefined>(
+    initialPersisted?.studioAgentSessionsByRoot,
+  );
+  const initialWorkspaceFocusRef = useRef<
+    Readonly<{ readonly activeProjectId?: LayerId; readonly focusedLayerId?: LayerId }> | undefined
+  >(
+    initialActiveRootId !== undefined
+      ? { activeProjectId: initialActiveRootId, focusedLayerId: initialActiveRootId }
+      : undefined,
+  );
 
   const studioAgentController = useMemo(
     () =>
       createStudioAgentStore({
         rpc,
         remote,
+        autoSelectProjectSession: true,
         ...(initialStudioSessionIdRef.current !== undefined
           ? { initialSessionId: initialStudioSessionIdRef.current }
+          : {}),
+        ...(initialStudioSessionsByRootRef.current !== undefined
+          ? { initialSessionsByProject: initialStudioSessionsByRootRef.current }
+          : {}),
+        ...(initialWorkspaceFocusRef.current !== undefined
+          ? { initialWorkspaceFocus: initialWorkspaceFocusRef.current }
           : {}),
         onLayersMutated: (mutated) => {
           store.applyExternalLayerMutations({ mutatedLayers: mutated });
@@ -314,6 +347,9 @@ export function PromptLanesBoardWidget({
         },
         onSessionChange: (nextSessionId) => {
           setStudioAgentSessionId(nextSessionId);
+        },
+        onProjectSessionsChange: (byProject) => {
+          setStudioAgentSessionsByRoot(byProject);
         },
       }),
     [rpc, remote, store],
@@ -352,7 +388,12 @@ export function PromptLanesBoardWidget({
     };
   }, [studioAgentOpen, studioAgentController]);
 
-  const studioActiveProjectId = !state.activeWork.isNew ? state.activeWork.draft.id : undefined;
+  const hasHydratedWorkspace = catalogLoaded || !state.activeWork.isNew || layers.length > 0;
+  const studioActiveProjectId: LayerId | undefined = hasHydratedWorkspace
+    ? state.activeWork.draft.id.length > 0
+      ? state.activeWork.draft.id
+      : undefined
+    : initialWorkspaceFocusRef.current?.activeProjectId;
   const studioFocusedLayerId =
     state.focus.kind === 'local-layer'
       ? state.focus.layerId
@@ -366,6 +407,49 @@ export function PromptLanesBoardWidget({
       ...(studioFocusedLayerId !== undefined ? { focusedLayerId: studioFocusedLayerId } : {}),
     });
   }, [studioAgentController, studioActiveProjectId, studioFocusedLayerId]);
+
+  const activeProjectMediaScope = useMemo<ProjectMediaFilterScope>(() => {
+    if (studioActiveProjectId === undefined) {
+      return {};
+    }
+    const activeStackLayerIds = new Set<LayerId>([studioActiveProjectId]);
+    for (const layerId of state.folded.layerOrder) {
+      activeStackLayerIds.add(layerId);
+    }
+    const activeStackLayers: PromptLayerDef[] = [state.activeWork.draft];
+    const seenLayerIds = new Set<LayerId>([state.activeWork.draft.id]);
+    for (const layer of state.effectiveLayers) {
+      if (!seenLayerIds.has(layer.id)) {
+        seenLayerIds.add(layer.id);
+        activeStackLayers.push(layer);
+      }
+    }
+    for (const layer of state.catalog) {
+      if (layer.ownerProjectId === studioActiveProjectId) {
+        activeStackLayerIds.add(layer.id);
+        if (!seenLayerIds.has(layer.id)) {
+          seenLayerIds.add(layer.id);
+          activeStackLayers.push(layer);
+        }
+      }
+    }
+    return {
+      activeRootId: studioActiveProjectId,
+      activeStackLayerIds,
+      activeStackLayers,
+    };
+  }, [
+    studioActiveProjectId,
+    state.folded.layerOrder,
+    state.catalog,
+    state.activeWork.draft,
+    state.effectiveLayers,
+  ]);
+
+  const projectMediaAssets = useMemo(
+    () => filterMediaAssetsForProject(studioAgentSnapshot.mediaAssets, activeProjectMediaScope),
+    [studioAgentSnapshot.mediaAssets, activeProjectMediaScope],
+  );
   const [docPropsOpen, setDocPropsOpen] = useState(false);
   const [layerPickerMode, setLayerPickerMode] = useState<LayerPickerMode | null>(null);
   const [compilePreviewOpen, setCompilePreviewOpen] = useState(false);
@@ -660,6 +744,7 @@ export function PromptLanesBoardWidget({
       activeTab: state.activePrimitiveTab,
       studioAgentOpen,
       ...(studioAgentSessionId !== undefined ? { studioAgentSessionId } : {}),
+      ...(Object.keys(studioAgentSessionsByRoot).length > 0 ? { studioAgentSessionsByRoot } : {}),
       ...(customFoldersBySection.projects.length > 0
         ? { customProjectFolders: customFoldersBySection.projects }
         : {}),
@@ -674,6 +759,7 @@ export function PromptLanesBoardWidget({
     state.activePrimitiveTab,
     studioAgentOpen,
     studioAgentSessionId,
+    studioAgentSessionsByRoot,
     customFoldersBySection,
   ]);
 
@@ -1373,6 +1459,7 @@ export function PromptLanesBoardWidget({
             layer={state.activeWork.draft}
             isProjectLocal={false}
             isProjectRoot={isProjectRoot}
+            {...(studioActiveProjectId !== undefined ? { projectId: studioActiveProjectId } : {})}
             activeTab={state.activePrimitiveTab}
             inheritedFolded={state.inheritedFolded}
             effectiveFolded={state.folded}
@@ -1445,6 +1532,7 @@ export function PromptLanesBoardWidget({
           <LayerEditorView
             layer={localCtx.layer}
             isProjectLocal={true}
+            {...(studioActiveProjectId !== undefined ? { projectId: studioActiveProjectId } : {})}
             activeTab={state.activePrimitiveTab}
             inheritedFolded={localCtx.inheritedFolded}
             effectiveFolded={localCtx.effectiveFolded}
@@ -1515,6 +1603,7 @@ export function PromptLanesBoardWidget({
             <FoldedPrimitivesView
               activeTab={state.activePrimitiveTab}
               onTabChange={(tab) => store.setActivePrimitiveTab(tab)}
+              {...(studioActiveProjectId !== undefined ? { projectId: studioActiveProjectId } : {})}
               folded={state.folded}
               inheritedFolded={state.inheritedFolded}
               selfDraft={state.activeWork.draft}
@@ -1566,6 +1655,7 @@ export function PromptLanesBoardWidget({
         return (
           <BaseLayerReadonlyView
             layer={focusedBaseLayer}
+            {...(studioActiveProjectId !== undefined ? { projectId: studioActiveProjectId } : {})}
             activeTab={state.activePrimitiveTab}
             layerTitles={layerTitles}
             canForkIntoProject={isProjectRoot}
@@ -1670,8 +1760,10 @@ export function PromptLanesBoardWidget({
             onRefreshCatalog={() => {
               onRefreshCatalog?.();
             }}
-            {...(studioAgentSnapshot.mediaAssets.length > 0
-              ? { mediaAssets: studioAgentSnapshot.mediaAssets }
+            mediaAssets={projectMediaAssets}
+            allMediaAssets={studioAgentSnapshot.mediaAssets}
+            {...(studioActiveProjectId !== undefined
+              ? { activeProjectId: studioActiveProjectId }
               : {})}
             onMediaAssetsChanged={() => {
               void studioAgentController.refreshMediaAssets();
@@ -1789,6 +1881,7 @@ export function PromptLanesBoardWidget({
           <StudioAgentPane
             controller={studioAgentController}
             catalog={state.catalog}
+            mediaAssetsOverride={projectMediaAssets}
             activeFolded={state.folded}
             activeRootDraft={state.activeWork.draft}
             focusedLayer={focusedBaseLayer ?? focusedEditableLayer}
@@ -1893,6 +1986,7 @@ export function PromptLanesBoardWidget({
           ? { surface: activeFrontendPreviewSurface }
           : {})}
         folded={state.folded}
+        {...(studioActiveProjectId !== undefined ? { projectId: studioActiveProjectId } : {})}
         targetLabel={activeWorkDisplayTitle}
         onJumpToEditor={handleJumpToEditSandboxUi}
       />

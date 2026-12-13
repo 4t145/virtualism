@@ -42,6 +42,7 @@ const EMPTY_ACTOR_FORM: ActorFormState = {
  */
 export function CastCapabilityPanel({
   layerId,
+  projectId,
   config,
   readOnly = false,
   onChangeConfig,
@@ -465,6 +466,11 @@ export function CastCapabilityPanel({
             ? { initialLabel: actorForm.name.trim() || actorForm.id.trim() }
             : {})}
           defaultTags={['avatar']}
+          {...(projectId !== undefined
+            ? { projectId }
+            : layerId !== undefined
+              ? { projectId: layerId }
+              : {})}
           onGenerated={(output) => {
             setActorForm((prev) => ({ ...prev, avatar: output.asset.uri }));
             setActorError(null);

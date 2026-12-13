@@ -29,6 +29,7 @@ const persistedIdeWorkspaceSchema = z.object({
   stackWorkbenchOpen: z.boolean().optional(),
   studioAgentOpen: z.boolean().optional(),
   studioAgentSessionId: sessionIdSchema.optional(),
+  studioAgentSessionsByRoot: z.record(z.string(), sessionIdSchema).optional(),
   customProjectFolders: z.array(z.string()).optional(),
   customLibraryFolders: z.array(z.string()).optional(),
 });
@@ -41,8 +42,31 @@ export interface PersistedIdeWorkspace {
   readonly stackWorkbenchOpen?: boolean;
   readonly studioAgentOpen?: boolean;
   readonly studioAgentSessionId?: SessionId;
+  readonly studioAgentSessionsByRoot?: Readonly<Record<string, SessionId>>;
   readonly customProjectFolders?: readonly string[];
   readonly customLibraryFolders?: readonly string[];
+}
+
+function normalizePersistedSessionsByRoot(
+  raw?: Readonly<Record<string, SessionId>>,
+): Readonly<Record<string, SessionId>> | undefined {
+  if (raw === undefined) {
+    return undefined;
+  }
+  const normalized: Record<string, SessionId> = {};
+  let count = 0;
+  for (const [key, value] of Object.entries(raw)) {
+    if (!Object.hasOwn(raw, key)) {
+      continue;
+    }
+    const parsedKey = layerIdSchema.safeParse(key);
+    const parsedSession = sessionIdSchema.safeParse(value);
+    if (parsedKey.success && parsedSession.success) {
+      normalized[parsedKey.data] = parsedSession.data;
+      count += 1;
+    }
+  }
+  return count > 0 ? normalized : undefined;
 }
 
 function normalizePersistedFolders(raw?: readonly string[]): readonly string[] | undefined {
@@ -93,6 +117,9 @@ export function readPersistedWorkspace(): PersistedIdeWorkspace | undefined {
     const data = parsed.data;
     const customProjectFolders = normalizePersistedFolders(data.customProjectFolders);
     const customLibraryFolders = normalizePersistedFolders(data.customLibraryFolders);
+    const studioAgentSessionsByRoot = normalizePersistedSessionsByRoot(
+      data.studioAgentSessionsByRoot,
+    );
     return {
       ...(data.activeRootId !== undefined ? { activeRootId: data.activeRootId } : {}),
       ...(data.focus !== undefined ? { focus: data.focus } : {}),
@@ -105,6 +132,7 @@ export function readPersistedWorkspace(): PersistedIdeWorkspace | undefined {
       ...(data.studioAgentSessionId !== undefined
         ? { studioAgentSessionId: data.studioAgentSessionId }
         : {}),
+      ...(studioAgentSessionsByRoot !== undefined ? { studioAgentSessionsByRoot } : {}),
       ...(customProjectFolders !== undefined ? { customProjectFolders } : {}),
       ...(customLibraryFolders !== undefined ? { customLibraryFolders } : {}),
     };
@@ -121,6 +149,9 @@ export function writePersistedWorkspace(workspace: Readonly<PersistedIdeWorkspac
   try {
     const customProjectFolders = normalizePersistedFolders(workspace.customProjectFolders);
     const customLibraryFolders = normalizePersistedFolders(workspace.customLibraryFolders);
+    const studioAgentSessionsByRoot = normalizePersistedSessionsByRoot(
+      workspace.studioAgentSessionsByRoot,
+    );
     const payload = {
       ...(workspace.activeRootId !== undefined ? { activeRootId: workspace.activeRootId } : {}),
       ...(workspace.focus !== undefined ? { focus: workspace.focus } : {}),
@@ -135,6 +166,7 @@ export function writePersistedWorkspace(workspace: Readonly<PersistedIdeWorkspac
       ...(workspace.studioAgentSessionId !== undefined
         ? { studioAgentSessionId: workspace.studioAgentSessionId }
         : {}),
+      ...(studioAgentSessionsByRoot !== undefined ? { studioAgentSessionsByRoot } : {}),
       ...(customProjectFolders !== undefined ? { customProjectFolders } : {}),
       ...(customLibraryFolders !== undefined ? { customLibraryFolders } : {}),
     };

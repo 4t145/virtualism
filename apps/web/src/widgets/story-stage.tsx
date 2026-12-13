@@ -2,6 +2,8 @@ import { useLocalization } from '@fluent/react';
 import {
   assertNever,
   type CasAssetUri,
+  type LayerId,
+  layerIdSchema,
   readImageGenCapability,
   type SandboxUiLayoutMode,
 } from '@virtualism/shared';
@@ -112,6 +114,15 @@ export function StoryStageWidget({
   const imageGenCap = useMemo(() => readImageGenCapability(data.capabilities), [data.capabilities]);
   const isImageGenEnabled =
     imageGenCap.enabled || (data.activeToolNames?.includes('generate_image') ?? false);
+  const stageProjectId = useMemo<LayerId | undefined>(() => {
+    if (data.scenarioId !== undefined) {
+      const parsed = layerIdSchema.safeParse(data.scenarioId);
+      if (parsed.success) {
+        return parsed.data;
+      }
+    }
+    return data.layerOrder?.[data.layerOrder.length - 1];
+  }, [data.scenarioId, data.layerOrder]);
 
   const handleSandboxGenerateImage = useCallback(
     async (input: Readonly<SandboxGenerateImageInput>): Promise<{ readonly uri: CasAssetUri }> => {
@@ -129,6 +140,7 @@ export function StoryStageWidget({
           : {}),
         ...(imageGenCap.routeId !== undefined ? { routeId: imageGenCap.routeId } : {}),
         ...(input.label !== undefined ? { label: input.label } : {}),
+        ...(stageProjectId !== undefined ? { projectId: stageProjectId } : {}),
         tags: ['sandbox-stage'],
       });
       if (!res.ok) {
@@ -136,7 +148,13 @@ export function StoryStageWidget({
       }
       return { uri: res.value.asset.uri };
     },
-    [rpc, imageGenCap.stylePrompt, imageGenCap.defaultAspectRatio, imageGenCap.routeId],
+    [
+      rpc,
+      stageProjectId,
+      imageGenCap.stylePrompt,
+      imageGenCap.defaultAspectRatio,
+      imageGenCap.routeId,
+    ],
   );
 
   const pluginResolved = storyUI.resolveRenderer(data);

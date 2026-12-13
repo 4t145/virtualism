@@ -67,6 +67,7 @@ import { TriggerCard } from './trigger-card.tsx';
 export interface FoldedPrimitivesViewProps {
   readonly activeTab: StudioPrimitiveKey;
   readonly onTabChange: (tab: StudioPrimitiveKey) => void;
+  readonly projectId?: LayerId;
   readonly folded: FoldedLayerComposition;
   readonly inheritedFolded: FoldedLayerComposition;
   readonly selfDraft: PromptLayerDef;
@@ -115,6 +116,7 @@ function isStudioPrimitiveKey(value: string): value is StudioPrimitiveKey {
 export function FoldedPrimitivesView({
   activeTab,
   onTabChange,
+  projectId,
   folded,
   inheritedFolded,
   selfDraft,
@@ -736,6 +738,7 @@ export function FoldedPrimitivesView({
               <SandboxPreviewWorkbench
                 surface={folded.sandboxUi}
                 folded={folded}
+                {...(projectId !== undefined ? { projectId } : { projectId: selfDraft.id })}
                 worldTitle={selfDraft.title}
                 {...(onOpenFullFrontendPreview !== undefined
                   ? { onExpandFullPreview: onOpenFullFrontendPreview }
@@ -810,6 +813,7 @@ export function FoldedPrimitivesView({
         <TabsContent value="capabilities" className="space-y-3 pt-2.5 text-xs">
           <CapabilitiesHostEditor
             draft={selfDraft}
+            {...(projectId !== undefined ? { projectId } : {})}
             inheritedCapabilities={inheritedFolded.capabilities}
             effectiveFolded={folded}
             capabilityDiffs={capabilityDiffs}

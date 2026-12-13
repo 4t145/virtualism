@@ -50,6 +50,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  type ChangeEvent,
   type CSSProperties,
   type DragEvent,
   useEffect,
@@ -117,6 +118,10 @@ export interface StudioExplorerPaneProps {
   readonly onLayersMovedFolder?: (layerIds: readonly LayerId[], folder: string) => void;
   readonly onRefreshCatalog: () => void;
   readonly mediaAssets?: readonly MediaAssetSummary[];
+  /** Full workspace media list (across all projects) to power the optional "All" toggle. */
+  readonly allMediaAssets?: readonly MediaAssetSummary[];
+  /** Currently active owning project ID for direct uploads and Explorer AI image generation. */
+  readonly activeProjectId?: LayerId;
   readonly onMediaAssetsChanged?: () => void;
   readonly onReferenceInAiChat?: (mention: string) => void;
   readonly onOpenSettings?: () => void;
@@ -132,12 +137,44 @@ interface DraggingExplorerLayer {
 }
 
 const EXPLORER_LAYER_DRAG_MIME = 'application/x-virtualism-explorer-layer';
+const ACCEPTED_EXPLORER_MEDIA_ATTR =
+  'image/png,image/jpeg,image/webp,image/gif,image/svg+xml,audio/mpeg,audio/ogg,audio/wav,audio/webm';
+const SUPPORTED_EXPLORER_IMAGE_MIMES: ReadonlySet<string> = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/gif',
+  'image/svg+xml',
+]);
 const FILE_POPOVER_WIDTH_PX = 192;
 const LOCAL_POPOVER_WIDTH_PX = 176;
 const FILE_POPOVER_EST_HEIGHT_PX = 292;
 const LOCAL_POPOVER_EST_HEIGHT_PX = 172;
 const POPOVER_VIEWPORT_MARGIN_PX = 8;
 const POPOVER_TRIGGER_GAP_PX = 4;
+
+function isSupportedExplorerMediaFile(file: File): boolean {
+  const mime = file.type.trim().toLowerCase();
+  if (SUPPORTED_EXPLORER_IMAGE_MIMES.has(mime) || mime.startsWith('audio/')) {
+    return true;
+  }
+  if (mime.length === 0) {
+    return /\.(?:png|jpe?g|webp|gif|svg|mp3|ogg|wav|webm)$/i.test(file.name.toLowerCase());
+  }
+  return false;
+}
+
+async function encodeExplorerFileToBase64(file: File): Promise<string> {
+  const buffer = await file.arrayBuffer();
+  const bytes = new Uint8Array(buffer);
+  const chunkSize = 0x8000;
+  const parts: string[] = [];
+  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+    const slice = bytes.subarray(offset, offset + chunkSize);
+    parts.push(String.fromCharCode(...slice));
+  }
+  return btoa(parts.join(''));
+}
 
 function hasExplorerLayerDragMime(event: DragEvent<HTMLElement>): boolean {
   const types = event.dataTransfer?.types;
@@ -1361,6 +1398,8 @@ export function StudioExplorerPane({
   onLayersMovedFolder,
   onRefreshCatalog,
   mediaAssets,
+  allMediaAssets,
+  activeProjectId,
   onMediaAssetsChanged,
   onReferenceInAiChat,
   onOpenSettings,
@@ -1375,6 +1414,7 @@ export function StudioExplorerPane({
   );
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const mediaFileInputRef = useRef<HTMLInputElement | null>(null);
   const newFolderInputRef = useRef<HTMLInputElement | null>(null);
   const [dragActive, setDragActive] = useState(false);
   const [draggingLayer, setDraggingLayer] = useState<DraggingExplorerLayer | null>(null);
@@ -1382,7 +1422,27 @@ export function StudioExplorerPane({
   const [openFileMenu, setOpenFileMenu] = useState<FloatingMenuState | null>(null);
   const [urlImportOpen, setUrlImportOpen] = useState(false);
   const [imageGenOpen, setImageGenOpen] = useState(false);
-  const [mediaSectionOpen, setMediaSectionOpen] = useState(true);
+  const [uploadingMedia, setUploadingMedia] = useState(false);
+  const projectMediaAssets = mediaAssets ?? [];
+  const workspaceMediaAssets = allMediaAssets ?? projectMediaAssets;
+  const userToggledMediaSectionRef = useRef(false);
+  const [mediaSectionOpen, setMediaSectionOpen] = useState(() => projectMediaAssets.length > 0);
+  const [mediaScope, setMediaScope] = useState<'project' | 'all'>('project');
+
+  const mediaProjectScopeKey = activeProjectId ?? activeWork.draft.id;
+  const prevMediaProjectScopeKeyRef = useRef<LayerId>(mediaProjectScopeKey);
+  useEffect(() => {
+    if (prevMediaProjectScopeKeyRef.current !== mediaProjectScopeKey) {
+      prevMediaProjectScopeKeyRef.current = mediaProjectScopeKey;
+      setMediaScope('project');
+    }
+  }, [mediaProjectScopeKey]);
+
+  useEffect(() => {
+    if (!userToggledMediaSectionRef.current) {
+      setMediaSectionOpen(projectMediaAssets.length > 0);
+    }
+  }, [projectMediaAssets.length]);
 
   const [activeTab, setActiveTab] = useState<ExplorerSectionKind>(() =>
     !activeWork.isNew && isSharedLibraryLayer(activeWork.draft) ? 'library' : 'projects',
@@ -1903,6 +1963,53 @@ export function StudioExplorerPane({
       };
     });
   };
+
+  const handleMediaFileInputChange = (event: ChangeEvent<HTMLInputElement>): void => {
+    const selectedFiles = event.target.files !== null ? Array.from(event.target.files) : [];
+    event.target.value = '';
+    if (selectedFiles.length === 0) {
+      return;
+    }
+    void (async () => {
+      setUploadingMedia(true);
+      try {
+        for (const file of selectedFiles) {
+          if (!isSupportedExplorerMediaFile(file)) {
+            onActionError?.(formatFluentMessage(l10n, 'lanes-explorer-media-unsupported-file'));
+            continue;
+          }
+          const bytesBase64 = await encodeExplorerFileToBase64(file);
+          const rawLabel = file.name.trim();
+          const safeLabel = (rawLabel.length > 0 ? rawLabel : 'media-asset').slice(0, 160);
+          const cleanMime = file.type.trim();
+          const res = await rpc.call('assets/uploadMedia', {
+            label: safeLabel,
+            ...(cleanMime.length > 0 ? { mimeType: cleanMime } : {}),
+            bytesBase64,
+            ...(activeProjectId !== undefined ? { projectId: activeProjectId } : {}),
+          });
+          if (!res.ok) {
+            onActionError?.(res.error.message);
+            continue;
+          }
+          setMediaScope('project');
+          setMediaSectionOpen(true);
+          onMediaAssetsChanged?.();
+          onStatusNotice(
+            formatFluentMessage(l10n, 'lanes-explorer-media-uploaded', {
+              label: res.value.asset.label,
+            }),
+          );
+        }
+      } finally {
+        setUploadingMedia(false);
+      }
+    })();
+  };
+
+  const hasCrossProjectMedia = workspaceMediaAssets.length > projectMediaAssets.length;
+  const displayedMediaAssets =
+    mediaScope === 'all' && hasCrossProjectMedia ? workspaceMediaAssets : projectMediaAssets;
 
   const handlePaneScroll = (): void => {
     if (openFileMenu !== null) {
@@ -2614,88 +2721,184 @@ export function StudioExplorerPane({
         )}
       </div>
 
-      {/* Collapsible Workspace Media Assets Section */}
-      {mediaAssets !== undefined && mediaAssets.length > 0 && (
-        <section
-          data-explorer-media-section="true"
-          className="flex shrink-0 flex-col border-t border-border-subtle bg-surface-canvas/55"
-        >
+      {/* Collapsible Project-Scoped Media Assets Section */}
+      <section
+        data-explorer-media-section="true"
+        data-explorer-media-scope-active={
+          mediaScope === 'all' && hasCrossProjectMedia ? 'all' : 'project'
+        }
+        className="flex shrink-0 flex-col border-t border-border-subtle bg-surface-canvas/55"
+      >
+        <input
+          ref={mediaFileInputRef}
+          type="file"
+          multiple={true}
+          accept={ACCEPTED_EXPLORER_MEDIA_ATTR}
+          data-explorer-media-upload-input="true"
+          className="hidden"
+          onChange={handleMediaFileInputChange}
+        />
+
+        <div className="flex h-7 w-full items-center justify-between gap-1 px-2 text-[11px] font-medium text-fg-secondary">
           <button
             type="button"
             data-explorer-media-toggle="true"
             aria-expanded={mediaSectionOpen}
             aria-label={formatFluentMessage(l10n, 'lanes-explorer-media-toggle-aria')}
-            onClick={() => setMediaSectionOpen((prev) => !prev)}
-            className="flex h-7 w-full items-center justify-between gap-1.5 px-2.5 text-[11px] font-medium text-fg-secondary transition-colors hover:bg-surface-elevated hover:text-fg-primary cursor-pointer"
+            onClick={() => {
+              userToggledMediaSectionRef.current = true;
+              setMediaSectionOpen((prev) => !prev);
+            }}
+            className="flex min-w-0 flex-1 items-center gap-1.5 py-1 text-left transition-colors hover:text-fg-primary cursor-pointer"
           >
-            <div className="flex min-w-0 items-center gap-1.5">
-              {mediaSectionOpen ? (
-                <ChevronDown className="h-3 w-3 shrink-0 text-fg-muted" aria-hidden="true" />
-              ) : (
-                <ChevronRight className="h-3 w-3 shrink-0 text-fg-muted" aria-hidden="true" />
-              )}
-              <ImageIcon className="h-3 w-3 shrink-0 text-accent-primary" aria-hidden="true" />
-              <span className="truncate">
-                {formatFluentMessage(l10n, 'lanes-explorer-media-heading')}
-              </span>
-            </div>
-            <span className="shrink-0 rounded-full bg-surface-panel px-1.5 font-mono text-[10px] leading-4 text-fg-muted ring-1 ring-inset ring-border-subtle">
-              {mediaAssets.length}
+            {mediaSectionOpen ? (
+              <ChevronDown className="h-3 w-3 shrink-0 text-fg-muted" aria-hidden="true" />
+            ) : (
+              <ChevronRight className="h-3 w-3 shrink-0 text-fg-muted" aria-hidden="true" />
+            )}
+            <ImageIcon className="h-3 w-3 shrink-0 text-accent-primary" aria-hidden="true" />
+            <span className="truncate">
+              {formatFluentMessage(l10n, 'lanes-explorer-media-heading')}
             </span>
           </button>
 
-          {mediaSectionOpen && (
-            <ul
-              data-explorer-media-list="true"
-              className="max-h-36 space-y-0.5 overflow-y-auto border-t border-border-subtle/70 px-1.5 py-1"
+          <div className="flex shrink-0 items-center gap-1">
+            <span
+              data-explorer-media-count={projectMediaAssets.length}
+              className="shrink-0 rounded-full bg-surface-panel px-1.5 font-mono text-[10px] leading-4 text-fg-muted ring-1 ring-inset ring-border-subtle"
             >
-              {mediaAssets.map((asset) => {
-                const isImage = asset.mimeType.startsWith('image/');
-                let thumbUrl: string | undefined;
-                if (isImage) {
-                  try {
-                    thumbUrl = resolveCasAssetUrl(asset.uri);
-                  } catch {
-                    thumbUrl = undefined;
+              {projectMediaAssets.length}
+            </span>
+            <button
+              type="button"
+              data-explorer-media-upload-btn="true"
+              disabled={uploadingMedia}
+              aria-label={
+                uploadingMedia
+                  ? formatFluentMessage(l10n, 'lanes-explorer-media-uploading')
+                  : formatFluentAttribute(l10n, 'lanes-explorer-media-upload-btn', 'aria-label')
+              }
+              title={
+                uploadingMedia
+                  ? formatFluentMessage(l10n, 'lanes-explorer-media-uploading')
+                  : formatFluentAttribute(l10n, 'lanes-explorer-media-upload-btn', 'title')
+              }
+              onClick={() => {
+                mediaFileInputRef.current?.click();
+              }}
+              className="flex h-5 w-5 items-center justify-center rounded text-fg-muted transition-colors hover:bg-surface-elevated hover:text-accent-primary disabled:opacity-50 cursor-pointer"
+            >
+              {uploadingMedia ? (
+                <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+              ) : (
+                <Upload className="h-3 w-3" aria-hidden="true" />
+              )}
+            </button>
+          </div>
+        </div>
+
+        {mediaSectionOpen && (
+          <div className="border-t border-border-subtle/70">
+            {hasCrossProjectMedia && (
+              <div
+                data-explorer-media-scope-bar="true"
+                className="flex items-center gap-1 border-b border-border-subtle/60 bg-surface-panel/50 px-2 py-1"
+              >
+                <button
+                  type="button"
+                  data-explorer-media-scope="project"
+                  aria-pressed={mediaScope === 'project'}
+                  onClick={() => setMediaScope('project')}
+                  className={cn(
+                    'flex-1 truncate rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors cursor-pointer',
+                    mediaScope === 'project'
+                      ? 'bg-accent-primary/15 text-accent-primary'
+                      : 'text-fg-muted hover:bg-surface-elevated hover:text-fg-primary',
+                  )}
+                >
+                  {formatFluentMessage(l10n, 'lanes-explorer-media-scope-project', {
+                    count: projectMediaAssets.length,
+                  })}
+                </button>
+                <button
+                  type="button"
+                  data-explorer-media-scope="all"
+                  aria-pressed={mediaScope === 'all'}
+                  onClick={() => setMediaScope('all')}
+                  className={cn(
+                    'flex-1 truncate rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors cursor-pointer',
+                    mediaScope === 'all'
+                      ? 'bg-accent-primary/15 text-accent-primary'
+                      : 'text-fg-muted hover:bg-surface-elevated hover:text-fg-primary',
+                  )}
+                >
+                  {formatFluentMessage(l10n, 'lanes-explorer-media-scope-all', {
+                    total: workspaceMediaAssets.length,
+                  })}
+                </button>
+              </div>
+            )}
+
+            {displayedMediaAssets.length === 0 ? (
+              <p
+                data-explorer-media-empty="true"
+                className="px-2.5 py-2 text-center text-[10px] leading-relaxed text-fg-muted"
+              >
+                {formatFluentMessage(l10n, 'lanes-explorer-media-empty')}
+              </p>
+            ) : (
+              <ul
+                data-explorer-media-list="true"
+                className="max-h-36 space-y-0.5 overflow-y-auto px-1.5 py-1"
+              >
+                {displayedMediaAssets.map((asset) => {
+                  const isImage = asset.mimeType.startsWith('image/');
+                  let thumbUrl: string | undefined;
+                  if (isImage) {
+                    try {
+                      thumbUrl = resolveCasAssetUrl(asset.uri);
+                    } catch {
+                      thumbUrl = undefined;
+                    }
                   }
-                }
-                const casMention = formatCasMention(asset.sha256);
-                return (
-                  <li
-                    key={asset.sha256}
-                    data-explorer-media-item={asset.sha256}
-                    className="group flex items-center justify-between gap-1.5 rounded-md px-1.5 py-1 text-[11px] text-fg-secondary transition-colors hover:bg-surface-elevated/80 hover:text-fg-primary"
-                  >
-                    <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                      {thumbUrl !== undefined ? (
-                        <img
-                          src={thumbUrl}
-                          alt={asset.label}
-                          className="h-5 w-5 shrink-0 rounded border border-border-subtle bg-surface-canvas object-cover"
-                        />
-                      ) : (
-                        <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded border border-border-subtle bg-surface-canvas text-accent-primary">
-                          <FileAudio className="h-3 w-3" aria-hidden="true" />
+                  const casMention = formatCasMention(asset.sha256);
+                  return (
+                    <li
+                      key={asset.sha256}
+                      data-explorer-media-item={asset.sha256}
+                      className="group flex items-center justify-between gap-1.5 rounded-md px-1.5 py-1 text-[11px] text-fg-secondary transition-colors hover:bg-surface-elevated/80 hover:text-fg-primary"
+                    >
+                      <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                        {thumbUrl !== undefined ? (
+                          <img
+                            src={thumbUrl}
+                            alt={asset.label}
+                            className="h-5 w-5 shrink-0 rounded border border-border-subtle bg-surface-canvas object-cover"
+                          />
+                        ) : (
+                          <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded border border-border-subtle bg-surface-canvas text-accent-primary">
+                            <FileAudio className="h-3 w-3" aria-hidden="true" />
+                          </span>
+                        )}
+                        <span className="min-w-0 flex-1 truncate" title={asset.label}>
+                          {asset.label}
                         </span>
+                      </div>
+                      {onReferenceInAiChat !== undefined && (
+                        <AiReferenceButton
+                          mention={casMention}
+                          onReference={onReferenceInAiChat}
+                          className="h-5 w-5 opacity-60 hover:bg-surface-canvas group-hover:opacity-100 focus-visible:opacity-100"
+                        />
                       )}
-                      <span className="min-w-0 flex-1 truncate" title={asset.label}>
-                        {asset.label}
-                      </span>
-                    </div>
-                    {onReferenceInAiChat !== undefined && (
-                      <AiReferenceButton
-                        mention={casMention}
-                        onReference={onReferenceInAiChat}
-                        className="h-5 w-5 opacity-60 hover:bg-surface-canvas group-hover:opacity-100 focus-visible:opacity-100"
-                      />
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </section>
-      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+        )}
+      </section>
 
       {/* Selected Folder Footer Indicator */}
       {selectedFolder !== undefined && (
@@ -2747,7 +2950,8 @@ export function StudioExplorerPane({
         onOpenChange={setImageGenOpen}
         rpc={rpc}
         {...(onOpenSettings !== undefined ? { onOpenSettings } : {})}
-        {...(mediaAssets !== undefined ? { availableMediaAssets: mediaAssets } : {})}
+        {...(activeProjectId !== undefined ? { projectId: activeProjectId } : {})}
+        {...(mediaAssets !== undefined ? { availableMediaAssets: projectMediaAssets } : {})}
         defaultTags={['studio']}
         onMediaSaved={(output) => {
           onMediaAssetsChanged?.();

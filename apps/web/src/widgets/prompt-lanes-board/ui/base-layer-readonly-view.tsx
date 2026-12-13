@@ -48,6 +48,7 @@ import { SectionPositionBadges } from './section-position-badges.tsx';
 
 export interface BaseLayerReadonlyViewProps {
   readonly layer: PromptLayerDef;
+  readonly projectId?: LayerId;
   readonly activeTab: StudioPrimitiveKey;
   readonly layerTitles?: ReadonlyMap<LayerId, string>;
   /** True when the active workspace root is a Project that can fork this dependency locally. */
@@ -77,6 +78,7 @@ function isStudioPrimitiveKey(value: string): value is StudioPrimitiveKey {
  */
 export function BaseLayerReadonlyView({
   layer,
+  projectId,
   activeTab,
   layerTitles,
   canForkIntoProject = false,
@@ -668,6 +670,7 @@ export function BaseLayerReadonlyView({
                     <SandboxPreviewWorkbench
                       surface={layer.sandboxUi}
                       folded={singleFolded}
+                      {...(projectId !== undefined ? { projectId } : { projectId: layer.id })}
                       worldTitle={layer.title}
                       {...(onOpenFullFrontendPreview !== undefined
                         ? { onExpandFullPreview: onOpenFullFrontendPreview }
@@ -683,6 +686,7 @@ export function BaseLayerReadonlyView({
           <TabsContent value="capabilities" className="pt-2.5">
             <CapabilitiesHostEditor
               draft={layer}
+              {...(projectId !== undefined ? { projectId } : {})}
               inheritedCapabilities={{}}
               effectiveFolded={singleFolded}
               {...(layerTitles !== undefined ? { layerTitles } : {})}

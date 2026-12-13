@@ -30,6 +30,7 @@ export {
   createStudioAgentStore,
   isStudioAgentBusy,
   isStudioAgentSessionSummary,
+  readSessionOwnerProjectId,
   STUDIO_SESSION_ID_PREFIX,
   type StudioAgentActionOutcome,
   type StudioAgentControllerDeps,

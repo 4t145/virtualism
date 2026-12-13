@@ -21,6 +21,7 @@ import {
   BUILTIN_CAPABILITY_IDS,
   foldLayerStack,
   formatCasAssetUri,
+  type MediaAssetSummary,
   PLUGIN_RECORD_TYPES,
   type PromptLayerDef,
   parseCasSha256,
@@ -75,7 +76,7 @@ import {
 import { A2UISurfaceHost } from '../widgets/a2ui-surface-host.tsx';
 import { DebugObservabilityPanel } from '../widgets/cache-diagnostics.tsx';
 import { TurnRow } from '../widgets/chat-thread.tsx';
-import { clearPersistedWorkspace } from '../widgets/prompt-lanes-board.tsx';
+import { clearPersistedWorkspace, readPersistedWorkspace } from '../widgets/prompt-lanes-board.tsx';
 import { DefaultStoryRenderer, StoryStageWidget } from '../widgets/story-stage.tsx';
 import { registerBuiltInSliceI18nResources } from './i18n-bootstrap.ts';
 import { createShellNavigationStore } from './navigation-store.ts';
@@ -7476,6 +7477,430 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       expect(view.container.querySelector('[data-ai-design-full-stage="true"]')).toBeNull();
 
       expect(openSettingsCalls).toEqual([]);
+      view.unmount();
+    } finally {
+      disposeRpCaps();
+      disposeSlices();
+      i18nCtrl.dispose();
+      themeCtrl.dispose();
+    }
+  });
+
+  it('strictly scopes Media Assets and Studio AI Assistant sessions to the active project across Explorer switches, uploads, and persistence', async () => {
+    clearPersistedWorkspace();
+    const themeCtrl = createTavernThemeService({ initialPreference: 'dark' });
+    const i18nCtrl = createTavernI18nService({ initialLocale: 'zh-CN' });
+    const disposeSlices = registerBuiltInSliceI18nResources(i18nCtrl.service);
+    const a2ui = createTavernA2UIService();
+    const storyUI = createTavernStoryUIService(DefaultStoryRenderer);
+    const studio = createTavernStudioService();
+    const disposeRpCaps = registerBuiltInRpCapabilities(studio, i18nCtrl.service);
+    const liveSession = createTavernLiveSessionBridge();
+
+    const changanId = parseLayerId('changan-lantern-case');
+    const projBId = parseLayerId('proj-moon-b');
+    const projCId = parseLayerId('proj-blank-c');
+
+    const changanProject: PromptLayerDef = {
+      id: changanId,
+      version: '1.0.0',
+      kind: 'vrecipe',
+      title: '长安诡事录',
+      sections: { 'world:changan': { content: '长安城夜雨绵绵。' } },
+    };
+    const projB: PromptLayerDef = {
+      id: projBId,
+      version: '1.0.0',
+      kind: 'vrecipe',
+      title: '月海迷踪',
+      sections: { 'world:moon': { content: '银色月海潮起。' } },
+    };
+    const projC: PromptLayerDef = {
+      id: projCId,
+      version: '1.0.0',
+      kind: 'vrecipe',
+      title: '空白新作',
+      sections: {},
+    };
+    const allLayers = [changanProject, projB, projC];
+
+    const sessionChangan = SessionId('vt-studio-changan-1');
+    const sessionB = SessionId('vt-studio-moon-1');
+
+    const changanSha = parseCasSha256('1'.repeat(64));
+    const moonSha = parseCasSha256('2'.repeat(64));
+    const uploadedExplorerSha = parseCasSha256('3'.repeat(64));
+    const uploadedAgentSha = parseCasSha256('4'.repeat(64));
+
+    const mediaLibrary: MediaAssetSummary[] = [
+      {
+        sha256: changanSha,
+        uri: formatCasAssetUri(changanSha),
+        mimeType: 'image/png',
+        sizeBytes: 1024,
+        label: '长安朱雀门夜景',
+        tags: ['changan'],
+        createdAtMs: 1000,
+        projectIds: [changanId],
+      },
+      {
+        sha256: moonSha,
+        uri: formatCasAssetUri(moonSha),
+        mimeType: 'image/png',
+        sizeBytes: 1024,
+        label: '月海航路海图',
+        tags: ['moon'],
+        createdAtMs: 2000,
+        projectIds: [projBId],
+      },
+    ];
+
+    const setContextCalls: Array<Record<string, unknown>> = [];
+    const uploadCalls: Array<Record<string, unknown>> = [];
+
+    const rpc = createTavernRpcClient({
+      async call(_channel, endpoint, payload) {
+        if (endpoint === 'layers/list') {
+          return { ok: true, value: { layers: allLayers } };
+        }
+        if (endpoint === 'assets/list') {
+          return { ok: true, value: { packages: [], layers: allLayers, pendingCodeTrust: [] } };
+        }
+        if (endpoint === 'assets/listMedia') {
+          return { ok: true, value: { media: [...mediaLibrary] } };
+        }
+        if (endpoint === 'assets/uploadMedia') {
+          const parsed = VIRTUALISM_RPC_SCHEMAS['assets/uploadMedia'].request.parse(payload);
+          uploadCalls.push(parsed);
+          const nextSha = parsed.label.includes('explorer')
+            ? uploadedExplorerSha
+            : uploadedAgentSha;
+          const nextAsset: MediaAssetSummary = {
+            sha256: nextSha,
+            uri: formatCasAssetUri(nextSha),
+            mimeType: parsed.mimeType ?? 'image/png',
+            sizeBytes: 256,
+            label: parsed.label,
+            tags: parsed.tags ?? [],
+            createdAtMs: Date.now(),
+            projectIds: parsed.projectId !== undefined ? [parsed.projectId] : [],
+          };
+          if (!mediaLibrary.some((item) => item.sha256 === nextAsset.sha256)) {
+            mediaLibrary.unshift(nextAsset);
+          }
+          return { ok: true, value: { asset: nextAsset, deduplicated: false } };
+        }
+        if (endpoint === 'studio/setWorkspaceContext') {
+          const parsed =
+            VIRTUALISM_RPC_SCHEMAS['studio/setWorkspaceContext'].request.parse(payload);
+          setContextCalls.push(parsed);
+          return { ok: true, value: { updated: true } };
+        }
+        if (endpoint === 'imageGen/getConfig') {
+          return { ok: true, value: { defaultRouteId: 'auto', routes: [] } };
+        }
+        if (endpoint === 'sandbox/getPermissions') {
+          return { ok: true, value: { targetId: changanId, granted: {} } };
+        }
+        if (endpoint === 'layers/previewStack') {
+          const folded = foldLayerStack([changanProject]);
+          return {
+            ok: true,
+            value: {
+              linearizedLayers: [changanProject],
+              folded,
+              compiledTier0: '',
+              estimatedPrefixTokens: 20,
+            },
+          };
+        }
+        return { ok: false, error: { code: 'UNKNOWN', message: endpoint, details: {} } };
+      },
+    });
+
+    const studioSummaries = [
+      {
+        sessionId: sessionChangan,
+        running: false,
+        updatedAt: 5000,
+        projections: {
+          kind: 'exact',
+          asOfSeq: 0,
+          values: {
+            title: '长安诡事录创作会话',
+            virtualismStudioSession: {
+              schemaVersion: 1,
+              activeProjectId: changanId,
+              createdAtMs: 5000,
+            },
+          },
+        },
+      } as unknown as SessionSummary,
+      {
+        sessionId: sessionB,
+        running: false,
+        updatedAt: 6000,
+        projections: {
+          kind: 'exact',
+          asOfSeq: 0,
+          values: {
+            title: '月海迷踪创作会话',
+            virtualismStudioSession: {
+              schemaVersion: 1,
+              activeProjectId: projBId,
+              createdAtMs: 6000,
+            },
+          },
+        },
+      } as unknown as SessionSummary,
+    ];
+
+    const remote = {
+      session: {
+        list: async () => ({
+          ok: true,
+          value: { items: studioSummaries, hasMore: false },
+        }),
+        follow: (
+          req: { readonly address: { readonly sessionId: string } },
+          signal?: AbortSignal,
+        ) => {
+          const turnText =
+            req.address.sessionId === sessionChangan
+              ? '请润色长安上元夜开场。'
+              : '请为月海迷踪设计航海日志。';
+          return {
+            async *[Symbol.asyncIterator]() {
+              yield {
+                type: 'snapshot',
+                records: [
+                  { event: { type: 'turn/start', data: { turn: 1 } } },
+                  {
+                    event: {
+                      type: 'user/message',
+                      data: {
+                        source: { kind: 'user' },
+                        content: [{ type: 'text', text: turnText }],
+                      },
+                    },
+                  },
+                  {
+                    event: {
+                      type: 'turn/end',
+                      data: { turn: 1, reason: { kind: 'completed' } },
+                    },
+                  },
+                ],
+              };
+              await new Promise<void>((resolve) => {
+                if (signal?.aborted) {
+                  resolve();
+                  return;
+                }
+                signal?.addEventListener('abort', () => resolve(), { once: true });
+              });
+            },
+          };
+        },
+        prompt: async () => ({ ok: true, value: { accepted: true } }),
+        cancel: async () => ({ ok: true, value: { cancelled: true } }),
+      },
+      models: {
+        catalog: async () => ({
+          ok: true,
+          value: {
+            default: { provider: 'mock', model: 'mock-1' },
+            routableProviders: ['mock'],
+            groups: [{ id: 'mock', name: 'Mock', models: [{ id: 'mock-1', name: 'Mock 1' }] }],
+            failures: [],
+          },
+        }),
+      },
+    } as unknown as TavernShellContextValue['remote'];
+
+    const shell: TavernShellContextValue = {
+      theme: themeCtrl.service,
+      i18n: i18nCtrl.service,
+      a2ui,
+      storyUI,
+      tavernStudio: studio,
+      liveSession,
+      rpc,
+      remote,
+      activePanel: 'canvas',
+      previousWorkspacePanel: 'canvas',
+      activeSettingsSection: 'appearance',
+      setActivePanel: () => undefined,
+      openSettings: () => undefined,
+      setSettingsSection: () => undefined,
+      exitSettings: () => undefined,
+      activeSessionId: undefined,
+      setActiveSessionId: () => undefined,
+      renderSlot: () => null,
+      SessionProvider: ({ children }) => <>{children}</>,
+    };
+
+    try {
+      const view = render(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <TavernShellProvider value={shell}>
+            <CanvasPage />
+          </TavernShellProvider>
+        </LocalizationProvider>,
+      );
+
+      // 1. Default active project is `changan-lantern-case` -> Explorer shows ONLY changanPoster, hides moonMap
+      await waitFor(() => {
+        expect(
+          view.container.querySelector(`[data-explorer-media-item="${changanSha}"]`),
+        ).not.toBeNull();
+      });
+      expect(view.container.querySelector(`[data-explorer-media-item="${moonSha}"]`)).toBeNull();
+      expect(view.container.querySelector('[data-explorer-media-count="1"]')).not.toBeNull();
+
+      // Open Studio AI Copilot -> follows `sessionChangan`, displays its Turn 1, and `@` mentions suggest ONLY changanPoster
+      const toggleAgentBtn = view.container.querySelector(
+        '[data-toggle-studio-agent="true"]',
+      ) as HTMLButtonElement;
+      fireEvent.click(toggleAgentBtn);
+
+      await waitFor(() => {
+        const trigger = view.container.querySelector('[data-studio-agent-session-select="true"]');
+        expect(trigger?.getAttribute('title')).toBe('长安诡事录创作会话');
+        expect(view.container.querySelector('[data-studio-turn-user="1"]')?.textContent).toContain(
+          '请润色长安上元夜开场。',
+        );
+      });
+
+      const agentInput = view.container.querySelector(
+        '[data-studio-agent-input="true"]',
+      ) as HTMLTextAreaElement;
+      fireEvent.change(agentInput, { target: { value: '@cas:', selectionStart: 5 } });
+      await waitFor(() => {
+        expect(
+          view.container.querySelector(`[data-studio-mention-item="cas:${changanSha}"]`),
+        ).not.toBeNull();
+        expect(
+          view.container.querySelector(`[data-studio-mention-item="cas:${moonSha}"]`),
+        ).toBeNull();
+      });
+
+      // 2. Switch to Project B (`proj-moon-b`) in Explorer
+      const projBBtn = view.container.querySelector(
+        `[data-explorer-file="${projBId}"]`,
+      ) as HTMLButtonElement;
+      fireEvent.click(projBBtn);
+
+      await waitFor(() => {
+        // AI Copilot switches to sessionB with Project B's Turn 1
+        const trigger = view.container.querySelector('[data-studio-agent-session-select="true"]');
+        expect(trigger?.getAttribute('title')).toBe('月海迷踪创作会话');
+        expect(view.container.querySelector('[data-studio-turn-user="1"]')?.textContent).toContain(
+          '请为月海迷踪设计航海日志。',
+        );
+        // Explorer media switches to ONLY moonMap
+        expect(
+          view.container.querySelector(`[data-explorer-media-item="${moonSha}"]`),
+        ).not.toBeNull();
+        expect(
+          view.container.querySelector(`[data-explorer-media-item="${changanSha}"]`),
+        ).toBeNull();
+      });
+
+      // CRITICAL: switching away from changan NEVER called `studio/setWorkspaceContext` on `sessionChangan`!
+      expect(setContextCalls.filter((c) => c['sessionId'] === sessionChangan)).toEqual([]);
+
+      // `@` media autocomplete in Project B shows ONLY moonMap
+      fireEvent.change(agentInput, { target: { value: '@cas:', selectionStart: 5 } });
+      await waitFor(() => {
+        expect(
+          view.container.querySelector(`[data-studio-mention-item="cas:${moonSha}"]`),
+        ).not.toBeNull();
+        expect(
+          view.container.querySelector(`[data-studio-mention-item="cas:${changanSha}"]`),
+        ).toBeNull();
+      });
+
+      // Upload media in Explorer while on Project B -> passes `projectId: projBId` and surfaces in Project B's media list
+      const explorerUploadInput = view.container.querySelector(
+        '[data-explorer-media-upload-input="true"]',
+      ) as HTMLInputElement;
+      fireEvent.change(explorerUploadInput, {
+        target: {
+          files: [
+            new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'explorer-moon.png', {
+              type: 'image/png',
+            }),
+          ],
+        },
+      });
+      await waitFor(() => {
+        expect(
+          view.container.querySelector(`[data-explorer-media-item="${uploadedExplorerSha}"]`),
+        ).not.toBeNull();
+      });
+      expect(uploadCalls[0]?.['projectId']).toBe(projBId);
+
+      // Upload media in AI Assistant while on Project B -> passes `projectId: projBId`
+      const agentUploadInput = view.container.querySelector(
+        '[data-studio-upload-media-input="true"]',
+      ) as HTMLInputElement;
+      fireEvent.change(agentUploadInput, {
+        target: {
+          files: [
+            new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'agent-moon.png', {
+              type: 'image/png',
+            }),
+          ],
+        },
+      });
+      await waitFor(() => {
+        expect(uploadCalls).toHaveLength(2);
+        expect(uploadCalls[1]?.['projectId']).toBe(projBId);
+      });
+
+      // 3. Switch to brand-new Project C (`proj-blank-c`) -> clean empty AI conversation & 0 media assets!
+      const projCBtn = view.container.querySelector(
+        `[data-explorer-file="${projCId}"]`,
+      ) as HTMLButtonElement;
+      fireEvent.click(projCBtn);
+
+      await waitFor(() => {
+        expect(view.container.querySelector('[data-studio-agent-empty="true"]')).not.toBeNull();
+        expect(view.container.querySelector('[data-studio-turn-user="1"]')).toBeNull();
+        expect(
+          view.container.querySelector('[data-studio-agent-session-select="true"]'),
+        ).toBeNull();
+        expect(view.container.querySelector('[data-explorer-media-count="0"]')).not.toBeNull();
+      });
+      expect(view.container.querySelector(`[data-explorer-media-item="${changanSha}"]`)).toBeNull();
+      expect(view.container.querySelector(`[data-explorer-media-item="${moonSha}"]`)).toBeNull();
+
+      // 4. Switch back to `changan-lantern-case` -> immediately restores `sessionChangan` and ChangAn media!
+      const changanBtn = view.container.querySelector(
+        `[data-explorer-file="${changanId}"]`,
+      ) as HTMLButtonElement;
+      fireEvent.click(changanBtn);
+
+      await waitFor(() => {
+        const trigger = view.container.querySelector('[data-studio-agent-session-select="true"]');
+        expect(trigger?.getAttribute('title')).toBe('长安诡事录创作会话');
+        expect(view.container.querySelector('[data-studio-turn-user="1"]')?.textContent).toContain(
+          '请润色长安上元夜开场。',
+        );
+        expect(
+          view.container.querySelector(`[data-explorer-media-item="${changanSha}"]`),
+        ).not.toBeNull();
+        expect(view.container.querySelector(`[data-explorer-media-item="${moonSha}"]`)).toBeNull();
+      });
+
+      // Verify per-project session map persisted into localStorage
+      const persisted = readPersistedWorkspace();
+      expect(persisted?.studioAgentSessionsByRoot).toEqual({
+        [changanId]: sessionChangan,
+        [projBId]: sessionB,
+      });
+
       view.unmount();
     } finally {
       disposeRpCaps();

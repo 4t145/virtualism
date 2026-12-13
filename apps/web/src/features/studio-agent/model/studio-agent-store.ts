@@ -48,6 +48,29 @@ export function isStudioAgentSessionSummary(
   return String(item.sessionId).startsWith(STUDIO_SESSION_ID_PREFIX);
 }
 
+/**
+ * Extracts the owning project `LayerId` from a Studio session summary's
+ * `virtualismStudioSession` projection (`activeProjectId ?? focusedLayerId`).
+ */
+export function readSessionOwnerProjectId(
+  item: Pick<SessionSummary, 'projections'> | undefined,
+): LayerId | undefined {
+  const rawValues: unknown = item?.projections?.values;
+  if (!isPlainObject(rawValues)) {
+    return undefined;
+  }
+  const rawStudio: unknown = rawValues[VIRTUALISM_STUDIO_SESSION_PROJECTION_KEY];
+  if (!isPlainObject(rawStudio)) {
+    return undefined;
+  }
+  const activeRes = layerIdSchema.safeParse(rawStudio['activeProjectId']);
+  if (activeRes.success) {
+    return activeRes.data;
+  }
+  const focusedRes = layerIdSchema.safeParse(rawStudio['focusedLayerId']);
+  return focusedRes.success ? focusedRes.data : undefined;
+}
+
 export type StudioAgentTurnStatus = 'streaming' | 'completed' | 'aborted' | 'error' | 'interrupted';
 
 export type StudioAgentLiveActivity =
@@ -210,7 +233,10 @@ export interface StudioAgentControllerDeps {
   readonly onLayersMutated?: (layers: readonly PromptLayerDef[]) => void;
   readonly onLayersDeleted?: (layerIds: readonly LayerId[]) => void;
   readonly onSessionChange?: (sessionId: SessionId | undefined) => void;
+  readonly onProjectSessionsChange?: (byProject: Readonly<Record<string, SessionId>>) => void;
   readonly initialSessionId?: SessionId;
+  readonly initialSessionsByProject?: Readonly<Record<string, SessionId>>;
+  readonly autoSelectProjectSession?: boolean;
   readonly initialWorkspaceFocus?: Readonly<StudioWorkspaceFocus>;
 }
 
@@ -314,6 +340,7 @@ function createSyntheticSessionSummary(
   sessionId: SessionId,
   updatedAt: number,
   explicitTitle?: string,
+  ownerProjectId?: LayerId,
 ): SessionSummary {
   return {
     sessionId,
@@ -326,6 +353,15 @@ function createSyntheticSessionSummary(
       asOfSeq: 0,
       values: {
         ...(explicitTitle !== undefined ? { title: explicitTitle } : {}),
+        ...(ownerProjectId !== undefined
+          ? {
+              [VIRTUALISM_STUDIO_SESSION_PROJECTION_KEY]: {
+                schemaVersion: 1,
+                activeProjectId: ownerProjectId,
+                createdAtMs: updatedAt,
+              },
+            }
+          : {}),
       },
     },
   };
@@ -772,13 +808,65 @@ export function createStudioAgentStore(
   let revision = 0;
   let disposed = false;
 
+  const autoSelectProjectSession = deps.autoSelectProjectSession === true;
   const knownSessionsById = new Map<SessionId, SessionSummary>();
   const locallyCreatedSessionIds = new Set<SessionId>();
+  const localSessionOwnerById = new Map<SessionId, LayerId>();
+  const selectedSessionByProject = new Map<LayerId, SessionId>();
+  const explicitDraftProjects = new Set<LayerId>();
   const sessionTitleEntries = new Map<SessionId, LocalSessionTitleEntry>();
+  let hasFetchedSessionList = false;
+
+  if (deps.initialSessionsByProject !== undefined) {
+    for (const [rawProjectId, sid] of Object.entries(deps.initialSessionsByProject)) {
+      if (!Object.hasOwn(deps.initialSessionsByProject, rawProjectId)) {
+        continue;
+      }
+      const parsedProjectId = layerIdSchema.safeParse(rawProjectId);
+      if (parsedProjectId.success) {
+        selectedSessionByProject.set(parsedProjectId.data, sid);
+      }
+    }
+  }
+
+  if (workspaceFocus.activeProjectId !== undefined) {
+    if (
+      deps.initialSessionId !== undefined &&
+      !selectedSessionByProject.has(workspaceFocus.activeProjectId)
+    ) {
+      selectedSessionByProject.set(workspaceFocus.activeProjectId, deps.initialSessionId);
+    }
+    if (activeSessionId === undefined) {
+      activeSessionId = selectedSessionByProject.get(workspaceFocus.activeProjectId);
+    }
+  }
 
   let followAbortController: AbortController | null = null;
   let followEpoch = 0;
   const seenAppliedToolCallIds = new Set<string>();
+
+  const emitProjectSessionsChange = (): void => {
+    if (deps.onProjectSessionsChange === undefined) {
+      return;
+    }
+    const nextRecord: Record<string, SessionId> = {};
+    for (const [projectId, sessionId] of selectedSessionByProject.entries()) {
+      nextRecord[projectId] = sessionId;
+    }
+    deps.onProjectSessionsChange(nextRecord);
+  };
+
+  const resolveSessionOwnerProjectId = (
+    sessionId: SessionId,
+    item?: SessionSummary,
+  ): LayerId | undefined => {
+    const summary = item ?? knownSessionsById.get(sessionId);
+    const fromProjection = readSessionOwnerProjectId(summary);
+    if (fromProjection !== undefined) {
+      return fromProjection;
+    }
+    return localSessionOwnerById.get(sessionId);
+  };
 
   const nextSessionUpdatedAt = (): number => {
     let maxUpdatedAt = 0;
@@ -799,7 +887,14 @@ export function createStudioAgentStore(
   };
 
   const rebuildSessionsList = (): void => {
+    const activeProjectId = workspaceFocus.activeProjectId;
     const ordered = [...knownSessionsById.values()]
+      .filter((item) => {
+        if (activeProjectId === undefined) {
+          return true;
+        }
+        return resolveSessionOwnerProjectId(item.sessionId, item) === activeProjectId;
+      })
       .sort((left, right) => right.updatedAt - left.updatedAt)
       .map((item) => withOverlayTitle(item, resolveEffectiveTitle(item)));
     sessions = ordered;
@@ -817,17 +912,56 @@ export function createStudioAgentStore(
     sessionTitles = nextTitles;
   };
 
+  const resolveTargetSessionForProject = (
+    projectId: LayerId | undefined,
+  ): SessionId | undefined => {
+    if (projectId === undefined || explicitDraftProjects.has(projectId)) {
+      return undefined;
+    }
+    const remembered = selectedSessionByProject.get(projectId);
+    if (remembered !== undefined) {
+      const rememberedOwner = resolveSessionOwnerProjectId(remembered);
+      const ownerMatches = rememberedOwner === undefined || rememberedOwner === projectId;
+      const existsOnServerOrLocal =
+        !hasFetchedSessionList ||
+        knownSessionsById.size === 0 ||
+        knownSessionsById.has(remembered) ||
+        locallyCreatedSessionIds.has(remembered);
+      if (ownerMatches && existsOnServerOrLocal) {
+        return remembered;
+      }
+    }
+    if (autoSelectProjectSession) {
+      return sessions[0]?.sessionId;
+    }
+    return undefined;
+  };
+
   const ensureKnownSession = (
     sessionId: SessionId,
-    options?: Readonly<{ readonly blank?: boolean; readonly touchUpdatedAt?: boolean }>,
+    options?: Readonly<{
+      readonly blank?: boolean;
+      readonly touchUpdatedAt?: boolean;
+      readonly ownerProjectId?: LayerId;
+    }>,
   ): void => {
     const existing = knownSessionsById.get(sessionId);
     const nextUpdatedAt =
       options?.touchUpdatedAt === true
         ? nextSessionUpdatedAt()
         : (existing?.updatedAt ?? nextSessionUpdatedAt());
+    const effectiveOwner =
+      options?.ownerProjectId ?? resolveSessionOwnerProjectId(sessionId, existing);
+    if (effectiveOwner !== undefined) {
+      localSessionOwnerById.set(sessionId, effectiveOwner);
+    }
     if (existing === undefined) {
-      const base = createSyntheticSessionSummary(sessionId, nextUpdatedAt);
+      const base = createSyntheticSessionSummary(
+        sessionId,
+        nextUpdatedAt,
+        undefined,
+        effectiveOwner,
+      );
       knownSessionsById.set(
         sessionId,
         options?.blank !== undefined ? { ...base, blank: options.blank } : base,
@@ -844,7 +978,7 @@ export function createStudioAgentStore(
     }
   };
 
-  const retainActiveSessionBeforeSwitch = (): void => {
+  const retainActiveSessionBeforeSwitch = (ownerProjectId?: LayerId): void => {
     if (activeSessionId === undefined) {
       return;
     }
@@ -867,8 +1001,13 @@ export function createStudioAgentStore(
     if (!knownSessionsById.has(activeSessionId)) {
       locallyCreatedSessionIds.add(activeSessionId);
     }
+    const resolvedOwner =
+      resolveSessionOwnerProjectId(activeSessionId) ??
+      ownerProjectId ??
+      workspaceFocus.activeProjectId;
     ensureKnownSession(activeSessionId, {
       ...(turnsByNumber.size > 0 ? { blank: false } : {}),
+      ...(resolvedOwner !== undefined ? { ownerProjectId: resolvedOwner } : {}),
     });
     rebuildSessionsList();
   };
@@ -1852,6 +1991,16 @@ export function createStudioAgentStore(
     );
   };
 
+  const resetConversationStreamState = (): void => {
+    stopFollow();
+    turnsByNumber = new Map();
+    currentTurnNumber = 0;
+    isStreaming = false;
+    preSendTurnCount = 0;
+    resetLiveActivity();
+    lastError = null;
+  };
+
   const refreshSessions = async (signal?: AbortSignal): Promise<void> => {
     const listFn = deps.remote.session?.list;
     if (typeof listFn !== 'function') {
@@ -1861,11 +2010,16 @@ export function createStudioAgentStore(
     if (disposed || signal?.aborted === true || !res.ok) {
       return;
     }
+    hasFetchedSessionList = true;
     const studioSessions = res.value.items.filter((item) => isStudioAgentSessionSummary(item));
     const serverIds = new Set<SessionId>();
     for (const item of studioSessions) {
       serverIds.add(item.sessionId);
       knownSessionsById.set(item.sessionId, item);
+      const serverOwner = readSessionOwnerProjectId(item);
+      if (serverOwner !== undefined) {
+        localSessionOwnerById.set(item.sessionId, serverOwner);
+      }
     }
 
     // Preserve locally created / currently active sessions that the host list hasn't indexed yet,
@@ -1880,7 +2034,76 @@ export function createStudioAgentStore(
       }
     }
 
-    if (
+    rebuildSessionsList();
+
+    const activeProjectId = workspaceFocus.activeProjectId;
+    let sessionChanged = false;
+    let projectSessionsChanged = false;
+    let shouldAttachFollow = false;
+
+    if (activeProjectId !== undefined) {
+      const remembered = selectedSessionByProject.get(activeProjectId);
+      if (remembered !== undefined) {
+        const rememberedOwner = resolveSessionOwnerProjectId(remembered);
+        if (rememberedOwner !== undefined && rememberedOwner !== activeProjectId) {
+          selectedSessionByProject.delete(activeProjectId);
+          projectSessionsChanged = true;
+        }
+      }
+
+      if (activeSessionId !== undefined) {
+        const activeOwner = resolveSessionOwnerProjectId(activeSessionId);
+        const belongsToOtherProject = activeOwner !== undefined && activeOwner !== activeProjectId;
+        const isStaleMissingSession =
+          studioSessions.length > 0 &&
+          !serverIds.has(activeSessionId) &&
+          !locallyCreatedSessionIds.has(activeSessionId) &&
+          turnsByNumber.size === 0 &&
+          followAbortController === null;
+
+        if (belongsToOtherProject || isStaleMissingSession) {
+          if (isStaleMissingSession) {
+            knownSessionsById.delete(activeSessionId);
+            rebuildSessionsList();
+          }
+          if (selectedSessionByProject.get(activeProjectId) === activeSessionId) {
+            selectedSessionByProject.delete(activeProjectId);
+            projectSessionsChanged = true;
+          }
+          resetConversationStreamState();
+          const replacement = resolveTargetSessionForProject(activeProjectId);
+          activeSessionId = replacement;
+          sessionChanged = true;
+          if (replacement !== undefined) {
+            if (selectedSessionByProject.get(activeProjectId) !== replacement) {
+              selectedSessionByProject.set(activeProjectId, replacement);
+              projectSessionsChanged = true;
+            }
+            shouldAttachFollow = true;
+          }
+        }
+      }
+
+      if (
+        activeSessionId === undefined &&
+        autoSelectProjectSession &&
+        !explicitDraftProjects.has(activeProjectId) &&
+        turnsByNumber.size === 0 &&
+        !sendingPrompt &&
+        !creatingSession
+      ) {
+        const target = resolveTargetSessionForProject(activeProjectId);
+        if (target !== undefined) {
+          activeSessionId = target;
+          if (selectedSessionByProject.get(activeProjectId) !== target) {
+            selectedSessionByProject.set(activeProjectId, target);
+            projectSessionsChanged = true;
+          }
+          sessionChanged = true;
+          shouldAttachFollow = true;
+        }
+      }
+    } else if (
       activeSessionId !== undefined &&
       studioSessions.length > 0 &&
       !serverIds.has(activeSessionId) &&
@@ -1889,13 +2112,22 @@ export function createStudioAgentStore(
       // Only drop stale persisted IDs when there are no local turns and follow hasn't started.
       if (turnsByNumber.size === 0 && followAbortController === null) {
         knownSessionsById.delete(activeSessionId);
-        activeSessionId = studioSessions[0]?.sessionId;
-        deps.onSessionChange?.(activeSessionId);
+        rebuildSessionsList();
+        activeSessionId = sessions[0]?.sessionId;
+        sessionChanged = true;
       }
     }
 
-    rebuildSessionsList();
+    if (projectSessionsChanged) {
+      emitProjectSessionsChange();
+    }
+    if (sessionChanged) {
+      deps.onSessionChange?.(activeSessionId);
+    }
     publish();
+    if (shouldAttachFollow && activeSessionId !== undefined) {
+      attachFollow(activeSessionId);
+    }
   };
 
   const refreshMediaAssets = async (signal?: AbortSignal): Promise<void> => {
@@ -1953,6 +2185,8 @@ export function createStudioAgentStore(
     options?: Readonly<{ readonly title?: string; readonly signal?: AbortSignal }>,
   ): Promise<SessionId | undefined> => {
     options?.signal?.throwIfAborted();
+    const targetProjectId = workspaceFocus.activeProjectId;
+    const targetFocusedLayerId = workspaceFocus.focusedLayerId;
     creatingSession = true;
     lastError = null;
     publish();
@@ -1961,12 +2195,8 @@ export function createStudioAgentStore(
       const res = await deps.rpc.call(
         'studio/createSession',
         {
-          ...(workspaceFocus.activeProjectId !== undefined
-            ? { activeProjectId: workspaceFocus.activeProjectId }
-            : {}),
-          ...(workspaceFocus.focusedLayerId !== undefined
-            ? { focusedLayerId: workspaceFocus.focusedLayerId }
-            : {}),
+          ...(targetProjectId !== undefined ? { activeProjectId: targetProjectId } : {}),
+          ...(targetFocusedLayerId !== undefined ? { focusedLayerId: targetFocusedLayerId } : {}),
           ...(options?.title !== undefined && options.title.trim().length > 0
             ? { title: options.title.trim() }
             : {}),
@@ -1992,15 +2222,42 @@ export function createStudioAgentStore(
         options?.title !== undefined && options.title.trim().length > 0
           ? options.title.trim()
           : undefined;
-      retainActiveSessionBeforeSwitch();
       if (explicitTitle !== undefined) {
         sessionTitleEntries.set(nextSessionId, { title: explicitTitle, source: 'event' });
       }
       locallyCreatedSessionIds.add(nextSessionId);
+      if (targetProjectId !== undefined) {
+        localSessionOwnerById.set(nextSessionId, targetProjectId);
+      }
       knownSessionsById.set(
         nextSessionId,
-        createSyntheticSessionSummary(nextSessionId, nextSessionUpdatedAt(), explicitTitle),
+        createSyntheticSessionSummary(
+          nextSessionId,
+          nextSessionUpdatedAt(),
+          explicitTitle,
+          targetProjectId,
+        ),
       );
+
+      // Guard against switching projects while `studio/createSession` was in flight:
+      // preserve ownership under `targetProjectId` without hijacking the newly active project.
+      if (workspaceFocus.activeProjectId !== targetProjectId) {
+        if (targetProjectId !== undefined) {
+          explicitDraftProjects.delete(targetProjectId);
+          selectedSessionByProject.set(targetProjectId, nextSessionId);
+          emitProjectSessionsChange();
+        }
+        rebuildSessionsList();
+        publish();
+        return undefined;
+      }
+
+      retainActiveSessionBeforeSwitch(targetProjectId);
+      if (targetProjectId !== undefined) {
+        explicitDraftProjects.delete(targetProjectId);
+        selectedSessionByProject.set(targetProjectId, nextSessionId);
+        emitProjectSessionsChange();
+      }
 
       activeSessionId = nextSessionId;
       turnsByNumber = new Map();
@@ -2026,24 +2283,33 @@ export function createStudioAgentStore(
   };
 
   const startNewConversation = (): void => {
-    if (
-      disposed ||
-      (activeSessionId === undefined &&
-        turnsByNumber.size === 0 &&
-        pendingPromptText === null &&
-        liveActivity.kind === 'idle')
-    ) {
+    if (disposed) {
       return;
     }
-    retainActiveSessionBeforeSwitch();
-    stopFollow();
+    const activeProjectId = workspaceFocus.activeProjectId;
+    if (
+      activeSessionId === undefined &&
+      turnsByNumber.size === 0 &&
+      pendingPromptText === null &&
+      liveActivity.kind === 'idle'
+    ) {
+      if (activeProjectId !== undefined) {
+        explicitDraftProjects.add(activeProjectId);
+        if (selectedSessionByProject.delete(activeProjectId)) {
+          emitProjectSessionsChange();
+        }
+      }
+      return;
+    }
+    retainActiveSessionBeforeSwitch(activeProjectId);
+    resetConversationStreamState();
     activeSessionId = undefined;
-    turnsByNumber = new Map();
-    currentTurnNumber = 0;
-    isStreaming = false;
-    preSendTurnCount = 0;
-    resetLiveActivity();
-    lastError = null;
+    if (activeProjectId !== undefined) {
+      explicitDraftProjects.add(activeProjectId);
+      if (selectedSessionByProject.delete(activeProjectId)) {
+        emitProjectSessionsChange();
+      }
+    }
     deps.onSessionChange?.(undefined);
     publish();
   };
@@ -2084,22 +2350,32 @@ export function createStudioAgentStore(
       if (activeSessionId === sessionId && followAbortController !== null) {
         return;
       }
-      retainActiveSessionBeforeSwitch();
-      stopFollow();
+      const activeProjectId = workspaceFocus.activeProjectId;
+      retainActiveSessionBeforeSwitch(activeProjectId);
+      resetConversationStreamState();
       activeSessionId = sessionId;
-      turnsByNumber = new Map();
-      currentTurnNumber = 0;
-      isStreaming = false;
-      preSendTurnCount = 0;
-      resetLiveActivity();
-      lastError = null;
+      if (activeProjectId !== undefined) {
+        explicitDraftProjects.delete(activeProjectId);
+        if (resolveSessionOwnerProjectId(sessionId) === undefined) {
+          localSessionOwnerById.set(sessionId, activeProjectId);
+        }
+        if (selectedSessionByProject.get(activeProjectId) !== sessionId) {
+          selectedSessionByProject.set(activeProjectId, sessionId);
+          emitProjectSessionsChange();
+        }
+      }
+      rebuildSessionsList();
       deps.onSessionChange?.(sessionId);
       publish();
 
       attachFollow(sessionId);
+      const selectedOwner = resolveSessionOwnerProjectId(sessionId);
       if (
-        workspaceFocus.activeProjectId !== undefined ||
-        workspaceFocus.focusedLayerId !== undefined
+        (workspaceFocus.activeProjectId !== undefined ||
+          workspaceFocus.focusedLayerId !== undefined) &&
+        (workspaceFocus.activeProjectId === undefined ||
+          selectedOwner === undefined ||
+          selectedOwner === workspaceFocus.activeProjectId)
       ) {
         void pushWorkspaceContextToHost(sessionId, workspaceFocus);
       }
@@ -2268,11 +2544,97 @@ export function createStudioAgentStore(
       if (workspaceFocusEquals(workspaceFocus, normalized)) {
         return;
       }
+
+      const prevProjectId = workspaceFocus.activeProjectId;
+      const nextProjectId = normalized.activeProjectId;
+
+      // Intra-project focus change (same activeProjectId): update focusedLayerId on the active session.
+      if (prevProjectId === nextProjectId) {
+        workspaceFocus = normalized;
+        publish();
+        if (activeSessionId !== undefined) {
+          await pushWorkspaceContextToHost(activeSessionId, normalized, signal);
+        }
+        return;
+      }
+
+      // Hydrating from unscoped -> nextProjectId when the active session is unbound or already owned by nextProjectId.
+      if (
+        prevProjectId === undefined &&
+        nextProjectId !== undefined &&
+        activeSessionId !== undefined
+      ) {
+        const currentOwner = resolveSessionOwnerProjectId(activeSessionId);
+        if (currentOwner === undefined || currentOwner === nextProjectId) {
+          if (currentOwner === undefined) {
+            localSessionOwnerById.set(activeSessionId, nextProjectId);
+          }
+          explicitDraftProjects.delete(nextProjectId);
+          let projectSessionsChanged = false;
+          if (selectedSessionByProject.get(nextProjectId) !== activeSessionId) {
+            selectedSessionByProject.set(nextProjectId, activeSessionId);
+            projectSessionsChanged = true;
+          }
+          workspaceFocus = normalized;
+          rebuildSessionsList();
+          if (projectSessionsChanged) {
+            emitProjectSessionsChange();
+          }
+          publish();
+          await pushWorkspaceContextToHost(activeSessionId, normalized, signal);
+          return;
+        }
+      }
+
+      // True Project Switch: NEVER overwrite the previous project's session ownership on the host!
+      let projectSessionsChanged = false;
+      if (activeSessionId !== undefined) {
+        retainActiveSessionBeforeSwitch(prevProjectId);
+        const ownerToSave = prevProjectId ?? resolveSessionOwnerProjectId(activeSessionId);
+        if (
+          ownerToSave !== undefined &&
+          selectedSessionByProject.get(ownerToSave) !== activeSessionId
+        ) {
+          selectedSessionByProject.set(ownerToSave, activeSessionId);
+          projectSessionsChanged = true;
+        }
+      }
+
+      const previousSessionId = activeSessionId;
+      resetConversationStreamState();
+
       workspaceFocus = normalized;
+      rebuildSessionsList();
+
+      const nextTargetSessionId = resolveTargetSessionForProject(nextProjectId);
+      activeSessionId = nextTargetSessionId;
+
+      if (
+        nextProjectId !== undefined &&
+        nextTargetSessionId !== undefined &&
+        selectedSessionByProject.get(nextProjectId) !== nextTargetSessionId
+      ) {
+        selectedSessionByProject.set(nextProjectId, nextTargetSessionId);
+        projectSessionsChanged = true;
+      }
+
+      if (projectSessionsChanged) {
+        emitProjectSessionsChange();
+      }
+      if (activeSessionId !== previousSessionId) {
+        deps.onSessionChange?.(activeSessionId);
+      }
       publish();
 
-      if (activeSessionId !== undefined) {
-        await pushWorkspaceContextToHost(activeSessionId, normalized, signal);
+      if (nextTargetSessionId !== undefined) {
+        attachFollow(nextTargetSessionId);
+        if (
+          nextProjectId !== undefined &&
+          normalized.focusedLayerId !== undefined &&
+          resolveSessionOwnerProjectId(nextTargetSessionId) === nextProjectId
+        ) {
+          await pushWorkspaceContextToHost(nextTargetSessionId, normalized, signal);
+        }
       }
     },
 
@@ -2280,6 +2642,7 @@ export function createStudioAgentStore(
       input: Readonly<StudioUploadMediaInput>,
     ): Promise<StudioMediaUploadOutcome> {
       input.signal?.throwIfAborted();
+      const targetProjectId = workspaceFocus.activeProjectId;
       uploadingMedia = true;
       lastError = null;
       publish();
@@ -2295,6 +2658,7 @@ export function createStudioAgentStore(
             ...(cleanMime !== undefined && cleanMime.length > 0 ? { mimeType: cleanMime } : {}),
             bytesBase64: input.bytesBase64,
             ...(input.tags !== undefined && input.tags.length > 0 ? { tags: [...input.tags] } : {}),
+            ...(targetProjectId !== undefined ? { projectId: targetProjectId } : {}),
           },
           input.signal,
         );

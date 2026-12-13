@@ -12,6 +12,8 @@ export interface StudioCapabilityPanelProps {
   readonly capabilityId: string;
   readonly layerKind: LayerKind;
   readonly layerId?: LayerId;
+  /** Optional owning root project ID for project-scoped asset generation inside capability panels. */
+  readonly projectId?: LayerId;
   readonly config: true | JsonObject;
   readonly inheritedConfig?: true | JsonObject;
   readonly readOnly?: boolean;

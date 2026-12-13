@@ -3072,4 +3072,336 @@ describe('features/studio-agent', () => {
       vi.useRealTimers();
     }
   });
+
+  it('strictly follows the active project across switches without overwriting previous session ownership, supports explicit blank drafts, and passes projectId on media uploads', async () => {
+    const i18nCtrl = createTavernI18nService({ initialLocale: 'zh-CN' });
+    const disposeI18n = i18nCtrl.service.registerResources({
+      namespace: 'features.studio-agent',
+      resources: { 'zh-CN': studioAgentZhCn, 'en-US': studioAgentEnUs },
+    });
+
+    const projA = makeLayer('proj-a', '项目甲', { kind: 'vrecipe' });
+    const projB = makeLayer('proj-b', '项目乙', { kind: 'vrecipe' });
+    const projC = makeLayer('proj-c', '空白项目丙', { kind: 'vrecipe' });
+    const sessionA = SessionId('vt-studio-proj-a-1');
+    const sessionB = SessionId('vt-studio-proj-b-1');
+
+    const shaA = parseCasSha256('a'.repeat(64));
+    const shaB = parseCasSha256('b'.repeat(64));
+    const shaUploadB = parseCasSha256('d'.repeat(64));
+    const mediaA: MediaAssetSummary = {
+      sha256: shaA,
+      uri: formatCasAssetUri(shaA),
+      mimeType: 'image/png',
+      sizeBytes: 128,
+      label: 'Alpha Banner',
+      tags: [],
+      createdAtMs: 1000,
+      projectIds: [projA.id],
+    };
+    const mediaB: MediaAssetSummary = {
+      sha256: shaB,
+      uri: formatCasAssetUri(shaB),
+      mimeType: 'image/png',
+      sizeBytes: 128,
+      label: 'Beta Map',
+      tags: [],
+      createdAtMs: 2000,
+      projectIds: [projB.id],
+    };
+    const uploadedMediaB: MediaAssetSummary = {
+      sha256: shaUploadB,
+      uri: formatCasAssetUri(shaUploadB),
+      mimeType: 'image/png',
+      sizeBytes: 256,
+      label: 'beta-prop.png',
+      tags: [],
+      createdAtMs: 3000,
+      projectIds: [projB.id],
+    };
+
+    const setWorkspaceContextCalls: Array<Record<string, unknown>> = [];
+    const uploadMediaCalls: Array<Record<string, unknown>> = [];
+    const followedSessionIds: SessionId[] = [];
+    const projectSessionsSnapshots: Array<Readonly<Record<string, SessionId>>> = [];
+
+    const queueA = createManualAsyncQueue<FollowFrame>();
+    const queueB = createManualAsyncQueue<FollowFrame>();
+    const serverSummaries = [
+      makeMockSummary(sessionA, {
+        title: '项目甲对话',
+        virtualismStudioSession: {
+          schemaVersion: 1,
+          activeProjectId: projA.id,
+          createdAtMs: 2000,
+        },
+      }),
+      makeMockSummary(sessionB, {
+        title: '项目乙对话',
+        virtualismStudioSession: {
+          schemaVersion: 1,
+          activeProjectId: projB.id,
+          createdAtMs: 3000,
+        },
+      }),
+    ];
+
+    const rpc = createTavernRpcClient({
+      async call(_channel, endpoint, payload) {
+        if (endpoint === 'assets/listMedia') {
+          return { ok: true, value: { media: [mediaA, mediaB] } };
+        }
+        if (endpoint === 'assets/uploadMedia') {
+          const parsed = VIRTUALISM_RPC_SCHEMAS['assets/uploadMedia'].request.parse(payload);
+          uploadMediaCalls.push(parsed);
+          return { ok: true, value: { asset: uploadedMediaB, deduplicated: false } };
+        }
+        if (endpoint === 'studio/setWorkspaceContext') {
+          const parsed =
+            VIRTUALISM_RPC_SCHEMAS['studio/setWorkspaceContext'].request.parse(payload);
+          setWorkspaceContextCalls.push(parsed);
+          return { ok: true, value: { updated: true } };
+        }
+        return { ok: false, error: { code: 'UNKNOWN', message: endpoint, details: {} } };
+      },
+    });
+
+    const remote: StudioAgentRemoteFace = {
+      session: {
+        list: async () => ({ ok: true, value: { items: serverSummaries, hasMore: false } }),
+        follow: (req) => {
+          const sid = req.address.kind === 'session' ? req.address.sessionId : sessionA;
+          followedSessionIds.push(sid);
+          const q = sid === sessionB ? queueB : queueA;
+          return q.iterable as unknown as FollowStream;
+        },
+      },
+    };
+
+    const controller = createStudioAgentStore({
+      rpc,
+      remote,
+      autoSelectProjectSession: true,
+      initialWorkspaceFocus: { activeProjectId: projA.id, focusedLayerId: projA.id },
+      onProjectSessionsChange: (byProject) => {
+        projectSessionsSnapshots.push(byProject);
+      },
+    });
+
+    try {
+      // 1. Bootstrap on Project A -> scopes sessions ONLY to [sessionA], auto-selects & follows sessionA
+      queueA.push({
+        type: 'snapshot',
+        records: [
+          { event: { type: 'turn/start', data: { turn: 1 } } },
+          {
+            event: {
+              type: 'user/message',
+              data: {
+                source: { kind: 'user' },
+                content: [{ type: 'text', text: '帮我打磨项目甲设定' }],
+              },
+            },
+          },
+          { event: { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } } },
+        ],
+      } as unknown as FollowFrame);
+
+      await controller.bootstrap();
+
+      await waitFor(() => {
+        const snap = controller.getSnapshot();
+        expect(snap.activeSessionId).toBe(sessionA);
+        expect(snap.sessions.map((s) => s.sessionId)).toEqual([sessionA]);
+        expect(snap.turns).toHaveLength(1);
+        expect(snap.turns[0]?.userText).toBe('帮我打磨项目甲设定');
+      });
+
+      // Render StudioAgentPane with Project A mediaAssetsOverride -> `@` popover shows ONLY Alpha Banner, NOT Beta Map
+      const view = render(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <StudioAgentPane
+            controller={controller}
+            catalog={[projA, projB, projC]}
+            mediaAssetsOverride={[mediaA]}
+            activeRootDraft={projA}
+            onFocusLayer={() => undefined}
+            onPreviewFrontend={() => undefined}
+            onClose={() => undefined}
+          />
+        </LocalizationProvider>,
+      );
+
+      const input = view.container.querySelector(
+        '[data-studio-agent-input="true"]',
+      ) as HTMLTextAreaElement;
+      fireEvent.change(input, { target: { value: '@cas:', selectionStart: 5 } });
+      await waitFor(() => {
+        expect(
+          view.container.querySelector(`[data-studio-mention-item="cas:${shaA}"]`),
+        ).not.toBeNull();
+        expect(view.container.querySelector(`[data-studio-mention-item="cas:${shaB}"]`)).toBeNull();
+      });
+
+      // 2. Switch to Project B -> MUST NOT call studio/setWorkspaceContext on sessionA!
+      queueB.push({
+        type: 'snapshot',
+        records: [
+          { event: { type: 'turn/start', data: { turn: 1 } } },
+          {
+            event: {
+              type: 'user/message',
+              data: {
+                source: { kind: 'user' },
+                content: [{ type: 'text', text: '构思项目乙剧情' }],
+              },
+            },
+          },
+          { event: { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } } },
+        ],
+      } as unknown as FollowFrame);
+
+      await controller.syncWorkspaceContext({
+        activeProjectId: projB.id,
+        focusedLayerId: projB.id,
+      });
+
+      await waitFor(() => {
+        const snap = controller.getSnapshot();
+        expect(snap.activeSessionId).toBe(sessionB);
+        expect(snap.sessions.map((s) => s.sessionId)).toEqual([sessionB]);
+        expect(snap.turns).toHaveLength(1);
+        expect(snap.turns[0]?.userText).toBe('构思项目乙剧情');
+      });
+
+      // Critical invariant: Project A's session was NEVER overwritten via studio/setWorkspaceContext!
+      expect(setWorkspaceContextCalls.filter((c) => c['sessionId'] === sessionA)).toEqual([]);
+
+      // Upload media while on Project B -> attaches `projectId: projB.id`
+      const uploadOutcome = await controller.uploadMediaFile({
+        fileName: 'beta-prop.png',
+        mimeType: 'image/png',
+        bytesBase64: 'iVBORw0KGgo=',
+      });
+      expect(uploadOutcome.ok).toBe(true);
+      expect(uploadMediaCalls).toHaveLength(1);
+      expect(uploadMediaCalls[0]?.['projectId']).toBe(projB.id);
+
+      // 3. Switch to brand-new Project C (no sessions) -> clean empty conversation
+      await controller.syncWorkspaceContext({
+        activeProjectId: projC.id,
+        focusedLayerId: projC.id,
+      });
+      const snapC = controller.getSnapshot();
+      expect(snapC.activeSessionId).toBeUndefined();
+      expect(snapC.sessions).toEqual([]);
+      expect(snapC.turns).toEqual([]);
+      expect(setWorkspaceContextCalls.filter((c) => c['sessionId'] === sessionA)).toEqual([]);
+
+      // 4. Switch back to Project A -> immediately restores sessionA!
+      await controller.syncWorkspaceContext({
+        activeProjectId: projA.id,
+        focusedLayerId: projA.id,
+      });
+      expect(controller.getSnapshot().activeSessionId).toBe(sessionA);
+      expect(controller.getSnapshot().sessions.map((s) => s.sessionId)).toEqual([sessionA]);
+
+      // 5. Explicit `+ 新建对话` (`startNewConversation()`) inside Project A survives `refreshSessions()`!
+      controller.startNewConversation();
+      expect(controller.getSnapshot().activeSessionId).toBeUndefined();
+      await controller.refreshSessions();
+      expect(controller.getSnapshot().activeSessionId).toBeUndefined();
+      expect(controller.getSnapshot().sessions.map((s) => s.sessionId)).toEqual([sessionA]);
+
+      // Verify per-project mapping callbacks captured both projects
+      expect(
+        projectSessionsSnapshots.some(
+          (entry) => entry[projA.id] === sessionA && entry[projB.id] === sessionB,
+        ),
+      ).toBe(true);
+      expect(followedSessionIds).toContain(sessionA);
+      expect(followedSessionIds).toContain(sessionB);
+
+      view.unmount();
+    } finally {
+      queueA.close();
+      queueB.close();
+      controller.dispose();
+      disposeI18n();
+      i18nCtrl.dispose();
+    }
+  });
+
+  it('detaches a stale legacy initialSessionId belonging to another project during refreshSessions', async () => {
+    const projA = parseLayerId('proj-legacy-a');
+    const projB = parseLayerId('proj-current-b');
+    const sessionA = SessionId('vt-studio-legacy-a');
+    const sessionB = SessionId('vt-studio-current-b');
+    const queueB = createManualAsyncQueue<FollowFrame>();
+    const setContextCalls: Array<Record<string, unknown>> = [];
+
+    const rpc = createTavernRpcClient({
+      async call(_channel, endpoint, payload) {
+        if (endpoint === 'assets/listMedia') {
+          return { ok: true, value: { media: [] } };
+        }
+        if (endpoint === 'studio/setWorkspaceContext') {
+          setContextCalls.push(
+            VIRTUALISM_RPC_SCHEMAS['studio/setWorkspaceContext'].request.parse(payload),
+          );
+          return { ok: true, value: { updated: true } };
+        }
+        return { ok: false, error: { code: 'UNKNOWN', message: endpoint, details: {} } };
+      },
+    });
+
+    const remote: StudioAgentRemoteFace = {
+      session: {
+        list: async () => ({
+          ok: true,
+          value: {
+            items: [
+              makeMockSummary(sessionA, {
+                title: 'Old Project A Chat',
+                virtualismStudioSession: {
+                  schemaVersion: 1,
+                  activeProjectId: projA,
+                  createdAtMs: 1000,
+                },
+              }),
+              makeMockSummary(sessionB, {
+                title: 'Project B Chat',
+                virtualismStudioSession: {
+                  schemaVersion: 1,
+                  activeProjectId: projB,
+                  createdAtMs: 2000,
+                },
+              }),
+            ],
+            hasMore: false,
+          },
+        }),
+        follow: () => queueB.iterable as unknown as FollowStream,
+      },
+    };
+
+    const store = createStudioAgentStore({
+      rpc,
+      remote,
+      autoSelectProjectSession: true,
+      initialSessionId: sessionA,
+      initialWorkspaceFocus: { activeProjectId: projB, focusedLayerId: projB },
+    });
+
+    try {
+      await store.bootstrap();
+      const snap = store.getSnapshot();
+      expect(snap.activeSessionId).toBe(sessionB);
+      expect(snap.sessions.map((s) => s.sessionId)).toEqual([sessionB]);
+      expect(setContextCalls).toEqual([]);
+    } finally {
+      queueB.close();
+      store.dispose();
+    }
+  });
 });

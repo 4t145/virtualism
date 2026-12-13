@@ -8,6 +8,7 @@ import {
   formatUiMention,
   isTopLevelProject,
   type LayerId,
+  type MediaAssetSummary,
   type ParsedStudioElementMention,
   type PromptLayerDef,
   type SandboxUiLayoutMode,
@@ -337,6 +338,8 @@ export function appendMentionTokenToComposer(currentText: string, rawToken: stri
 export interface StudioAgentPaneProps {
   readonly controller: StudioAgentStore;
   readonly catalog: readonly PromptLayerDef[];
+  /** Optional project-scoped media list overriding `@` mention media candidates. */
+  readonly mediaAssetsOverride?: readonly MediaAssetSummary[];
   readonly activeFolded?: FoldedLayerComposition;
   readonly activeRootDraft?: PromptLayerDef;
   readonly focusedLayer?: PromptLayerDef;
@@ -351,6 +354,7 @@ export interface StudioAgentPaneProps {
 export function StudioAgentPane({
   controller,
   catalog,
+  mediaAssetsOverride,
   activeFolded,
   activeRootDraft,
   focusedLayer: focusedLayerProp,
@@ -447,10 +451,24 @@ export function StudioAgentPane({
     return map;
   }, [catalog, activeRootDraft, focusedLayerProp]);
 
+  const scopedMediaAssets = mediaAssetsOverride ?? snapshot.mediaAssets;
+
+  const chipLookupMediaAssets = useMemo(() => {
+    if (mediaAssetsOverride === undefined) {
+      return snapshot.mediaAssets;
+    }
+    if (snapshot.mediaAssets.length === 0) {
+      return mediaAssetsOverride;
+    }
+    const seen = new Set(mediaAssetsOverride.map((item) => item.sha256));
+    const extras = snapshot.mediaAssets.filter((item) => !seen.has(item.sha256));
+    return extras.length > 0 ? [...mediaAssetsOverride, ...extras] : mediaAssetsOverride;
+  }, [mediaAssetsOverride, snapshot.mediaAssets]);
+
   const workspaceMentionContext = useMemo<StudioMentionWorkspaceContext>(
     () => ({
       catalog,
-      mediaAssets: snapshot.mediaAssets,
+      mediaAssets: scopedMediaAssets,
       ...(snapshot.imageGenConfig !== undefined ? { imageGenConfig: snapshot.imageGenConfig } : {}),
       ...(activeFolded !== undefined ? { activeFolded } : {}),
       ...(activeRootDraft !== undefined ? { activeRootDraft } : {}),
@@ -459,13 +477,24 @@ export function StudioAgentPane({
     }),
     [
       catalog,
-      snapshot.mediaAssets,
+      scopedMediaAssets,
       snapshot.imageGenConfig,
       activeFolded,
       activeRootDraft,
       focusedLayerProp,
       layerTitles,
     ],
+  );
+
+  const chipMentionContext = useMemo<StudioMentionWorkspaceContext>(
+    () =>
+      chipLookupMediaAssets === scopedMediaAssets
+        ? workspaceMentionContext
+        : {
+            ...workspaceMentionContext,
+            mediaAssets: chipLookupMediaAssets,
+          },
+    [chipLookupMediaAssets, scopedMediaAssets, workspaceMentionContext],
   );
 
   const activeAtQuery = useMemo(
@@ -946,7 +975,7 @@ export function StudioAgentPane({
       }
 
       const { mention } = segment;
-      const meta = resolveMentionChipMeta(mention, workspaceMentionContext);
+      const meta = resolveMentionChipMeta(mention, chipMentionContext);
       const kindLabel = formatFluentMessage(l10n, resolveChipKindMessageId(mention.kind));
       const chipDisplayText = formatFluentMessage(l10n, 'studio-agent-chip-label', {
         kind: kindLabel,

@@ -2818,6 +2818,8 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
     expect(parsedLegacy?.studioAgentSessionId).toBeUndefined();
 
     const studioSid = SessionId('vt-studio-persist-1');
+    const studioSidB = SessionId('vt-studio-persist-2');
+    const projectBId = parseLayerId('project-b');
     writePersistedWorkspace({
       activeRootId: legacyRootId,
       focus: { kind: 'self' },
@@ -2825,6 +2827,10 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
       explorerOpen: false,
       studioAgentOpen: true,
       studioAgentSessionId: studioSid,
+      studioAgentSessionsByRoot: {
+        [legacyRootId]: studioSid,
+        [projectBId]: studioSidB,
+      },
     });
     expect(readPersistedWorkspace()).toEqual({
       activeRootId: legacyRootId,
@@ -2833,6 +2839,10 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
       explorerOpen: false,
       studioAgentOpen: true,
       studioAgentSessionId: studioSid,
+      studioAgentSessionsByRoot: {
+        [legacyRootId]: studioSid,
+        [projectBId]: studioSidB,
+      },
     });
     clearPersistedWorkspace();
   });

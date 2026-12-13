@@ -8,6 +8,7 @@ import {
   type ImageGenRouteConfig,
   type MediaAssetSummary,
   parseCasSha256,
+  parseLayerId,
   VIRTUALISM_RPC_SCHEMAS,
 } from '@virtualism/shared';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -680,6 +681,108 @@ describe('entities/image-gen ImageGenDialog', () => {
         fireEvent.click(openSettingsBtn);
       }
       expect(onOpenSettings).toHaveBeenCalledTimes(1);
+    } finally {
+      i18n.dispose();
+    }
+  });
+
+  it('scopes fetched reference media assets by projectId and passes projectId to imageGen/generate', async () => {
+    const i18n = createImageGenTestI18n('zh-CN');
+    const projA = parseLayerId('proj-alpha');
+    const projB = parseLayerId('proj-beta');
+    const generateCalls: unknown[] = [];
+
+    const assetA: MediaAssetSummary = {
+      sha256: SHA_1,
+      uri: formatCasAssetUri(SHA_1),
+      mimeType: 'image/png',
+      sizeBytes: 128,
+      label: 'Alpha Ref',
+      tags: [],
+      createdAtMs: 1000,
+      projectIds: [projA],
+    };
+    const assetB: MediaAssetSummary = {
+      sha256: SHA_2,
+      uri: formatCasAssetUri(SHA_2),
+      mimeType: 'image/png',
+      sizeBytes: 128,
+      label: 'Beta Ref',
+      tags: [],
+      createdAtMs: 2000,
+      projectIds: [projB],
+    };
+
+    const generatedOutput: ImageGenGenerateOutput = {
+      asset: {
+        sha256: SHA_OUT,
+        uri: formatCasAssetUri(SHA_OUT),
+        mimeType: 'image/png',
+        sizeBytes: 512,
+        label: 'Generated Alpha',
+        tags: ['portrait'],
+        createdAtMs: 3000,
+        projectIds: [projA],
+      },
+      routeId: 'google-gemini',
+      protocol: 'google-gemini',
+      model: 'gemini-2.5-flash-image',
+      aspectRatio: '1:1',
+      elapsedMs: 400,
+    };
+
+    const rpc = createTavernRpcClient({
+      call: async (_channel, endpoint, payload) => {
+        if (endpoint === 'imageGen/getConfig') {
+          return { ok: true, value: makeInitialSnapshot() };
+        }
+        if (endpoint === 'assets/listMedia') {
+          return { ok: true, value: { media: [assetA, assetB] } };
+        }
+        if (endpoint === 'imageGen/generate') {
+          const parsed = VIRTUALISM_RPC_SCHEMAS['imageGen/generate'].request.parse(payload);
+          generateCalls.push(parsed);
+          return { ok: true, value: generatedOutput };
+        }
+        return { ok: false, error: { code: 'UNUSED', message: endpoint, details: {} } };
+      },
+    });
+
+    try {
+      render(
+        <LocalizationProvider l10n={i18n.l10n}>
+          <ImageGenDialog
+            open={true}
+            onOpenChange={() => undefined}
+            rpc={rpc}
+            projectId={projA}
+            initialPrompt="Lantern portrait"
+            defaultTags={['portrait']}
+          />
+        </LocalizationProvider>,
+      );
+
+      await waitFor(() => {
+        expect(document.querySelector(`[data-image-gen-ref-chip="${SHA_1}"]`)).not.toBeNull();
+      });
+      // Asset owned by projB must be filtered out when projectId is projA
+      expect(document.querySelector(`[data-image-gen-ref-chip="${SHA_2}"]`)).toBeNull();
+
+      const submitBtn = document.querySelector('[data-image-gen-submit-btn="true"]');
+      expect(submitBtn instanceof HTMLButtonElement).toBe(true);
+      if (submitBtn instanceof HTMLButtonElement) {
+        fireEvent.click(submitBtn);
+      }
+
+      await waitFor(() => {
+        expect(generateCalls).toHaveLength(1);
+      });
+      expect(generateCalls[0]).toEqual({
+        prompt: 'Lantern portrait',
+        aspectRatio: '1:1',
+        tags: ['portrait'],
+        projectId: projA,
+      });
     } finally {
       i18n.dispose();
     }

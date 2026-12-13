@@ -6,6 +6,7 @@ import {
   formatCasAssetUri,
   parseCasSha256,
   parseCharacterId,
+  parseScenarioId,
   type SandboxUiSurfaceDef,
   SessionId,
   VIRTUALISM_RPC_SCHEMAS,
@@ -1461,6 +1462,47 @@ describe('widgets/story-stage orthogonal state machine & i18n parity', () => {
           tags: ['sandbox-stage'],
         },
       ]);
+
+      // When scenarioId is a valid LayerId, StoryStageWidget forwards it as projectId
+      const scopedData: StoryRenderData = {
+        ...enabledData,
+        scenarioId: parseScenarioId('changan-lantern-case'),
+      };
+      const scopedView = render(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <TavernShellProvider value={shellValue}>
+            <StoryStageWidget data={scopedData} actions={actions} parts={parts} />
+          </TavernShellProvider>
+        </LocalizationProvider>,
+      );
+      const scopedIframe = scopedView.container.querySelector('iframe');
+      const scopedWin = { postMessage: vi.fn() };
+      if (scopedIframe !== null) {
+        Object.defineProperty(scopedIframe, 'contentWindow', {
+          configurable: true,
+          value: scopedWin,
+        });
+      }
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          source: scopedWin as unknown as MessageEventSource,
+          data: {
+            type: 'virtualism:generate-image',
+            requestId: 'stage-gen-2',
+            prompt: 'ChangAn market at dusk',
+          },
+        }),
+      );
+      await waitFor(() => {
+        expect(rpcPayloads).toHaveLength(2);
+      });
+      expect(rpcPayloads[1]).toEqual({
+        prompt: 'watercolor anime\n\nChangAn market at dusk',
+        aspectRatio: '16:9',
+        routeId: 'local-comfyui',
+        projectId: 'changan-lantern-case',
+        tags: ['sandbox-stage'],
+      });
     } finally {
       globalThis.fetch = originalFetch;
       disposeStage();
