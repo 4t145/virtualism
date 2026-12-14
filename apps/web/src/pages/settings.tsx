@@ -501,7 +501,7 @@ export function SettingsPage() {
   };
 
   const buildAccountClientMeta = () => ({
-    version: '0.1.0',
+    version: '0.0.2',
     locale: i18n.getSnapshot().locale,
     timezoneOffsetSeconds: -new Date().getTimezoneOffset() * 60,
   });

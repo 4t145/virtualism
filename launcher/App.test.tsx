@@ -2939,7 +2939,7 @@ function makeManifestJson(
     version: '0.2.0',
     buildId: '2222222222222222',
     depsHash: 'dddddddddddddddd',
-    minLauncherVersion: '0.1.0',
+    minLauncherVersion: '0.0.1',
     bundleFileName: 'virtualism-app-bundle.tar.gz',
     bundleUrl:
       'https://github.com/4t145/virtualism/releases/latest/download/virtualism-app-bundle.tar.gz',

@@ -29,7 +29,7 @@ const LAUNCHER_MANIFEST_PATH = path.join(LAUNCHER_DIR, 'nsh.json');
 const ICON_SIZES = [256, 64, 48, 32, 16];
 const WINDOWS_LANG_EN_US = 1033;
 const WINDOWS_CODEPAGE_UNICODE = 1200;
-const MIN_COMPATIBLE_LAUNCHER_VERSION = '0.1.0';
+const MIN_COMPATIBLE_LAUNCHER_VERSION = '0.0.2';
 const MAX_RELEASE_FILE_COUNT = 350;
 const MAX_ARCHIVE_BYTES = 25 * 1024 * 1024;
 const DEFAULT_SMOKE_NPM_REGISTRY = 'https://registry.npmmirror.com';
@@ -113,10 +113,10 @@ function runCommandOrThrow(command, args, options = {}) {
 
 function parseLauncherVersion() {
   const manifest = JSON.parse(fs.readFileSync(LAUNCHER_MANIFEST_PATH, 'utf8'));
-  const raw = typeof manifest.version === 'string' ? manifest.version.trim() : '0.1.0';
+  const raw = typeof manifest.version === 'string' ? manifest.version.trim() : '0.0.2';
   const match = /^(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?/.exec(raw);
   if (match === null) {
-    return { major: 0, minor: 1, patch: 0, build: 0, semver: '0.1.0', text: '0.1.0.0' };
+    return { major: 0, minor: 0, patch: 2, build: 0, semver: '0.0.2', text: '0.0.2.0' };
   }
   const major = Number.parseInt(match[1] ?? '0', 10);
   const minor = Number.parseInt(match[2] ?? '1', 10);
