@@ -3622,6 +3622,17 @@ describe('features/studio-agent', () => {
         ).not.toBeNull();
       });
 
+      // Diffs are collapsed by default to avoid scaring non-technical creators; clicking expands them
+      expect(view.container.querySelector('[data-studio-tool-diff="ui/style.css"]')).toBeNull();
+      const toggleDiffBtn = view.container.querySelector(
+        '[data-studio-toggle-tool-diff="edit-css-1"]',
+      );
+      expect(toggleDiffBtn instanceof HTMLButtonElement).toBe(true);
+      if (toggleDiffBtn instanceof HTMLButtonElement) {
+        fireEvent.click(toggleDiffBtn);
+      }
+      expect(view.container.querySelector('[data-studio-tool-diff="ui/style.css"]')).not.toBeNull();
+
       const openIdeBtn = view.container.querySelector('[data-studio-open-file-ide="ui/style.css"]');
       if (openIdeBtn instanceof HTMLButtonElement) {
         fireEvent.click(openIdeBtn);

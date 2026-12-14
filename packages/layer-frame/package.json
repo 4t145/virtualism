@@ -1,6 +1,6 @@
 {
   "name": "@virtualism/layer-frame",
-  "version": "0.0.2",
+  "version": "0.0.3",
   "description": "Virtualism standard library narrative frame layer",
   "private": true,
   "license": "Apache-2.0",

@@ -153,3 +153,6 @@ studio-agent-chip-kind-image-model = 生图模型
 studio-agent-chip-label = { $kind } · { $label }
 studio-agent-chip-jump-aria = 跳转到 { $kind }：{ $label }（{ $canonical }）
 studio-agent-user-mention-layer-aria = 查看图层 { $id }
+studio-agent-tool-show-diff-btn = 查看改动详情
+studio-agent-tool-hide-diff-btn = 收起改动详情
+studio-agent-tool-open-file-visual = 在右侧画布查看

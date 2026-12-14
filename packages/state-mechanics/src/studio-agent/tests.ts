@@ -1834,7 +1834,10 @@ describe('VirtualismStudioAgent, scoped Studio tools, and multimodal hydration',
 
   it('documents file-first directory layout, multi-file ui/, and relative assets/ art direction in Studio Architect prompt', () => {
     const prompt = buildStudioArchitectSystemPrompt();
+    expect(prompt).toContain('<story_decomposition_specification>');
+    expect(prompt).toContain('Open Engineer Extension Boundary');
     expect(prompt).toContain('<workspace_directory_architecture>');
+    expect(prompt).toContain('triggers/<id>.md');
     expect(prompt).toContain('studio_edit_file');
     expect(prompt).toContain('studio_write_file');
     expect(prompt).toContain('ui/index.html');

@@ -97,6 +97,14 @@ import { StudioExplorerPane } from './ui/studio-explorer-pane.tsx';
 import { StudioHeaderBar } from './ui/studio-header-bar.tsx';
 
 describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', () => {
+  function switchToEngineeringIde(container: HTMLElement): void {
+    const btn = container.querySelector('[data-studio-view-mode="engineering"]');
+    if (!(btn instanceof HTMLElement)) {
+      throw new Error('Expected Engineering IDE toggle button');
+    }
+    fireEvent.click(btn);
+  }
+
   const loreLayer: PromptLayerDef = {
     id: parseLayerId('mistport-lore'),
     version: '1.0.0',
@@ -1599,6 +1607,13 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
         'en-US': promptLanesEnUs,
       },
     });
+    const disposeAgentI18n = i18nCtrl.service.registerResources({
+      namespace: 'features.studio-agent',
+      resources: {
+        'zh-CN': studioAgentZhCn,
+        'en-US': studioAgentEnUs,
+      },
+    });
     const themeCtrl = createTavernThemeService({ initialPreference: 'dark' });
     const a2ui: TavernA2UIService = {
       getSnapshot: () => ({ revision: 0, componentNames: [] }),
@@ -1660,6 +1675,8 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
           }),
         }),
       );
+      expect(view.container.querySelector('[data-agentic-studio-view="true"]')).not.toBeNull();
+      switchToEngineeringIde(view.container);
 
       // 1. Self layer cards show ZERO `#500` numeric order badges and omit slot badges on default `body`
       const selfBodyCard = await waitFor(() => {
@@ -1888,6 +1905,8 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
 
       view.unmount();
     } finally {
+      clearPersistedWorkspace();
+      disposeAgentI18n();
       disposeLanesI18n();
       disposeBundleI18n();
       i18nCtrl.dispose();
@@ -1904,6 +1923,10 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
     const disposeHudI18n = i18nCtrl.service.registerResources({
       namespace: 'entities.sandbox-hud',
       resources: { 'en-US': sandboxHudEnUs, 'zh-CN': sandboxHudZhCn },
+    });
+    const disposeAgentI18n = i18nCtrl.service.registerResources({
+      namespace: 'features.studio-agent',
+      resources: { 'en-US': studioAgentEnUs, 'zh-CN': studioAgentZhCn },
     });
     const themeCtrl = createTavernThemeService({
       initialPreference: 'dark',
@@ -2269,6 +2292,7 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
 
       view.unmount();
     } finally {
+      disposeAgentI18n();
       disposeHudI18n();
       disposeLanesI18n();
       i18nCtrl.dispose();
@@ -2285,6 +2309,10 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
     const disposeHudI18n = i18nCtrl.service.registerResources({
       namespace: 'entities.sandbox-hud',
       resources: { 'en-US': sandboxHudEnUs, 'zh-CN': sandboxHudZhCn },
+    });
+    const disposeAgentI18n = i18nCtrl.service.registerResources({
+      namespace: 'features.studio-agent',
+      resources: { 'en-US': studioAgentEnUs, 'zh-CN': studioAgentZhCn },
     });
     const themeCtrl = createTavernThemeService({ initialPreference: 'dark' });
     const rpc = createTavernRpcClient({
@@ -2395,6 +2423,7 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
 
       view.unmount();
     } finally {
+      disposeAgentI18n();
       disposeHudI18n();
       disposeLanesI18n();
       i18nCtrl.dispose();
@@ -2416,6 +2445,10 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
     const disposeHudI18n = i18nCtrl.service.registerResources({
       namespace: 'entities.sandbox-hud',
       resources: { 'en-US': sandboxHudEnUs, 'zh-CN': sandboxHudZhCn },
+    });
+    const disposeAgentI18n = i18nCtrl.service.registerResources({
+      namespace: 'features.studio-agent',
+      resources: { 'en-US': studioAgentEnUs, 'zh-CN': studioAgentZhCn },
     });
     const themeCtrl = createTavernThemeService({ initialPreference: 'dark' });
     const studioService = createTavernStudioService();
@@ -2527,6 +2560,7 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
           }),
         }),
       );
+      switchToEngineeringIde(view.container);
 
       // 1. Header bar displays `UI Preview` button whenever `folded.sandboxUi` exists
       const headerPreviewBtn = await waitFor(() => {
@@ -2668,6 +2702,7 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
 
       view.unmount();
     } finally {
+      disposeAgentI18n();
       disposeHudI18n();
       disposeBundleI18n();
       disposeLanesI18n();
@@ -3161,6 +3196,10 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
       namespace: 'features.bundle-import',
       resources: { 'zh-CN': bundleImportZhCn, 'en-US': bundleImportEnUs },
     });
+    const disposeAgentI18n = i18nCtrl.service.registerResources({
+      namespace: 'features.studio-agent',
+      resources: { 'zh-CN': studioAgentZhCn, 'en-US': studioAgentEnUs },
+    });
     const studioService = createTavernStudioService();
     const liveSession = createTavernLiveSessionBridge();
     const a2ui = {
@@ -3257,6 +3296,7 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
           }),
         }),
       );
+      switchToEngineeringIde(view.container);
 
       const titleInput = await waitFor(() => {
         const el = view.container.querySelector('[data-studio-inline-title="true"]');
@@ -3315,6 +3355,7 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
       view.unmount();
     } finally {
       clearPersistedWorkspace();
+      disposeAgentI18n();
       disposeBundleI18n();
       disposeLanesI18n();
       i18nCtrl.dispose();
@@ -3408,6 +3449,7 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
           }),
         }),
       );
+      switchToEngineeringIde(view.container);
 
       const headerBar = await waitFor(() => {
         const el = view.container.querySelector('[data-studio-header-bar="true"]');
@@ -3511,6 +3553,7 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
           }),
         }),
       );
+      switchToEngineeringIde(remountedView.container);
 
       await waitFor(() => {
         expect(
@@ -3859,6 +3902,7 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
           }),
         }),
       );
+      switchToEngineeringIde(view.container);
 
       const foldedBeforeExtract = store.getSnapshot().folded;
 
@@ -4114,6 +4158,7 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
         );
 
       const view1 = renderBoard();
+      switchToEngineeringIde(view1.container);
 
       // 1. Click dedicated FolderPlus toolbar button in `My Projects`
       const quickFolderBtn = await waitFor(() => {

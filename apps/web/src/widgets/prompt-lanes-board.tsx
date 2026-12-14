@@ -300,10 +300,13 @@ export function PromptLanesBoardWidget({
     readPersistedWorkspace(),
   );
   const [studioViewMode, setStudioViewMode] = useState<StudioViewMode>(
-    () => initialPersisted?.studioViewMode ?? 'engineering',
+    () => initialPersisted?.studioViewMode ?? 'agentic',
   );
   const [engineeringNavMode, setEngineeringNavMode] = useState<EngineeringWorkbenchNavMode>(
     () => initialPersisted?.engineeringNavMode ?? 'layers',
+  );
+  const [agenticTreeCollapsed, setAgenticTreeCollapsed] = useState<boolean>(
+    () => initialPersisted?.agenticTreeCollapsed ?? false,
   );
   const [explorerOpen, setExplorerOpen] = useState<boolean>(true);
   const [stackWorkbenchOpen, setStackWorkbenchOpen] = useState<boolean>(true);
@@ -456,17 +459,6 @@ export function PromptLanesBoardWidget({
     };
   }, [studioAgentController]);
 
-  useEffect(() => {
-    if (!studioAgentOpen && studioViewMode !== 'agentic') {
-      return undefined;
-    }
-    const controller = new AbortController();
-    void studioAgentController.bootstrap(controller.signal);
-    return () => {
-      controller.abort();
-    };
-  }, [studioAgentOpen, studioViewMode, studioAgentController]);
-
   const hasHydratedWorkspace = catalogLoaded || !state.activeWork.isNew || layers.length > 0;
   const studioActiveProjectId: LayerId | undefined = hasHydratedWorkspace
     ? state.activeWork.draft.id.length > 0
@@ -481,11 +473,26 @@ export function PromptLanesBoardWidget({
         : studioActiveProjectId;
 
   useEffect(() => {
+    if (!hasHydratedWorkspace) {
+      return undefined;
+    }
     void studioAgentController.syncWorkspaceContext({
       ...(studioActiveProjectId !== undefined ? { activeProjectId: studioActiveProjectId } : {}),
       ...(studioFocusedLayerId !== undefined ? { focusedLayerId: studioFocusedLayerId } : {}),
     });
-  }, [studioAgentController, studioActiveProjectId, studioFocusedLayerId]);
+    return undefined;
+  }, [hasHydratedWorkspace, studioAgentController, studioActiveProjectId, studioFocusedLayerId]);
+
+  useEffect(() => {
+    if (!hasHydratedWorkspace || (!studioAgentOpen && studioViewMode !== 'agentic')) {
+      return undefined;
+    }
+    const controller = new AbortController();
+    void studioAgentController.bootstrap(controller.signal);
+    return () => {
+      controller.abort();
+    };
+  }, [hasHydratedWorkspace, studioAgentOpen, studioViewMode, studioAgentController]);
 
   const activeDraftIsProject = isTopLevelProject(state.activeWork.draft);
   const activeUnitScope = activeDraftIsProject ? 'project' : 'module';
@@ -864,6 +871,7 @@ export function PromptLanesBoardWidget({
       activeTab: state.activePrimitiveTab,
       studioViewMode,
       engineeringNavMode,
+      agenticTreeCollapsed,
       studioAgentOpen,
       ...(studioAgentSessionId !== undefined ? { studioAgentSessionId } : {}),
       ...(Object.keys(studioAgentSessionsByRoot).length > 0 ? { studioAgentSessionsByRoot } : {}),
@@ -881,6 +889,7 @@ export function PromptLanesBoardWidget({
     state.activePrimitiveTab,
     studioViewMode,
     engineeringNavMode,
+    agenticTreeCollapsed,
     studioAgentOpen,
     studioAgentSessionId,
     studioAgentSessionsByRoot,
@@ -1878,7 +1887,9 @@ export function PromptLanesBoardWidget({
       {studioViewMode === 'agentic' ? (
         <AgenticStudioView
           studioAgentController={studioAgentController}
+          algebraStore={store}
           filesStore={filesStore}
+          rpc={rpc}
           catalog={state.catalog}
           activeRootDraft={state.activeWork.draft}
           focusedLayer={focusedBaseLayer ?? focusedEditableLayer}
@@ -1886,7 +1897,9 @@ export function PromptLanesBoardWidget({
           projectMediaAssets={projectMediaAssets}
           layerTitles={layerTitles}
           creatingProject={creatingItem}
+          treeCollapsed={agenticTreeCollapsed}
           {...(pendingComposerInject !== undefined ? { pendingComposerInject } : {})}
+          onToggleTreeCollapsed={() => setAgenticTreeCollapsed((prev) => !prev)}
           onSelectProject={handleOpenLayer}
           onCreateProject={async () => {
             await createAndPersistRootLayer('vrecipe');

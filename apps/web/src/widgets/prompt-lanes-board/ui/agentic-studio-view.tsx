@@ -1,81 +1,42 @@
 import { useLocalization } from '@fluent/react';
 import {
   type FoldedLayerComposition,
-  formatActorMention,
-  formatCasMention,
-  formatFileMention,
   isTopLevelProject,
   type LayerId,
   type MediaAssetSummary,
   type ParsedStudioElementMention,
   type PromptLayerDef,
-  readCastCapability,
-  readOpeningsCapability,
+  parseWorkspaceRelPath,
   type SandboxUiSurfaceDef,
+  tryParseWorkspaceRelPath,
   type WorkspaceEntryNode,
+  type WorkspaceRelPath,
 } from '@virtualism/shared';
-import {
-  BookOpen,
-  Code2,
-  Database,
-  FileCode2,
-  FolderKanban,
-  Image as ImageIcon,
-  ImagePlus,
-  LayoutPanelTop,
-  Plus,
-  Sparkles,
-  User,
-} from 'lucide-react';
-import { type ChangeEvent, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { ImageGenDialog } from '../../../entities/image-gen.ts';
+import { FolderKanban, Plus } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import {
   type StudioAgentComposerInject,
   StudioAgentPane,
   type StudioAgentStore,
 } from '../../../features/studio-agent.ts';
-import { formatFluentAttribute, formatFluentMessage } from '../../../shared/i18n.ts';
-import { resolveCasAssetUrl } from '../../../shared/rpc-client.ts';
+import { formatFluentMessage } from '../../../shared/i18n.ts';
+import type { TavernRpcClient } from '../../../shared/rpc-client.ts';
 import {
-  Badge,
   Button,
-  cn,
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
 } from '../../../shared/ui.ts';
+import type { LayerAlgebraWorkbenchStore } from '../model/layer-algebra-store.ts';
+import {
+  buildSemanticWorkspaceIndex,
+  pickDefaultAgenticSelectedPath,
+} from '../model/semantic-file-lens.ts';
 import type { WorkspaceFilesStore } from '../model/workspace-files-store.ts';
-import { AiReferenceButton } from './ai-reference-button.tsx';
-import { SandboxPreviewWorkbench } from './sandbox-preview-workbench.tsx';
-
-type AgenticCanvasTab = 'stage' | 'gallery' | 'files';
-
-interface FlatWorkspaceFileItem {
-  readonly relPath: string;
-  readonly role: string;
-  readonly sizeBytes: number;
-}
-
-function collectFlatFiles(nodes: readonly WorkspaceEntryNode[]): readonly FlatWorkspaceFileItem[] {
-  const out: FlatWorkspaceFileItem[] = [];
-  const visit = (list: readonly WorkspaceEntryNode[]) => {
-    for (const entry of list) {
-      if (entry.kind === 'directory') {
-        visit(entry.children);
-      } else {
-        out.push({
-          relPath: entry.relPath,
-          role: entry.role,
-          sizeBytes: entry.sizeBytes,
-        });
-      }
-    }
-  };
-  visit(nodes);
-  return out;
-}
+import { AgenticSemanticTreePane } from './agentic-semantic-tree.tsx';
+import { AgenticVisualCanvas } from './agentic-visual-canvas.tsx';
 
 async function encodeFileToBase64(file: File): Promise<string> {
   const buffer = await file.arrayBuffer();
@@ -89,9 +50,30 @@ async function encodeFileToBase64(file: File): Promise<string> {
   return btoa(parts.join(''));
 }
 
+function findFileNodeInTree(
+  nodes: readonly WorkspaceEntryNode[],
+  targetPath: WorkspaceRelPath,
+): Extract<WorkspaceEntryNode, { readonly kind: 'file' }> | undefined {
+  for (const node of nodes) {
+    if (node.kind === 'file') {
+      if (node.relPath === targetPath) {
+        return node;
+      }
+    } else {
+      const found = findFileNodeInTree(node.children, targetPath);
+      if (found !== undefined) {
+        return found;
+      }
+    }
+  }
+  return undefined;
+}
+
 export interface AgenticStudioViewProps {
   readonly studioAgentController: StudioAgentStore;
+  readonly algebraStore: LayerAlgebraWorkbenchStore;
   readonly filesStore: WorkspaceFilesStore;
+  readonly rpc?: Pick<TavernRpcClient, 'call'>;
   readonly catalog: readonly PromptLayerDef[];
   readonly activeRootDraft: PromptLayerDef;
   readonly focusedLayer?: PromptLayerDef;
@@ -99,20 +81,30 @@ export interface AgenticStudioViewProps {
   readonly projectMediaAssets: readonly MediaAssetSummary[];
   readonly layerTitles: ReadonlyMap<LayerId, string>;
   readonly creatingProject: boolean;
+  readonly treeCollapsed?: boolean;
   readonly pendingComposerInject?: StudioAgentComposerInject;
+  readonly onToggleTreeCollapsed?: () => void;
   readonly onSelectProject: (layerId: LayerId) => void;
   readonly onCreateProject: () => Promise<void>;
   readonly onPreviewFrontend: (layerId: LayerId) => void;
   readonly onOpenFullFrontendPreview: (surface: SandboxUiSurfaceDef) => void;
-  readonly onOpenFileInIde: (filePath: string) => void;
+  readonly onOpenFileInIde?: (filePath: string) => void;
   readonly onNavigateToMention: (mention: ParsedStudioElementMention) => void;
   readonly onInjectPrompt: (text: string, mode?: 'replace' | 'append-mention') => void;
   readonly onOpenSettings: () => void;
 }
 
+/**
+ * Zero-Scare 3-Column Agentic Studio View:
+ * - Leftmost: Project switcher + Studio AI Architect conversation
+ * - Middle: Collapsible 1:1 Isomorphic Semantic File Tree (human titles, zero intimidating extensions)
+ * - Rightmost: Dedicated zero-code visual editor / live interactive stage / 4-tier fallback card for every file
+ */
 export function AgenticStudioView({
   studioAgentController,
+  algebraStore,
   filesStore,
+  rpc,
   catalog,
   activeRootDraft,
   focusedLayer,
@@ -120,12 +112,13 @@ export function AgenticStudioView({
   projectMediaAssets,
   layerTitles,
   creatingProject,
+  treeCollapsed: controlledTreeCollapsed,
   pendingComposerInject,
+  onToggleTreeCollapsed,
   onSelectProject,
   onCreateProject,
   onPreviewFrontend,
   onOpenFullFrontendPreview,
-  onOpenFileInIde,
   onNavigateToMention,
   onInjectPrompt,
   onOpenSettings,
@@ -136,24 +129,81 @@ export function AgenticStudioView({
     filesStore.getSnapshot,
     filesStore.getSnapshot,
   );
-  const [rightTab, setRightTab] = useState<AgenticCanvasTab>('stage');
-  const [imageGenOpen, setImageGenOpen] = useState(false);
-  const uploadInputRef = useRef<HTMLInputElement | null>(null);
+  const [uncontrolledCollapsed, setUncontrolledCollapsed] = useState(false);
+  const [selectedPath, setSelectedPath] = useState<WorkspaceRelPath | undefined>(undefined);
+
+  const treeCollapsed = controlledTreeCollapsed ?? uncontrolledCollapsed;
+  const handleToggleCollapsed = useCallback(() => {
+    if (onToggleTreeCollapsed !== undefined) {
+      onToggleTreeCollapsed();
+    } else {
+      setUncontrolledCollapsed((prev) => !prev);
+    }
+  }, [onToggleTreeCollapsed]);
 
   const projects = useMemo(() => catalog.filter((item) => isTopLevelProject(item)), [catalog]);
+
   const workspaceTree = filesSnap.unitSnapshot?.tree ?? [];
-  const allFlatFiles = useMemo(() => collectFlatFiles(workspaceTree), [workspaceTree]);
-  const castActors = useMemo(
-    () => Object.values(readCastCapability(folded.capabilities).actors),
-    [folded.capabilities],
+  const sourceMap = filesSnap.unitSnapshot?.sourceMap;
+
+  const semanticIndex = useMemo(
+    () =>
+      buildSemanticWorkspaceIndex({
+        draftLayer: activeRootDraft,
+        folded,
+        ...(sourceMap !== undefined ? { sourceMap } : {}),
+      }),
+    [activeRootDraft, folded, sourceMap],
   );
-  const openings = useMemo(
-    () => readOpeningsCapability(folded.capabilities),
-    [folded.capabilities],
+
+  const defaultSelectedPath = useMemo(
+    () => pickDefaultAgenticSelectedPath(workspaceTree, sourceMap),
+    [workspaceTree, sourceMap],
   );
-  const stateFieldKeys = useMemo(
-    () => Object.keys(folded.stateContract?.fields ?? {}),
-    [folded.stateContract],
+
+  // Reset or keep valid selection across project switches and file deletions
+  useEffect(() => {
+    if (selectedPath !== undefined) {
+      const stillExists =
+        findFileNodeInTree(workspaceTree, selectedPath) !== undefined ||
+        selectedPath === 'project.yaml' ||
+        selectedPath === 'layer.yaml';
+      if (stillExists) {
+        return;
+      }
+    }
+    setSelectedPath(defaultSelectedPath);
+  }, [workspaceTree, selectedPath, defaultSelectedPath]);
+
+  const effectiveSelectedPath: WorkspaceRelPath | undefined =
+    selectedPath ??
+    defaultSelectedPath ??
+    (folded.sandboxUi?.entryPath !== undefined
+      ? folded.sandboxUi.entryPath
+      : parseWorkspaceRelPath(isTopLevelProject(activeRootDraft) ? 'project.yaml' : 'layer.yaml'));
+
+  const selectedTreeNode = useMemo(
+    () =>
+      effectiveSelectedPath !== undefined
+        ? findFileNodeInTree(workspaceTree, effectiveSelectedPath)
+        : undefined,
+    [workspaceTree, effectiveSelectedPath],
+  );
+
+  const activePresentation = useMemo(
+    () =>
+      effectiveSelectedPath !== undefined
+        ? semanticIndex.resolveFile(effectiveSelectedPath, {
+            ...(selectedTreeNode?.mimeType !== undefined
+              ? { mimeType: selectedTreeNode.mimeType }
+              : {}),
+            ...(selectedTreeNode?.assetUri !== undefined
+              ? { assetUri: selectedTreeNode.assetUri }
+              : {}),
+            ...(selectedTreeNode !== undefined ? { isBinary: selectedTreeNode.isBinary } : {}),
+          })
+        : undefined,
+    [semanticIndex, effectiveSelectedPath, selectedTreeNode],
   );
 
   const projectDisplayTitle =
@@ -161,28 +211,97 @@ export function AgenticStudioView({
       ? activeRootDraft.title.trim()
       : formatFluentMessage(l10n, 'lanes-studio-untitled-layer');
 
-  const handleUploadAsset = async (event: ChangeEvent<HTMLInputElement>): Promise<void> => {
-    const file = event.target.files?.[0];
-    event.target.value = '';
-    if (file === undefined) {
-      return;
+  const handleSelectRawPath = useCallback((rawPath: string): void => {
+    const cleaned = rawPath.trim().replace(/^\.\//, '');
+    const parsed = tryParseWorkspaceRelPath(cleaned);
+    if (parsed !== undefined) {
+      setSelectedPath(parsed);
     }
-    const cleanName =
-      file.name.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'upload.png';
-    const base64 = await encodeFileToBase64(file);
-    const ok = await filesStore.uploadBinaryFile(`assets/uploads/${cleanName}`, base64, file.type);
-    if (ok) {
-      void studioAgentController.refreshMediaAssets();
-    }
-  };
+  }, []);
+
+  const handleUploadAssetFile = useCallback(
+    async (file: File): Promise<void> => {
+      const cleanName =
+        file.name.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'asset.png';
+      const targetRel = parseWorkspaceRelPath(`assets/uploads/${cleanName}`);
+      const base64 = await encodeFileToBase64(file);
+      const ok = await filesStore.uploadBinaryFile(targetRel, base64, file.type);
+      if (ok) {
+        setSelectedPath(targetRel);
+        void studioAgentController.refreshMediaAssets();
+      }
+    },
+    [filesStore, studioAgentController],
+  );
+
+  const handleNavigateMentionInAgentic = useCallback(
+    (mention: ParsedStudioElementMention): void => {
+      if (mention.kind === 'file') {
+        setSelectedPath(mention.relPath);
+        return;
+      }
+      if (mention.kind === 'ui' && folded.sandboxUi?.entryPath !== undefined) {
+        setSelectedPath(folded.sandboxUi.entryPath);
+        return;
+      }
+      if (mention.kind === 'actor' && sourceMap?.actors[mention.characterId] !== undefined) {
+        const actorPath = sourceMap.actors[mention.characterId];
+        if (actorPath !== undefined) {
+          setSelectedPath(actorPath);
+          return;
+        }
+      }
+      if (mention.kind === 'opening' && sourceMap?.openings[mention.openingId] !== undefined) {
+        const openPath = sourceMap.openings[mention.openingId];
+        if (openPath !== undefined) {
+          setSelectedPath(openPath);
+          return;
+        }
+      }
+      if (mention.kind === 'section' && sourceMap?.sections[mention.targetId] !== undefined) {
+        const secPath = sourceMap.sections[mention.targetId];
+        if (secPath !== undefined) {
+          setSelectedPath(secPath);
+          return;
+        }
+      }
+      if (mention.kind === 'trigger' && sourceMap?.triggers[mention.targetId] !== undefined) {
+        const trigPath = sourceMap.triggers[mention.targetId];
+        if (trigPath !== undefined) {
+          setSelectedPath(trigPath);
+          return;
+        }
+      }
+      if (mention.kind === 'table' && sourceMap?.tables[mention.tableKey] !== undefined) {
+        const tablePath = sourceMap.tables[mention.tableKey];
+        if (tablePath !== undefined) {
+          setSelectedPath(tablePath);
+          return;
+        }
+      }
+      if (mention.kind === 'script' && sourceMap?.scripts[mention.scriptId] !== undefined) {
+        const scriptPath = sourceMap.scripts[mention.scriptId];
+        if (scriptPath !== undefined) {
+          setSelectedPath(scriptPath);
+          return;
+        }
+      }
+      if (mention.kind === 'state' && sourceMap?.statePath !== undefined) {
+        setSelectedPath(sourceMap.statePath);
+        return;
+      }
+      onNavigateToMention(mention);
+    },
+    [folded.sandboxUi, sourceMap, onNavigateToMention],
+  );
 
   return (
     <div
       data-agentic-studio-view="true"
       className="flex min-h-0 flex-1 overflow-hidden bg-surface-canvas"
     >
-      {/* Left Column: Project Switcher + Full-Height Studio Architect Conversation */}
-      <div className="flex h-full min-h-0 w-[400px] shrink-0 flex-col xl:w-[460px]">
+      {/* ① Leftmost Column: Project Switcher + Primary AI Architect Conversation */}
+      <div className="flex h-full min-h-0 w-[380px] shrink-0 flex-col xl:w-[430px]">
         <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-r border-b border-border-subtle bg-surface-elevated/60 px-3">
           <div className="flex min-w-0 flex-1 items-center gap-1.5">
             <FolderKanban className="h-3.5 w-3.5 shrink-0 text-accent-primary" aria-hidden="true" />
@@ -251,434 +370,51 @@ export function AgenticStudioView({
             {...(pendingComposerInject !== undefined ? { pendingComposerInject } : {})}
             onFocusLayer={onSelectProject}
             onPreviewFrontend={(layerId) => {
-              onPreviewFrontend(layerId);
-              setRightTab('stage');
+              if (folded.sandboxUi?.entryPath !== undefined) {
+                setSelectedPath(folded.sandboxUi.entryPath);
+              } else {
+                onPreviewFrontend(layerId);
+              }
             }}
-            onOpenFileInIde={onOpenFileInIde}
-            onNavigateToMention={onNavigateToMention}
+            onOpenFileInVisualCanvas={handleSelectRawPath}
+            onNavigateToMention={handleNavigateMentionInAgentic}
             onClose={() => undefined}
           />
         </div>
       </div>
 
-      {/* Right Column: Live Hot-Reloading Stage Preview, Visual Gallery, & Touched Files */}
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-surface-canvas">
-        <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border-subtle bg-surface-panel px-3">
-          <div
-            role="tablist"
-            aria-label={formatFluentMessage(l10n, 'lanes-agentic-canvas-tabs-aria')}
-            className="inline-flex items-center gap-1 rounded-lg border border-border-subtle bg-surface-canvas p-0.5"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={rightTab === 'stage'}
-              data-agentic-canvas-tab="stage"
-              onClick={() => setRightTab('stage')}
-              className={cn(
-                'flex h-6 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors cursor-pointer',
-                rightTab === 'stage'
-                  ? 'bg-accent-primary text-accent-foreground shadow-2xs'
-                  : 'text-fg-secondary hover:text-fg-primary',
-              )}
-            >
-              <LayoutPanelTop className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{formatFluentMessage(l10n, 'lanes-agentic-tab-stage')}</span>
-            </button>
+      {/* ② Middle Column: Collapsible 1:1 Isomorphic Semantic File Tree */}
+      <AgenticSemanticTreePane
+        tree={workspaceTree}
+        loading={filesSnap.loadingTree}
+        collapsed={treeCollapsed}
+        selectedFilePath={effectiveSelectedPath}
+        recentTouchedFiles={filesSnap.recentTouchedFiles}
+        semanticIndex={semanticIndex}
+        onToggleCollapsed={handleToggleCollapsed}
+        onSelectFile={setSelectedPath}
+        onUploadAssetFile={handleUploadAssetFile}
+        onReferenceInAiChat={(mention) => onInjectPrompt(mention, 'append-mention')}
+      />
 
-            <button
-              type="button"
-              role="tab"
-              aria-selected={rightTab === 'gallery'}
-              data-agentic-canvas-tab="gallery"
-              onClick={() => setRightTab('gallery')}
-              className={cn(
-                'flex h-6 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors cursor-pointer',
-                rightTab === 'gallery'
-                  ? 'bg-accent-primary text-accent-foreground shadow-2xs'
-                  : 'text-fg-secondary hover:text-fg-primary',
-              )}
-            >
-              <ImageIcon className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{formatFluentMessage(l10n, 'lanes-agentic-tab-gallery')}</span>
-              <span className="font-mono text-[10px] opacity-80">
-                {castActors.length + projectMediaAssets.length}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              role="tab"
-              aria-selected={rightTab === 'files'}
-              data-agentic-canvas-tab="files"
-              onClick={() => setRightTab('files')}
-              className={cn(
-                'flex h-6 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors cursor-pointer',
-                rightTab === 'files'
-                  ? 'bg-accent-primary text-accent-foreground shadow-2xs'
-                  : 'text-fg-secondary hover:text-fg-primary',
-              )}
-            >
-              <FileCode2 className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{formatFluentMessage(l10n, 'lanes-agentic-tab-files')}</span>
-              <span className="font-mono text-[10px] opacity-80">{allFlatFiles.length}</span>
-            </button>
-          </div>
-
-          {folded.sandboxUi?.entryPath !== undefined && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              data-agentic-jump-ui-source="true"
-              className="h-7 gap-1 px-2 text-xs text-fg-secondary hover:text-fg-primary"
-              onClick={() => onOpenFileInIde(folded.sandboxUi?.entryPath ?? 'ui/index.html')}
-            >
-              <Code2 className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{formatFluentMessage(l10n, 'lanes-agentic-open-ui-code-btn')}</span>
-            </Button>
-          )}
-        </div>
-
-        {/* Tab 1: Live Hot-Reloading Stage Preview */}
-        {rightTab === 'stage' && (
-          <div className="flex min-h-0 flex-1 flex-col overflow-hidden p-3">
-            {folded.sandboxUi !== undefined ? (
-              <SandboxPreviewWorkbench
-                surface={folded.sandboxUi}
-                folded={folded}
-                projectId={activeRootDraft.id}
-                worldTitle={projectDisplayTitle}
-                fullModal={true}
-                onExpandFullPreview={onOpenFullFrontendPreview}
-                onEditHtml={() => onOpenFileInIde(folded.sandboxUi?.entryPath ?? 'ui/index.html')}
-              />
-            ) : (
-              <div className="flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto rounded-2xl border border-dashed border-border-strong bg-surface-panel/70 p-8">
-                <div className="flex max-w-xl flex-col items-center gap-4 text-center">
-                  <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-border-subtle bg-accent-primary/15 text-accent-primary">
-                    <Sparkles className="h-6 w-6" aria-hidden="true" />
-                  </div>
-                  <div className="space-y-1.5">
-                    <h3 className="text-base font-semibold text-fg-primary">
-                      {projectDisplayTitle}
-                    </h3>
-                    <p className="text-xs leading-relaxed text-fg-secondary">
-                      {activeRootDraft.summary ??
-                        formatFluentMessage(l10n, 'lanes-agentic-no-ui-desc')}
-                    </p>
-                  </div>
-
-                  <div className="flex flex-wrap items-center justify-center gap-2">
-                    <Badge variant="muted" className="gap-1 text-[11px]">
-                      <User className="h-3 w-3 text-accent-primary" aria-hidden="true" />
-                      <span>
-                        {formatFluentMessage(l10n, 'lanes-agentic-stat-actors', {
-                          count: castActors.length,
-                        })}
-                      </span>
-                    </Badge>
-                    <Badge variant="muted" className="gap-1 text-[11px]">
-                      <Database className="h-3 w-3 text-accent-primary" aria-hidden="true" />
-                      <span>
-                        {formatFluentMessage(l10n, 'lanes-agentic-stat-state', {
-                          count: stateFieldKeys.length,
-                        })}
-                      </span>
-                    </Badge>
-                    <Badge variant="muted" className="gap-1 text-[11px]">
-                      <BookOpen className="h-3 w-3 text-accent-primary" aria-hidden="true" />
-                      <span>
-                        {formatFluentMessage(l10n, 'lanes-agentic-stat-openings', {
-                          count: openings.length,
-                        })}
-                      </span>
-                    </Badge>
-                  </div>
-
-                  {openings[0] !== undefined && (
-                    <div className="w-full rounded-xl border border-border-subtle bg-surface-canvas p-3.5 text-left text-xs">
-                      <div className="mb-1 font-semibold text-fg-primary">{openings[0].title}</div>
-                      <p className="line-clamp-4 leading-relaxed text-fg-secondary">
-                        {openings[0].segments.map((s) => s.markdown).join(' ')}
-                      </p>
-                    </div>
-                  )}
-
-                  <Button
-                    type="button"
-                    data-agentic-design-stage-cta="true"
-                    onClick={() =>
-                      onInjectPrompt(
-                        formatFluentMessage(l10n, 'lanes-agentic-design-stage-prompt'),
-                        'replace',
-                      )
-                    }
-                    className="gap-1.5"
-                  >
-                    <Sparkles className="h-4 w-4" aria-hidden="true" />
-                    <span>{formatFluentMessage(l10n, 'lanes-agentic-design-stage-btn')}</span>
-                  </Button>
-                </div>
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* Tab 2: Cast Characters & Visual Assets Gallery */}
-        {rightTab === 'gallery' && (
-          <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-4">
-            {/* Cast Section */}
-            <section className="space-y-2.5">
-              <div className="flex items-center justify-between">
-                <h3 className="text-xs font-semibold text-fg-primary">
-                  {formatFluentMessage(l10n, 'lanes-actors-heading', { count: castActors.length })}
-                </h3>
-              </div>
-              {castActors.length === 0 ? (
-                <p className="rounded-xl border border-dashed border-border-subtle bg-surface-panel/60 px-4 py-4 text-xs text-fg-muted">
-                  {formatFluentMessage(l10n, 'lanes-agentic-cast-empty')}
-                </p>
-              ) : (
-                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-                  {castActors.map((actor) => {
-                    const avatarSrc =
-                      actor.presentation.avatar !== undefined
-                        ? resolveCasAssetUrl(actor.presentation.avatar)
-                        : undefined;
-                    return (
-                      <div
-                        key={actor.id}
-                        className="flex items-center justify-between gap-2.5 rounded-xl border border-border-subtle bg-surface-panel p-2.5"
-                      >
-                        <div className="flex min-w-0 items-center gap-2.5">
-                          {avatarSrc !== undefined ? (
-                            <img
-                              src={avatarSrc}
-                              alt={actor.name}
-                              className="h-10 w-10 shrink-0 rounded-lg border border-border-subtle bg-surface-canvas object-cover"
-                            />
-                          ) : (
-                            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-border-subtle bg-accent-primary/15 text-sm font-semibold text-accent-primary">
-                              {actor.name.slice(0, 1)}
-                            </span>
-                          )}
-                          <div className="min-w-0">
-                            <div className="truncate text-xs font-semibold text-fg-primary">
-                              {actor.name}
-                            </div>
-                            <div className="truncate font-mono text-[10px] text-fg-muted">
-                              {actor.id}
-                            </div>
-                          </div>
-                        </div>
-                        <AiReferenceButton
-                          mention={formatActorMention(actor.id)}
-                          onReference={(m) => onInjectPrompt(m, 'append-mention')}
-                        />
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </section>
-
-            {/* Assets Section */}
-            <section className="space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="text-xs font-semibold text-fg-primary">
-                  {formatFluentMessage(l10n, 'lanes-explorer-media-heading')} (
-                  {projectMediaAssets.length})
-                </h3>
-                <div className="flex items-center gap-1.5">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    className="h-7 gap-1 px-2.5 text-xs"
-                    onClick={() => uploadInputRef.current?.click()}
-                  >
-                    <ImagePlus className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>{formatFluentMessage(l10n, 'lanes-agentic-upload-asset-btn')}</span>
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="sm"
-                    className="h-7 gap-1 px-2.5 text-xs"
-                    onClick={() => setImageGenOpen(true)}
-                  >
-                    <Sparkles className="h-3.5 w-3.5 text-accent-primary" aria-hidden="true" />
-                    <span>{formatFluentMessage(l10n, 'lanes-explorer-ai-image-btn')}</span>
-                  </Button>
-                  <input
-                    ref={uploadInputRef}
-                    type="file"
-                    accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml"
-                    className="hidden"
-                    onChange={(e) => {
-                      void handleUploadAsset(e);
-                    }}
-                  />
-                </div>
-              </div>
-
-              {projectMediaAssets.length === 0 ? (
-                <p className="rounded-xl border border-dashed border-border-subtle bg-surface-panel/60 px-4 py-6 text-center text-xs text-fg-muted">
-                  {formatFluentMessage(l10n, 'lanes-explorer-media-empty')}
-                </p>
-              ) : (
-                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
-                  {projectMediaAssets.map((asset) => {
-                    const isImg = asset.mimeType.startsWith('image/');
-                    const imgUrl = isImg ? resolveCasAssetUrl(asset.uri) : undefined;
-                    const mentionToken =
-                      asset.relPath !== undefined
-                        ? formatFileMention(asset.relPath)
-                        : formatCasMention(asset.sha256);
-                    return (
-                      <div
-                        key={asset.uri}
-                        className="group flex flex-col overflow-hidden rounded-xl border border-border-subtle bg-surface-panel"
-                      >
-                        <button
-                          type="button"
-                          disabled={asset.relPath === undefined}
-                          onClick={() => {
-                            if (asset.relPath !== undefined) {
-                              onOpenFileInIde(asset.relPath);
-                            }
-                          }}
-                          className="flex aspect-4/3 w-full items-center justify-center overflow-hidden bg-surface-canvas cursor-pointer"
-                        >
-                          {imgUrl !== undefined ? (
-                            <img
-                              src={imgUrl}
-                              alt={asset.label}
-                              className="h-full w-full object-cover transition-transform group-hover:scale-105"
-                            />
-                          ) : (
-                            <ImageIcon className="h-6 w-6 text-fg-muted" aria-hidden="true" />
-                          )}
-                        </button>
-                        <div className="flex items-center justify-between gap-1.5 px-2.5 py-2">
-                          <div className="min-w-0">
-                            <div className="truncate text-xs font-medium text-fg-primary">
-                              {asset.label}
-                            </div>
-                            <div className="truncate font-mono text-[10px] text-fg-muted">
-                              {asset.relPath ?? asset.sha256.slice(0, 12)}
-                            </div>
-                          </div>
-                          <AiReferenceButton
-                            mention={mentionToken}
-                            onReference={(m) => onInjectPrompt(m, 'append-mention')}
-                          />
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </section>
-          </div>
-        )}
-
-        {/* Tab 3: Touched Files & Full Project Directory Quick-Jump */}
-        {rightTab === 'files' && (
-          <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4">
-            {filesSnap.recentTouchedFiles.length > 0 && (
-              <section className="space-y-2">
-                <h3 className="text-xs font-semibold text-fg-primary">
-                  {formatFluentMessage(l10n, 'lanes-agentic-recent-files-heading')}
-                </h3>
-                <div className="flex flex-wrap gap-1.5">
-                  {filesSnap.recentTouchedFiles.map((filePath) => (
-                    <button
-                      key={filePath}
-                      type="button"
-                      onClick={() => onOpenFileInIde(filePath)}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-accent-primary/40 bg-accent-primary/10 px-2.5 py-1 font-mono text-xs text-fg-primary transition-colors hover:bg-accent-primary/20 cursor-pointer"
-                    >
-                      <FileCode2 className="h-3.5 w-3.5 text-accent-primary" aria-hidden="true" />
-                      <span>{filePath}</span>
-                    </button>
-                  ))}
-                </div>
-              </section>
-            )}
-
-            <section className="space-y-2">
-              <h3 className="text-xs font-semibold text-fg-primary">
-                {formatFluentMessage(l10n, 'lanes-ws-files-heading')} ({allFlatFiles.length})
-              </h3>
-              {allFlatFiles.length === 0 ? (
-                <p className="rounded-xl border border-dashed border-border-subtle bg-surface-panel/60 px-4 py-6 text-center text-xs text-fg-muted">
-                  {formatFluentMessage(l10n, 'lanes-ws-empty-tree')}
-                </p>
-              ) : (
-                <div className="divide-y divide-border-subtle overflow-hidden rounded-xl border border-border-subtle bg-surface-panel">
-                  {allFlatFiles.map((item) => (
-                    <div
-                      key={item.relPath}
-                      className="flex items-center justify-between gap-2 px-3 py-2 text-xs hover:bg-surface-elevated/60"
-                    >
-                      <button
-                        type="button"
-                        data-agentic-open-file={item.relPath}
-                        onClick={() => onOpenFileInIde(item.relPath)}
-                        className="flex min-w-0 flex-1 items-center gap-2 text-left cursor-pointer"
-                      >
-                        <FileCode2
-                          className="h-3.5 w-3.5 shrink-0 text-accent-primary"
-                          aria-hidden="true"
-                        />
-                        <span className="truncate font-mono text-fg-primary">{item.relPath}</span>
-                        <Badge variant="muted" className="shrink-0 font-mono text-[10px]">
-                          {item.role}
-                        </Badge>
-                      </button>
-
-                      <div className="flex shrink-0 items-center gap-1">
-                        <AiReferenceButton
-                          mention={formatFileMention(item.relPath)}
-                          onReference={(m) => onInjectPrompt(m, 'append-mention')}
-                        />
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          aria-label={formatFluentAttribute(
-                            l10n,
-                            'lanes-agentic-open-in-ide-aria',
-                            'aria-label',
-                            { path: item.relPath },
-                          )}
-                          className="h-6 px-2 text-[11px]"
-                          onClick={() => onOpenFileInIde(item.relPath)}
-                        >
-                          {formatFluentMessage(l10n, 'lanes-agentic-open-in-ide-btn')}
-                        </Button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </section>
-          </div>
-        )}
-      </div>
-
-      <ImageGenDialog
-        open={imageGenOpen}
-        onOpenChange={setImageGenOpen}
-        projectId={activeRootDraft.id}
-        availableMediaAssets={projectMediaAssets}
+      {/* ③ Rightmost Column: Zero-Code Visual Editor / Live Stage / Fallback Card */}
+      <AgenticVisualCanvas
+        presentation={activePresentation}
+        draftLayer={activeRootDraft}
+        folded={folded}
+        projectTitle={projectDisplayTitle}
+        projectMediaAssets={projectMediaAssets}
+        layerTitles={layerTitles}
+        algebraStore={algebraStore}
+        filesStore={filesStore}
+        {...(rpc !== undefined ? { rpc } : {})}
+        onOpenFullFrontendPreview={onOpenFullFrontendPreview}
         onOpenSettings={onOpenSettings}
-        onMediaSaved={() => {
+        onMediaChanged={() => {
           void filesStore.refreshTree();
           void studioAgentController.refreshMediaAssets();
         }}
+        onSendAiInstruction={(instruction) => onInjectPrompt(instruction, 'replace')}
       />
     </div>
   );

@@ -22,6 +22,8 @@ import {
   AtSign,
   BookOpen,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Code2,
   Database,
   Eye,
@@ -380,6 +382,7 @@ export interface StudioAgentPaneProps {
   readonly hideCloseButton?: boolean;
   readonly onFocusLayer: (layerId: LayerId) => void;
   readonly onPreviewFrontend: (layerId: LayerId) => void;
+  readonly onOpenFileInVisualCanvas?: (filePath: string) => void;
   readonly onOpenFileInIde?: (filePath: string) => void;
   readonly onNavigateToMention?: (mention: ParsedStudioElementMention) => void;
   readonly onClose: () => void;
@@ -399,6 +402,7 @@ export function StudioAgentPane({
   hideCloseButton = false,
   onFocusLayer,
   onPreviewFrontend,
+  onOpenFileInVisualCanvas,
   onOpenFileInIde,
   onNavigateToMention,
   onClose,
@@ -418,6 +422,21 @@ export function StudioAgentPane({
   const [mentionActiveIndex, setMentionActiveIndex] = useState(0);
   const [draggingFiles, setDraggingFiles] = useState(false);
   const [localUploadNotice, setLocalUploadNotice] = useState<string | null>(null);
+  const [expandedDiffCallIds, setExpandedDiffCallIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+
+  const toggleDiffExpanded = useCallback((callId: string): void => {
+    setExpandedDiffCallIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(callId)) {
+        next.delete(callId);
+      } else {
+        next.add(callId);
+      }
+      return next;
+    });
+  }, []);
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -747,7 +766,11 @@ export function StudioAgentPane({
       } else if (mention.kind === 'ui') {
         onPreviewFrontend(mention.layerId);
       } else if (mention.kind === 'file') {
-        onOpenFileInIde?.(mention.relPath);
+        if (onOpenFileInVisualCanvas !== undefined) {
+          onOpenFileInVisualCanvas(mention.relPath);
+        } else {
+          onOpenFileInIde?.(mention.relPath);
+        }
       } else if (
         mention.kind !== 'cas' &&
         mention.kind !== 'image-model' &&
@@ -756,7 +779,13 @@ export function StudioAgentPane({
         onFocusLayer(mention.layerId);
       }
     },
-    [onNavigateToMention, onFocusLayer, onPreviewFrontend, onOpenFileInIde],
+    [
+      onNavigateToMention,
+      onFocusLayer,
+      onPreviewFrontend,
+      onOpenFileInVisualCanvas,
+      onOpenFileInIde,
+    ],
   );
 
   const handleToggleMentionTrigger = (): void => {
@@ -1144,11 +1173,12 @@ export function StudioAgentPane({
         <Wrench className="h-3.5 w-3.5 shrink-0 text-accent-primary" aria-hidden="true" />
       );
 
-    const canOpenInIde =
-      onOpenFileInIde !== undefined &&
-      call.filePath !== undefined &&
-      call.filePath !== '.' &&
-      call.name !== 'studio_delete_file';
+    const hasTargetFile =
+      call.filePath !== undefined && call.filePath !== '.' && call.name !== 'studio_delete_file';
+    const canOpenInVisualCanvas = onOpenFileInVisualCanvas !== undefined && hasTargetFile;
+    const canOpenInIde = !canOpenInVisualCanvas && onOpenFileInIde !== undefined && hasTargetFile;
+    const hasDiffs = call.status === 'success' && call.diffs !== undefined && call.diffs.length > 0;
+    const diffExpanded = hasDiffs && expandedDiffCallIds.has(call.callId);
 
     return (
       <div
@@ -1290,9 +1320,34 @@ export function StudioAgentPane({
             </div>
           )}
 
-        {call.status === 'success' && call.diffs !== undefined && call.diffs.length > 0 && (
-          <div data-studio-tool-diff={call.filePath ?? call.callId} className="mt-2">
-            <TavernDiffBlock diffs={call.diffs} maxLines={12} />
+        {hasDiffs && call.diffs !== undefined && (
+          <div className="mt-2">
+            <button
+              type="button"
+              data-studio-toggle-tool-diff={call.callId}
+              aria-expanded={diffExpanded}
+              onClick={() => toggleDiffExpanded(call.callId)}
+              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-fg-muted transition-colors hover:bg-surface-elevated hover:text-fg-primary cursor-pointer"
+            >
+              {diffExpanded ? (
+                <ChevronDown className="h-3 w-3 shrink-0" aria-hidden="true" />
+              ) : (
+                <ChevronRight className="h-3 w-3 shrink-0" aria-hidden="true" />
+              )}
+              <span>
+                {formatFluentMessage(
+                  l10n,
+                  diffExpanded
+                    ? 'studio-agent-tool-hide-diff-btn'
+                    : 'studio-agent-tool-show-diff-btn',
+                )}
+              </span>
+            </button>
+            {diffExpanded && (
+              <div data-studio-tool-diff={call.filePath ?? call.callId} className="mt-1.5">
+                <TavernDiffBlock diffs={call.diffs} maxLines={12} />
+              </div>
+            )}
           </div>
         )}
 
@@ -1315,21 +1370,43 @@ export function StudioAgentPane({
             </div>
           )}
 
-        {canOpenInIde && call.status === 'success' && call.filePath !== undefined && (
-          <div className="mt-2 flex items-center justify-end border-t border-border-subtle pt-1.5">
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              data-studio-open-file-ide={call.filePath}
-              className="h-6 px-2 text-[11px]"
-              onClick={() => onOpenFileInIde(call.filePath ?? '')}
-            >
-              <FileCode2 className="h-3 w-3" aria-hidden="true" />
-              <span>{formatFluentMessage(l10n, 'studio-agent-tool-open-file-ide')}</span>
-            </Button>
-          </div>
-        )}
+        {canOpenInVisualCanvas &&
+          call.status === 'success' &&
+          call.filePath !== undefined &&
+          onOpenFileInVisualCanvas !== undefined && (
+            <div className="mt-2 flex items-center justify-end border-t border-border-subtle pt-1.5">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                data-studio-open-file-visual={call.filePath}
+                className="h-6 px-2 text-[11px]"
+                onClick={() => onOpenFileInVisualCanvas(call.filePath ?? '')}
+              >
+                <Eye className="h-3 w-3" aria-hidden="true" />
+                <span>{formatFluentMessage(l10n, 'studio-agent-tool-open-file-visual')}</span>
+              </Button>
+            </div>
+          )}
+
+        {canOpenInIde &&
+          call.status === 'success' &&
+          call.filePath !== undefined &&
+          onOpenFileInIde !== undefined && (
+            <div className="mt-2 flex items-center justify-end border-t border-border-subtle pt-1.5">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                data-studio-open-file-ide={call.filePath}
+                className="h-6 px-2 text-[11px]"
+                onClick={() => onOpenFileInIde(call.filePath ?? '')}
+              >
+                <FileCode2 className="h-3 w-3" aria-hidden="true" />
+                <span>{formatFluentMessage(l10n, 'studio-agent-tool-open-file-ide')}</span>
+              </Button>
+            </div>
+          )}
 
         {call.deletedLayerIds.length > 0 && (
           <div className="mt-1.5 flex flex-wrap items-center gap-1 text-[11px] text-fg-muted">

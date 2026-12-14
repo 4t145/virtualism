@@ -31,6 +31,7 @@ const persistedIdeWorkspaceSchema = z.object({
   activeTab: studioPrimitiveKeySchema.optional(),
   studioViewMode: studioViewModeSchema.optional(),
   engineeringNavMode: engineeringNavModeSchema.optional(),
+  agenticTreeCollapsed: z.boolean().optional(),
   explorerOpen: z.boolean().optional(),
   stackWorkbenchOpen: z.boolean().optional(),
   studioAgentOpen: z.boolean().optional(),
@@ -46,6 +47,7 @@ export interface PersistedIdeWorkspace {
   readonly activeTab?: StudioPrimitiveKey;
   readonly studioViewMode?: StudioViewMode;
   readonly engineeringNavMode?: EngineeringWorkbenchNavMode;
+  readonly agenticTreeCollapsed?: boolean;
   readonly explorerOpen?: boolean;
   readonly stackWorkbenchOpen?: boolean;
   readonly studioAgentOpen?: boolean;
@@ -136,6 +138,9 @@ export function readPersistedWorkspace(): PersistedIdeWorkspace | undefined {
       ...(data.engineeringNavMode !== undefined
         ? { engineeringNavMode: data.engineeringNavMode }
         : {}),
+      ...(data.agenticTreeCollapsed !== undefined
+        ? { agenticTreeCollapsed: data.agenticTreeCollapsed }
+        : {}),
       ...(data.explorerOpen !== undefined ? { explorerOpen: data.explorerOpen } : {}),
       ...(data.stackWorkbenchOpen !== undefined
         ? { stackWorkbenchOpen: data.stackWorkbenchOpen }
@@ -173,6 +178,9 @@ export function writePersistedWorkspace(workspace: Readonly<PersistedIdeWorkspac
         : {}),
       ...(workspace.engineeringNavMode !== undefined
         ? { engineeringNavMode: workspace.engineeringNavMode }
+        : {}),
+      ...(workspace.agenticTreeCollapsed !== undefined
+        ? { agenticTreeCollapsed: workspace.agenticTreeCollapsed }
         : {}),
       ...(workspace.explorerOpen !== undefined ? { explorerOpen: workspace.explorerOpen } : {}),
       ...(workspace.stackWorkbenchOpen !== undefined

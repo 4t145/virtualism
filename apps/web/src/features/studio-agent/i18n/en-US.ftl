@@ -165,3 +165,6 @@ studio-agent-chip-kind-image-model = Image Model
 studio-agent-chip-label = { $kind } · { $label }
 studio-agent-chip-jump-aria = Jump to { $kind }: { $label } ({ $canonical })
 studio-agent-user-mention-layer-aria = View layer { $id }
+studio-agent-tool-show-diff-btn = View change details
+studio-agent-tool-hide-diff-btn = Hide change details
+studio-agent-tool-open-file-visual = View in canvas

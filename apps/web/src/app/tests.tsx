@@ -29,8 +29,10 @@ import {
   parseLayerId,
   parseScenarioId,
   parseThemeId,
+  parseWorkspaceRelPath,
   SessionId,
   VIRTUALISM_RPC_SCHEMAS,
+  type WorkspaceUnitSnapshot,
 } from '@virtualism/shared';
 import * as ReactNamespace from 'react';
 import * as ReactJsxRuntimeNamespace from 'react/jsx-runtime';
@@ -88,6 +90,18 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
     cleanup();
     clearPersistedWorkspace();
   });
+
+  async function switchCanvasToEngineeringIde(container: HTMLElement): Promise<void> {
+    const btn = await waitFor(() => {
+      const el = container.querySelector('[data-studio-view-mode="engineering"]');
+      if (!(el instanceof HTMLElement)) {
+        throw new Error('Expected Engineering IDE toggle button');
+      }
+      return el;
+    });
+    fireEvent.click(btn);
+  }
+
   it('bootstraps all built-in slice Fluent bundles in zh-CN and en-US and cleanly disposes', () => {
     const i18nController = createTavernI18nService({ initialLocale: 'zh-CN' });
     const disposeSlices = registerBuiltInSliceI18nResources(i18nController.service);
@@ -1732,6 +1746,10 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
           </TavernShellProvider>
         </LocalizationProvider>,
       );
+      await waitFor(() => {
+        expect(container.querySelector('[data-agentic-studio-view="true"]')).not.toBeNull();
+      });
+      await switchCanvasToEngineeringIde(container);
 
       // Wave 2 Project-Centric IDE auto-opens the first top-level Project (`Mistport Chronicle`)
       await waitFor(() => {
@@ -2545,6 +2563,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
           </TavernShellProvider>
         </LocalizationProvider>,
       );
+      await switchCanvasToEngineeringIde(container);
 
       // Left Explorer opens by default on `My Projects` tab, and switching to `Modules` tab reveals shared library folders & layers
       await waitFor(() => {
@@ -3006,6 +3025,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
           </TavernShellProvider>
         </LocalizationProvider>,
       );
+      await switchCanvasToEngineeringIde(view.container);
 
       // 1. Project-Centric IDE auto-opens the first top-level Project (`Lin Wan`) with 5 domain-agnostic tabs
       await waitFor(() => {
@@ -4059,6 +4079,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
           </TavernShellProvider>
         </LocalizationProvider>,
       );
+      await switchCanvasToEngineeringIde(container);
 
       // Wait for stack and long section card to render
       const longCard = await waitFor(() => {
@@ -4552,6 +4573,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
           </TavernShellProvider>
         </LocalizationProvider>,
       );
+      await switchCanvasToEngineeringIde(view.container);
 
       // 1. Strictly 5 domain-agnostic tabs — ZERO `cast` / `角色与开场` tab!
       await waitFor(() => {
@@ -4862,6 +4884,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
           </TavernShellProvider>
         </LocalizationProvider>,
       );
+      await switchCanvasToEngineeringIde(view1.container);
 
       // 1. 2-Tab Explorer: `My Projects` vs `Modules`, auto-opening `Starter Story`
       await waitFor(() => {
@@ -5785,6 +5808,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
           </TavernShellProvider>
         </LocalizationProvider>,
       );
+      await switchCanvasToEngineeringIde(canvasView.container);
 
       const toggleBtn = await waitFor(() => {
         expect(
@@ -6139,7 +6163,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
           };
         }
         if (endpoint === 'assets/listMedia') {
-          return { ok: true, value: { media: [] } };
+          return { ok: true, value: { assets: [] } };
         }
         if (endpoint === 'sandbox/getPermissions') {
           return { ok: true, value: { targetId: projId, granted: {} } };
@@ -6269,6 +6293,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
           </TavernShellProvider>
         </LocalizationProvider>,
       );
+      await switchCanvasToEngineeringIde(canvasView.container);
 
       await waitFor(() => {
         expect(canvasView.container.querySelector('[data-primitive-tab="scripts"]')).not.toBeNull();
@@ -7290,6 +7315,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
           </TavernShellProvider>
         </LocalizationProvider>,
       );
+      await switchCanvasToEngineeringIde(view.container);
 
       // Wait for Studio workspace and Explorer media section to hydrate
       await waitFor(() => {
@@ -7748,6 +7774,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
           </TavernShellProvider>
         </LocalizationProvider>,
       );
+      await switchCanvasToEngineeringIde(view.container);
 
       // 1. Default active project is `changan-lantern-case` -> Explorer shows ONLY changanPoster, hides moonMap
       await waitFor(() => {
@@ -7899,6 +7926,345 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       expect(persisted?.studioAgentSessionsByRoot).toEqual({
         [changanId]: sessionChangan,
         [projBId]: sessionB,
+      });
+
+      view.unmount();
+    } finally {
+      disposeRpCaps();
+      disposeSlices();
+      i18nCtrl.dispose();
+      themeCtrl.dispose();
+    }
+  });
+
+  it('opens 3-column Zero-Scare Agentic Studio View by default on CanvasPage with collapsible semantic file tree, visual story editors, and Engineering IDE view switching', async () => {
+    clearPersistedWorkspace();
+    const themeCtrl = createTavernThemeService();
+    const i18nCtrl = createTavernI18nService({ initialLocale: 'zh-CN' });
+    const disposeSlices = registerBuiltInSliceI18nResources(i18nCtrl.service);
+    const a2ui = createTavernA2UIService();
+    const storyUI = createTavernStoryUIService(DefaultStoryRenderer);
+    const studio = createTavernStudioService();
+    const disposeRpCaps = registerBuiltInRpCapabilities(studio, i18nCtrl.service);
+    const liveSession = createTavernLiveSessionBridge();
+
+    const projId = parseLayerId('proj-agentic-default');
+    const peiId = parseCharacterId('pei-zhao');
+    const manifestRel = parseWorkspaceRelPath('project.yaml');
+    const introRel = parseWorkspaceRelPath('prompts/world-intro.md');
+    const castRel = parseWorkspaceRelPath('cast/pei-zhao.yaml');
+    const uiEntryRel = parseWorkspaceRelPath('ui/index.html');
+    const extRel = parseWorkspaceRelPath('extensions/custom-hook.ts');
+
+    const projLayer: PromptLayerDef = {
+      id: projId,
+      version: '1.0.0',
+      title: '长安上元夜绘卷',
+      summary: '零代码沉浸互动故事工坊',
+      kind: 'vrecipe',
+      sections: {
+        'world:intro': {
+          title: '世界观导言',
+          content: '上元灯火照彻朱雀大街。',
+          slot: 'preamble',
+        },
+      },
+      capabilities: {
+        [BUILTIN_CAPABILITY_IDS.cast]: {
+          actors: {
+            [peiId]: {
+              id: peiId,
+              name: '裴昭',
+              presentation: {},
+            },
+          },
+        },
+      },
+      sandboxUi: {
+        mode: 'stage',
+        title: '上元灯会主舞台',
+        entryPath: uiEntryRel,
+        html: '<!doctype html><html><body><div>Stage</div></body></html>',
+      },
+    };
+
+    const snapshot: WorkspaceUnitSnapshot = {
+      scope: 'project',
+      ownerId: projId,
+      revision: 1,
+      tree: [
+        {
+          kind: 'file',
+          name: 'project.yaml',
+          relPath: manifestRel,
+          role: 'manifest',
+          sizeBytes: 180,
+          updatedAtMs: 1_700_000_000_000,
+          isBinary: false,
+        },
+        {
+          kind: 'directory',
+          name: 'prompts',
+          relPath: parseWorkspaceRelPath('prompts'),
+          children: [
+            {
+              kind: 'file',
+              name: 'world-intro.md',
+              relPath: introRel,
+              role: 'prompt',
+              sizeBytes: 120,
+              updatedAtMs: 1_700_000_000_000,
+              isBinary: false,
+            },
+          ],
+        },
+        {
+          kind: 'directory',
+          name: 'cast',
+          relPath: parseWorkspaceRelPath('cast'),
+          children: [
+            {
+              kind: 'file',
+              name: 'pei-zhao.yaml',
+              relPath: castRel,
+              role: 'cast',
+              sizeBytes: 140,
+              updatedAtMs: 1_700_000_000_000,
+              isBinary: false,
+            },
+          ],
+        },
+        {
+          kind: 'directory',
+          name: 'ui',
+          relPath: parseWorkspaceRelPath('ui'),
+          children: [
+            {
+              kind: 'file',
+              name: 'index.html',
+              relPath: uiEntryRel,
+              role: 'ui',
+              sizeBytes: 96,
+              updatedAtMs: 1_700_000_000_000,
+              isBinary: false,
+            },
+          ],
+        },
+        {
+          kind: 'directory',
+          name: 'extensions',
+          relPath: parseWorkspaceRelPath('extensions'),
+          children: [
+            {
+              kind: 'file',
+              name: 'custom-hook.ts',
+              relPath: extRel,
+              role: 'other',
+              sizeBytes: 64,
+              updatedAtMs: 1_700_000_000_000,
+              isBinary: false,
+            },
+          ],
+        },
+      ],
+      compiledLayers: [projLayer],
+      sourceMap: {
+        scope: 'project',
+        ownerId: projId,
+        manifestPath: manifestRel,
+        sections: { 'world:intro': introRel },
+        triggers: {},
+        actors: { [peiId]: castRel },
+        openings: {},
+        tables: {},
+        scripts: {},
+        uiFiles: [uiEntryRel],
+        uiEntryPath: uiEntryRel,
+      },
+      diagnostics: [],
+    };
+
+    const rpc = createTavernRpcClient({
+      async call(_channel, endpoint) {
+        if (endpoint === 'layers/list') {
+          return { ok: true, value: { layers: [projLayer] } };
+        }
+        if (endpoint === 'assets/list') {
+          return {
+            ok: true,
+            value: { packages: [], layers: [projLayer], pendingCodeTrust: [] },
+          };
+        }
+        if (endpoint === 'assets/listMedia') {
+          return { ok: true, value: { assets: [] } };
+        }
+        if (endpoint === 'layers/previewStack') {
+          return {
+            ok: true,
+            value: {
+              linearizedLayers: [projLayer],
+              folded: foldLayerStack([projLayer]),
+              compiledTier0: '',
+              estimatedPrefixTokens: 48,
+            },
+          };
+        }
+        if (endpoint === 'workspace/getSnapshot') {
+          return { ok: true, value: { snapshot, workspaceRevision: 1 } };
+        }
+        if (endpoint === 'workspace/readFile') {
+          return {
+            ok: true,
+            value: {
+              kind: 'text',
+              relPath: extRel,
+              role: 'other',
+              mimeType: 'text/plain',
+              sizeBytes: 64,
+              updatedAtMs: 1_700_000_000_000,
+              content: '/** 自定义叙事钩子扩展 */\nexport const hook = true;\n',
+            },
+          };
+        }
+        if (endpoint === 'sandbox/getPermissions') {
+          return { ok: true, value: { targetId: projId, granted: {} } };
+        }
+        if (endpoint === 'imageGen/getConfig') {
+          return {
+            ok: true,
+            value: { defaultRouteId: 'auto', routes: [] },
+          };
+        }
+        if (endpoint === 'studio/setWorkspaceContext') {
+          return { ok: true, value: { updated: true } };
+        }
+        return { ok: false, error: { code: 'UNKNOWN', message: endpoint, details: {} } };
+      },
+    });
+
+    const remote = {
+      session: {
+        list: async () => ({ ok: true, value: { items: [], hasMore: false } }),
+        follow: (_args: unknown, signal?: AbortSignal) => ({
+          async *[Symbol.asyncIterator]() {
+            await new Promise<void>((resolve) => {
+              if (signal?.aborted) {
+                resolve();
+                return;
+              }
+              signal?.addEventListener('abort', () => resolve(), { once: true });
+            });
+          },
+        }),
+        prompt: async () => ({ ok: true, value: {} }),
+        cancel: async () => ({ ok: true, value: {} }),
+      },
+      models: {
+        catalog: async () => ({
+          ok: true,
+          value: {
+            default: { provider: 'mock', model: 'mock-1' },
+            routableProviders: ['mock'],
+            groups: [{ id: 'mock', name: 'Mock', models: [{ id: 'mock-1', name: 'Mock 1' }] }],
+            failures: [],
+          },
+        }),
+      },
+    } as unknown as TavernShellContextValue['remote'];
+
+    const shell: TavernShellContextValue = {
+      theme: themeCtrl.service,
+      i18n: i18nCtrl.service,
+      a2ui,
+      storyUI,
+      tavernStudio: studio,
+      liveSession,
+      rpc,
+      remote,
+      activePanel: 'canvas',
+      previousWorkspacePanel: 'canvas',
+      activeSettingsSection: 'appearance',
+      setActivePanel: () => undefined,
+      openSettings: () => undefined,
+      setSettingsSection: () => undefined,
+      exitSettings: () => undefined,
+      activeSessionId: undefined,
+      setActiveSessionId: () => undefined,
+      renderSlot: () => null,
+      SessionProvider: ({ children }) => <>{children}</>,
+    };
+
+    try {
+      const view = render(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <TavernShellProvider value={shell}>
+            <CanvasPage />
+          </TavernShellProvider>
+        </LocalizationProvider>,
+      );
+
+      // 1. Fresh CanvasPage opens 3-Column Agentic Studio View by default (left AI + middle semantic file tree + right visual canvas)
+      await waitFor(() => {
+        expect(view.container.querySelector('[data-agentic-studio-view="true"]')).not.toBeNull();
+        expect(view.container.querySelector('[data-studio-agent-pane="true"]')).not.toBeNull();
+        expect(view.container.querySelector('[data-studio-agent-close="true"]')).toBeNull();
+        expect(view.container.querySelector('[data-agentic-file-tree="expanded"]')).not.toBeNull();
+        expect(view.container.querySelector('[data-visual-editor="ui-stage"]')).not.toBeNull();
+      });
+
+      // Semantic tree displays friendly localized story titles instead of intimidating raw extensions
+      const castFileNode = await waitFor(() => {
+        const el = view.container.querySelector('[data-agentic-select-file="cast/pei-zhao.yaml"]');
+        if (!(el instanceof HTMLElement)) {
+          throw new Error('Expected cast file node');
+        }
+        return el;
+      });
+      expect(castFileNode.textContent).toContain('裴昭');
+      fireEvent.click(castFileNode);
+
+      await waitFor(() => {
+        expect(view.container.querySelector('[data-visual-editor="cast-actor"]')).not.toBeNull();
+      });
+
+      // Out-of-boundary engineer extension file renders friendly zero-code AI module card without exposing code
+      const extNode = view.container.querySelector(
+        '[data-agentic-select-file="extensions/custom-hook.ts"]',
+      );
+      expect(extNode).toBeInstanceOf(HTMLElement);
+      if (extNode instanceof HTMLElement) {
+        fireEvent.click(extNode);
+      }
+      await waitFor(() => {
+        const card = view.container.querySelector('[data-visual-editor="fallback-ai-module"]');
+        expect(card).not.toBeNull();
+        expect(card?.textContent).toContain('自定义叙事钩子扩展');
+        expect(card?.textContent).not.toContain('export const hook');
+      });
+
+      // Middle semantic file tree collapses and expands cleanly
+      const collapseBtn = view.container.querySelector('[data-agentic-collapse-tree="true"]');
+      if (collapseBtn instanceof HTMLElement) {
+        fireEvent.click(collapseBtn);
+      }
+      expect(view.container.querySelector('[data-agentic-file-tree="collapsed"]')).not.toBeNull();
+      const expandBtn = view.container.querySelector('[data-agentic-expand-tree="true"]');
+      if (expandBtn instanceof HTMLElement) {
+        fireEvent.click(expandBtn);
+      }
+      expect(view.container.querySelector('[data-agentic-file-tree="expanded"]')).not.toBeNull();
+
+      // Top-bar mode switcher switches seamlessly to Engineering IDE and back to Agentic View
+      await switchCanvasToEngineeringIde(view.container);
+      await waitFor(() => {
+        expect(view.container.querySelector('[data-geometric-studio-grid="true"]')).not.toBeNull();
+      });
+      const agenticModeBtn = view.container.querySelector('[data-studio-view-mode="agentic"]');
+      if (agenticModeBtn instanceof HTMLElement) {
+        fireEvent.click(agenticModeBtn);
+      }
+      await waitFor(() => {
+        expect(view.container.querySelector('[data-agentic-studio-view="true"]')).not.toBeNull();
       });
 
       view.unmount();

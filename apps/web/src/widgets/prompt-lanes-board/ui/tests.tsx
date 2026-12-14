@@ -2,6 +2,7 @@
 import { LocalizationProvider } from '@fluent/react';
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import {
+  BUILTIN_CAPABILITY_IDS,
   foldLayerStack,
   formatCasAssetUri,
   formatWorkspaceAssetUri,
@@ -9,6 +10,7 @@ import {
   type MediaAssetSummary,
   type PromptLayerDef,
   parseCasSha256,
+  parseCharacterId,
   parseLayerId,
   parseWorkspaceRelPath,
   VIRTUALISM_RPC_SCHEMAS,
@@ -32,6 +34,7 @@ import { createTavernI18nService } from '../../../shared/i18n.ts';
 import { createTavernRpcClient } from '../../../shared/rpc-client.ts';
 import lanesEnUs from '../i18n/en-US.ftl';
 import lanesZhCn from '../i18n/zh-CN.ftl';
+import { createLayerAlgebraStore } from '../model/layer-algebra-store.ts';
 import { createWorkspaceFilesStore } from '../model/workspace-files-store.ts';
 import { AgenticStudioView } from './agentic-studio-view.tsx';
 import { StudioBottomBar } from './studio-bottom-bar.tsx';
@@ -739,7 +742,11 @@ describe('widgets/prompt-lanes-board StudioExplorerPane AI Image Generation', ()
     });
 
     const projId = parseLayerId('dual-studio-demo');
+    const peiId = parseCharacterId('peizhao');
     const entryRel = parseWorkspaceRelPath('ui/index.html');
+    const castRel = parseWorkspaceRelPath('cast/peizhao.yaml');
+    const scriptRel = parseWorkspaceRelPath('scripts/shichen_investigate.js');
+    const customModuleRel = parseWorkspaceRelPath('custom-tools/math-helper.ts');
     const portraitRel = parseWorkspaceRelPath('assets/portraits/pei.webp');
     const portraitUri = formatWorkspaceAssetUri('project', projId, portraitRel);
     const projectLayer: PromptLayerDef = {
@@ -750,6 +757,24 @@ describe('widgets/prompt-lanes-board StudioExplorerPane AI Image Generation', ()
       includes: [],
       sections: {},
       triggers: {},
+      scripts: {
+        shichen_investigate: {
+          id: 'shichen_investigate',
+          description: '坊市勘查 — 消耗一刻时辰搜寻当前坊市线索。',
+          code: '(ctx, args) => ({ clueFound: true, target: args.ward ?? "西市" })',
+        },
+      },
+      capabilities: {
+        [BUILTIN_CAPABILITY_IDS.cast]: {
+          actors: {
+            [peiId]: {
+              id: peiId,
+              name: '裴昭',
+              presentation: { avatar: portraitUri },
+            },
+          },
+        },
+      },
       sandboxUi: {
         mode: 'stage',
         entryPath: entryRel,
@@ -763,13 +788,68 @@ describe('widgets/prompt-lanes-board StudioExplorerPane AI Image Generation', ()
       revision: 1,
       tree: [
         {
-          kind: 'file',
-          name: 'index.html',
-          relPath: entryRel,
-          role: 'ui',
-          sizeBytes: 32,
-          updatedAtMs: 1_700_000_000_000,
-          isBinary: false,
+          kind: 'directory',
+          name: 'cast',
+          relPath: parseWorkspaceRelPath('cast'),
+          children: [
+            {
+              kind: 'file',
+              name: 'peizhao.yaml',
+              relPath: castRel,
+              role: 'cast',
+              sizeBytes: 96,
+              updatedAtMs: 1_700_000_000_000,
+              isBinary: false,
+            },
+          ],
+        },
+        {
+          kind: 'directory',
+          name: 'custom-tools',
+          relPath: parseWorkspaceRelPath('custom-tools'),
+          children: [
+            {
+              kind: 'file',
+              name: 'math-helper.ts',
+              relPath: customModuleRel,
+              role: 'other',
+              sizeBytes: 128,
+              updatedAtMs: 1_700_000_000_000,
+              isBinary: false,
+            },
+          ],
+        },
+        {
+          kind: 'directory',
+          name: 'scripts',
+          relPath: parseWorkspaceRelPath('scripts'),
+          children: [
+            {
+              kind: 'file',
+              name: 'shichen_investigate.js',
+              relPath: scriptRel,
+              role: 'script',
+              sizeBytes: 112,
+              updatedAtMs: 1_700_000_000_000,
+              isBinary: false,
+            },
+          ],
+        },
+        {
+          kind: 'directory',
+          name: 'ui',
+          relPath: parseWorkspaceRelPath('ui'),
+          children: [
+            {
+              kind: 'file',
+              name: 'index.html',
+              relPath: entryRel,
+              role: 'ui',
+              sizeBytes: 32,
+              updatedAtMs: 1_700_000_000_000,
+              isBinary: false,
+            },
+          ],
         },
       ],
       compiledLayers: [projectLayer],
@@ -779,10 +859,10 @@ describe('widgets/prompt-lanes-board StudioExplorerPane AI Image Generation', ()
         manifestPath: parseWorkspaceRelPath('project.yaml'),
         sections: {},
         triggers: {},
-        actors: {},
+        actors: { [peiId]: castRel },
         openings: {},
         tables: {},
-        scripts: {},
+        scripts: { shichen_investigate: scriptRel },
         uiFiles: [entryRel],
         uiEntryPath: entryRel,
       },
@@ -797,10 +877,24 @@ describe('widgets/prompt-lanes-board StudioExplorerPane AI Image Generation', ()
         if (endpoint === 'assets/listMedia') {
           return { ok: true, value: { assets: [] } };
         }
+        if (endpoint === 'sandbox/testScript') {
+          return {
+            ok: true,
+            value: {
+              ok: true,
+              data: { clueFound: true, roll: 17 },
+              nextWorldState: {},
+              durationMs: 4,
+            },
+          };
+        }
         return { ok: false, error: { code: 'UNUSED', message: endpoint, details: {} } };
       },
     });
 
+    const algebraStore = createLayerAlgebraStore();
+    algebraStore.loadCatalog([projectLayer]);
+    algebraStore.openLayerForEditing(projId);
     const filesStore = createWorkspaceFilesStore({ rpc });
     const studioAgent = createStudioAgentStore({
       rpc,
@@ -822,7 +916,7 @@ describe('widgets/prompt-lanes-board StudioExplorerPane AI Image Generation', ()
     });
 
     const viewModeChanges: string[] = [];
-    const openedIdeFiles: string[] = [];
+    const injectedPrompts: string[] = [];
 
     try {
       await filesStore.syncTargetUnit({ scope: 'project', ownerId: projId });
@@ -867,7 +961,9 @@ describe('widgets/prompt-lanes-board StudioExplorerPane AI Image Generation', ()
             />
             <AgenticStudioView
               studioAgentController={studioAgent}
+              algebraStore={algebraStore}
               filesStore={filesStore}
+              rpc={rpc}
               catalog={[projectLayer]}
               activeRootDraft={projectLayer}
               folded={folded}
@@ -878,9 +974,8 @@ describe('widgets/prompt-lanes-board StudioExplorerPane AI Image Generation', ()
               onCreateProject={async () => undefined}
               onPreviewFrontend={() => undefined}
               onOpenFullFrontendPreview={() => undefined}
-              onOpenFileInIde={(path) => openedIdeFiles.push(path)}
               onNavigateToMention={() => undefined}
-              onInjectPrompt={() => undefined}
+              onInjectPrompt={(text) => injectedPrompts.push(text)}
               onOpenSettings={() => undefined}
             />
           </div>
@@ -895,29 +990,58 @@ describe('widgets/prompt-lanes-board StudioExplorerPane AI Image Generation', ()
       }
       expect(viewModeChanges).toEqual(['engineering']);
 
-      // Agentic View mounts primary StudioAgentPane (without drawer close button) + Stage / Gallery / Files tabs
+      // 3-Column Agentic View mounts primary AI chat + expanded 1:1 Semantic File Tree + Live UI Stage by default
       expect(container.querySelector('[data-agentic-studio-view="true"]')).not.toBeNull();
       expect(container.querySelector('[data-studio-agent-close="true"]')).toBeNull();
+      expect(container.querySelector('[data-agentic-file-tree="expanded"]')).not.toBeNull();
+      expect(container.querySelector('[data-visual-editor="ui-stage"]')).not.toBeNull();
 
-      // Jump directly to UI source in Engineering IDE
-      const jumpUiBtn = container.querySelector('[data-agentic-jump-ui-source="true"]');
-      expect(jumpUiBtn instanceof HTMLButtonElement).toBe(true);
-      if (jumpUiBtn instanceof HTMLButtonElement) {
-        fireEvent.click(jumpUiBtn);
+      // Semantic tree translates cast/peizhao.yaml -> "裴昭" and preserves custom-tools/math-helper.ts 1:1
+      const castFileBtn = container.querySelector('[data-agentic-select-file="cast/peizhao.yaml"]');
+      expect(castFileBtn?.textContent).toContain('裴昭');
+      if (castFileBtn instanceof HTMLButtonElement) {
+        fireEvent.click(castFileBtn);
       }
-      expect(openedIdeFiles).toEqual(['ui/index.html']);
+      expect(container.querySelector('[data-visual-editor="cast-actor"]')).not.toBeNull();
 
-      // Switch right canvas to Project Files tab and open file
-      const filesTab = container.querySelector('[data-agentic-canvas-tab="files"]');
-      if (filesTab instanceof HTMLButtonElement) {
-        fireEvent.click(filesTab);
+      // Clicking scripts/shichen_investigate.js renders zero-code Rule Card & runs sandbox/testScript
+      const scriptFileBtn = container.querySelector(
+        '[data-agentic-select-file="scripts/shichen_investigate.js"]',
+      );
+      expect(scriptFileBtn?.textContent).toContain('坊市勘查');
+      if (scriptFileBtn instanceof HTMLButtonElement) {
+        fireEvent.click(scriptFileBtn);
       }
-      const openFileRow = container.querySelector('[data-agentic-open-file="ui/index.html"]');
-      expect(openFileRow instanceof HTMLButtonElement).toBe(true);
-      if (openFileRow instanceof HTMLButtonElement) {
-        fireEvent.click(openFileRow);
+      expect(container.querySelector('[data-visual-editor="mechanic-script"]')).not.toBeNull();
+      const runRuleBtn = container.querySelector('[data-visual-script-run-btn="true"]');
+      if (runRuleBtn instanceof HTMLButtonElement) {
+        fireEvent.click(runRuleBtn);
       }
-      expect(openedIdeFiles).toEqual(['ui/index.html', 'ui/index.html']);
+      await waitFor(() => {
+        expect(container.querySelector('[data-visual-script-outcome="ok"]')).not.toBeNull();
+      });
+
+      // Out-of-boundary engineer file falls back cleanly to zero-code AI-Managed Module Card
+      const customFileBtn = container.querySelector(
+        '[data-agentic-select-file="custom-tools/math-helper.ts"]',
+      );
+      expect(customFileBtn instanceof HTMLButtonElement).toBe(true);
+      if (customFileBtn instanceof HTMLButtonElement) {
+        fireEvent.click(customFileBtn);
+      }
+      expect(container.querySelector('[data-visual-editor="fallback-ai-module"]')).not.toBeNull();
+
+      // Middle file tree collapses and expands cleanly
+      const collapseBtn = container.querySelector('[data-agentic-collapse-tree="true"]');
+      if (collapseBtn instanceof HTMLButtonElement) {
+        fireEvent.click(collapseBtn);
+      }
+      expect(container.querySelector('[data-agentic-file-tree="collapsed"]')).not.toBeNull();
+      const expandBtn = container.querySelector('[data-agentic-expand-tree="true"]');
+      if (expandBtn instanceof HTMLButtonElement) {
+        fireEvent.click(expandBtn);
+      }
+      expect(container.querySelector('[data-agentic-file-tree="expanded"]')).not.toBeNull();
     } finally {
       studioAgent.dispose();
       filesStore.dispose();
