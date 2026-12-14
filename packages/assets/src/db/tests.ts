@@ -53,10 +53,10 @@ describe('VirtualismDatabase & VirtualismDbService', () => {
         .map((row) => row['name']);
       expect(tables).toContain('schema_migrations');
       expect(tables).toContain('asset_packages');
-      expect(tables).toContain('cas_media_assets');
-      expect(tables).toContain('cas_media_project_links');
-      expect(tables).toContain('prompt_layers');
       expect(tables).toContain('staged_code_bundles');
+      expect(tables).not.toContain('prompt_layers');
+      expect(tables).not.toContain('cas_media_assets');
+      expect(tables).not.toContain('cas_media_project_links');
       expect(tables).not.toContain('worlds');
       expect(tables).not.toContain('characters');
       expect(tables).not.toContain('scenarios');
@@ -67,41 +67,9 @@ describe('VirtualismDatabase & VirtualismDbService', () => {
           'SELECT module_id, version FROM schema_migrations WHERE module_id = ? ORDER BY version ASC',
         )
         .all('assets');
-      expect(LATEST_ASSETS_SCHEMA_VERSION).toBe(5);
-      expect(migrations).toHaveLength(5);
-      expect(migrations.map((row) => row['version'])).toEqual([1, 2, 3, 4, 5]);
-
-      const columns = db.db
-        .prepare('PRAGMA table_info(prompt_layers)')
-        .all()
-        .map((row) => row['name']);
-      expect(columns).toContain('kind');
-      expect(columns).toContain('folder');
-      expect(columns).toContain('owner_project_id');
-
-      const indexes = db.db
-        .prepare(
-          "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'prompt_layers'",
-        )
-        .all()
-        .map((row) => row['name']);
-      expect(indexes).toContain('idx_prompt_layers_owner_project');
-
-      const mediaIndexes = db.db
-        .prepare(
-          "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'cas_media_assets'",
-        )
-        .all()
-        .map((row) => row['name']);
-      expect(mediaIndexes).toContain('idx_cas_media_assets_created');
-
-      const linkIndexes = db.db
-        .prepare(
-          "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'cas_media_project_links'",
-        )
-        .all()
-        .map((row) => row['name']);
-      expect(linkIndexes).toContain('idx_cas_media_project_links_project');
+      expect(LATEST_ASSETS_SCHEMA_VERSION).toBe(6);
+      expect(migrations).toHaveLength(6);
+      expect(migrations.map((row) => row['version'])).toEqual([1, 2, 3, 4, 5, 6]);
     } finally {
       db.close();
     }

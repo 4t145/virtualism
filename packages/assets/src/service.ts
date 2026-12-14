@@ -4,25 +4,26 @@ import { dirname, join, posix } from 'node:path';
 import { type Context, Service } from '@deepseek-ai/cordis';
 import {
   type AssetCatalogSnapshot,
-  BUILTIN_CAPABILITY_IDS,
+  type AssetUri,
   CAS_ASSET_URI_PREFIX,
-  type CasAssetUri,
   type CasSha256,
+  type CreateWorkspaceUnitInput,
+  compareUtf16,
   DomainError,
   type ExportBundleRequest,
   type ExportBundleResponse,
   extractCasSha256,
-  formatCasAssetUri,
   type ImportFromUrlOutcome,
   type ImportFromUrlRequest,
   type InstalledPackageSummary,
+  isCasAssetUri,
   isPlainObject,
-  isTopLevelProject,
-  type JsonObject,
+  isWorkspaceAssetUri,
   type JsonValue,
   type LayerId,
   type MediaAssetSummary,
   type MoveLayersFolderResponse,
+  type MoveWorkspaceEntryInput,
   normalizeFolderPath,
   normalizeLayerTags,
   type PendingCodeTrustSummary,
@@ -31,26 +32,34 @@ import {
   parseCasSha256,
   parseLayerId,
   parsePromptLayerDef,
-  readCastCapability,
+  parseWorkspaceRelPath,
+  SLUG_ID_PATTERN,
+  tryParseWorkspaceRelPath,
   type UploadMediaAssetInput,
+  type UploadWorkspaceBinaryFileInput,
+  type UploadWorkspaceBinaryFileOutput,
   type VirtualismAssetsServiceFace,
   type VirtualismDbServiceFace,
+  type WorkspaceReadFileResult,
+  type WorkspaceRelPath,
+  type WorkspaceRevisionSnapshot,
+  type WorkspaceScope,
+  type WorkspaceUnitSnapshot,
+  type WriteWorkspaceTextFileInput,
+  type WriteWorkspaceTextFileOutput,
 } from '@virtualism/shared';
 import { strToU8, zipSync } from 'fflate';
 import { PNG } from 'pngjs';
-import {
-  CasStore,
-  computeSha256,
-  mimeTypeToExtension,
-  type SupportedMediaMime,
-  sniffMediaMimeType,
-} from './cas.ts';
+import { CasStore, computeSha256, mimeTypeToExtension, sniffMediaMimeType } from './cas.ts';
 import { sanitizeSvgBytes } from './classifier/svg-sanitizer.ts';
 import { parseSafeStructuredText } from './classifier/yaml-loader.ts';
-import { unpackSafeZip, type ZipGuardOptions } from './classifier/zip-guard.ts';
+import {
+  inspectZipStructure,
+  unpackSafeZip,
+  type ZipGuardOptions,
+} from './classifier/zip-guard.ts';
 import { BundleImportFlow, type SecurityViolation } from './classifier.ts';
 import { defaultVirtualismRootDir } from './db.ts';
-import { type DeleteLayerOptions, type DeleteLayerResult, LayerStore } from './layer-store.ts';
 import {
   fetchRemoteBytesSafe,
   MAX_REMOTE_INPUT_DEPTH,
@@ -58,126 +67,14 @@ import {
 } from './net-guard.ts';
 import { isPngBytes } from './polyglot/png-chunks.ts';
 import { decodePolyglotOrFallback, encodePolyglotPoster } from './polyglot.ts';
+import { serializeCleanYaml } from './workspace/frontmatter.ts';
+import { type DeleteLayerOptions, type DeleteLayerResult, WorkspaceStore } from './workspace.ts';
+
+export type { DeleteLayerOptions, DeleteLayerResult };
 
 export const MAX_SINGLE_MEDIA_UPLOAD_BYTES = 16 * 1024 * 1024;
 
 const MAX_MEDIA_LABEL_LENGTH = 160;
-const CAS_URI_SCAN_PATTERN = /cas:\/\/sha256\/([0-9a-f]{64})/g;
-
-function normalizeMediaLabel(raw: string | undefined, sha256: CasSha256): string {
-  const trimmed = raw?.trim() ?? '';
-  if (trimmed.length === 0) {
-    return `asset-${sha256.slice(0, 8)}`;
-  }
-  return trimmed.slice(0, MAX_MEDIA_LABEL_LENGTH);
-}
-
-function deriveArchiveMediaLabel(archivePath: string, sha256: CasSha256): string {
-  return normalizeMediaLabel(posix.basename(archivePath), sha256);
-}
-
-function deriveBackfillMediaLabel(
-  hint: string,
-  mimeType: SupportedMediaMime,
-  sha256: CasSha256,
-): string {
-  const ext = mimeTypeToExtension(mimeType);
-  const base = hint.trim();
-  if (base.length === 0) {
-    return `asset-${sha256.slice(0, 8)}${ext}`;
-  }
-  const withExt = base.toLowerCase().endsWith(ext) ? base : `${base}${ext}`;
-  return withExt.slice(0, MAX_MEDIA_LABEL_LENGTH);
-}
-
-function collectNormalizedProjectIds(
-  projectId?: LayerId,
-  projectIds?: readonly LayerId[],
-): readonly LayerId[] {
-  const seen = new Set<LayerId>();
-  const out: LayerId[] = [];
-  const addId = (raw: LayerId): void => {
-    const parsed = parseLayerId(raw);
-    if (!seen.has(parsed)) {
-      seen.add(parsed);
-      out.push(parsed);
-    }
-  };
-  if (projectId !== undefined) {
-    addId(projectId);
-  }
-  if (projectIds !== undefined) {
-    for (const id of projectIds) {
-      addId(id);
-    }
-  }
-  return out;
-}
-
-function resolveArchiveMediaOwnerProjectIds(layers: readonly PromptLayerDef[]): readonly LayerId[] {
-  const topLevelIds: LayerId[] = [];
-  const seenTopLevel = new Set<LayerId>();
-  for (const layer of layers) {
-    if (isTopLevelProject(layer) && !seenTopLevel.has(layer.id)) {
-      seenTopLevel.add(layer.id);
-      topLevelIds.push(layer.id);
-    }
-  }
-  if (topLevelIds.length > 0) {
-    return topLevelIds;
-  }
-
-  const fallbackIds: LayerId[] = [];
-  const seenFallback = new Set<LayerId>();
-  for (const layer of layers) {
-    const ownerId = layer.ownerProjectId ?? layer.id;
-    if (!seenFallback.has(ownerId)) {
-      seenFallback.add(ownerId);
-      fallbackIds.push(ownerId);
-    }
-  }
-  return fallbackIds;
-}
-
-function buildIncludingTopLevelProjectsMap(
-  layers: readonly PromptLayerDef[],
-): ReadonlyMap<LayerId, ReadonlySet<LayerId>> {
-  const byId = new Map<LayerId, PromptLayerDef>();
-  for (const layer of layers) {
-    byId.set(layer.id, layer);
-  }
-
-  const result = new Map<LayerId, Set<LayerId>>();
-  for (const project of layers) {
-    if (!isTopLevelProject(project)) {
-      continue;
-    }
-    const visited = new Set<LayerId>([project.id]);
-    const queue: LayerId[] = [...(project.includes ?? [])];
-    while (queue.length > 0) {
-      const currentId = queue.pop();
-      if (currentId === undefined || visited.has(currentId)) {
-        continue;
-      }
-      visited.add(currentId);
-      let projects = result.get(currentId);
-      if (projects === undefined) {
-        projects = new Set<LayerId>();
-        result.set(currentId, projects);
-      }
-      projects.add(project.id);
-      const currentLayer = byId.get(currentId);
-      if (currentLayer?.includes !== undefined) {
-        for (const depId of currentLayer.includes) {
-          if (!visited.has(depId)) {
-            queue.push(depId);
-          }
-        }
-      }
-    }
-  }
-  return result;
-}
 
 export type ArchiveImportOutcome =
   | {
@@ -214,9 +111,67 @@ export interface ImportArchiveOptions {
 export interface VirtualismAssetsServiceOptions {
   readonly db: VirtualismDbServiceFace;
   readonly rootDir?: string;
+  readonly workspaceRoot?: string;
+  readonly watchWorkspace?: boolean;
   readonly cas?: CasStore;
   readonly fetchImpl?: typeof fetch;
   readonly allowPrivateNetworkForTesting?: boolean;
+}
+
+const EXECUTABLE_PKG_FIELDS = [
+  'main',
+  'module',
+  'browser',
+  'bin',
+  'scripts',
+  'exports',
+  'imports',
+  'dependencies',
+  'optionalDependencies',
+  'peerDependencies',
+] as const;
+
+function hasExecutablePackageFields(pkg: Readonly<Record<string, unknown>>): boolean {
+  for (const field of EXECUTABLE_PKG_FIELDS) {
+    const val = pkg[field];
+    if (val === undefined || val === null) continue;
+    if (typeof val === 'string' && val.trim().length > 0) return true;
+    if (Array.isArray(val) && val.length > 0) return true;
+    if (isPlainObject(val) && Object.keys(val).length > 0) return true;
+  }
+  return false;
+}
+
+function normalizeMediaLabel(raw: string | undefined, sha256: CasSha256): string {
+  const trimmed = raw?.trim() ?? '';
+  if (trimmed.length === 0) {
+    return `asset-${sha256.slice(0, 8)}`;
+  }
+  return trimmed.slice(0, MAX_MEDIA_LABEL_LENGTH);
+}
+
+function collectNormalizedProjectIds(
+  projectId?: LayerId,
+  projectIds?: readonly LayerId[],
+): readonly LayerId[] {
+  const seen = new Set<LayerId>();
+  const out: LayerId[] = [];
+  const addId = (raw: LayerId): void => {
+    const parsed = parseLayerId(raw);
+    if (!seen.has(parsed)) {
+      seen.add(parsed);
+      out.push(parsed);
+    }
+  };
+  if (projectId !== undefined) {
+    addId(projectId);
+  }
+  if (projectIds !== undefined) {
+    for (const id of projectIds) {
+      addId(id);
+    }
+  }
+  return out;
 }
 
 function isZipMagicBytes(bytes: Uint8Array): boolean {
@@ -228,7 +183,6 @@ function startsWithJsonObjectByte(bytes: Uint8Array): boolean {
     return false;
   }
   let offset = 0;
-  // Skip UTF-8 BOM if present
   if (bytes.byteLength >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
     offset = 3;
   }
@@ -318,28 +272,66 @@ function createDefaultPosterCoverPng(): Uint8Array {
   return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
 }
 
+function replaceCasUrisInValue(
+  value: JsonValue,
+  uriRewrites: ReadonlyMap<string, AssetUri>,
+): JsonValue {
+  if (typeof value === 'string') {
+    let out = value;
+    for (const [oldUri, nextUri] of uriRewrites.entries()) {
+      if (out.includes(oldUri)) {
+        out = out.replaceAll(oldUri, nextUri);
+      }
+    }
+    return out;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => replaceCasUrisInValue(item, uriRewrites));
+  }
+  if (isPlainObject(value)) {
+    const nextObj: Record<string, JsonValue> = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (Object.hasOwn(value, k) && v !== undefined) {
+        nextObj[k] = replaceCasUrisInValue(v, uriRewrites);
+      }
+    }
+    return nextObj;
+  }
+  return value;
+}
+
 /**
- * Unified facade for Virtualism pure-layer asset catalog CRUD, dual-track bundle import/staging,
- * CAS media retrieval, and `.vtavern` / Polyglot PNG+ZIP export.
+ * Unified facade for Virtualism File-First Workspace authoring (`projects/` & `modules/`),
+ * dual-track bundle import/staging, media serving, and directory-native `.vrecipe` / `.vlayer` /
+ * Polyglot PNG+ZIP export.
  */
 export class VirtualismAssetsService extends Service implements VirtualismAssetsServiceFace {
   readonly rootDir: string;
   readonly cas: CasStore;
-  readonly layers: LayerStore;
+  readonly workspace: WorkspaceStore;
   private readonly database: VirtualismDbServiceFace;
   private readonly stagingDir: string;
   private readonly fetchImpl: typeof fetch;
   private readonly allowPrivateNetworkForTesting: boolean;
+  /** In-memory session-lifetime index strictly for runtime/unattached `cas://` media blobs. */
+  private readonly ephemeralCasMedia = new Map<CasSha256, MediaAssetSummary>();
 
   constructor(ctx: Context, options: Readonly<VirtualismAssetsServiceOptions>) {
     super(ctx, 'virtualismAssets');
     this.database = options.db;
     this.rootDir = options.rootDir ?? defaultVirtualismRootDir();
     this.cas = options.cas ?? new CasStore({ rootDir: this.rootDir });
-    this.layers = new LayerStore(this.database);
+    this.workspace = new WorkspaceStore({
+      workspaceRoot: options.workspaceRoot ?? join(this.rootDir, 'workspace'),
+      ...(options.watchWorkspace !== undefined ? { watchFs: options.watchWorkspace } : {}),
+    });
     this.stagingDir = join(this.rootDir, 'staging');
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
     this.allowPrivateNetworkForTesting = options.allowPrivateNetworkForTesting === true;
+
+    ctx.effect(() => () => {
+      this.workspace.close();
+    });
   }
 
   private listInstalledPackages(): readonly InstalledPackageSummary[] {
@@ -378,7 +370,7 @@ export class VirtualismAssetsService extends Service implements VirtualismAssets
       .all();
 
     const packages = this.listInstalledPackages();
-    const layers = this.layers.listNative();
+    const layers = this.workspace.listLayers();
     const pendingCodeTrust: PendingCodeTrustSummary[] = pendingRows.map((row) => ({
       stagingId: requireRowString(row, 'staging_id'),
       packageName: requireRowString(row, 'package_name'),
@@ -402,31 +394,105 @@ export class VirtualismAssetsService extends Service implements VirtualismAssets
   }
 
   listLayers(): readonly PromptLayerDef[] {
-    return this.layers.listNative();
+    return this.workspace.listLayers();
   }
 
   getLayer(id: LayerId): PromptLayerDef | undefined {
-    return this.layers.getNative(id);
+    return this.workspace.getLayer(id);
   }
 
   saveLayer(layer: Readonly<PromptLayerDef>): PromptLayerDef {
-    return this.layers.save(layer);
+    return this.workspace.saveLayer(layer);
   }
 
   saveLayersBatch(layers: readonly PromptLayerDef[]): readonly PromptLayerDef[] {
-    return this.layers.saveBatch(layers);
+    return this.workspace.saveLayersBatch(layers);
   }
 
   deleteLayer(id: LayerId): boolean {
-    return this.layers.delete(id);
+    return this.workspace.deleteLayer(id);
   }
 
   deleteLayerWithOptions(id: LayerId, options?: Readonly<DeleteLayerOptions>): DeleteLayerResult {
-    return this.layers.deleteWithOptions(id, options);
+    return this.workspace.deleteLayerWithOptions(id, options);
   }
 
   moveFolder(layerIds: readonly LayerId[], folder: string): MoveLayersFolderResponse {
-    return this.layers.moveFolder(layerIds, folder);
+    return this.workspace.moveFolder(layerIds, folder);
+  }
+
+  getWorkspaceRevision(): WorkspaceRevisionSnapshot {
+    return this.workspace.getRevisionSnapshot();
+  }
+
+  getWorkspaceSnapshot(scope: WorkspaceScope, ownerId: LayerId): WorkspaceUnitSnapshot | undefined {
+    return this.workspace.getUnitSnapshot(scope, ownerId);
+  }
+
+  async readWorkspaceFile(
+    scope: WorkspaceScope,
+    ownerId: LayerId,
+    relPath: WorkspaceRelPath,
+    signal?: AbortSignal,
+  ): Promise<WorkspaceReadFileResult> {
+    signal?.throwIfAborted();
+    return this.workspace.readFile(scope, ownerId, relPath);
+  }
+
+  async writeWorkspaceTextFile(
+    input: Readonly<WriteWorkspaceTextFileInput>,
+    signal?: AbortSignal,
+  ): Promise<WriteWorkspaceTextFileOutput> {
+    signal?.throwIfAborted();
+    return this.workspace.writeTextFile(input);
+  }
+
+  async uploadWorkspaceBinaryFile(
+    input: Readonly<UploadWorkspaceBinaryFileInput>,
+    signal?: AbortSignal,
+  ): Promise<UploadWorkspaceBinaryFileOutput> {
+    signal?.throwIfAborted();
+    return this.workspace.uploadBinaryFile(input);
+  }
+
+  async createWorkspaceDirectory(
+    scope: WorkspaceScope,
+    ownerId: LayerId,
+    relPath: WorkspaceRelPath,
+    signal?: AbortSignal,
+  ): Promise<{ readonly relPath: WorkspaceRelPath; readonly snapshot: WorkspaceUnitSnapshot }> {
+    signal?.throwIfAborted();
+    return this.workspace.createDirectory(scope, ownerId, relPath);
+  }
+
+  async moveWorkspaceEntry(
+    input: Readonly<MoveWorkspaceEntryInput>,
+    signal?: AbortSignal,
+  ): Promise<{
+    readonly fromPath: WorkspaceRelPath;
+    readonly toPath: WorkspaceRelPath;
+    readonly snapshot: WorkspaceUnitSnapshot;
+  }> {
+    signal?.throwIfAborted();
+    return this.workspace.moveEntry(input);
+  }
+
+  async deleteWorkspaceEntry(
+    scope: WorkspaceScope,
+    ownerId: LayerId,
+    relPath: WorkspaceRelPath,
+    signal?: AbortSignal,
+  ): Promise<{ readonly deleted: boolean; readonly snapshot: WorkspaceUnitSnapshot }> {
+    signal?.throwIfAborted();
+    return this.workspace.deleteEntry(scope, ownerId, relPath);
+  }
+
+  async createWorkspaceUnit(
+    input: Readonly<CreateWorkspaceUnitInput>,
+    signal?: AbortSignal,
+  ): Promise<{ readonly layer: PromptLayerDef; readonly snapshot: WorkspaceUnitSnapshot }> {
+    signal?.throwIfAborted();
+    return this.workspace.createUnit(input);
   }
 
   async readCasAsset(
@@ -436,11 +502,52 @@ export class VirtualismAssetsService extends Service implements VirtualismAssets
     return this.cas.readCasAsset(sha256, signal);
   }
 
+  async readAsset(
+    uri: AssetUri,
+    signal?: AbortSignal,
+  ): Promise<
+    | {
+        readonly bytes: Uint8Array;
+        readonly mimeType: string;
+        readonly etag?: string;
+        readonly immutable?: boolean;
+      }
+    | undefined
+  > {
+    signal?.throwIfAborted();
+    if (isWorkspaceAssetUri(uri)) {
+      const found = this.workspace.readWorkspaceAssetUri(uri);
+      if (found === undefined) {
+        return undefined;
+      }
+      return {
+        bytes: found.bytes,
+        mimeType: found.mimeType,
+        etag: found.etag,
+        immutable: false,
+      };
+    }
+    if (isCasAssetUri(uri)) {
+      const sha256 = extractCasSha256(uri);
+      const casRes = await this.cas.readCasAsset(sha256, signal);
+      if (casRes === undefined) {
+        return undefined;
+      }
+      return {
+        bytes: casRes.bytes,
+        mimeType: casRes.mimeType,
+        etag: `"${sha256}"`,
+        immutable: true,
+      };
+    }
+    return undefined;
+  }
+
   /**
-   * Validates, sniffs magic bytes (sanitizing SVGs), stores in CAS, and upserts metadata into
-   * `cas_media_assets` plus any project ownership links into `cas_media_project_links`
-   * (updating explicit `label` and `tags` on deduplicated re-uploads).
-   * @throws {DomainError} `EMPTY_MEDIA_ASSET` | `MEDIA_TOO_LARGE` | `UNSUPPORTED_MEDIA_TYPE`
+   * Persists uploaded or generated media directly as a real file inside the target workspace unit
+   * (`workspace/projects/<projectId>/<relPath>`) when `projectId` resolves to an existing workspace
+   * unit (or `relPath` is explicitly specified). Falls back to immutable `CasStore` only for
+   * ephemeral runtime/story-turn illustrations without a workspace target.
    */
   async uploadMediaAsset(
     input: Readonly<UploadMediaAssetInput>,
@@ -459,331 +566,359 @@ export class VirtualismAssetsService extends Service implements VirtualismAssets
 
     const normalizedProjectIds = collectNormalizedProjectIds(input.projectId, input.projectIds);
     const sniffed = sniffMediaMimeType(input.bytes);
+    if (sniffed === undefined) {
+      throw new DomainError(
+        'UNSUPPORTED_MEDIA_TYPE',
+        'Uploaded media payload does not match any supported media magic bytes',
+      );
+    }
+    const normalizedTags = normalizeLayerTags(input.tags) ?? [];
+
+    const primaryOwnerCandidate = input.projectId ?? normalizedProjectIds[0];
+    if (primaryOwnerCandidate !== undefined) {
+      const existingOwner = this.workspace.findLayerOwner(primaryOwnerCandidate);
+      const targetScope: WorkspaceScope = input.ownerScope ?? existingOwner?.scope ?? 'project';
+      const targetOwnerId: LayerId = existingOwner?.ownerId ?? primaryOwnerCandidate;
+      const unitExists = this.workspace.getUnitSnapshot(targetScope, targetOwnerId) !== undefined;
+
+      if (unitExists) {
+        const relPath =
+          input.relPath ??
+          this.workspace.allocateMediaRelPath(
+            targetScope,
+            targetOwnerId,
+            input.label,
+            sniffed,
+            'assets',
+          );
+        const uploaded = this.workspace.uploadBinaryFile({
+          scope: targetScope,
+          ownerId: targetOwnerId,
+          relPath,
+          bytes: input.bytes,
+          overwrite: true,
+        });
+        const asset: MediaAssetSummary = {
+          ...uploaded.asset,
+          label:
+            input.relPath !== undefined
+              ? posix.basename(input.relPath)
+              : normalizeMediaLabel(input.label, uploaded.asset.sha256),
+          tags: normalizedTags,
+          projectIds:
+            normalizedProjectIds.length > 0
+              ? normalizedProjectIds
+              : (uploaded.asset.projectIds ?? []),
+        };
+        return {
+          asset,
+          deduplicated: false,
+        };
+      }
+    }
+
+    // Ephemeral / runtime fallback (e.g. live story-turn illustrations or unattached unit-test fixtures)
     const bytesToStore =
       sniffed === 'image/svg+xml' ? sanitizeSvgBytes(input.bytes).bytes : input.bytes;
-
     const putRes = await this.cas.putAsset(
       bytesToStore,
       signal !== undefined ? { signal } : undefined,
     );
     signal?.throwIfAborted();
 
-    const normalizedLabel = normalizeMediaLabel(input.label, putRes.sha256);
-    const normalizedTags = normalizeLayerTags(input.tags) ?? [];
-    const nowMs = Date.now();
-
-    const persisted = this.database.withTransaction((txDb) => {
-      txDb
-        .prepare(
-          `INSERT INTO cas_media_assets (sha256, mime_type, size_bytes, label, tags_json, created_at_ms)
-           VALUES (?, ?, ?, ?, ?, ?)
-           ON CONFLICT(sha256) DO UPDATE SET
-             mime_type = excluded.mime_type,
-             size_bytes = excluded.size_bytes,
-             label = excluded.label,
-             tags_json = excluded.tags_json`,
-        )
-        .run(
-          putRes.sha256,
-          putRes.mimeType,
-          putRes.sizeBytes,
-          normalizedLabel,
-          JSON.stringify(normalizedTags),
-          nowMs,
-        );
-
-      if (normalizedProjectIds.length > 0) {
-        const insertLinkStmt = txDb.prepare(
-          `INSERT OR IGNORE INTO cas_media_project_links (sha256, project_id, linked_at_ms)
-           VALUES (?, ?, ?)`,
-        );
-        for (const projectId of normalizedProjectIds) {
-          insertLinkStmt.run(putRes.sha256, projectId, nowMs);
-        }
-      }
-
-      const storedRow = txDb
-        .prepare(
-          `SELECT created_at_ms
-           FROM cas_media_assets
-           WHERE sha256 = ?`,
-        )
-        .get(putRes.sha256);
-
-      const linkRows = txDb
-        .prepare(
-          `SELECT project_id
-           FROM cas_media_project_links
-           WHERE sha256 = ?
-           ORDER BY project_id ASC`,
-        )
-        .all(putRes.sha256);
-
-      return {
-        createdAtMs: storedRow !== undefined ? requireRowNumber(storedRow, 'created_at_ms') : nowMs,
-        projectIds: linkRows.map((row) => parseLayerId(requireRowString(row, 'project_id'))),
-      };
-    });
+    const prevEphemeral = this.ephemeralCasMedia.get(putRes.sha256);
+    const mergedProjectIds = [
+      ...new Set([...(prevEphemeral?.projectIds ?? []), ...normalizedProjectIds]),
+    ].sort(compareUtf16);
+    const summary: MediaAssetSummary = {
+      sha256: putRes.sha256,
+      uri: putRes.uri,
+      mimeType: putRes.mimeType,
+      sizeBytes: putRes.sizeBytes,
+      label: normalizeMediaLabel(input.label, putRes.sha256),
+      tags: normalizedTags,
+      createdAtMs: prevEphemeral?.createdAtMs ?? Date.now(),
+      projectIds: mergedProjectIds,
+    };
+    this.ephemeralCasMedia.set(putRes.sha256, summary);
 
     return {
-      asset: {
-        sha256: putRes.sha256,
-        uri: putRes.uri,
-        mimeType: putRes.mimeType,
-        sizeBytes: putRes.sizeBytes,
-        label: normalizedLabel,
-        tags: normalizedTags,
-        createdAtMs: persisted.createdAtMs,
-        projectIds: persisted.projectIds,
-      },
+      asset: summary,
       deduplicated: putRes.deduplicated,
     };
   }
 
-  /**
-   * Lists indexed CAS media assets ordered newest-first, running an idempotent backfill pass
-   * over stored layers so pre-existing `cas://sha256/...` references and project ownership links
-   * become immediately discoverable. When `options.projectId` is given, filters results to assets
-   * linked to that project.
-   */
   async listMediaAssets(
     signal?: AbortSignal,
     options?: Readonly<{ readonly projectId?: LayerId }>,
   ): Promise<readonly MediaAssetSummary[]> {
+    signal?.throwIfAborted();
     const filterProjectId =
       options?.projectId !== undefined ? parseLayerId(options.projectId) : undefined;
-    await this.backfillLayerMediaAssets(signal);
-    signal?.throwIfAborted();
+    const diskAssets = this.workspace.listMediaAssets(filterProjectId);
 
-    const rows = this.database.db
-      .prepare(
-        `SELECT sha256, mime_type, size_bytes, label, tags_json, created_at_ms
-         FROM cas_media_assets
-         ORDER BY created_at_ms DESC, sha256 ASC`,
-      )
-      .all();
-
-    const linkRows = this.database.db
-      .prepare(
-        `SELECT sha256, project_id
-         FROM cas_media_project_links
-         ORDER BY project_id ASC`,
-      )
-      .all();
-
-    const projectIdsBySha = new Map<CasSha256, LayerId[]>();
-    for (const linkRow of linkRows) {
-      const sha256 = parseCasSha256(requireRowString(linkRow, 'sha256'));
-      const projectId = parseLayerId(requireRowString(linkRow, 'project_id'));
-      let list = projectIdsBySha.get(sha256);
-      if (list === undefined) {
-        list = [];
-        projectIdsBySha.set(sha256, list);
+    const ephemeralList: MediaAssetSummary[] = [];
+    for (const item of this.ephemeralCasMedia.values()) {
+      if (filterProjectId === undefined || item.projectIds?.includes(filterProjectId) === true) {
+        ephemeralList.push(item);
       }
-      list.push(projectId);
+    }
+    if (ephemeralList.length === 0) {
+      return diskAssets;
     }
 
-    const summaries = rows.map((row): MediaAssetSummary => {
-      const sha256 = parseCasSha256(requireRowString(row, 'sha256'));
-      return {
-        sha256,
-        uri: formatCasAssetUri(sha256),
-        mimeType: requireRowString(row, 'mime_type'),
-        sizeBytes: requireRowNumber(row, 'size_bytes'),
-        label: requireRowString(row, 'label'),
-        tags: parseStringArrayJson(requireRowString(row, 'tags_json'), 'tags_json'),
-        createdAtMs: requireRowNumber(row, 'created_at_ms'),
-        projectIds: projectIdsBySha.get(sha256) ?? [],
-      };
+    const combined = [...diskAssets, ...ephemeralList];
+    combined.sort((a, b) => {
+      if (b.createdAtMs !== a.createdAtMs) {
+        return b.createdAtMs - a.createdAtMs;
+      }
+      return compareUtf16(a.uri, b.uri);
     });
-
-    if (filterProjectId === undefined) {
-      return summaries;
-    }
-    return summaries.filter((item) => item.projectIds?.includes(filterProjectId) === true);
+    return combined;
   }
 
-  private async backfillLayerMediaAssets(signal?: AbortSignal): Promise<void> {
-    signal?.throwIfAborted();
-    const existingRows = this.database.db.prepare('SELECT sha256 FROM cas_media_assets').all();
-    const indexedShas = new Set<CasSha256>();
-    for (const row of existingRows) {
-      indexedShas.add(parseCasSha256(requireRowString(row, 'sha256')));
-    }
-
-    const allLayers = this.listLayers();
-    const includingProjectsByLayerId = buildIncludingTopLevelProjectsMap(allLayers);
-
-    const missingLabelHints = new Map<CasSha256, string>();
-    const desiredLinks = new Map<CasSha256, Set<LayerId>>();
-
-    const recordLink = (sha256: CasSha256, ownerRoots: readonly LayerId[]): void => {
-      let projectSet = desiredLinks.get(sha256);
-      if (projectSet === undefined) {
-        projectSet = new Set<LayerId>();
-        desiredLinks.set(sha256, projectSet);
-      }
-      for (const rootId of ownerRoots) {
-        projectSet.add(rootId);
-      }
-    };
-
-    const recordHint = (
-      sha256: CasSha256,
-      hint: string,
-      preferExisting: boolean,
-      ownerRoots: readonly LayerId[],
-    ): void => {
-      recordLink(sha256, ownerRoots);
-      if (indexedShas.has(sha256)) {
-        return;
-      }
-      if (preferExisting && missingLabelHints.has(sha256)) {
-        return;
-      }
-      missingLabelHints.set(sha256, hint);
-    };
-
-    for (const layer of allLayers) {
-      const ownerRootId = layer.ownerProjectId ?? layer.id;
-      const ownerRootsSet = new Set<LayerId>([ownerRootId]);
-      const includingProjects = includingProjectsByLayerId.get(layer.id);
-      if (includingProjects !== undefined) {
-        for (const projectId of includingProjects) {
-          ownerRootsSet.add(projectId);
-        }
-      }
-      const ownerRoots = [...ownerRootsSet];
-
-      const cast = readCastCapability(layer.capabilities);
-      for (const actor of Object.values(cast.actors)) {
-        const actorLabel = actor.name.trim().length > 0 ? actor.name.trim() : actor.id;
-        const avatar = actor.presentation.avatar;
-        if (avatar?.startsWith(CAS_ASSET_URI_PREFIX)) {
-          recordHint(
-            extractCasSha256(parseCasAssetUri(avatar)),
-            `${actorLabel}-avatar`,
-            false,
-            ownerRoots,
-          );
-        }
-        if (actor.presentation.sprites !== undefined) {
-          for (const [emotion, spriteUri] of Object.entries(actor.presentation.sprites)) {
-            if (
-              Object.hasOwn(actor.presentation.sprites, emotion) &&
-              spriteUri.startsWith(CAS_ASSET_URI_PREFIX)
-            ) {
-              recordHint(
-                extractCasSha256(parseCasAssetUri(spriteUri)),
-                `${actorLabel}-${emotion}`,
-                false,
-                ownerRoots,
-              );
-            }
-          }
-        }
-      }
-
-      const serialized = JSON.stringify(layer);
-      const fallbackHint = layer.title.trim().length > 0 ? layer.title.trim() : layer.id;
-      for (const match of serialized.matchAll(CAS_URI_SCAN_PATTERN)) {
-        const rawSha = match[1];
-        if (rawSha !== undefined) {
-          recordHint(parseCasSha256(rawSha), fallbackHint, true, ownerRoots);
-        }
-      }
-    }
-
-    const discovered: Array<{
-      readonly sha256: CasSha256;
-      readonly mimeType: SupportedMediaMime;
-      readonly sizeBytes: number;
-      readonly label: string;
-    }> = [];
-
-    for (const [sha256, hint] of missingLabelHints.entries()) {
-      signal?.throwIfAborted();
-      let blob: Awaited<ReturnType<CasStore['readCasAsset']>>;
-      try {
-        blob = await this.cas.readCasAsset(sha256, signal);
-      } catch (error) {
-        if (error instanceof DomainError && error.code === 'CAS_CORRUPT_ASSET') {
-          continue;
-        }
-        throw error;
-      }
-      if (blob === undefined) {
-        continue;
-      }
-      discovered.push({
-        sha256,
-        mimeType: blob.mimeType,
-        sizeBytes: blob.bytes.byteLength,
-        label: deriveBackfillMediaLabel(hint, blob.mimeType, sha256),
-      });
-    }
-
-    const knownShas = new Set<CasSha256>(indexedShas);
-    for (const item of discovered) {
-      knownShas.add(item.sha256);
-    }
-
-    const existingLinkKeys = new Set<string>();
-    if (desiredLinks.size > 0) {
-      const existingLinkRows = this.database.db
-        .prepare('SELECT sha256, project_id FROM cas_media_project_links')
-        .all();
-      for (const row of existingLinkRows) {
-        existingLinkKeys.add(
-          `${requireRowString(row, 'sha256')}\0${requireRowString(row, 'project_id')}`,
-        );
-      }
-    }
-
-    const missingLinks: Array<{ readonly sha256: CasSha256; readonly projectId: LayerId }> = [];
-    for (const [sha256, projectIds] of desiredLinks.entries()) {
-      if (!knownShas.has(sha256)) {
-        continue;
-      }
-      for (const projectId of projectIds) {
-        if (!existingLinkKeys.has(`${sha256}\0${projectId}`)) {
-          missingLinks.push({ sha256, projectId });
-        }
-      }
-    }
-
-    if (discovered.length === 0 && missingLinks.length === 0) {
-      return;
-    }
-
+  private recordInstalledFastPackage(
+    packageName: string,
+    version: string,
+    archiveSha256: CasSha256,
+    sourceUrl: string | undefined,
+    manifestObj: unknown,
+  ): string {
+    const packageId = `${packageName}@${version}:${archiveSha256.slice(0, 12)}`;
     const nowMs = Date.now();
     this.database.withTransaction((txDb) => {
-      if (discovered.length > 0) {
-        const insertStmt = txDb.prepare(
-          `INSERT OR IGNORE INTO cas_media_assets
-             (sha256, mime_type, size_bytes, label, tags_json, created_at_ms)
-           VALUES (?, ?, ?, ?, '[]', ?)`,
+      txDb
+        .prepare(
+          `INSERT INTO asset_packages
+             (package_id, package_name, version, track, archive_sha256, source_url, manifest_json, installed_at_ms)
+           VALUES (?, ?, ?, 'fast-data', ?, ?, ?, ?)
+           ON CONFLICT(package_id) DO UPDATE SET
+             archive_sha256 = excluded.archive_sha256,
+             source_url = excluded.source_url,
+             manifest_json = excluded.manifest_json,
+             installed_at_ms = excluded.installed_at_ms`,
+        )
+        .run(
+          packageId,
+          packageName,
+          version,
+          archiveSha256,
+          sourceUrl ?? null,
+          JSON.stringify(manifestObj),
+          nowMs,
         );
-        for (const item of discovered) {
-          insertStmt.run(item.sha256, item.mimeType, item.sizeBytes, item.label, nowMs);
-        }
-      }
-      if (missingLinks.length > 0) {
-        const insertLinkStmt = txDb.prepare(
-          `INSERT OR IGNORE INTO cas_media_project_links (sha256, project_id, linked_at_ms)
-           VALUES (?, ?, ?)`,
-        );
-        for (const link of missingLinks) {
-          insertLinkStmt.run(link.sha256, link.projectId, nowMs);
-        }
-      }
     });
+    return packageId;
   }
 
   /**
-   * Imports a raw JSON single-file layer/bundle, `.vlayer`/`.vrecipe`/`.vtavern` ZIP archive,
-   * or a Polyglot `PNG + ZIP` poster through the 3-tier Polyglot decoder and the Typestate
-   * dual-track classifier (`fast-data` vs `requires-code-trust`).
+   * Detects and imports a Directory-Native Workspace ZIP archive (`projects/<id>/...` & `modules/<id>/...`,
+   * or a single zipped project/module folder containing `project.yaml` / `layer.yaml`).
+   * Returns `undefined` when the ZIP is a classic `package.json#virtualism.layers` or full-Cordis plugin archive.
+   */
+  private tryImportWorkspaceDirectoryArchive(
+    archiveBytes: Uint8Array,
+    options: Readonly<ImportArchiveOptions>,
+    normalizedTargetFolder: string | undefined,
+  ): ArchiveImportOutcome | undefined {
+    let structure: ReturnType<typeof inspectZipStructure>;
+    try {
+      structure = inspectZipStructure(archiveBytes, {
+        ...options.zipGuardOptions,
+        extensionPolicy: 'allow-workspace-extensions',
+      });
+    } catch {
+      return undefined;
+    }
+
+    const entryNames = structure.entries.filter((e) => !e.isDirectory).map((e) => e.normalizedName);
+
+    const hasMultiUnitLayout = entryNames.some((p) =>
+      /^(?:projects|modules)\/[a-z0-9][a-z0-9._-]{0,63}\/(?:project|layer)\.ya?ml$/i.test(p),
+    );
+    const rootProjectManifest = entryNames.find((p) => p === 'project.yaml' || p === 'project.yml');
+    const rootLayerManifest = entryNames.find((p) => p === 'layer.yaml' || p === 'layer.yml');
+
+    if (
+      !hasMultiUnitLayout &&
+      rootProjectManifest === undefined &&
+      rootLayerManifest === undefined
+    ) {
+      return undefined;
+    }
+
+    const files = unpackSafeZip(archiveBytes, {
+      ...options.zipGuardOptions,
+      extensionPolicy: 'allow-workspace-extensions',
+    });
+
+    // Ensure `package.json` (if present) does NOT declare executable Node Cordis host entrypoints.
+    let pkgName = '@virtualism-workspace/bundle';
+    let pkgVersion = '1.0.0';
+    const pkgBytes = files.get('package.json');
+    if (pkgBytes !== undefined) {
+      const pkgRaw = parseSafeStructuredText(
+        'package.json',
+        new TextDecoder('utf-8', { fatal: true }).decode(pkgBytes),
+      );
+      if (isPlainObject(pkgRaw)) {
+        if (hasExecutablePackageFields(pkgRaw)) {
+          return undefined;
+        }
+        if (typeof pkgRaw['name'] === 'string' && pkgRaw['name'].trim().length > 0) {
+          pkgName = pkgRaw['name'].trim();
+        }
+        if (typeof pkgRaw['version'] === 'string' && pkgRaw['version'].trim().length > 0) {
+          pkgVersion = pkgRaw['version'].trim();
+        }
+      }
+    }
+
+    const unitsToImport = new Map<
+      string,
+      {
+        readonly scope: WorkspaceScope;
+        readonly ownerId: LayerId;
+        readonly files: Map<WorkspaceRelPath, Uint8Array>;
+      }
+    >();
+
+    if (hasMultiUnitLayout) {
+      for (const [entryPath, entryBytes] of files.entries()) {
+        if (entryPath === 'package.json') continue;
+        const match = /^(projects|modules)\/([a-z0-9][a-z0-9._-]{0,63})\/(.+)$/.exec(entryPath);
+        if (match === null) continue;
+        const scope: WorkspaceScope = match[1] === 'projects' ? 'project' : 'module';
+        const ownerId = parseLayerId(match[2] ?? '');
+        const relPath = tryParseWorkspaceRelPath(match[3] ?? '');
+        if (relPath === undefined) continue;
+        const key = `${scope}:${ownerId}`;
+        let bucket = unitsToImport.get(key);
+        if (bucket === undefined) {
+          bucket = { scope, ownerId, files: new Map() };
+          unitsToImport.set(key, bucket);
+        }
+        bucket.files.set(relPath, entryBytes);
+      }
+    } else {
+      const manifestName = (rootProjectManifest ?? rootLayerManifest) as string;
+      const manifestBytes = files.get(manifestName);
+      if (manifestBytes === undefined) {
+        return undefined;
+      }
+      const parsedManifest = parseSafeStructuredText(
+        manifestName,
+        new TextDecoder('utf-8', { fatal: true }).decode(manifestBytes),
+      );
+      if (!isPlainObject(parsedManifest)) {
+        return {
+          kind: 'rejected',
+          reason: {
+            code: 'INVALID_WORKSPACE_MANIFEST',
+            message: `"${manifestName}" must be a valid YAML mapping`,
+          },
+        };
+      }
+      const rawId =
+        typeof parsedManifest['id'] === 'string' &&
+        SLUG_ID_PATTERN.test(parsedManifest['id'].trim())
+          ? parsedManifest['id'].trim()
+          : (structure.strippedRootPrefix?.replace(/\/+$/, '') ?? '');
+      if (!SLUG_ID_PATTERN.test(rawId)) {
+        return {
+          kind: 'rejected',
+          reason: {
+            code: 'INVALID_LAYER_ID',
+            message: `"${manifestName}" must declare a valid lowercase slug "id"`,
+          },
+        };
+      }
+      const ownerId = parseLayerId(rawId);
+      const rawKind = parsedManifest['kind'];
+      const scope: WorkspaceScope =
+        rawKind === 'vrecipe'
+          ? 'project'
+          : rawKind === 'vlayer'
+            ? 'module'
+            : rootProjectManifest !== undefined
+              ? 'project'
+              : 'module';
+
+      if (pkgBytes === undefined) {
+        pkgName = `@virtualism-workspace/${ownerId}`;
+        if (
+          typeof parsedManifest['version'] === 'string' &&
+          parsedManifest['version'].trim().length > 0
+        ) {
+          pkgVersion = parsedManifest['version'].trim();
+        }
+      }
+
+      const unitFiles = new Map<WorkspaceRelPath, Uint8Array>();
+      for (const [entryPath, entryBytes] of files.entries()) {
+        if (entryPath === 'package.json') continue;
+        const relPath = tryParseWorkspaceRelPath(entryPath);
+        if (relPath !== undefined) {
+          unitFiles.set(relPath, entryBytes);
+        }
+      }
+      unitsToImport.set(`${scope}:${ownerId}`, { scope, ownerId, files: unitFiles });
+    }
+
+    const importedLayerIds: LayerId[] = [];
+    let ingestedMediaCount = 0;
+
+    // Import modules first, then projects
+    const orderedUnits = [...unitsToImport.values()].sort((a, b) => {
+      if (a.scope !== b.scope) return a.scope === 'module' ? -1 : 1;
+      return compareUtf16(a.ownerId, b.ownerId);
+    });
+
+    for (const unit of orderedUnits) {
+      for (const rel of unit.files.keys()) {
+        if (/\.(?:webp|png|jpe?g|gif|avif|svg)$/i.test(rel)) {
+          ingestedMediaCount += 1;
+        }
+      }
+      const snap = this.workspace.importUnitRawFiles(unit.scope, unit.ownerId, unit.files, {
+        cleanExisting: true,
+      });
+      for (const compiled of snap.compiledLayers) {
+        if (normalizedTargetFolder !== undefined && compiled.folder === undefined) {
+          this.workspace.saveLayer({ ...compiled, folder: normalizedTargetFolder });
+        }
+        importedLayerIds.push(compiled.id);
+      }
+    }
+
+    const archiveSha256 = computeSha256(archiveBytes);
+    const packageId = this.recordInstalledFastPackage(
+      pkgName,
+      pkgVersion,
+      archiveSha256,
+      options.sourceUrl,
+      {
+        schemaVersion: 1,
+        workspaceFormat: 1,
+        layers: importedLayerIds,
+        ...(options.sourceUrl !== undefined ? { sourceUrl: options.sourceUrl } : {}),
+      },
+    );
+
+    return {
+      kind: 'imported-fast',
+      packageId,
+      packageName: pkgName,
+      version: pkgVersion,
+      archiveSha256,
+      layerIds: importedLayerIds,
+      ingestedMediaCount,
+    };
+  }
+
+  /**
+   * Imports a raw JSON single-file layer/bundle, directory-native `.vpack`/`.vrecipe`/`.vlayer` ZIP,
+   * classic `.vtavern` ZIP, or Polyglot `PNG + ZIP` poster into the File-First Workspace.
    */
   async importArchive(
     bytes: Uint8Array,
@@ -840,6 +975,19 @@ export class VirtualismAssetsService extends Service implements VirtualismAssets
       }
     }
 
+    // First check for Directory-Native Workspace Archive (`projects/*`, `modules/*`, or root `project.yaml`/`layer.yaml`)
+    const workspaceDirOutcome = this.tryImportWorkspaceDirectoryArchive(
+      archiveBytes,
+      {
+        ...options,
+        ...(resolvedSourceUrl !== undefined ? { sourceUrl: resolvedSourceUrl } : {}),
+      },
+      normalizedTargetFolder,
+    );
+    if (workspaceDirOutcome !== undefined) {
+      return workspaceDirOutcome;
+    }
+
     const transition = BundleImportFlow.prepare({
       rawArchive: archiveBytes,
       ...(resolvedSourceUrl !== undefined ? { sourceUrl: resolvedSourceUrl } : {}),
@@ -862,75 +1010,72 @@ export class VirtualismAssetsService extends Service implements VirtualismAssets
     });
     options.signal.throwIfAborted();
 
-    const packageId = `${ingested.packageName}@${ingested.version}:${ingested.archiveSha256.slice(0, 12)}`;
-    const nowMs = Date.now();
     const layersToSave = ingested.layers.map((layer) =>
       applyTargetFolderIfUnset(layer, normalizedTargetFolder),
     );
 
-    this.database.withTransaction((txDb) => {
-      txDb
-        .prepare(
-          `INSERT INTO asset_packages
-             (package_id, package_name, version, track, archive_sha256, source_url, manifest_json, installed_at_ms)
-           VALUES (?, ?, ?, 'fast-data', ?, ?, ?, ?)
-           ON CONFLICT(package_id) DO UPDATE SET
-             archive_sha256 = excluded.archive_sha256,
-             source_url = excluded.source_url,
-             manifest_json = excluded.manifest_json,
-             installed_at_ms = excluded.installed_at_ms`,
-        )
-        .run(
-          packageId,
-          ingested.packageName,
-          ingested.version,
-          ingested.archiveSha256,
-          ingested.sourceUrl ?? null,
-          JSON.stringify(ingested.manifest),
-          nowMs,
-        );
+    // First materialize the layers on disk so their workspace unit directories exist
+    this.workspace.saveLayersBatch(layersToSave);
 
-      for (const layer of layersToSave) {
-        this.layers.save(layer, { packageId });
-      }
-
-      if (ingested.ingestedMedia.length > 0) {
-        const upsertMediaStmt = txDb.prepare(
-          `INSERT INTO cas_media_assets
-             (sha256, mime_type, size_bytes, label, tags_json, created_at_ms)
-           VALUES (?, ?, ?, ?, '[]', ?)
-           ON CONFLICT(sha256) DO UPDATE SET
-             mime_type = excluded.mime_type,
-             size_bytes = excluded.size_bytes,
-             label = CASE
-               WHEN length(trim(cas_media_assets.label)) > 0 THEN cas_media_assets.label
-               ELSE excluded.label
-             END`,
-        );
-        const mediaOwnerProjectIds = resolveArchiveMediaOwnerProjectIds(layersToSave);
-        const insertLinkStmt =
-          mediaOwnerProjectIds.length > 0
-            ? txDb.prepare(
-                `INSERT OR IGNORE INTO cas_media_project_links (sha256, project_id, linked_at_ms)
-                 VALUES (?, ?, ?)`,
-              )
-            : undefined;
-        for (const media of ingested.ingestedMedia) {
-          upsertMediaStmt.run(
-            media.sha256,
-            media.mimeType,
-            media.sizeBytes,
-            deriveArchiveMediaLabel(media.archivePath, media.sha256),
-            nowMs,
-          );
-          if (insertLinkStmt !== undefined) {
-            for (const projectId of mediaOwnerProjectIds) {
-              insertLinkStmt.run(media.sha256, projectId, nowMs);
-            }
-          }
+    // Materialize ingested media directly as real files under each referencing layer's `assets/` folder!
+    if (ingested.ingestedMedia.length > 0) {
+      const mediaBlobByUri = new Map<
+        string,
+        { readonly fileName: string; readonly bytes: Uint8Array }
+      >();
+      for (const media of ingested.ingestedMedia) {
+        const casBlob = await this.cas.readCasAsset(media.sha256, options.signal);
+        if (casBlob !== undefined) {
+          const baseName = posix.basename(media.archivePath);
+          const ext = mimeTypeToExtension(media.mimeType);
+          const safeBase = baseName.toLowerCase().endsWith(ext) ? baseName : `${baseName}${ext}`;
+          mediaBlobByUri.set(media.uri, {
+            fileName: safeBase,
+            bytes: casBlob.bytes,
+          });
         }
       }
-    });
+
+      if (mediaBlobByUri.size > 0) {
+        const rewrittenLayers: PromptLayerDef[] = [];
+        for (const layer of layersToSave) {
+          const serialized = JSON.stringify(layer);
+          const ownerInfo = this.workspace.findLayerOwner(layer.id);
+          if (ownerInfo === undefined) {
+            rewrittenLayers.push(layer);
+            continue;
+          }
+          const uriRewrites = new Map<string, AssetUri>();
+          for (const [casUri, blobInfo] of mediaBlobByUri.entries()) {
+            if (!serialized.includes(casUri)) continue;
+            const relPath = parseWorkspaceRelPath(`assets/${blobInfo.fileName}`);
+            const uploaded = this.workspace.uploadBinaryFile({
+              scope: ownerInfo.scope,
+              ownerId: ownerInfo.ownerId,
+              relPath,
+              bytes: blobInfo.bytes,
+              overwrite: true,
+            });
+            uriRewrites.set(casUri, uploaded.asset.uri);
+          }
+          if (uriRewrites.size > 0) {
+            const replaced = replaceCasUrisInValue(layer as unknown as JsonValue, uriRewrites);
+            rewrittenLayers.push(parsePromptLayerDef(replaced));
+          } else {
+            rewrittenLayers.push(layer);
+          }
+        }
+        this.workspace.saveLayersBatch(rewrittenLayers);
+      }
+    }
+
+    const packageId = this.recordInstalledFastPackage(
+      ingested.packageName,
+      ingested.version,
+      ingested.archiveSha256,
+      ingested.sourceUrl,
+      ingested.manifest,
+    );
 
     return {
       kind: 'imported-fast',
@@ -943,11 +1088,6 @@ export class VirtualismAssetsService extends Service implements VirtualismAssets
     };
   }
 
-  /**
-   * Fetches and imports a remote `.vlayer`/`.vrecipe`/`.vtavern`/Polyglot/JSON artifact
-   * with SSRF guards, optional `expectedSha256` verification before unpacking, and
-   * recursive Nix-Flake `remoteInputs` dependency resolution.
-   */
   async importFromUrl(
     request: Readonly<ImportFromUrlRequest>,
     signal: AbortSignal,
@@ -1043,11 +1183,10 @@ export class VirtualismAssetsService extends Service implements VirtualismAssets
       );
     }
 
-    // Recursive Nix-Flake remoteInputs resolution for newly imported layers
     let resolvedRemoteInputsCount = 0;
     for (const layerId of outcome.layerIds) {
       signal.throwIfAborted();
-      const layer = this.layers.getNative(layerId);
+      const layer = this.workspace.getLayer(layerId);
       if (layer === undefined || layer.remoteInputs === undefined) {
         continue;
       }
@@ -1070,7 +1209,7 @@ export class VirtualismAssetsService extends Service implements VirtualismAssets
 
       for (const depId of candidateDepIds) {
         signal.throwIfAborted();
-        if (this.layers.getNative(depId) !== undefined) {
+        if (this.workspace.getLayer(depId) !== undefined) {
           continue;
         }
         const lock = layer.remoteInputs[depId];
@@ -1109,10 +1248,7 @@ export class VirtualismAssetsService extends Service implements VirtualismAssets
           visitedUrls,
         );
 
-        if (depOutcome.kind === 'rejected') {
-          return depOutcome;
-        }
-        if (depOutcome.kind === 'requires-code-trust') {
+        if (depOutcome.kind === 'rejected' || depOutcome.kind === 'requires-code-trust') {
           return depOutcome;
         }
         resolvedRemoteInputsCount += 1 + depOutcome.resolvedRemoteInputsCount;
@@ -1199,40 +1335,19 @@ export class VirtualismAssetsService extends Service implements VirtualismAssets
       }
 
       const archiveSha256 = computeSha256(bytes);
-      const packageId = `${packageName}@${version}:${archiveSha256.slice(0, 12)}`;
-      const nowMs = Date.now();
       const manifestRecord = {
         schemaVersion: 1 as const,
         layers: parsedLayers.map((l) => `./layers/${l.id}.json`),
         ...(sourceUrl !== undefined ? { sourceUrl } : {}),
       };
-
-      this.database.withTransaction((txDb) => {
-        txDb
-          .prepare(
-            `INSERT INTO asset_packages
-               (package_id, package_name, version, track, archive_sha256, source_url, manifest_json, installed_at_ms)
-             VALUES (?, ?, ?, 'fast-data', ?, ?, ?, ?)
-             ON CONFLICT(package_id) DO UPDATE SET
-               archive_sha256 = excluded.archive_sha256,
-               source_url = excluded.source_url,
-               manifest_json = excluded.manifest_json,
-               installed_at_ms = excluded.installed_at_ms`,
-          )
-          .run(
-            packageId,
-            packageName,
-            version,
-            archiveSha256,
-            sourceUrl ?? null,
-            JSON.stringify(manifestRecord),
-            nowMs,
-          );
-
-        for (const layer of parsedLayers) {
-          this.layers.save(layer, { packageId });
-        }
-      });
+      const packageId = this.recordInstalledFastPackage(
+        packageName,
+        version,
+        archiveSha256,
+        sourceUrl,
+        manifestRecord,
+      );
+      this.workspace.saveLayersBatch(parsedLayers);
 
       return {
         kind: 'imported-fast',
@@ -1254,11 +1369,6 @@ export class VirtualismAssetsService extends Service implements VirtualismAssets
     }
   }
 
-  /**
-   * Resolves a staged `requires-code-trust` bundle: delegates approved bundles to
-   * `ctx.get('pluginManager')` when present, or deletes and cleans up declined bundles.
-   * @throws {DomainError} `STAGED_BUNDLE_NOT_FOUND` | `STAGED_BUNDLE_ALREADY_RESOLVED`
-   */
   async approveCodeTrust(
     stagingId: string,
     approved: boolean,
@@ -1383,10 +1493,9 @@ export class VirtualismAssetsService extends Service implements VirtualismAssets
   }
 
   /**
-   * Exports a `PromptLayerDef` and its transitive `includes` DAG closure, packing all
-   * referenced CAS blobs inside `capabilities.cast.actors[*].presentation.{avatar, sprites[*]}`
-   * under `assets/<sha256>.<ext>` into a self-contained `.vtavern` ZIP or `PNG+ZIP` Polyglot poster.
-   * @throws {DomainError} `ASSET_NOT_FOUND` | `CAS_ASSET_MISSING`
+   * Exports a workspace project/module (and for `.vrecipe` / `.vtavern` / `polyglot-poster`,
+   * its transitive `includes` DAG closure) as a Directory-Native `.zip` containing the actual
+   * human-readable `.yaml`, `.md`, `.js`, multi-file `ui/*`, and `assets/*` directory tree!
    */
   async exportBundle(
     request: Readonly<ExportBundleRequest>,
@@ -1405,143 +1514,81 @@ export class VirtualismAssetsService extends Service implements VirtualismAssets
       layersToExport.push(rootLayer);
     } else {
       const visited = new Set<LayerId>();
-      const collectLayerDeps = (layer: PromptLayerDef): void => {
-        if (visited.has(layer.id)) {
-          return;
-        }
+      const collectDeps = (layer: PromptLayerDef): void => {
+        if (visited.has(layer.id)) return;
         visited.add(layer.id);
         for (const depId of layer.includes ?? []) {
           const dep = this.getLayer(depId);
           if (dep !== undefined) {
-            collectLayerDeps(dep);
+            collectDeps(dep);
           }
         }
         layersToExport.push(layer);
       };
-      collectLayerDeps(rootLayer);
+      collectDeps(rootLayer);
     }
 
     const zipFiles: Record<string, Uint8Array> = {};
-    const packedAssets = new Map<
-      CasSha256,
-      { readonly archivePath: string; readonly bytes: Uint8Array; readonly mimeType: string }
-    >();
+    const exportedUnits = new Set<string>();
 
-    const packCasUri = async (uri: CasAssetUri): Promise<string> => {
-      signal.throwIfAborted();
-      const sha256 = extractCasSha256(uri);
-      const existing = packedAssets.get(sha256);
-      if (existing !== undefined) {
-        return existing.archivePath;
-      }
-      const asset = await this.cas.readCasAsset(sha256, signal);
-      if (asset === undefined) {
-        throw new DomainError(
-          'CAS_ASSET_MISSING',
-          `Referenced CAS asset "${sha256}" is missing from local storage`,
-        );
-      }
-      const ext = mimeTypeToExtension(asset.mimeType);
-      const archivePath = `assets/${sha256}${ext}`;
-      zipFiles[archivePath] = asset.bytes;
-      packedAssets.set(sha256, {
-        archivePath,
-        bytes: asset.bytes,
-        mimeType: asset.mimeType,
-      });
-      return archivePath;
-    };
-
-    const applyExportOwnershipHygiene = (layer: PromptLayerDef): PromptLayerDef => {
-      if (layer.ownerProjectId === undefined) {
-        return layer;
-      }
-      // Standalone `.vlayer` exports always strip `ownerProjectId` so imported bricks land in the
-      // Shared Public Library; multi-layer `.vrecipe`/`.vtavern`/poster exports keep `ownerProjectId`
-      // strictly for sub-layers owned by the exported root project.
-      if (request.format !== 'vlayer' && layer.ownerProjectId === rootLayerId) {
-        return layer;
-      }
-      const { ownerProjectId: _strippedOwner, ...withoutOwner } = layer;
-      return withoutOwner;
-    };
-
-    const rewriteLayerForExport = async (layer: PromptLayerDef): Promise<PromptLayerDef> => {
-      const scopedLayer = applyExportOwnershipHygiene(layer);
-      const rawCast = scopedLayer.capabilities?.[BUILTIN_CAPABILITY_IDS.cast];
-      if (!isPlainObject(rawCast) || !isPlainObject(rawCast['actors'])) {
-        return scopedLayer;
-      }
-
-      const rawActors = rawCast['actors'];
-      const exportedActors: Record<string, JsonValue> = {};
-      for (const [actorKey, actorVal] of Object.entries(rawActors)) {
-        if (!Object.hasOwn(rawActors, actorKey)) {
-          continue;
-        }
-        if (actorVal === null || !isPlainObject(actorVal)) {
-          exportedActors[actorKey] = actorVal as JsonValue;
-          continue;
-        }
-        const rawPresentation = actorVal['presentation'];
-        if (!isPlainObject(rawPresentation)) {
-          exportedActors[actorKey] = actorVal as JsonObject;
-          continue;
-        }
-
-        const nextPresentation: Record<string, JsonValue> = {
-          ...(rawPresentation as JsonObject),
-        };
-        if (
-          typeof rawPresentation['avatar'] === 'string' &&
-          rawPresentation['avatar'].startsWith(CAS_ASSET_URI_PREFIX)
-        ) {
-          const assetPath = await packCasUri(parseCasAssetUri(rawPresentation['avatar']));
-          nextPresentation['avatar'] = `../${assetPath}`;
-        }
-
-        const rawSprites = rawPresentation['sprites'];
-        if (isPlainObject(rawSprites)) {
-          const nextSprites: Record<string, JsonValue> = {};
-          for (const [emotion, spriteVal] of Object.entries(rawSprites)) {
-            if (!Object.hasOwn(rawSprites, emotion)) {
-              continue;
-            }
-            if (typeof spriteVal === 'string' && spriteVal.startsWith(CAS_ASSET_URI_PREFIX)) {
-              const spritePath = await packCasUri(parseCasAssetUri(spriteVal));
-              nextSprites[emotion] = `../${spritePath}`;
-            } else {
-              nextSprites[emotion] = spriteVal as JsonValue;
-            }
-          }
-          nextPresentation['sprites'] = nextSprites;
-        }
-
-        exportedActors[actorKey] = {
-          ...(actorVal as JsonObject),
-          presentation: nextPresentation,
-        };
-      }
-
-      const nextCast: JsonObject = {
-        ...(rawCast as JsonObject),
-        actors: exportedActors,
-      };
-      return {
-        ...scopedLayer,
-        capabilities: {
-          ...scopedLayer.capabilities,
-          [BUILTIN_CAPABILITY_IDS.cast]: nextCast,
-        },
-      };
-    };
-
-    const layerPaths: string[] = [];
     for (const layer of layersToExport) {
-      const exportedLayer = await rewriteLayerForExport(layer);
-      const rel = `layers/${layer.id}.json`;
-      layerPaths.push(`./${rel}`);
-      zipFiles[rel] = strToU8(JSON.stringify(exportedLayer, null, 2));
+      signal.throwIfAborted();
+      const owner = this.workspace.findLayerOwner(layer.id);
+      if (owner === undefined) {
+        continue;
+      }
+
+      if (
+        request.format === 'vlayer' ||
+        (layer.ownerProjectId !== undefined && layer.ownerProjectId !== rootLayerId)
+      ) {
+        // Standalone `.vlayer` brick export (or foreign-project sub-layer dependency):
+        // always pack under `modules/<layer.id>/` with `kind: 'vlayer'` (stripping foreign ownerProjectId).
+        const rawFiles = this.workspace.exportUnitRawFiles(owner.scope, owner.ownerId);
+        const subPrefix = layer.ownerProjectId !== undefined ? `layers/${layer.id}/` : '';
+        for (const [rel, fileBytes] of rawFiles.entries()) {
+          if (subPrefix.length > 0 && !rel.startsWith(subPrefix)) {
+            if (!rel.startsWith('assets/')) continue;
+            zipFiles[`modules/${layer.id}/${rel}`] = fileBytes;
+            continue;
+          }
+          const innerRel = subPrefix.length > 0 ? rel.slice(subPrefix.length) : rel;
+          if (innerRel.startsWith('layers/')) continue;
+          if (
+            innerRel === 'project.yaml' ||
+            innerRel === 'project.yml' ||
+            innerRel === 'layer.yaml' ||
+            innerRel === 'layer.yml'
+          ) {
+            const parsedObj = parseSafeStructuredText(
+              innerRel,
+              new TextDecoder('utf-8').decode(fileBytes),
+            );
+            const manifestObj = isPlainObject(parsedObj)
+              ? { ...parsedObj, id: layer.id, kind: 'vlayer' }
+              : { id: layer.id, version: layer.version, title: layer.title, kind: 'vlayer' };
+            zipFiles[`modules/${layer.id}/layer.yaml`] = strToU8(serializeCleanYaml(manifestObj));
+          } else {
+            zipFiles[`modules/${layer.id}/${innerRel}`] = fileBytes;
+          }
+        }
+        // Pack any residual runtime `cas://sha256/...` URIs if present
+        await this.packResidualCasAssetsIntoUnitZip(layer, `modules/${layer.id}`, zipFiles, signal);
+        continue;
+      }
+
+      const uKey = `${owner.scope}:${owner.ownerId}`;
+      if (exportedUnits.has(uKey)) {
+        continue;
+      }
+      exportedUnits.add(uKey);
+      const groupPrefix =
+        owner.scope === 'project' ? `projects/${owner.ownerId}` : `modules/${owner.ownerId}`;
+      const rawFiles = this.workspace.exportUnitRawFiles(owner.scope, owner.ownerId);
+      for (const [rel, fileBytes] of rawFiles.entries()) {
+        zipFiles[`${groupPrefix}/${rel}`] = fileBytes;
+      }
+      await this.packResidualCasAssetsIntoUnitZip(layer, groupPrefix, zipFiles, signal);
     }
 
     const packageJson = {
@@ -1549,7 +1596,8 @@ export class VirtualismAssetsService extends Service implements VirtualismAssets
       version: rootLayer.version,
       virtualism: {
         schemaVersion: 1 as const,
-        layers: layerPaths,
+        workspaceFormat: 1 as const,
+        entryId: rootLayerId,
         ...(request.sourceUrl !== undefined ? { sourceUrl: request.sourceUrl } : {}),
       },
     };
@@ -1597,6 +1645,58 @@ export class VirtualismAssetsService extends Service implements VirtualismAssets
       bytesBase64: Buffer.from(encoded.polyglotBytes).toString('base64'),
       sha256: computeSha256(encoded.polyglotBytes),
     };
+  }
+
+  private async packResidualCasAssetsIntoUnitZip(
+    layer: PromptLayerDef,
+    unitZipPrefix: string,
+    zipFiles: Record<string, Uint8Array>,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const serialized = JSON.stringify(layer);
+    if (!serialized.includes(CAS_ASSET_URI_PREFIX)) {
+      return;
+    }
+    const matches = [...serialized.matchAll(/cas:\/\/sha256\/([0-9a-f]{64})/g)];
+    if (matches.length === 0) {
+      return;
+    }
+    const rewrites = new Map<string, string>();
+    for (const m of matches) {
+      const rawSha = m[1];
+      if (rawSha === undefined) continue;
+      const uri = parseCasAssetUri(`${CAS_ASSET_URI_PREFIX}${rawSha}`);
+      if (rewrites.has(uri)) continue;
+      const sha256 = extractCasSha256(uri);
+      const asset = await this.cas.readCasAsset(sha256, signal);
+      if (asset === undefined) {
+        throw new DomainError(
+          'CAS_ASSET_MISSING',
+          `Referenced CAS asset "${sha256}" is missing from local storage`,
+        );
+      }
+      const ext = mimeTypeToExtension(asset.mimeType);
+      const relAsset = `assets/${sha256.slice(0, 16)}${ext}`;
+      zipFiles[`${unitZipPrefix}/${relAsset}`] = asset.bytes;
+      rewrites.set(uri, `./${relAsset}`);
+    }
+
+    for (const [zipPath, fileBytes] of Object.entries(zipFiles)) {
+      if (!zipPath.startsWith(`${unitZipPrefix}/`)) continue;
+      if (!/\.(?:ya?ml|json|md|html?|css)$/i.test(zipPath)) continue;
+      let text = new TextDecoder('utf-8').decode(fileBytes);
+      let touched = false;
+      for (const [casUri, relTarget] of rewrites.entries()) {
+        if (text.includes(casUri)) {
+          const replacement = zipPath.includes('/ui/') ? `.${relTarget}` : relTarget;
+          text = text.replaceAll(casUri, replacement);
+          touched = true;
+        }
+      }
+      if (touched) {
+        zipFiles[zipPath] = strToU8(text);
+      }
+    }
   }
 
   private async stageCodeTrustBundle(

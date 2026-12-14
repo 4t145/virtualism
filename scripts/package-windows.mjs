@@ -29,7 +29,8 @@ const LAUNCHER_MANIFEST_PATH = path.join(LAUNCHER_DIR, 'nsh.json');
 const ICON_SIZES = [256, 64, 48, 32, 16];
 const WINDOWS_LANG_EN_US = 1033;
 const WINDOWS_CODEPAGE_UNICODE = 1200;
-const MAX_RELEASE_FILE_COUNT = 250;
+const MIN_COMPATIBLE_LAUNCHER_VERSION = '0.1.0';
+const MAX_RELEASE_FILE_COUNT = 350;
 const MAX_ARCHIVE_BYTES = 25 * 1024 * 1024;
 const DEFAULT_SMOKE_NPM_REGISTRY = 'https://registry.npmmirror.com';
 const SOURCE_MAPPING_URL_LINE_RE = /^\s*\/\/# sourceMappingURL=.*$/gm;
@@ -1325,7 +1326,7 @@ async function generateGitHubReleaseArtifacts(versionInfo, bundleMeta) {
     version: versionInfo.semver,
     buildId: bundleMeta.buildId,
     depsHash: bundleMeta.depsHash,
-    minLauncherVersion: versionInfo.semver,
+    minLauncherVersion: MIN_COMPATIBLE_LAUNCHER_VERSION,
     bundleFileName: RELEASE_BUNDLE_FILENAME,
     bundleUrl: `${GITHUB_RELEASES_LATEST_URL}/download/${RELEASE_BUNDLE_FILENAME}`,
     bundleSha256: tarResult.sha256,

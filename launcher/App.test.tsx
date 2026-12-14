@@ -2939,7 +2939,7 @@ function makeManifestJson(
     version: '0.2.0',
     buildId: '2222222222222222',
     depsHash: 'dddddddddddddddd',
-    minLauncherVersion: LAUNCHER_VERSION,
+    minLauncherVersion: '0.1.0',
     bundleFileName: 'virtualism-app-bundle.tar.gz',
     bundleUrl:
       'https://github.com/4t145/virtualism/releases/latest/download/virtualism-app-bundle.tar.gz',
@@ -3727,7 +3727,9 @@ describe('bundle metadata, smart runtime selection, and GitHub Releases hot-upda
     // Check Settings section displays version/build + update manifest URL validation & save.
     await updateApp.press('id:btn-open-settings');
     await updateApp.waitFor('text:版本与自动更新');
-    expect(updateApp.texts()).toContain('启动器 v0.1.0 · 应用包 v0.1.0（1111111111111111）');
+    expect(updateApp.texts()).toContain(
+      `启动器 v${LAUNCHER_VERSION} · 应用包 v0.1.0（1111111111111111）`,
+    );
     await updateApp.type('id:input-update-manifest-url', 'ftp://bad-manifest');
     await updateApp.press('id:btn-save-settings');
     await updateApp.waitFor('id:config-error-banner');

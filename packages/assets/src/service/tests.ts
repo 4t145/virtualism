@@ -6,10 +6,10 @@ import * as clientConnectionPlugin from '@deepseek-ai/dsh-client-connection';
 import {
   BUILTIN_CAPABILITY_IDS,
   DomainError,
-  extractCasSha256,
   parseCharacterId,
   parseLayerId,
   readCastCapability,
+  VIRTUALISM_FETCH_ASSET_PATH,
   VIRTUALISM_FETCH_CAS_PATH,
   VIRTUALISM_FETCH_UPLOAD_PATH,
   VIRTUALISM_RPC_CHANNEL,
@@ -21,11 +21,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import * as assetsPlugin from '../index.ts';
 import { encodePolyglotPoster } from '../polyglot.ts';
-import {
-  CAS_CACHE_CONTROL_HEADER,
-  handleBundleUploadFetchRequest,
-  handleCasFetchRequest,
-} from '../rpc-handlers.ts';
+import { handleBundleUploadFetchRequest, handleCasFetchRequest } from '../rpc-handlers.ts';
 import { MAX_SINGLE_MEDIA_UPLOAD_BYTES, VirtualismAssetsService } from '../service.ts';
 
 const tempDirs: string[] = [];
@@ -158,6 +154,15 @@ describe('VirtualismAssetsService & Cordis Plugin Integration', () => {
       'layers/moveFolder',
       'layers/save',
       'layers/saveBatch',
+      'workspace/createDirectory',
+      'workspace/createUnit',
+      'workspace/deleteEntry',
+      'workspace/getRevision',
+      'workspace/getSnapshot',
+      'workspace/moveEntry',
+      'workspace/readFile',
+      'workspace/uploadBinary',
+      'workspace/writeFile',
     ]);
 
     if (!(assets instanceof VirtualismAssetsService) || rpc === undefined) {
@@ -238,16 +243,15 @@ describe('VirtualismAssetsService & Cordis Plugin Integration', () => {
     expect(vtavernExported.fileName).toBe('layer-elena.vtavern');
     expect(vtavernExported.mimeType).toBe('application/zip');
     const vtavernBytes = new Uint8Array(Buffer.from(vtavernExported.bytesBase64, 'base64'));
-    const vtavernEntries = assetsPlugin.unpackSafeZip(vtavernBytes);
+    const vtavernEntries = assetsPlugin.unpackSafeZip(vtavernBytes, {
+      extensionPolicy: 'allow-workspace-extensions',
+    });
     const elenaOrigLayer = assets.getLayer(parseLayerId('elena'));
     const elenaOrig = readCastCapability(elenaOrigLayer?.capabilities).actors[
       parseCharacterId('elena')
     ];
-    expect(elenaOrig?.presentation.avatar).toBeDefined();
-    if (elenaOrig?.presentation.avatar !== undefined) {
-      const expectedAssetEntry = `assets/${extractCasSha256(elenaOrig.presentation.avatar)}.png`;
-      expect(vtavernEntries.has(expectedAssetEntry)).toBe(true);
-    }
+    expect(elenaOrig?.presentation.avatar).toBe('vt-asset://module/elena/assets/avatar.png');
+    expect(vtavernEntries.has('modules/elena/assets/avatar.png')).toBe(true);
 
     // 4b. Export dockside recipe (transitive closure) as Polyglot PNG+ZIP poster and re-import into fresh DB
     const coverPng = createValidPng(320, 320, 90);
@@ -284,10 +288,12 @@ describe('VirtualismAssetsService & Cordis Plugin Integration', () => {
       const restoredElena = readCastCapability(restoredElenaLayer?.capabilities).actors[
         parseCharacterId('elena')
       ];
-      expect(restoredElena?.presentation.avatar).toBeDefined();
+      expect(restoredElena?.presentation.avatar).toBe('vt-asset://module/elena/assets/avatar.png');
       if (restoredElena?.presentation.avatar !== undefined) {
-        const avatarSha = extractCasSha256(restoredElena.presentation.avatar);
-        const restoredAvatar = await freshAssets.readCasAsset(avatarSha, ac.signal);
+        const restoredAvatar = await freshAssets.readAsset(
+          restoredElena.presentation.avatar,
+          ac.signal,
+        );
         expect(restoredAvatar?.mimeType).toBe('image/png');
       }
     }
@@ -421,28 +427,31 @@ describe('VirtualismAssetsService & Cordis Plugin Integration', () => {
     expect(uploadJson.ok).toBe(true);
     expect(uploadJson.outcome.kind).toBe('imported-fast');
 
-    // 2. Fetch ingested avatar via GET & HEAD /api/virtualism/cas?sha256=...
+    // 2. Fetch ingested workspace avatar via GET & HEAD /api/virtualism/asset?uri=...
     const elenaLayer = assets.getLayer(parseLayerId('elena'));
     const elena = readCastCapability(elenaLayer?.capabilities).actors[parseCharacterId('elena')];
-    expect(elena?.presentation.avatar).toBeDefined();
+    expect(elena?.presentation.avatar).toBe('vt-asset://module/elena/assets/avatar.png');
     if (elena?.presentation.avatar === undefined) {
       return;
     }
-    const sha = extractCasSha256(elena.presentation.avatar);
+    const encodedUri = encodeURIComponent(elena.presentation.avatar);
 
-    const casGetRes = await sharedFetch.fetch(
-      new Request(`http://127.0.0.1${VIRTUALISM_FETCH_CAS_PATH}?sha256=${sha}`, { method: 'GET' }),
+    const assetGetRes = await sharedFetch.fetch(
+      new Request(`http://127.0.0.1${VIRTUALISM_FETCH_ASSET_PATH}?uri=${encodedUri}`, {
+        method: 'GET',
+      }),
       connection.browserPeer,
     );
-    expect(casGetRes.status).toBe(200);
-    expect(casGetRes.headers.get('content-type')).toBe('image/png');
-    expect(casGetRes.headers.get('cache-control')).toBe(CAS_CACHE_CONTROL_HEADER);
-    const casBody = new Uint8Array(await casGetRes.arrayBuffer());
+    expect(assetGetRes.status).toBe(200);
+    expect(assetGetRes.headers.get('content-type')).toBe('image/png');
+    const casBody = new Uint8Array(await assetGetRes.arrayBuffer());
     expect(casBody.byteLength).toBeGreaterThan(0);
 
-    const casHeadRes = await handleCasFetchRequest(
+    const casHeadRes = await assetsPlugin.handleAssetFetchRequest(
       assets,
-      new Request(`http://127.0.0.1${VIRTUALISM_FETCH_CAS_PATH}?sha256=${sha}`, { method: 'HEAD' }),
+      new Request(`http://127.0.0.1${VIRTUALISM_FETCH_ASSET_PATH}?uri=${encodedUri}`, {
+        method: 'HEAD',
+      }),
     );
     expect(casHeadRes.status).toBe(200);
     expect(casHeadRes.headers.get('content-length')).toBe(String(casBody.byteLength));
@@ -589,12 +598,13 @@ describe('VirtualismAssetsService & Cordis Plugin Integration', () => {
     expect(vlayerExported.mimeType).toBe('application/zip');
     const vlayerEntries = assetsPlugin.unpackSafeZip(
       new Uint8Array(Buffer.from(vlayerExported.bytesBase64, 'base64')),
+      { extensionPolicy: 'allow-workspace-extensions' },
     );
-    expect(vlayerEntries.has('layers/json-recipe.json')).toBe(true);
-    expect(vlayerEntries.has('layers/json-base.json')).toBe(false);
-    expect(vlayerEntries.has('layers/json-char.json')).toBe(false);
+    expect(vlayerEntries.has('modules/json-recipe/layer.yaml')).toBe(true);
+    expect(vlayerEntries.has('modules/json-base/layer.yaml')).toBe(false);
+    expect(vlayerEntries.has('modules/json-char/layer.yaml')).toBe(false);
 
-    // 4. Export as .vrecipe (bundles full transitive includes closure)
+    // 4. Export as .vrecipe (bundles full transitive includes closure as workspace directories)
     const vrecipeRaw = await rpc.dispatch(
       'assets/exportBundle',
       { format: 'vrecipe', targetId: 'json-recipe' },
@@ -606,12 +616,13 @@ describe('VirtualismAssetsService & Cordis Plugin Integration', () => {
     expect(vrecipeExported.mimeType).toBe('application/zip');
     const vrecipeEntries = assetsPlugin.unpackSafeZip(
       new Uint8Array(Buffer.from(vrecipeExported.bytesBase64, 'base64')),
+      { extensionPolicy: 'allow-workspace-extensions' },
     );
-    expect(vrecipeEntries.has('layers/json-recipe.json')).toBe(true);
-    expect(vrecipeEntries.has('layers/json-base.json')).toBe(true);
-    expect(vrecipeEntries.has('layers/json-char.json')).toBe(true);
+    expect(vrecipeEntries.has('projects/json-recipe/project.yaml')).toBe(true);
+    expect(vrecipeEntries.has('modules/json-base/layer.yaml')).toBe(true);
+    expect(vrecipeEntries.has('modules/json-char/layer.yaml')).toBe(true);
 
-    // 5. layers/moveFolder RPC updates both SQLite folder column & def_json, and clears to root on ""
+    // 5. layers/moveFolder RPC updates on-disk YAML manifests and clears to root on ""
     const moved = VIRTUALISM_RPC_SCHEMAS['layers/moveFolder'].response.parse(
       await rpc.dispatch(
         'layers/moveFolder',
@@ -622,20 +633,29 @@ describe('VirtualismAssetsService & Cordis Plugin Integration', () => {
     expect(moved).toEqual({ updatedCount: 2, folder: 'vault/archive' });
     expect(assets.getLayer(parseLayerId('json-base'))?.folder).toBe('vault/archive');
     expect(assets.getLayer(parseLayerId('json-recipe'))?.folder).toBe('vault/archive');
-    const dbRow = db.db
-      .prepare('SELECT kind, folder FROM prompt_layers WHERE id = ?')
-      .get('json-recipe');
-    expect(dbRow).toEqual({ kind: 'vrecipe', folder: 'vault/archive' });
+    expect(existsSync(join(rootDir, 'workspace', 'projects', 'json-recipe', 'project.yaml'))).toBe(
+      true,
+    );
 
     const movedToRoot = VIRTUALISM_RPC_SCHEMAS['layers/moveFolder'].response.parse(
       await rpc.dispatch('layers/moveFolder', { layerIds: ['json-recipe'], folder: '' }, ac.signal),
     );
     expect(movedToRoot).toEqual({ updatedCount: 1 });
     expect(assets.getLayer(parseLayerId('json-recipe'))?.folder).toBeUndefined();
-    const rootRow = db.db
-      .prepare('SELECT folder FROM prompt_layers WHERE id = ?')
-      .get('json-recipe');
-    expect(rootRow?.['folder']).toBeNull();
+    const manifestAfterRootMove = await assets.readWorkspaceFile(
+      'project',
+      parseLayerId('json-recipe'),
+      VIRTUALISM_RPC_SCHEMAS['workspace/readFile'].request.parse({
+        scope: 'project',
+        ownerId: 'json-recipe',
+        relPath: 'project.yaml',
+      }).relPath,
+      ac.signal,
+    );
+    expect(manifestAfterRootMove.kind).toBe('text');
+    if (manifestAfterRootMove.kind === 'text') {
+      expect(manifestAfterRootMove.content).not.toContain('folder:');
+    }
 
     await fiber.dispose();
   });
@@ -973,14 +993,14 @@ describe('VirtualismAssetsService & Cordis Plugin Integration', () => {
     const batchSaved = VIRTUALISM_RPC_SCHEMAS['layers/saveBatch'].response.parse(batchSavedRaw);
     expect(batchSaved.layers).toHaveLength(6);
 
-    const localRow = db.db
-      .prepare('SELECT owner_project_id FROM prompt_layers WHERE id = ?')
-      .get(localWorldAId);
-    expect(localRow?.['owner_project_id']).toBe(projectAId);
-    const sharedRow = db.db
-      .prepare('SELECT owner_project_id FROM prompt_layers WHERE id = ?')
-      .get(sharedRulesId);
-    expect(sharedRow?.['owner_project_id']).toBeNull();
+    expect(
+      existsSync(
+        join(rootDir, 'workspace', 'projects', projectAId, 'layers', localWorldAId, 'layer.yaml'),
+      ),
+    ).toBe(true);
+    expect(existsSync(join(rootDir, 'workspace', 'modules', sharedRulesId, 'layer.yaml'))).toBe(
+      true,
+    );
 
     // 2. saveBatch rolls back atomically when any item fails validation (zero partial commits)
     expect(() =>
@@ -1011,15 +1031,9 @@ describe('VirtualismAssetsService & Cordis Plugin Integration', () => {
       VIRTUALISM_RPC_SCHEMAS['assets/exportBundle'].response.parse(standaloneRaw);
     const standaloneEntries = assetsPlugin.unpackSafeZip(
       new Uint8Array(Buffer.from(standaloneExported.bytesBase64, 'base64')),
+      { extensionPolicy: 'allow-workspace-extensions' },
     );
-    const standaloneJsonBytes = standaloneEntries.get(`layers/${localWorldAId}.json`);
-    expect(standaloneJsonBytes).toBeDefined();
-    if (standaloneJsonBytes !== undefined) {
-      const parsedJson = z
-        .record(z.string(), z.unknown())
-        .parse(JSON.parse(new TextDecoder().decode(standaloneJsonBytes)));
-      expect('ownerProjectId' in parsedJson).toBe(false);
-    }
+    expect(standaloneEntries.has(`modules/${localWorldAId}/layer.yaml`)).toBe(true);
 
     const vlayerFreshDir = createTempDir();
     const vlayerFreshCtx = new Context();
@@ -1070,7 +1084,7 @@ describe('VirtualismAssetsService & Cordis Plugin Integration', () => {
     }
     await vrecipeFreshFiber.dispose();
 
-    // 5. Non-cascading delete leaves owned project-local layers intact and omits deletedLocalLayerIds
+    // 5. Non-cascading delete promotes owned project-local layers out to standalone shared modules
     const nonCascadeRaw = await rpc.dispatch(
       'layers/delete',
       { layerId: projectBId, cascadeProjectLocal: false },
@@ -1078,7 +1092,8 @@ describe('VirtualismAssetsService & Cordis Plugin Integration', () => {
     );
     expect(nonCascadeRaw).toEqual({ deleted: true, layerId: projectBId });
     expect(assets.getLayer(projectBId)).toBeUndefined();
-    expect(assets.getLayer(localHarborBId)?.ownerProjectId).toBe(projectBId);
+    expect(assets.getLayer(localHarborBId)).toBeDefined();
+    expect(assets.getLayer(localHarborBId)?.ownerProjectId).toBeUndefined();
 
     // 6. Cascading delete atomically removes projectA AND all layers where owner_project_id = projectAId
     // while keeping shared library modules and other projects' layers untouched
@@ -1205,53 +1220,37 @@ describe('VirtualismAssetsService & Cordis Plugin Integration', () => {
       (err: unknown) => err instanceof DomainError && err.code === 'MEDIA_TOO_LARGE',
     );
 
-    // 4. Backfill discovery: put a blob directly into CAS + reference it in a layer without indexing in SQLite
-    const legacyPng = createValidPng(16, 16, 210);
-    const legacyPut = await assets.cas.putAsset(legacyPng, { signal: ac.signal });
-    const stageSvg = new TextEncoder().encode(
-      '<svg xmlns="http://www.w3.org/2000/svg"><rect width="4" height="4"/></svg>',
-    );
-    const stagePut = await assets.cas.putAsset(stageSvg, { signal: ac.signal });
-
+    // 4. Direct workspace media file discovery: uploading media into a project creates real files on disk
     assets.saveLayer({
-      id: parseLayerId('legacy-elena'),
+      id: parseLayerId('disk-project'),
       version: '1.0.0',
-      title: 'Legacy Elena',
-      kind: 'vlayer',
-      capabilities: {
-        [BUILTIN_CAPABILITY_IDS.cast]: {
-          actors: {
-            elena: {
-              id: 'elena',
-              name: 'Elena',
-              presentation: {
-                avatar: legacyPut.uri,
-              },
-            },
-          },
-        },
-      },
-      sandboxUi: {
-        title: 'Stage',
-        html: `<img src="${stagePut.uri}" />`,
-        mode: 'stage',
-      },
+      title: 'Disk Project',
+      kind: 'vrecipe',
     });
+    const diskPortrait = await assets.uploadMediaAsset(
+      {
+        label: 'Elena-avatar.png',
+        bytes: createValidPng(16, 16, 210),
+        projectId: parseLayerId('disk-project'),
+      },
+      ac.signal,
+    );
+    expect(diskPortrait.asset.uri).toBe('vt-asset://project/disk-project/assets/Elena-avatar.png');
+    expect(
+      existsSync(
+        join(rootDir, 'workspace', 'projects', 'disk-project', 'assets', 'Elena-avatar.png'),
+      ),
+    ).toBe(true);
 
-    const listedAfterBackfill = await assets.listMediaAssets(ac.signal);
-    const backfilledAvatar = listedAfterBackfill.find((item) => item.sha256 === legacyPut.sha256);
-    expect(backfilledAvatar).toBeDefined();
-    expect(backfilledAvatar?.label).toBe('Elena-avatar.png');
-    expect(backfilledAvatar?.mimeType).toBe('image/png');
+    const listedAfterUpload = await assets.listMediaAssets(ac.signal);
+    const foundDiskPortrait = listedAfterUpload.find((item) => item.uri === diskPortrait.asset.uri);
+    expect(foundDiskPortrait).toBeDefined();
+    expect(foundDiskPortrait?.label).toBe('Elena-avatar.png');
+    expect(foundDiskPortrait?.mimeType).toBe('image/png');
 
-    const backfilledStage = listedAfterBackfill.find((item) => item.sha256 === stagePut.sha256);
-    expect(backfilledStage).toBeDefined();
-    expect(backfilledStage?.label).toBe('Legacy Elena.svg');
-    expect(backfilledStage?.mimeType).toBe('image/svg+xml');
-
-    // Idempotent second call must not duplicate rows
+    // Idempotent second call returns identical count
     const listedAgain = await assets.listMediaAssets(ac.signal);
-    expect(listedAgain).toHaveLength(listedAfterBackfill.length);
+    expect(listedAgain).toHaveLength(listedAfterUpload.length);
 
     // 5. RPC round-trip: assets/uploadMedia, assets/listMedia, assets/list, and invalid base64 rejection
     const rpcPng = createValidPng(24, 24, 55);
@@ -1262,6 +1261,7 @@ describe('VirtualismAssetsService & Cordis Plugin Integration', () => {
         mimeType: 'image/png',
         bytesBase64: Buffer.from(rpcPng).toString('base64'),
         tags: ['badge', 'studio'],
+        projectId: 'disk-project',
       },
       ac.signal,
     );
@@ -1270,12 +1270,13 @@ describe('VirtualismAssetsService & Cordis Plugin Integration', () => {
     expect(rpcUploaded.asset.label).toBe('rpc-badge.png');
     expect(rpcUploaded.asset.mimeType).toBe('image/png');
     expect(rpcUploaded.asset.tags).toEqual(['badge', 'studio']);
+    expect(rpcUploaded.asset.uri).toBe('vt-asset://project/disk-project/assets/rpc-badge.png');
 
     const rpcMediaList = VIRTUALISM_RPC_SCHEMAS['assets/listMedia'].response.parse(
       await rpc.dispatch('assets/listMedia', {}, ac.signal),
     );
-    expect(rpcMediaList.media.some((item) => item.sha256 === rpcUploaded.asset.sha256)).toBe(true);
-    expect(rpcMediaList.media.some((item) => item.sha256 === legacyPut.sha256)).toBe(true);
+    expect(rpcMediaList.media.some((item) => item.uri === rpcUploaded.asset.uri)).toBe(true);
+    expect(rpcMediaList.media.some((item) => item.uri === diskPortrait.asset.uri)).toBe(true);
 
     const rpcCatalog = VIRTUALISM_RPC_SCHEMAS['assets/list'].response.parse(
       await rpc.dispatch('assets/list', {}, ac.signal),
@@ -1295,38 +1296,25 @@ describe('VirtualismAssetsService & Cordis Plugin Integration', () => {
       (err: unknown) => err instanceof DomainError && err.code === 'INVALID_MEDIA_BASE64',
     );
 
-    // 6. Archive import preserves existing user-assigned label on conflict and indexes new archive media
-    const userRenamedArchiveAvatar = createValidPng(64, 64, 180);
-    const customLabelUpload = await assets.uploadMediaAsset(
-      {
-        label: 'Custom Elena Portrait',
-        bytes: userRenamedArchiveAvatar,
-        tags: ['custom'],
-      },
-      ac.signal,
-    );
+    // 6. Archive import writes archive media straight into workspace module `assets/` folder
     const archiveOutcome = await assets.importArchive(makeLayerBundleZip(), { signal: ac.signal });
     expect(archiveOutcome.kind).toBe('imported-fast');
-    const dbForArchive = ctx.get('virtualismDb');
-    const directArchiveLinks = dbForArchive?.db
-      .prepare(
-        'SELECT project_id FROM cas_media_project_links WHERE sha256 = ? ORDER BY project_id ASC',
-      )
-      .all(customLabelUpload.asset.sha256)
-      .map((row) => row['project_id']);
-    expect(directArchiveLinks).toEqual([parseLayerId('dockside')]);
-    const afterArchiveImport = await assets.listMediaAssets(ac.signal);
-    const preserved = afterArchiveImport.find(
-      (item) => item.sha256 === customLabelUpload.asset.sha256,
+    expect(existsSync(join(rootDir, 'workspace', 'modules', 'elena', 'assets', 'avatar.png'))).toBe(
+      true,
     );
-    expect(preserved?.label).toBe('Custom Elena Portrait');
-    expect(preserved?.tags).toEqual(['custom']);
-    expect(preserved?.projectIds).toEqual([parseLayerId('dockside'), parseLayerId('elena')]);
+    const docksideMedia = await assets.listMediaAssets(ac.signal, {
+      projectId: parseLayerId('dockside'),
+    });
+    expect(
+      docksideMedia.some(
+        (item) => String(item.uri) === 'vt-asset://module/elena/assets/avatar.png',
+      ),
+    ).toBe(true);
 
     await fiber.dispose();
   });
 
-  it('persists cas_media_project_links across upload, deduplication, RPC filter, archive import, and retroactive backfill', async () => {
+  it('scopes workspace media files by project and transitively included modules', async () => {
     const rootDir = createTempDir();
     const ctx = new Context();
     const fiber = ctx.plugin(assetsPlugin, {
@@ -1337,158 +1325,57 @@ describe('VirtualismAssetsService & Cordis Plugin Integration', () => {
 
     const assets = ctx.get('virtualismAssets');
     const rpc = ctx.get('virtualismRpc');
-    const db = ctx.get('virtualismDb');
-    if (!(assets instanceof VirtualismAssetsService) || rpc === undefined || db === undefined) {
-      throw new Error('Expected initialized assets, rpc, and db services');
+    if (!(assets instanceof VirtualismAssetsService) || rpc === undefined) {
+      throw new Error('Expected initialized assets and rpc services');
     }
 
     const ac = new AbortController();
     const projA = parseLayerId('proj-alpha');
     const projB = parseLayerId('proj-beta');
     const projC = parseLayerId('proj-gamma');
-
-    // 1. Direct upload links projectId and preserves union across deduplicated re-uploads
-    const sharedPng = createValidPng(20, 20, 90);
-    const firstUpload = await assets.uploadMediaAsset(
-      { label: 'shared.png', bytes: sharedPng, projectId: projA },
-      ac.signal,
-    );
-    expect(firstUpload.deduplicated).toBe(false);
-    expect(firstUpload.asset.projectIds).toEqual([projA]);
-
-    const secondUpload = await assets.uploadMediaAsset(
-      { label: 'shared.png', bytes: sharedPng, projectId: projB },
-      ac.signal,
-    );
-    expect(secondUpload.deduplicated).toBe(true);
-    expect(secondUpload.asset.projectIds).toEqual([projA, projB]);
-
-    // Multi-project upload deduplicates and sorts projectIds ASC
-    const multiPng = createValidPng(20, 20, 140);
-    const multiUpload = await assets.uploadMediaAsset(
-      { label: 'multi.png', bytes: multiPng, projectId: projB, projectIds: [projA, projB] },
-      ac.signal,
-    );
-    expect(multiUpload.asset.projectIds).toEqual([projA, projB]);
-
-    // Unlinked upload returns empty projectIds array
-    const orphanPng = createValidPng(20, 20, 200);
-    const orphanUpload = await assets.uploadMediaAsset(
-      { label: 'orphan.png', bytes: orphanPng },
-      ac.signal,
-    );
-    expect(orphanUpload.asset.projectIds).toEqual([]);
-
-    // 2. Service & RPC projectId filtering
-    const listA = await assets.listMediaAssets(ac.signal, { projectId: projA });
-    expect(listA.map((item) => item.sha256).sort()).toEqual(
-      [firstUpload.asset.sha256, multiUpload.asset.sha256].sort(),
-    );
-    expect(await assets.listMediaAssets(ac.signal, { projectId: projC })).toEqual([]);
-
-    const gammaPng = createValidPng(20, 20, 15);
-    const rpcUploaded = VIRTUALISM_RPC_SCHEMAS['assets/uploadMedia'].response.parse(
-      await rpc.dispatch(
-        'assets/uploadMedia',
-        {
-          label: 'gamma-cover.png',
-          bytesBase64: Buffer.from(gammaPng).toString('base64'),
-          projectId: projC,
-        },
-        ac.signal,
-      ),
-    );
-    expect(rpcUploaded.asset.projectIds).toEqual([projC]);
-
-    const rpcListedC = VIRTUALISM_RPC_SCHEMAS['assets/listMedia'].response.parse(
-      await rpc.dispatch('assets/listMedia', { projectId: projC }, ac.signal),
-    );
-    expect(rpcListedC.media.map((item) => item.sha256)).toEqual([rpcUploaded.asset.sha256]);
-
-    // 3. Retroactive project-link sync in backfillLayerMediaAssets for already-indexed CAS rows
-    const retroProj = parseLayerId('proj-retro');
-    const retroCastMod = parseLayerId('retro-cast-mod');
-    const retroLocalLayer = parseLayerId('retro-local-stage');
-    const castPng = createValidPng(16, 16, 33);
-    const stagePng = createValidPng(16, 16, 66);
-    const localPng = createValidPng(16, 16, 99);
-
-    // Pre-insert into cas_media_assets with zero cas_media_project_links (simulates v4 DB upgrade)
-    const castUpload = await assets.uploadMediaAsset(
-      { label: 'cast-portrait.png', bytes: castPng },
-      ac.signal,
-    );
-    const stageUpload = await assets.uploadMediaAsset(
-      { label: 'stage-map.png', bytes: stagePng },
-      ac.signal,
-    );
-    const localUpload = await assets.uploadMediaAsset(
-      { label: 'local-scroll.png', bytes: localPng },
-      ac.signal,
-    );
-    expect(castUpload.asset.projectIds).toEqual([]);
-    expect(stageUpload.asset.projectIds).toEqual([]);
-    expect(localUpload.asset.projectIds).toEqual([]);
+    const castMod = parseLayerId('shared-cast-mod');
 
     assets.saveLayersBatch([
-      {
-        id: retroCastMod,
-        version: '1.0.0',
-        title: 'Retro Cast Module',
-        kind: 'vlayer',
-        capabilities: {
-          [BUILTIN_CAPABILITY_IDS.cast]: {
-            actors: {
-              detective: {
-                id: 'detective',
-                name: 'Detective',
-                presentation: { avatar: castUpload.asset.uri },
-              },
-            },
-          },
-        },
-      },
-      {
-        id: retroLocalLayer,
-        version: '1.0.0',
-        title: 'Retro Local',
-        kind: 'vlayer',
-        ownerProjectId: retroProj,
-        sandboxUi: {
-          title: 'Local HUD',
-          html: `<img src="${localUpload.asset.uri}" />`,
-          mode: 'hud',
-        },
-      },
-      {
-        id: retroProj,
-        version: '1.0.0',
-        title: 'Retro Mystery Project',
-        kind: 'vrecipe',
-        includes: [retroCastMod, retroLocalLayer],
-        sandboxUi: {
-          title: 'Stage',
-          html: `<img src="${stageUpload.asset.uri}" />`,
-          mode: 'stage',
-        },
-      },
+      { id: castMod, version: '1.0.0', title: 'Shared Cast', kind: 'vlayer' },
+      { id: projA, version: '1.0.0', title: 'Alpha', kind: 'vrecipe', includes: [castMod] },
+      { id: projB, version: '1.0.0', title: 'Beta', kind: 'vrecipe' },
+      { id: projC, version: '1.0.0', title: 'Gamma', kind: 'vrecipe' },
     ]);
 
-    const retroMedia = await assets.listMediaAssets(ac.signal, { projectId: retroProj });
-    expect(retroMedia.map((item) => item.sha256).sort()).toEqual(
-      [castUpload.asset.sha256, stageUpload.asset.sha256, localUpload.asset.sha256].sort(),
+    const alphaUpload = await assets.uploadMediaAsset(
+      { label: 'alpha-map.png', bytes: createValidPng(20, 20, 90), projectId: projA },
+      ac.signal,
     );
-    const retroCastEntry = retroMedia.find((item) => item.sha256 === castUpload.asset.sha256);
-    expect(retroCastEntry?.projectIds).toEqual([retroProj, retroCastMod].sort());
+    expect(alphaUpload.asset.uri).toBe('vt-asset://project/proj-alpha/assets/alpha-map.png');
 
-    // Orphan remains unlinked and invisible to retroProj
-    const allAfterRetro = await assets.listMediaAssets(ac.signal);
-    const orphanAfterRetro = allAfterRetro.find(
-      (item) => item.sha256 === orphanUpload.asset.sha256,
+    const modUpload = await assets.uploadMediaAsset(
+      {
+        label: 'detective.png',
+        bytes: createValidPng(16, 16, 33),
+        projectId: castMod,
+        ownerScope: 'module',
+      },
+      ac.signal,
     );
-    expect(orphanAfterRetro?.projectIds).toEqual([]);
+    expect(modUpload.asset.uri).toBe('vt-asset://module/shared-cast-mod/assets/detective.png');
 
-    // 4. Standalone .vlayer archive import links ingested media to layer.ownerProjectId ?? layer.id
+    const betaUpload = await assets.uploadMediaAsset(
+      { label: 'beta-bg.png', bytes: createValidPng(20, 20, 140), projectId: projB },
+      ac.signal,
+    );
+    expect(betaUpload.asset.uri).toBe('vt-asset://project/proj-beta/assets/beta-bg.png');
+
+    // Project A sees its own `assets/` + included `shared-cast-mod/assets/`, NOT Project B's `assets/`!
+    const listA = await assets.listMediaAssets(ac.signal, { projectId: projA });
+    expect(listA.map((item) => item.uri).sort()).toEqual(
+      [alphaUpload.asset.uri, modUpload.asset.uri].sort(),
+    );
+
+    const listB = await assets.listMediaAssets(ac.signal, { projectId: projB });
+    expect(listB.map((item) => item.uri)).toEqual([betaUpload.asset.uri]);
+    expect(await assets.listMediaAssets(ac.signal, { projectId: projC })).toEqual([]);
+
+    // Standalone .vlayer archive import writes media to `modules/solo-cast/assets/bard.png`
     const standaloneAvatarPng = createValidPng(24, 24, 177);
     const standaloneZip = zipSync({
       'package.json': strToU8(
@@ -1528,13 +1415,7 @@ describe('VirtualismAssetsService & Cordis Plugin Integration', () => {
       projectId: parseLayerId('solo-cast'),
     });
     expect(soloMedia).toHaveLength(1);
-    expect(soloMedia[0]?.projectIds).toEqual([parseLayerId('solo-cast')]);
-
-    // Verify SQLite table stores the exact links without duplicates
-    const linkCountRow = db.db
-      .prepare('SELECT COUNT(*) AS cnt FROM cas_media_project_links WHERE sha256 = ?')
-      .get(soloMedia[0]?.sha256 ?? '');
-    expect(linkCountRow?.['cnt']).toBe(1);
+    expect(soloMedia[0]?.uri).toBe('vt-asset://module/solo-cast/assets/bard.png');
 
     await fiber.dispose();
   });

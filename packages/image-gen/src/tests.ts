@@ -931,6 +931,30 @@ describe('@virtualism/image-gen all 5 protocol adapters + CAS + cancellation', (
         await assets.listMediaAssets(signal, { projectId: parseLayerId('other-project') }),
       ).toEqual([]);
 
+      // RPC generate with explicit outputPath writes straight to workspace disk and can be used as vt-asset:// reference
+      assets.saveLayer({
+        id: scopedProjectId,
+        kind: 'vrecipe',
+        title: 'RPC Scoped Project',
+        version: '1.0.0',
+      });
+      const outPathGen = VIRTUALISM_RPC_SCHEMAS['imageGen/generate'].response.parse(
+        await rpc.dispatch(
+          'imageGen/generate',
+          {
+            prompt: 'Hero Portrait',
+            projectId: scopedProjectId,
+            outputPath: 'assets/portraits/hero.png',
+            referenceAssets: [genOut.asset.uri],
+          },
+          signal,
+        ),
+      );
+      expect(outPathGen.asset.uri).toBe(
+        `vt-asset://project/${scopedProjectId}/assets/portraits/hero.png`,
+      );
+      expect(outPathGen.asset.relPath).toBe('assets/portraits/hero.png');
+
       unregisterAdapter();
 
       // Disposing plugin fiber cleanly unregisters all 5 imageGen/* RPC endpoints

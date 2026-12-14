@@ -1723,12 +1723,28 @@ h2 .count { margin-left: auto; font-size: 12px; color: var(--ink-faint); letter-
     return true;
   }
 
-  /* CAS asset resolution: portraits arrive pre-hydrated or cas://; stage art resolves once on mount. */
+  /* Workspace & CAS asset resolution: supports synchronous V.assetUrl(relPath) and async V.resolveAsset(uriOrPath). */
   function resolveAssetUri(src, onUrl) {
     if (!src) { return; }
-    if (src.indexOf('cas://') !== 0) { onUrl(src); return; }
+    if (
+      src.indexOf('data:') === 0 ||
+      src.indexOf('blob:') === 0 ||
+      src.indexOf('http://') === 0 ||
+      src.indexOf('https://') === 0
+    ) {
+      onUrl(src);
+      return;
+    }
     if (Object.prototype.hasOwnProperty.call(ui.avatars, src)) { onUrl(ui.avatars[src]); return; }
-    if (!V || typeof V.resolveAsset !== 'function') { return; }
+    if (V && typeof V.assetUrl === 'function') {
+      var direct = V.assetUrl(src);
+      if (direct) {
+        ui.avatars[src] = direct;
+        onUrl(direct);
+        return;
+      }
+    }
+    if (!V || typeof V.resolveAsset !== 'function') { onUrl(src); return; }
     V.resolveAsset(src).then(function (url) {
       ui.avatars[src] = url || '';
       onUrl(ui.avatars[src]);
@@ -2228,12 +2244,67 @@ function escapeInlineJsString(value: string): string {
   return JSON.stringify(value).replace(/</g, '\\u003c');
 }
 
+export interface ShowcaseStageUiFiles {
+  readonly indexHtml: string;
+  readonly styleCss: string;
+  readonly stageJs: string;
+}
+
+/**
+ * Splits the Tang Rosewood Desk & Scroll stage into three idiomatic authoring files
+ * (`ui/index.html`, `ui/style.css`, `ui/stage.js`) using clean relative `../assets/stage/*.webp`
+ * paths on disk for the File-First Workspace.
+ */
+export function buildStageUiFiles(
+  stageArtPaths?: Readonly<{ readonly changanMap?: string; readonly lanternScroll?: string }>,
+): ShowcaseStageUiFiles {
+  const changanMap = stageArtPaths?.changanMap ?? '../assets/stage/changan-map.webp';
+  const lanternScroll = stageArtPaths?.lanternScroll ?? '../assets/stage/lantern-scroll.webp';
+
+  const styleStartMarker = '<style>\n';
+  const styleEndMarker = '\n</style>';
+  const scriptStartMarker = '<script>\n';
+  const scriptEndMarker = '\n</script>';
+
+  const styleStart = STAGE_HTML_TEMPLATE.indexOf(styleStartMarker);
+  const styleEnd = STAGE_HTML_TEMPLATE.indexOf(styleEndMarker, styleStart);
+  const scriptStart = STAGE_HTML_TEMPLATE.indexOf(scriptStartMarker, styleEnd);
+  const scriptEnd = STAGE_HTML_TEMPLATE.indexOf(scriptEndMarker, scriptStart);
+
+  const styleCss = `${STAGE_HTML_TEMPLATE.slice(styleStart + styleStartMarker.length, styleEnd).trim()}\n`;
+  const rawScript = STAGE_HTML_TEMPLATE.slice(
+    scriptStart + scriptStartMarker.length,
+    scriptEnd,
+  ).trim();
+  const stageJs = `${rawScript
+    .replace(MAP_URI_PLACEHOLDER, escapeInlineJsString(changanMap))
+    .replace(LANTERN_URI_PLACEHOLDER, escapeInlineJsString(lanternScroll))}\n`;
+
+  const indexHtml = `${[
+    STAGE_HTML_TEMPLATE.slice(0, styleStart).trimEnd(),
+    '<link rel="stylesheet" href="./style.css">',
+    STAGE_HTML_TEMPLATE.slice(styleEnd + styleEndMarker.length, scriptStart).trim(),
+    '<script src="./stage.js"></script>',
+    STAGE_HTML_TEMPLATE.slice(scriptEnd + scriptEndMarker.length).trimStart(),
+  ]
+    .join('\n')
+    .trim()}\n`;
+
+  return {
+    indexHtml,
+    styleCss,
+    stageJs,
+  };
+}
+
 /**
  * Builds the Tang Rosewood Desk & Scroll stage HTML, optionally embedding
- * CAS URIs for the painted Chang'an five-wards map and lantern scroll
- * frontispiece so the iframe resolves them via `window.Virtualism.resolveAsset`.
+ * asset URIs or relative paths for the painted Chang'an five-wards map and lantern scroll
+ * frontispiece so the iframe resolves them via `window.Virtualism.assetUrl` / `resolveAsset`.
  */
-export function buildStageHtml(stageArt?: Readonly<Partial<StageArtUris>>): string {
+export function buildStageHtml(
+  stageArt?: Readonly<Partial<Record<keyof StageArtUris, string>>>,
+): string {
   const changanMap = stageArt?.changanMap ?? '';
   const lanternScroll = stageArt?.lanternScroll ?? '';
   return STAGE_HTML_TEMPLATE.replace(MAP_URI_PLACEHOLDER, escapeInlineJsString(changanMap)).replace(
@@ -2242,5 +2313,5 @@ export function buildStageHtml(stageArt?: Readonly<Partial<StageArtUris>>): stri
   );
 }
 
-/** Standalone fallback stage HTML without pre-baked CAS stage-art URIs. */
+/** Standalone fallback stage HTML without pre-baked stage-art URIs. */
 export const STAGE_HTML: string = buildStageHtml();

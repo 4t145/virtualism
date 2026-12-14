@@ -1,8 +1,9 @@
 import { useLocalization } from '@fluent/react';
 import {
+  type AssetUri,
   assertNever,
-  type CasAssetUri,
   type CharacterDef,
+  isWorkspaceAssetUri,
   type JsonObject,
   type SandboxUiLayoutMode,
   type SandboxUiSurfaceDef,
@@ -27,9 +28,10 @@ import {
   type SandboxThemeSnapshot,
 } from '../model/bridge-protocol.ts';
 import {
+  buildHydratedAssetAliasMap,
+  extractAssetKeysFromSurface,
   extractCasSha256FromUri,
-  extractCasSha256SetFromSurface,
-  fetchCasAsDataUri,
+  fetchAssetAsDataUri,
   readCachedCasDataUris,
   substituteCasUrisInActors,
   substituteCasUrisInHtml,
@@ -55,7 +57,7 @@ export interface SandboxUiFrameProps {
   readonly onRegenerateTurn?: (turn: number) => Promise<void> | void;
   readonly onGenerateImage?: (
     input: Readonly<SandboxGenerateImageInput>,
-  ) => Promise<{ readonly uri: CasAssetUri }>;
+  ) => Promise<{ readonly uri: AssetUri }>;
   readonly onEscape?: () => void;
   readonly defaultOpen?: boolean;
   readonly className?: string;
@@ -133,26 +135,26 @@ export function SandboxUiFrame({
 
   const resolvedTheme = theme ?? hostTheme;
 
-  // Parent-frame authenticated CAS hydration for opaque-origin iframe content & actor portraits.
-  const referencedCasShas = useMemo(
-    () => extractCasSha256SetFromSurface(surface.html, actors),
-    [surface.html, actors],
+  // Parent-frame authenticated asset hydration (`vt-asset://...`, `cas://sha256/...`, and relative `assetAliases`)
+  const referencedAssetKeys = useMemo(
+    () => extractAssetKeysFromSurface(surface.html, actors, surface.assetAliases),
+    [surface.html, actors, surface.assetAliases],
   );
 
   const [resolvedCasBySha, setResolvedCasBySha] = useState<ReadonlyMap<string, string>>(() =>
-    readCachedCasDataUris(referencedCasShas, fetchImpl),
+    readCachedCasDataUris(referencedAssetKeys, fetchImpl),
   );
 
   useEffect(() => {
-    if (referencedCasShas.size === 0) {
+    if (referencedAssetKeys.size === 0) {
       return undefined;
     }
 
-    const cachedSnapshot = readCachedCasDataUris(referencedCasShas, fetchImpl);
-    const missingShas: string[] = [];
-    for (const sha of referencedCasShas) {
-      if (!cachedSnapshot.has(sha)) {
-        missingShas.push(sha);
+    const cachedSnapshot = readCachedCasDataUris(referencedAssetKeys, fetchImpl);
+    const missingKeys: string[] = [];
+    for (const key of referencedAssetKeys) {
+      if (!cachedSnapshot.has(key)) {
+        missingKeys.push(key);
       }
     }
 
@@ -160,9 +162,9 @@ export function SandboxUiFrame({
       setResolvedCasBySha((prev) => {
         let changed = false;
         const merged = new Map(prev);
-        for (const [sha, dataUri] of cachedSnapshot) {
-          if (merged.get(sha) !== dataUri) {
-            merged.set(sha, dataUri);
+        for (const [key, dataUri] of cachedSnapshot) {
+          if (merged.get(key) !== dataUri) {
+            merged.set(key, dataUri);
             changed = true;
           }
         }
@@ -170,18 +172,18 @@ export function SandboxUiFrame({
       });
     }
 
-    if (missingShas.length === 0) {
+    if (missingKeys.length === 0) {
       return undefined;
     }
 
     const controller = new AbortController();
     void Promise.all(
-      missingShas.map(async (sha) => {
-        const dataUri = await fetchCasAsDataUri(sha, {
+      missingKeys.map(async (key) => {
+        const dataUri = await fetchAssetAsDataUri(key, {
           ...(fetchImpl !== undefined ? { fetchImpl } : {}),
           signal: controller.signal,
         });
-        return [sha, dataUri] as const;
+        return [key, dataUri] as const;
       }),
     ).then((entries) => {
       if (controller.signal.aborted) {
@@ -190,9 +192,9 @@ export function SandboxUiFrame({
       setResolvedCasBySha((prev) => {
         let changed = false;
         const merged = new Map(prev);
-        for (const [sha, dataUri] of entries) {
-          if (dataUri !== null && merged.get(sha) !== dataUri) {
-            merged.set(sha, dataUri);
+        for (const [key, dataUri] of entries) {
+          if (dataUri !== null && merged.get(key) !== dataUri) {
+            merged.set(key, dataUri);
             changed = true;
           }
         }
@@ -203,7 +205,7 @@ export function SandboxUiFrame({
     return () => {
       controller.abort();
     };
-  }, [referencedCasShas, fetchImpl]);
+  }, [referencedAssetKeys, fetchImpl]);
 
   const hydratedHtml = useMemo(
     () => substituteCasUrisInHtml(surface.html, resolvedCasBySha),
@@ -215,17 +217,26 @@ export function SandboxUiFrame({
     [actors, resolvedCasBySha],
   );
 
+  const hydratedAssetAliases = useMemo(
+    () => buildHydratedAssetAliasMap(surface.assetAliases, resolvedCasBySha),
+    [surface.assetAliases, resolvedCasBySha],
+  );
+
   // Capture latest theme for initial srcDoc paint; theme switches update live via postMessage
   // without regenerating srcDoc so interactive iframe state is never reset.
   const latestThemeRef = useRef<SandboxThemeSnapshot | undefined>(resolvedTheme);
   latestThemeRef.current = resolvedTheme;
+  const latestAliasesRef = useRef<Readonly<Record<string, string>>>(hydratedAssetAliases);
+  latestAliasesRef.current = hydratedAssetAliases;
 
   const composedSrcDoc = useMemo(
     () =>
-      composeSandboxSrcDoc(
-        hydratedHtml,
-        latestThemeRef.current !== undefined ? { theme: latestThemeRef.current } : undefined,
-      ),
+      composeSandboxSrcDoc(hydratedHtml, {
+        ...(latestThemeRef.current !== undefined ? { theme: latestThemeRef.current } : {}),
+        ...(Object.keys(latestAliasesRef.current).length > 0
+          ? { assetAliases: latestAliasesRef.current }
+          : {}),
+      }),
     [hydratedHtml],
   );
 
@@ -246,6 +257,9 @@ export function SandboxUiFrame({
   const resolvedCasByShaRef = useRef(resolvedCasBySha);
   resolvedCasByShaRef.current = resolvedCasBySha;
 
+  const surfaceAliasesRef = useRef(surface.assetAliases);
+  surfaceAliasesRef.current = surface.assetAliases;
+
   const statePayloadRef = useRef<SandboxStateHostMessage>({
     type: 'virtualism:state',
     publicWorldState,
@@ -255,6 +269,7 @@ export function SandboxUiFrame({
     ...(isStreaming !== undefined ? { isStreaming } : {}),
     ...(worldTitle !== undefined ? { worldTitle } : {}),
     ...(resolvedTheme !== undefined ? { theme: resolvedTheme } : {}),
+    ...(Object.keys(hydratedAssetAliases).length > 0 ? { assetAliases: hydratedAssetAliases } : {}),
   });
   statePayloadRef.current = {
     type: 'virtualism:state',
@@ -265,6 +280,7 @@ export function SandboxUiFrame({
     ...(isStreaming !== undefined ? { isStreaming } : {}),
     ...(worldTitle !== undefined ? { worldTitle } : {}),
     ...(resolvedTheme !== undefined ? { theme: resolvedTheme } : {}),
+    ...(Object.keys(hydratedAssetAliases).length > 0 ? { assetAliases: hydratedAssetAliases } : {}),
   };
 
   const heightPx = clampSandboxHeightPx(surface.heightPx);
@@ -292,6 +308,7 @@ export function SandboxUiFrame({
     publicWorldState,
     turn,
     hydratedActors,
+    hydratedAssetAliases,
     turns,
     isStreaming,
     worldTitle,
@@ -334,8 +351,10 @@ export function SandboxUiFrame({
           void onRegenerateTurnRef.current?.(parsed.turn);
           return;
         case 'virtualism:resolve-cas': {
-          const sha256 = extractCasSha256FromUri(parsed.uri);
-          if (sha256 === undefined) {
+          const rawUri = parsed.uri.trim();
+          const aliasedTarget = surfaceAliasesRef.current?.[rawUri] ?? rawUri;
+          const casSha = extractCasSha256FromUri(aliasedTarget);
+          if (casSha === undefined && !isWorkspaceAssetUri(aliasedTarget)) {
             const reply: SandboxResolvedCasHostMessage = {
               type: 'virtualism:cas-resolved',
               requestId: parsed.requestId,
@@ -345,7 +364,9 @@ export function SandboxUiFrame({
             iframeWindow.postMessage(reply, '*');
             return;
           }
-          const alreadyResolved = resolvedCasByShaRef.current.get(sha256);
+          const lookupKey = casSha ?? aliasedTarget;
+          const alreadyResolved =
+            latestAliasesRef.current[rawUri] ?? resolvedCasByShaRef.current.get(lookupKey);
           if (alreadyResolved !== undefined) {
             const reply: SandboxResolvedCasHostMessage = {
               type: 'virtualism:cas-resolved',
@@ -356,7 +377,7 @@ export function SandboxUiFrame({
             iframeWindow.postMessage(reply, '*');
             return;
           }
-          void fetchCasAsDataUri(sha256, {
+          void fetchAssetAsDataUri(lookupKey, {
             ...(fetchImplRef.current !== undefined ? { fetchImpl: fetchImplRef.current } : {}),
             signal: resolveController.signal,
           }).then((resolvedUrl) => {
@@ -409,21 +430,19 @@ export function SandboxUiFrame({
               if (resolveController.signal.aborted) {
                 return;
               }
-              const sha256 = extractCasSha256FromUri(uri);
+              const lookupKey = extractCasSha256FromUri(uri) ?? uri;
               let resolvedUrl = '';
-              if (sha256 !== undefined) {
-                const cached = resolvedCasByShaRef.current.get(sha256);
-                if (cached !== undefined) {
-                  resolvedUrl = cached;
-                } else {
-                  const hydrated = await fetchCasAsDataUri(sha256, {
-                    ...(fetchImplRef.current !== undefined
-                      ? { fetchImpl: fetchImplRef.current }
-                      : {}),
-                    signal: resolveController.signal,
-                  });
-                  resolvedUrl = hydrated ?? '';
-                }
+              const cached = resolvedCasByShaRef.current.get(lookupKey);
+              if (cached !== undefined) {
+                resolvedUrl = cached;
+              } else {
+                const hydrated = await fetchAssetAsDataUri(lookupKey, {
+                  ...(fetchImplRef.current !== undefined
+                    ? { fetchImpl: fetchImplRef.current }
+                    : {}),
+                  signal: resolveController.signal,
+                });
+                resolvedUrl = hydrated ?? '';
               }
               if (resolveController.signal.aborted) {
                 return;

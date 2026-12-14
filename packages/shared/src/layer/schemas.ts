@@ -1,9 +1,11 @@
 import { z } from 'zod';
 import {
+  assetUriSchema,
   casSha256Schema,
   characterIdSchema,
   jsonObjectSchema,
   layerIdSchema,
+  workspaceRelPathSchema,
 } from '../ids/schemas.ts';
 import { DomainError, type JsonObject, type LayerId, parseLayerId } from '../ids.ts';
 import {
@@ -129,6 +131,8 @@ export const sandboxUiSurfaceDefSchema: z.ZodType<SandboxUiSurfaceDef> = z
     html: z.string(),
     heightPx: z.number().int().positive().optional(),
     mode: sandboxUiLayoutModeSchema.optional(),
+    entryPath: workspaceRelPathSchema.optional(),
+    assetAliases: z.record(z.string().min(1), assetUriSchema).optional(),
   })
   .transform(
     (raw): SandboxUiSurfaceDef => ({
@@ -136,6 +140,8 @@ export const sandboxUiSurfaceDefSchema: z.ZodType<SandboxUiSurfaceDef> = z
       html: raw.html,
       ...(raw.heightPx !== undefined ? { heightPx: raw.heightPx } : {}),
       ...(raw.mode !== undefined ? { mode: raw.mode } : {}),
+      ...(raw.entryPath !== undefined ? { entryPath: raw.entryPath } : {}),
+      ...(raw.assetAliases !== undefined ? { assetAliases: raw.assetAliases } : {}),
     }),
   );
 

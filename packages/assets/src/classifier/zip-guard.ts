@@ -33,6 +33,18 @@ export const CODE_TRIGGER_EXTENSIONS: ReadonlySet<string> = new Set([
   '.wasm',
 ]);
 
+export const WORKSPACE_ARCHIVE_EXTENSIONS: ReadonlySet<string> = new Set([
+  ...FAST_DATA_ALLOWED_EXTENSIONS,
+  '.gif',
+  '.ico',
+  '.txt',
+  '.html',
+  '.htm',
+  '.css',
+  '.js',
+  '.mjs',
+]);
+
 const EOCD_SIGNATURE = 0x06054b50;
 const CD_SIGNATURE = 0x02014b50;
 const LFH_SIGNATURE = 0x04034b50;
@@ -102,8 +114,10 @@ export interface ZipGuardOptions {
    * - `'fast-data'` (default): enforces strict 13-extension pure-data whitelist.
    * - `'allow-code-extensions'`: additionally admits `.js/.mjs/.cjs/.ts/.wasm` so the dual-track
    *   classifier can stage code-bearing archives for explicit user trust approval.
+   * - `'allow-workspace-extensions'`: admits sandboxed workspace project/module authoring files
+   *   (`.yaml/.md/.html/.css/.js` and media assets) while rejecting host binaries/scripts.
    */
-  readonly extensionPolicy?: 'fast-data' | 'allow-code-extensions';
+  readonly extensionPolicy?: 'fast-data' | 'allow-code-extensions' | 'allow-workspace-extensions';
   /** Allow custom limits in unit tests without needing 128 MiB buffers. */
   readonly maxCompressedBytes?: number;
   readonly maxUncompressedBytes?: number;
@@ -246,13 +260,16 @@ export function isFastDataExtension(filePath: string): boolean {
 
 function assertAllowedExtension(
   normalizedName: string,
-  policy: 'fast-data' | 'allow-code-extensions',
+  policy: 'fast-data' | 'allow-code-extensions' | 'allow-workspace-extensions',
 ): void {
   const ext = getLowercaseExtension(normalizedName);
   if (FAST_DATA_ALLOWED_EXTENSIONS.has(ext)) {
     return;
   }
   if (policy === 'allow-code-extensions' && CODE_TRIGGER_EXTENSIONS.has(ext)) {
+    return;
+  }
+  if (policy === 'allow-workspace-extensions' && WORKSPACE_ARCHIVE_EXTENSIONS.has(ext)) {
     return;
   }
   throw new DomainError(
@@ -514,19 +531,36 @@ export function inspectZipStructure(
   // Optional single-root wrapper normalization (e.g. "my-pack/package.json" -> "package.json")
   const fileEntries = entries.filter((entry) => !entry.isDirectory);
   let strippedRootPrefix: string | undefined;
-  const hasRootPackageJson = fileEntries.some((entry) => entry.normalizedName === 'package.json');
-  if (!hasRootPackageJson && fileEntries.length > 0) {
+  const hasRootManifest = fileEntries.some(
+    (entry) =>
+      entry.normalizedName === 'package.json' ||
+      entry.normalizedName === 'project.yaml' ||
+      entry.normalizedName === 'project.yml' ||
+      entry.normalizedName === 'layer.yaml' ||
+      entry.normalizedName === 'layer.yml',
+  );
+  if (!hasRootManifest && fileEntries.length > 0) {
     const firstSlash = fileEntries[0]?.normalizedName.indexOf('/') ?? -1;
     if (firstSlash > 0) {
-      const candidatePrefix = `${fileEntries[0]?.normalizedName.slice(0, firstSlash)}/`;
-      const allSharePrefix = fileEntries.every((entry) =>
-        entry.normalizedName.startsWith(candidatePrefix),
-      );
-      if (
-        allSharePrefix &&
-        fileEntries.some((entry) => entry.normalizedName === `${candidatePrefix}package.json`)
-      ) {
-        strippedRootPrefix = candidatePrefix;
+      const candidateSingleDir = fileEntries[0]?.normalizedName.slice(0, firstSlash) ?? '';
+      if (candidateSingleDir !== 'projects' && candidateSingleDir !== 'modules') {
+        const candidatePrefix = `${candidateSingleDir}/`;
+        const allSharePrefix = fileEntries.every((entry) =>
+          entry.normalizedName.startsWith(candidatePrefix),
+        );
+        if (
+          allSharePrefix &&
+          fileEntries.some(
+            (entry) =>
+              entry.normalizedName === `${candidatePrefix}package.json` ||
+              entry.normalizedName === `${candidatePrefix}project.yaml` ||
+              entry.normalizedName === `${candidatePrefix}project.yml` ||
+              entry.normalizedName === `${candidatePrefix}layer.yaml` ||
+              entry.normalizedName === `${candidatePrefix}layer.yml`,
+          )
+        ) {
+          strippedRootPrefix = candidatePrefix;
+        }
       }
     }
   }

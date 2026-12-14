@@ -52,6 +52,7 @@ import {
   summarizeMentionCategories,
 } from '../model/mention-candidates.ts';
 
+export type { AssetMentionCandidateFile } from '../model/mention-candidates.ts';
 export {
   type AssetMentionCandidate,
   type AssetMentionCandidateActor,
@@ -83,6 +84,8 @@ export {
 
 function resolveCategoryMessageId(category: StudioMentionCategory): string {
   switch (category) {
+    case 'files':
+      return 'studio-agent-mention-section-files';
     case 'sections':
       return 'studio-agent-mention-section-sections';
     case 'triggers':
@@ -118,7 +121,7 @@ function resolveSectionSlotMessageId(slot: LayerSectionSlot): string {
 }
 
 function tryResolveSafeCasUrl(uri: string | undefined): string | undefined {
-  if (uri === undefined || !uri.startsWith('cas://sha256/')) {
+  if (uri === undefined || (!uri.startsWith('cas://sha256/') && !uri.startsWith('vt-asset://'))) {
     return undefined;
   }
   try {
@@ -184,6 +187,29 @@ export function AssetMentionPopover({
 
   const renderCandidateBody = (item: AssetMentionCandidate) => {
     switch (item.kind) {
+      case 'file': {
+        return (
+          <>
+            <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-surface-canvas text-accent-primary">
+              <Code2 className="h-3.5 w-3.5" aria-hidden="true" />
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5">
+                <span className="truncate font-mono font-medium text-fg-primary">
+                  {item.relPath}
+                </span>
+                <Badge variant="muted" className="shrink-0 px-1.5 py-0.5 text-[10px] leading-none">
+                  {item.role}
+                </Badge>
+              </div>
+              <div className="truncate font-mono text-[10px] text-fg-muted">
+                {`@file:${item.relPath}`}
+              </div>
+            </div>
+          </>
+        );
+      }
+
       case 'section': {
         const subtitle = joinSubtitles([item.sourceLayerTitle, item.sectionId]);
         return (
@@ -490,7 +516,7 @@ export function AssetMentionPopover({
                 </Badge>
               </div>
               <div className="truncate font-mono text-[10px] text-fg-muted">
-                {item.asset.sha256.slice(0, 10)}
+                {item.asset.relPath ?? item.asset.sha256.slice(0, 10)}
               </div>
             </div>
           </>

@@ -1,12 +1,18 @@
 import { z } from 'zod';
-import { casAssetUriSchema, jsonObjectSchema, layerIdSchema } from './ids/schemas.ts';
 import {
+  assetUriSchema,
+  jsonObjectSchema,
+  layerIdSchema,
+  workspaceRelPathSchema,
+} from './ids/schemas.ts';
+import {
+  type AssetUri,
   assertNever,
-  type CasAssetUri,
   isPlainObject,
   type JsonObject,
   type LayerId,
   SLUG_ID_PATTERN,
+  type WorkspaceRelPath,
 } from './ids.ts';
 import { mediaAssetSummarySchema } from './studio-mentions/schemas.ts';
 import type { MediaAssetSummary } from './studio-mentions.ts';
@@ -155,13 +161,15 @@ export interface ImageGenGenerateInput {
   readonly prompt: string;
   readonly negativePrompt?: string;
   readonly aspectRatio?: ImageAspectRatio;
-  readonly referenceAssets?: readonly CasAssetUri[];
+  readonly referenceAssets?: readonly AssetUri[];
   readonly routeId?: string;
   readonly model?: string;
   readonly seed?: number;
   readonly label?: string;
   readonly tags?: readonly string[];
   readonly projectId?: LayerId;
+  /** Optional relative file path inside `projects/<projectId>/` (e.g. `'assets/portraits/hero.webp'`) to persist directly on disk. */
+  readonly outputPath?: WorkspaceRelPath;
 }
 
 export interface ImageGenGenerateOutput {
@@ -298,13 +306,14 @@ export const imageGenGenerateInputSchema: z.ZodType<ImageGenGenerateInput> = z
     prompt: z.string().trim().min(1).max(MAX_IMAGE_GEN_PROMPT_LENGTH),
     negativePrompt: z.string().trim().max(MAX_IMAGE_GEN_NEGATIVE_PROMPT_LENGTH).optional(),
     aspectRatio: imageAspectRatioSchema.optional(),
-    referenceAssets: z.array(casAssetUriSchema).max(MAX_IMAGE_GEN_REFERENCE_ASSETS).optional(),
+    referenceAssets: z.array(assetUriSchema).max(MAX_IMAGE_GEN_REFERENCE_ASSETS).optional(),
     routeId: z.string().trim().min(1).max(64).optional(),
     model: z.string().trim().min(1).max(200).optional(),
     seed: z.number().int().min(0).max(2_147_483_647).optional(),
     label: z.string().trim().min(1).max(160).optional(),
     tags: z.array(z.string().trim().min(1).max(32)).max(16).optional(),
     projectId: layerIdSchema.optional(),
+    outputPath: workspaceRelPathSchema.optional(),
   })
   .strict()
   .transform((raw): ImageGenGenerateInput => {
@@ -323,6 +332,7 @@ export const imageGenGenerateInputSchema: z.ZodType<ImageGenGenerateInput> = z
       ...(raw.label !== undefined ? { label: raw.label } : {}),
       ...(raw.tags !== undefined ? { tags: raw.tags } : {}),
       ...(raw.projectId !== undefined ? { projectId: raw.projectId } : {}),
+      ...(raw.outputPath !== undefined ? { outputPath: raw.outputPath } : {}),
     };
   });
 

@@ -1,12 +1,14 @@
 import type { ClientConnectionRpc } from '@deepseek-ai/dsh-client-connection/client';
 import {
+  type AssetUri,
   CAS_ASSET_URI_PREFIX,
-  type CasAssetUri,
   type CasSha256,
   extractCasSha256,
   type PendingCodeTrustSummary,
   parseCasAssetUri,
   parseCasSha256,
+  parseWorkspaceAssetUri,
+  VIRTUALISM_FETCH_ASSET_PATH,
   VIRTUALISM_FETCH_CAS_PATH,
   VIRTUALISM_FETCH_UPLOAD_PATH,
   VIRTUALISM_RPC_CHANNEL,
@@ -14,6 +16,7 @@ import {
   type VirtualismRpcEndpoint,
   type VirtualismRpcRequestInput,
   type VirtualismRpcResponse,
+  WORKSPACE_ASSET_URI_PREFIX,
 } from '@virtualism/shared';
 import { z } from 'zod';
 
@@ -157,7 +160,8 @@ export interface TavernRpcClient {
     bytes: Uint8Array,
     options: Readonly<UploadBundleOptions>,
   ): Promise<VirtualismRpcCallResult<BundleUploadOutcome>>;
-  resolveCasUrl(uriOrSha256: CasAssetUri | CasSha256): string;
+  resolveCasUrl(uriOrSha256: AssetUri | CasSha256): string;
+  resolveAssetUrl(uriOrSha256: AssetUri | CasSha256 | string): string;
 }
 
 export interface CreateTavernRpcClientOptions {
@@ -165,13 +169,26 @@ export interface CreateTavernRpcClientOptions {
 }
 
 /**
- * Resolves a validated `cas://sha256/<hex>` URI or 64-char SHA-256 digest to the Host CAS Fetch URL.
+ * Resolves a validated `vt-asset://<scope>/<ownerId>/<relPath>` URI, `cas://sha256/<hex>` URI,
+ * or 64-char SHA-256 digest to its authenticated Host Fetch URL.
  */
-export function resolveCasAssetUrl(uriOrSha256: CasAssetUri | CasSha256 | string): string {
-  const sha256 = uriOrSha256.startsWith(CAS_ASSET_URI_PREFIX)
-    ? extractCasSha256(parseCasAssetUri(uriOrSha256))
-    : parseCasSha256(uriOrSha256);
+export function resolveAssetUrl(uriOrSha256: AssetUri | CasSha256 | string): string {
+  const trimmed = uriOrSha256.trim();
+  if (trimmed.startsWith(WORKSPACE_ASSET_URI_PREFIX)) {
+    const parsed = parseWorkspaceAssetUri(trimmed);
+    return `${VIRTUALISM_FETCH_ASSET_PATH}?uri=${encodeURIComponent(parsed)}`;
+  }
+  const sha256 = trimmed.startsWith(CAS_ASSET_URI_PREFIX)
+    ? extractCasSha256(parseCasAssetUri(trimmed))
+    : parseCasSha256(trimmed);
   return `${VIRTUALISM_FETCH_CAS_PATH}?sha256=${encodeURIComponent(sha256)}`;
+}
+
+/**
+ * Resolves an asset URI (`vt-asset://...` or `cas://sha256/<hex>`) or 64-char SHA-256 digest.
+ */
+export function resolveCasAssetUrl(uriOrSha256: AssetUri | CasSha256 | string): string {
+  return resolveAssetUrl(uriOrSha256);
 }
 
 /**
@@ -341,8 +358,12 @@ export function createTavernRpcClient(
       };
     },
 
-    resolveCasUrl(uriOrSha256: CasAssetUri | CasSha256): string {
-      return resolveCasAssetUrl(uriOrSha256);
+    resolveCasUrl(uriOrSha256: AssetUri | CasSha256): string {
+      return resolveAssetUrl(uriOrSha256);
+    },
+
+    resolveAssetUrl(uriOrSha256: AssetUri | CasSha256 | string): string {
+      return resolveAssetUrl(uriOrSha256);
     },
   };
 }

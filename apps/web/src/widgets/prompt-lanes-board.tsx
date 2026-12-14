@@ -16,7 +16,7 @@ import {
   type SandboxUiSurfaceDef,
   type SessionId,
 } from '@virtualism/shared';
-import { ShieldAlert } from 'lucide-react';
+import { FolderTree, Layers, ShieldAlert } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createBundleImportApi, createBundleImportFlowStore } from '../features/bundle-import.ts';
 import {
@@ -24,9 +24,10 @@ import {
   isStudioAgentBusy,
   type StudioAgentComposerInject,
   StudioAgentPane,
+  type StudioAgentStore,
 } from '../features/studio-agent.ts';
 import { formatFluentMessage } from '../shared/i18n.ts';
-import { Badge, Button, type CanvasNavigationIntent, useTavernShell } from '../shared/ui.ts';
+import { Badge, Button, type CanvasNavigationIntent, cn, useTavernShell } from '../shared/ui.ts';
 import {
   buildFolderTree,
   collectCatalogTags,
@@ -61,12 +62,21 @@ import {
 } from './prompt-lanes-board/model/save-module.ts';
 import { buildLayerTitleMap } from './prompt-lanes-board/model/tree-diff.ts';
 import {
+  createWorkspaceFilesStore,
+  type EngineeringWorkbenchNavMode,
+  type OpenWorkspaceFileState,
+  type StudioViewMode,
+  type WorkspaceFilesSnapshot,
+  type WorkspaceFilesStore,
+} from './prompt-lanes-board/model/workspace-files-store.ts';
+import {
   clearPersistedWorkspace,
   type PersistedIdeWorkspace,
   readPersistedWorkspace,
   WORKSPACE_STORAGE_KEY,
   writePersistedWorkspace,
 } from './prompt-lanes-board/model/workspace-persistence.ts';
+import { AgenticStudioView } from './prompt-lanes-board/ui/agentic-studio-view.tsx';
 import { BaseLayerReadonlyView } from './prompt-lanes-board/ui/base-layer-readonly-view.tsx';
 import { CompilePreviewDialog } from './prompt-lanes-board/ui/compile-preview-dialog.tsx';
 import { CrossLayerOverridesBar } from './prompt-lanes-board/ui/cross-layer-overrides-bar.tsx';
@@ -91,6 +101,10 @@ import {
   type WorkSaveMode,
   type WorkSaveRequest,
 } from './prompt-lanes-board/ui/work-save-dialog.tsx';
+import {
+  WorkspaceFileEditorPane,
+  WorkspaceFileTreePane,
+} from './prompt-lanes-board/ui/workspace-file-workbench.tsx';
 
 export {
   buildCollapsibleStackTree,
@@ -161,6 +175,8 @@ export {
   clearPersistedWorkspace,
   collectCatalogTags,
   countOwnModulePatchEntries,
+  createWorkspaceFilesStore,
+  type EngineeringWorkbenchNavMode,
   type FolderTreeNode,
   type FolderTreeSummary,
   isFolderInSubtree,
@@ -169,6 +185,7 @@ export {
   type LibraryKindFilter,
   matchesKindAndFolderAndTags,
   materializeFoldedToModule,
+  type OpenWorkspaceFileState,
   type PersistedIdeWorkspace,
   planFolderSubtreeRename,
   readPersistedWorkspace,
@@ -177,9 +194,12 @@ export {
   type SaveModulePlan,
   type SaveModuleRequest,
   type SaveModuleTarget,
+  type StudioViewMode,
   type TagCountEntry,
   tryNormalizeFolderPath,
   WORKSPACE_STORAGE_KEY,
+  type WorkspaceFilesSnapshot,
+  type WorkspaceFilesStore,
   writePersistedWorkspace,
 };
 
@@ -279,6 +299,12 @@ export function PromptLanesBoardWidget({
   const [initialPersisted] = useState<PersistedIdeWorkspace | undefined>(() =>
     readPersistedWorkspace(),
   );
+  const [studioViewMode, setStudioViewMode] = useState<StudioViewMode>(
+    () => initialPersisted?.studioViewMode ?? 'engineering',
+  );
+  const [engineeringNavMode, setEngineeringNavMode] = useState<EngineeringWorkbenchNavMode>(
+    () => initialPersisted?.engineeringNavMode ?? 'layers',
+  );
   const [explorerOpen, setExplorerOpen] = useState<boolean>(true);
   const [stackWorkbenchOpen, setStackWorkbenchOpen] = useState<boolean>(true);
   const [studioAgentOpen, setStudioAgentOpen] = useState<boolean>(
@@ -322,6 +348,38 @@ export function PromptLanesBoardWidget({
       : undefined,
   );
 
+  const filesStoreRef = useRef<WorkspaceFilesStore | null>(null);
+  const studioAgentControllerRef = useRef<StudioAgentStore | null>(null);
+
+  const filesStore = useMemo(
+    () =>
+      createWorkspaceFilesStore({
+        rpc,
+        onCompiledLayersChanged: (compiled) => {
+          store.applyExternalLayerMutations({ mutatedLayers: compiled });
+          onLayersPersistedRef.current?.(compiled);
+        },
+        onMediaChanged: () => {
+          void studioAgentControllerRef.current?.refreshMediaAssets();
+        },
+      }),
+    [rpc, store],
+  );
+  filesStoreRef.current = filesStore;
+
+  useEffect(
+    () => () => {
+      filesStore.dispose();
+    },
+    [filesStore],
+  );
+
+  const filesSnap = useSyncExternalStore(
+    filesStore.subscribe,
+    filesStore.getSnapshot,
+    filesStore.getSnapshot,
+  );
+
   const studioAgentController = useMemo(
     () =>
       createStudioAgentStore({
@@ -345,6 +403,26 @@ export function PromptLanesBoardWidget({
           store.applyExternalLayerMutations({ deletedLayerIds: deletedIds });
           onDeletedLayersRef.current?.(deletedIds);
         },
+        onWorkspaceMutated: (notice) => {
+          if (notice.filePath !== undefined) {
+            filesStoreRef.current?.recordTouchedFile(notice.filePath);
+          }
+          onRefreshCatalogRef.current?.();
+          void studioAgentControllerRef.current?.refreshMediaAssets();
+          if (notice.createdProjectId !== undefined) {
+            const createdId = notice.createdProjectId;
+            void (async () => {
+              const listRes = await rpc.call('layers/list', {});
+              if (listRes.ok) {
+                store.loadCatalog(listRes.value.layers);
+                store.openLayerForEditing(createdId);
+                onLayersPersistedRef.current?.(listRes.value.layers);
+              }
+            })();
+          } else {
+            void filesStoreRef.current?.refreshTree();
+          }
+        },
         onSessionChange: (nextSessionId) => {
           setStudioAgentSessionId(nextSessionId);
         },
@@ -354,6 +432,7 @@ export function PromptLanesBoardWidget({
       }),
     [rpc, remote, store],
   );
+  studioAgentControllerRef.current = studioAgentController;
 
   useEffect(
     () => () => {
@@ -378,7 +457,7 @@ export function PromptLanesBoardWidget({
   }, [studioAgentController]);
 
   useEffect(() => {
-    if (!studioAgentOpen) {
+    if (!studioAgentOpen && studioViewMode !== 'agentic') {
       return undefined;
     }
     const controller = new AbortController();
@@ -386,7 +465,7 @@ export function PromptLanesBoardWidget({
     return () => {
       controller.abort();
     };
-  }, [studioAgentOpen, studioAgentController]);
+  }, [studioAgentOpen, studioViewMode, studioAgentController]);
 
   const hasHydratedWorkspace = catalogLoaded || !state.activeWork.isNew || layers.length > 0;
   const studioActiveProjectId: LayerId | undefined = hasHydratedWorkspace
@@ -407,6 +486,45 @@ export function PromptLanesBoardWidget({
       ...(studioFocusedLayerId !== undefined ? { focusedLayerId: studioFocusedLayerId } : {}),
     });
   }, [studioAgentController, studioActiveProjectId, studioFocusedLayerId]);
+
+  const activeDraftIsProject = isTopLevelProject(state.activeWork.draft);
+  const activeUnitScope = activeDraftIsProject ? 'project' : 'module';
+  const activeUnitOwnerId =
+    hasHydratedWorkspace && !state.activeWork.isNew && state.activeWork.draft.id.length > 0
+      ? state.activeWork.draft.id
+      : undefined;
+
+  useEffect(() => {
+    const controller = new AbortController();
+    if (activeUnitOwnerId === undefined) {
+      void filesStore.syncTargetUnit(null, controller.signal);
+    } else {
+      void filesStore.syncTargetUnit(
+        {
+          scope: activeUnitScope,
+          ownerId: activeUnitOwnerId,
+        },
+        controller.signal,
+      );
+    }
+    return () => {
+      controller.abort();
+    };
+  }, [filesStore, activeUnitScope, activeUnitOwnerId]);
+
+  useEffect(() => {
+    if (activeUnitOwnerId === undefined) {
+      return undefined;
+    }
+    const controller = new AbortController();
+    const timer = setInterval(() => {
+      void filesStore.pollRevisionOnce(controller.signal);
+    }, 3000);
+    return () => {
+      clearInterval(timer);
+      controller.abort();
+    };
+  }, [filesStore, activeUnitOwnerId]);
 
   const activeProjectMediaScope = useMemo<ProjectMediaFilterScope>(() => {
     if (studioActiveProjectId === undefined) {
@@ -513,6 +631,7 @@ export function PromptLanesBoardWidget({
         store.markLayersSaved(nextRes.value.layers, trailing.versions);
         onLayersPersistedRef.current?.(nextRes.value.layers);
       }
+      void filesStoreRef.current?.refreshTree();
       return true;
     })();
 
@@ -556,6 +675,7 @@ export function PromptLanesBoardWidget({
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
         event.preventDefault();
         void flushAutoSaveRef.current();
+        void filesStoreRef.current?.flushOpenFileSave();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
@@ -742,6 +862,8 @@ export function PromptLanesBoardWidget({
       ...(!state.activeWork.isNew ? { activeRootId: state.activeWork.draft.id } : {}),
       focus: state.focus,
       activeTab: state.activePrimitiveTab,
+      studioViewMode,
+      engineeringNavMode,
       studioAgentOpen,
       ...(studioAgentSessionId !== undefined ? { studioAgentSessionId } : {}),
       ...(Object.keys(studioAgentSessionsByRoot).length > 0 ? { studioAgentSessionsByRoot } : {}),
@@ -757,6 +879,8 @@ export function PromptLanesBoardWidget({
     state.activeWork.draft.id,
     state.focus,
     state.activePrimitiveTab,
+    studioViewMode,
+    engineeringNavMode,
     studioAgentOpen,
     studioAgentSessionId,
     studioAgentSessionsByRoot,
@@ -801,11 +925,13 @@ export function PromptLanesBoardWidget({
   );
 
   const runAfterAutoSaveFlush = (action: () => void): void => {
-    if (store.getSnapshot().dirtyLayerIds.length === 0) {
+    const openFile = filesStore.getSnapshot().openFile;
+    const fileDirty = openFile.kind === 'text' && openFile.dirty;
+    if (store.getSnapshot().dirtyLayerIds.length === 0 && !fileDirty) {
       action();
       return;
     }
-    void flushAutoSave().then(() => {
+    void Promise.all([flushAutoSave(), filesStore.flushOpenFileSave()]).then(() => {
       action();
     });
   };
@@ -823,19 +949,41 @@ export function PromptLanesBoardWidget({
     setFrontendPreviewOpen(true);
   }, []);
 
-  const handleReferenceInAiChat = useCallback((mention: string): void => {
-    const trimmed = mention.trim();
-    if (trimmed.length === 0) {
-      return;
-    }
-    setStudioAgentOpen(true);
-    composerInjectNonceRef.current += 1;
-    setPendingComposerInject({
-      nonce: composerInjectNonceRef.current,
-      text: trimmed,
-      mode: 'append-mention',
-    });
-  }, []);
+  const handleInjectStudioPrompt = useCallback(
+    (text: string, mode: 'replace' | 'append-mention' = 'append-mention'): void => {
+      const trimmed = text.trim();
+      if (trimmed.length === 0) {
+        return;
+      }
+      if (studioViewMode === 'engineering') {
+        setStudioAgentOpen(true);
+      }
+      composerInjectNonceRef.current += 1;
+      setPendingComposerInject({
+        nonce: composerInjectNonceRef.current,
+        text: trimmed,
+        mode,
+      });
+    },
+    [studioViewMode],
+  );
+
+  const handleReferenceInAiChat = useCallback(
+    (mention: string): void => {
+      handleInjectStudioPrompt(mention, 'append-mention');
+    },
+    [handleInjectStudioPrompt],
+  );
+
+  const handleOpenFileInIde = useCallback(
+    (filePath: string): void => {
+      setStudioViewMode('engineering');
+      setEngineeringNavMode('files');
+      setStackWorkbenchOpen(true);
+      void filesStore.openFile(filePath);
+    },
+    [filesStore],
+  );
 
   const handleJumpToEditSandboxUi = useCallback((): void => {
     const snap = store.getSnapshot();
@@ -923,13 +1071,16 @@ export function PromptLanesBoardWidget({
             openSettings('models');
           }
           return;
+        case 'file':
+          handleOpenFileInIde(mention.relPath);
+          return;
         case 'cas':
           return;
         default:
           assertNever(mention);
       }
     },
-    [store, handleStudioPreviewFrontend, openSettings],
+    [store, handleStudioPreviewFrontend, openSettings, handleOpenFileInIde],
   );
 
   const handleOpenProjectLocalLayer = (projectId: LayerId, localLayerId: LayerId): void => {
@@ -945,8 +1096,11 @@ export function PromptLanesBoardWidget({
     setStatusNotice(null);
     setCreatingItem(true);
     try {
-      const flushed = await flushAutoSave();
-      if (!flushed) {
+      const [flushed, fileFlushed] = await Promise.all([
+        flushAutoSave(),
+        filesStore.flushOpenFileSave(),
+      ]);
+      if (!flushed || !fileFlushed) {
         return;
       }
       const snap = store.getSnapshot();
@@ -1001,8 +1155,11 @@ export function PromptLanesBoardWidget({
     setStatusNotice(null);
     setCreatingItem(true);
     try {
-      const flushed = await flushAutoSave();
-      if (!flushed) {
+      const [flushed, fileFlushed] = await Promise.all([
+        flushAutoSave(),
+        filesStore.flushOpenFileSave(),
+      ]);
+      if (!flushed || !fileFlushed) {
         return;
       }
       const snap = store.getSnapshot();
@@ -1099,8 +1256,11 @@ export function PromptLanesBoardWidget({
     setStatusNotice(null);
     setSavingWork(true);
     try {
-      const flushed = await flushAutoSave();
-      if (!flushed) {
+      const [flushed, fileFlushed] = await Promise.all([
+        flushAutoSave(),
+        filesStore.flushOpenFileSave(),
+      ]);
+      if (!flushed || !fileFlushed) {
         const err = store.getSnapshot().autoSaveError;
         if (err !== undefined) {
           setSaveModuleError(err);
@@ -1203,8 +1363,11 @@ export function PromptLanesBoardWidget({
     setStatusNotice(null);
     setSavingWork(true);
     try {
-      const flushed = await flushAutoSave();
-      if (!flushed) {
+      const [flushed, fileFlushed] = await Promise.all([
+        flushAutoSave(),
+        filesStore.flushOpenFileSave(),
+      ]);
+      if (!flushed || !fileFlushed) {
         return;
       }
       const snap = store.getSnapshot();
@@ -1391,8 +1554,11 @@ export function PromptLanesBoardWidget({
     setActionError(null);
     setLaunchingSession(true);
     try {
-      const flushed = await flushAutoSave();
-      if (!flushed) {
+      const [flushed, fileFlushed] = await Promise.all([
+        flushAutoSave(),
+        filesStore.flushOpenFileSave(),
+      ]);
+      if (!flushed || !fileFlushed) {
         const err = store.getSnapshot().autoSaveError;
         if (err !== undefined) {
           setActionError(err);
@@ -1689,8 +1855,13 @@ export function PromptLanesBoardWidget({
         launchingSession={launchingSession}
         availableOpenings={activeOpenings}
         selectedOpeningId={effectiveOpeningId}
+        studioViewMode={studioViewMode}
+        onChangeStudioViewMode={setStudioViewMode}
         onToggleDocProps={() => setDocPropsOpen((prev) => !prev)}
-        onSelectProjectRoot={() => store.selectSelfLayer()}
+        onSelectProjectRoot={() => {
+          void filesStore.closeFile();
+          store.selectSelfLayer();
+        }}
         onUpdateTitle={(title) => store.updateDraftMeta({ title })}
         onUpdateKind={(kind) => store.updateDraftMeta({ kind })}
         onSelectOpeningId={setSelectedOpeningId}
@@ -1704,228 +1875,336 @@ export function PromptLanesBoardWidget({
         onReferenceInAiChat={handleReferenceInAiChat}
       />
 
-      {/* Unified Full-Height 4-Zone IDE Body */}
-      <div data-geometric-studio-grid="true" className="flex min-h-0 flex-1 overflow-hidden">
-        {/* ② Left Panel 1: 2-Tab IDE Resource Explorer (`我的项目` | `模块库`) */}
-        {explorerOpen && (
-          <StudioExplorerPane
-            catalog={state.catalog}
-            activeWork={state.activeWork}
-            focus={state.focus}
-            baseEntryIds={state.baseEntryIds}
-            pendingCodeTrust={pendingCodeTrust}
-            loadingCatalog={loadingCatalog}
-            creatingItem={creatingItem}
-            deletingLayerId={deletingLayerId}
-            rpc={rpc}
-            importStore={importStore}
-            customFoldersBySection={customFoldersBySection}
-            onCustomFoldersChange={setCustomFoldersBySection}
-            onCreateProject={async (folder) => {
-              await createAndPersistRootLayer('vrecipe', folder);
-            }}
-            onCreateLibraryLayer={async (folder) => {
-              await createAndPersistRootLayer('vlayer', folder);
-            }}
-            onCreateLocalLayerForProject={handleCreateLocalLayer}
-            onOpenLayer={handleOpenLayer}
-            onOpenProjectLocalLayer={handleOpenProjectLocalLayer}
-            onAddBaseLayer={(layerId) => {
-              store.addBaseLayer(layerId);
-            }}
-            onForkIntoCurrentProject={handleForkBaseIntoProject}
-            onPublishLocalToLibrary={handlePublishLocalToLibrary}
-            onSaveLayerAsModule={handleOpenSaveLayerAsModule}
-            onSaveLocalAsModule={(projectId, localLayer) =>
-              handleOpenSaveLocalAsModule(projectId, localLayer.id)
-            }
-            onExportLayer={handleExportLayer}
-            onDeleteLayer={handleDeleteLayer}
-            onLayersMovedFolder={(layerIds, folder) => {
-              const movedSet = new Set<LayerId>(layerIds);
-              const normalized = tryNormalizeFolderPath(folder);
-              const mutated = store
-                .getSnapshot()
-                .catalog.filter((item) => movedSet.has(item.id))
-                .map((item) => {
-                  const { folder: _prev, ...rest } = item;
-                  return normalizePromptLayer(
-                    normalized !== undefined ? { ...rest, folder: normalized } : rest,
-                  );
-                });
-              if (mutated.length > 0) {
-                store.applyExternalLayerMutations({ mutatedLayers: mutated });
-              }
-            }}
-            onRefreshCatalog={() => {
-              onRefreshCatalog?.();
-            }}
-            mediaAssets={projectMediaAssets}
-            allMediaAssets={studioAgentSnapshot.mediaAssets}
-            {...(studioActiveProjectId !== undefined
-              ? { activeProjectId: studioActiveProjectId }
-              : {})}
-            onMediaAssetsChanged={() => {
-              void studioAgentController.refreshMediaAssets();
-            }}
-            onOpenSettings={() => openSettings('models')}
-            onReferenceInAiChat={handleReferenceInAiChat}
-            onStatusNotice={(msg) => setStatusNotice(msg)}
-            onActionError={(msg) => setActionError(msg)}
-          />
-        )}
+      {studioViewMode === 'agentic' ? (
+        <AgenticStudioView
+          studioAgentController={studioAgentController}
+          filesStore={filesStore}
+          catalog={state.catalog}
+          activeRootDraft={state.activeWork.draft}
+          focusedLayer={focusedBaseLayer ?? focusedEditableLayer}
+          folded={state.folded}
+          projectMediaAssets={projectMediaAssets}
+          layerTitles={layerTitles}
+          creatingProject={creatingItem}
+          {...(pendingComposerInject !== undefined ? { pendingComposerInject } : {})}
+          onSelectProject={handleOpenLayer}
+          onCreateProject={async () => {
+            await createAndPersistRootLayer('vrecipe');
+          }}
+          onPreviewFrontend={handleStudioPreviewFrontend}
+          onOpenFullFrontendPreview={handleOpenFullFrontendPreview}
+          onOpenFileInIde={handleOpenFileInIde}
+          onNavigateToMention={handleNavigateToMention}
+          onInjectPrompt={handleInjectStudioPrompt}
+          onOpenSettings={() => openSettings('models')}
+        />
+      ) : (
+        <>
+          {/* Unified Full-Height 4-Zone IDE Body */}
+          <div data-geometric-studio-grid="true" className="flex min-h-0 flex-1 overflow-hidden">
+            {/* ② Left Panel 1: 2-Tab IDE Resource Explorer (`我的项目` | `模块库`) */}
+            {explorerOpen && (
+              <StudioExplorerPane
+                catalog={state.catalog}
+                activeWork={state.activeWork}
+                focus={state.focus}
+                baseEntryIds={state.baseEntryIds}
+                pendingCodeTrust={pendingCodeTrust}
+                loadingCatalog={loadingCatalog}
+                creatingItem={creatingItem}
+                deletingLayerId={deletingLayerId}
+                rpc={rpc}
+                importStore={importStore}
+                customFoldersBySection={customFoldersBySection}
+                onCustomFoldersChange={setCustomFoldersBySection}
+                onCreateProject={async (folder) => {
+                  await createAndPersistRootLayer('vrecipe', folder);
+                }}
+                onCreateLibraryLayer={async (folder) => {
+                  await createAndPersistRootLayer('vlayer', folder);
+                }}
+                onCreateLocalLayerForProject={handleCreateLocalLayer}
+                onOpenLayer={handleOpenLayer}
+                onOpenProjectLocalLayer={handleOpenProjectLocalLayer}
+                onAddBaseLayer={(layerId) => {
+                  store.addBaseLayer(layerId);
+                }}
+                onForkIntoCurrentProject={handleForkBaseIntoProject}
+                onPublishLocalToLibrary={handlePublishLocalToLibrary}
+                onSaveLayerAsModule={handleOpenSaveLayerAsModule}
+                onSaveLocalAsModule={(projectId, localLayer) =>
+                  handleOpenSaveLocalAsModule(projectId, localLayer.id)
+                }
+                onExportLayer={handleExportLayer}
+                onDeleteLayer={handleDeleteLayer}
+                onLayersMovedFolder={(layerIds, folder) => {
+                  const movedSet = new Set<LayerId>(layerIds);
+                  const normalized = tryNormalizeFolderPath(folder);
+                  const mutated = store
+                    .getSnapshot()
+                    .catalog.filter((item) => movedSet.has(item.id))
+                    .map((item) => {
+                      const { folder: _prev, ...rest } = item;
+                      return normalizePromptLayer(
+                        normalized !== undefined ? { ...rest, folder: normalized } : rest,
+                      );
+                    });
+                  if (mutated.length > 0) {
+                    store.applyExternalLayerMutations({ mutatedLayers: mutated });
+                  }
+                }}
+                onRefreshCatalog={() => {
+                  onRefreshCatalog?.();
+                }}
+                mediaAssets={projectMediaAssets}
+                allMediaAssets={studioAgentSnapshot.mediaAssets}
+                {...(studioActiveProjectId !== undefined
+                  ? { activeProjectId: studioActiveProjectId }
+                  : {})}
+                onMediaAssetsChanged={() => {
+                  void filesStore.refreshTree();
+                  void studioAgentController.refreshMediaAssets();
+                }}
+                onOpenWorkspaceFile={handleOpenFileInIde}
+                onOpenSettings={() => openSettings('models')}
+                onReferenceInAiChat={handleReferenceInAiChat}
+                onStatusNotice={(msg) => setStatusNotice(msg)}
+                onActionError={(msg) => setActionError(msg)}
+              />
+            )}
 
-        {/* ③ Left Panel 2: Collapsible Project / Module Layer Stack Workbench */}
-        {stackWorkbenchOpen && (
-          <StackWorkbenchPane
-            draft={state.activeWork.draft}
-            isProjectRoot={isProjectRoot}
-            selfOccupancy={state.selfOccupancy}
-            baseEntryIds={state.baseEntryIds}
-            stackTree={state.stackTree}
-            totalLayerCount={state.totalLayerCount}
-            focus={state.focus}
-            creatingLocalLayer={creatingItem}
-            onSelectMergedOverview={() => store.selectMergedOverview()}
-            onSelectSelfLayer={() => store.selectSelfLayer()}
-            onSelectStackLayer={(layerId) => store.selectStackLayer(layerId)}
-            onRemoveBaseLayer={handleRemoveStackLayer}
-            onMoveBaseLayer={(layerId, direction) => store.moveBaseLayer(layerId, direction)}
-            onReorderBaseLayer={(sourceLayerId, targetIndex) =>
-              store.reorderBaseLayer(sourceLayerId, targetIndex)
-            }
-            onClearBaseLayers={() => store.clearBaseLayers()}
-            onCreateProjectLocalLayer={() => handleCreateLocalLayer()}
-            {...(isProjectRoot ? { onSaveSelfAsModule: handleOpenSaveSelfAsModule } : {})}
-            onSaveLocalLayerAsModule={(layerId) =>
-              handleOpenSaveLocalAsModule(state.activeWork.draft.id, layerId)
-            }
-            onOpenBasePicker={() => setLayerPickerMode('add-base')}
-            onReferenceInAiChat={handleReferenceInAiChat}
-          />
-        )}
+            {/* ③ Left Panel 2: Collapsible Layer Stack OR On-Disk Project File Tree */}
+            {stackWorkbenchOpen && (
+              <div className="flex min-h-0 w-64 shrink-0 flex-col border-r border-border-subtle bg-surface-panel">
+                <div
+                  role="tablist"
+                  aria-label={formatFluentMessage(l10n, 'lanes-eng-nav-tabs-aria')}
+                  className="grid h-9 shrink-0 grid-cols-2 gap-1 border-b border-border-subtle bg-surface-elevated/60 p-1"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    data-engineering-nav-tab="layers"
+                    aria-selected={engineeringNavMode === 'layers'}
+                    onClick={() => setEngineeringNavMode('layers')}
+                    className={cn(
+                      'flex items-center justify-center gap-1.5 rounded-md text-[11px] font-medium transition-colors cursor-pointer',
+                      engineeringNavMode === 'layers'
+                        ? 'bg-surface-canvas text-fg-primary shadow-2xs ring-1 ring-inset ring-border-subtle'
+                        : 'text-fg-secondary hover:text-fg-primary',
+                    )}
+                  >
+                    <Layers className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <span className="truncate">
+                      {formatFluentMessage(l10n, 'lanes-eng-nav-layers')}
+                    </span>
+                  </button>
 
-        {/* ④ Column 3: Spacious Content Canvas */}
-        <section
-          data-composer-detail-stage="true"
-          className="flex min-w-0 flex-1 flex-col gap-3 overflow-y-auto p-4"
-        >
-          {state.foldError !== undefined && (
-            <div
-              role="alert"
-              className="flex items-center gap-2 rounded-xl border border-status-danger/50 bg-status-danger/10 px-4 py-3 text-xs text-status-danger"
-            >
-              <ShieldAlert className="h-4 w-4 shrink-0" aria-hidden="true" />
-              <span>
-                {formatFluentMessage(l10n, 'lanes-fold-error', {
-                  code: state.foldError.code,
-                  message: state.foldError.message,
-                })}
-              </span>
-            </div>
-          )}
+                  <button
+                    type="button"
+                    role="tab"
+                    data-engineering-nav-tab="files"
+                    aria-selected={engineeringNavMode === 'files'}
+                    onClick={() => setEngineeringNavMode('files')}
+                    className={cn(
+                      'flex items-center justify-center gap-1.5 rounded-md text-[11px] font-medium transition-colors cursor-pointer',
+                      engineeringNavMode === 'files'
+                        ? 'bg-surface-canvas text-fg-primary shadow-2xs ring-1 ring-inset ring-border-subtle'
+                        : 'text-fg-secondary hover:text-fg-primary',
+                    )}
+                  >
+                    <FolderTree className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <span className="truncate">
+                      {formatFluentMessage(l10n, 'lanes-eng-nav-files')}
+                    </span>
+                  </button>
+                </div>
 
-          {state.gateRejection !== undefined && (
-            <div
-              role="alert"
-              className="flex items-center justify-between gap-3 rounded-xl border border-status-warning/50 bg-status-warning/10 px-4 py-3 text-xs text-status-warning"
-            >
-              <div className="flex items-center gap-2">
-                <ShieldAlert className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>
-                  {state.gateRejection.kind === 'has-when-predicate'
-                    ? formatFluentMessage(l10n, 'lanes-gate-when-blocked', {
-                        blockId: state.gateRejection.blockId,
-                        when: state.gateRejection.when,
-                      })
-                    : formatFluentMessage(l10n, 'lanes-gate-macro-blocked', {
-                        blockId: state.gateRejection.blockId,
-                        macro: state.gateRejection.matchedMacro,
-                      })}
-                </span>
+                {engineeringNavMode === 'files' ? (
+                  <WorkspaceFileTreePane
+                    filesStore={filesStore}
+                    onReferenceInAiChat={handleReferenceInAiChat}
+                  />
+                ) : (
+                  <StackWorkbenchPane
+                    draft={state.activeWork.draft}
+                    isProjectRoot={isProjectRoot}
+                    selfOccupancy={state.selfOccupancy}
+                    baseEntryIds={state.baseEntryIds}
+                    stackTree={state.stackTree}
+                    totalLayerCount={state.totalLayerCount}
+                    focus={state.focus}
+                    creatingLocalLayer={creatingItem}
+                    onSelectMergedOverview={() => {
+                      void filesStore.closeFile();
+                      store.selectMergedOverview();
+                    }}
+                    onSelectSelfLayer={() => {
+                      void filesStore.closeFile();
+                      store.selectSelfLayer();
+                    }}
+                    onSelectStackLayer={(layerId) => {
+                      void filesStore.closeFile();
+                      store.selectStackLayer(layerId);
+                    }}
+                    onRemoveBaseLayer={handleRemoveStackLayer}
+                    onMoveBaseLayer={(layerId, direction) =>
+                      store.moveBaseLayer(layerId, direction)
+                    }
+                    onReorderBaseLayer={(sourceLayerId, targetIndex) =>
+                      store.reorderBaseLayer(sourceLayerId, targetIndex)
+                    }
+                    onClearBaseLayers={() => store.clearBaseLayers()}
+                    onCreateProjectLocalLayer={() => handleCreateLocalLayer()}
+                    {...(isProjectRoot ? { onSaveSelfAsModule: handleOpenSaveSelfAsModule } : {})}
+                    onSaveLocalLayerAsModule={(layerId) =>
+                      handleOpenSaveLocalAsModule(state.activeWork.draft.id, layerId)
+                    }
+                    onOpenBasePicker={() => setLayerPickerMode('add-base')}
+                    onReferenceInAiChat={handleReferenceInAiChat}
+                  />
+                )}
               </div>
-              <Button variant="ghost" size="sm" onClick={() => store.clearGateRejection()}>
-                {formatFluentMessage(l10n, 'common-action-close')}
-              </Button>
-            </div>
-          )}
+            )}
 
-          {statusNotice !== null && (
-            <div
-              data-studio-status-notice="true"
-              className="flex items-center justify-between gap-2 rounded-lg border border-status-success/40 bg-status-success/10 px-3 py-2 text-xs text-status-success"
+            {/* ④ Column 3: Spacious Content Canvas (Visual Forms OR On-Disk Code/Asset Editor) */}
+            <section
+              data-composer-detail-stage="true"
+              className="flex min-w-0 flex-1 flex-col gap-3 overflow-y-auto p-4"
             >
-              <span>{statusNotice}</span>
-              <Button
-                variant="ghost"
-                size="sm"
-                className="h-6 px-2"
-                onClick={() => setStatusNotice(null)}
-              >
-                {formatFluentMessage(l10n, 'common-action-close')}
-              </Button>
-            </div>
-          )}
+              {state.foldError !== undefined && (
+                <div
+                  role="alert"
+                  className="flex items-center gap-2 rounded-xl border border-status-danger/50 bg-status-danger/10 px-4 py-3 text-xs text-status-danger"
+                >
+                  <ShieldAlert className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>
+                    {formatFluentMessage(l10n, 'lanes-fold-error', {
+                      code: state.foldError.code,
+                      message: state.foldError.message,
+                    })}
+                  </span>
+                </div>
+              )}
 
-          {actionError !== null && (
-            <Badge variant="danger">
-              {formatFluentMessage(l10n, 'lanes-board-save-error', { message: actionError })}
-            </Badge>
-          )}
+              {state.gateRejection !== undefined && (
+                <div
+                  role="alert"
+                  className="flex items-center justify-between gap-3 rounded-xl border border-status-warning/50 bg-status-warning/10 px-4 py-3 text-xs text-status-warning"
+                >
+                  <div className="flex items-center gap-2">
+                    <ShieldAlert className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span>
+                      {state.gateRejection.kind === 'has-when-predicate'
+                        ? formatFluentMessage(l10n, 'lanes-gate-when-blocked', {
+                            blockId: state.gateRejection.blockId,
+                            when: state.gateRejection.when,
+                          })
+                        : formatFluentMessage(l10n, 'lanes-gate-macro-blocked', {
+                            blockId: state.gateRejection.blockId,
+                            macro: state.gateRejection.matchedMacro,
+                          })}
+                    </span>
+                  </div>
+                  <Button variant="ghost" size="sm" onClick={() => store.clearGateRejection()}>
+                    {formatFluentMessage(l10n, 'common-action-close')}
+                  </Button>
+                </div>
+              )}
 
-          {renderRightDetailPane()}
-        </section>
+              {statusNotice !== null && (
+                <div
+                  data-studio-status-notice="true"
+                  className="flex items-center justify-between gap-2 rounded-lg border border-status-success/40 bg-status-success/10 px-3 py-2 text-xs text-status-success"
+                >
+                  <span>{statusNotice}</span>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="h-6 px-2"
+                    onClick={() => setStatusNotice(null)}
+                  >
+                    {formatFluentMessage(l10n, 'common-action-close')}
+                  </Button>
+                </div>
+              )}
 
-        {/* ⑤ Right Panel: Collapsible Studio AI Agent Copilot Dock */}
-        {studioAgentOpen && (
-          <StudioAgentPane
-            controller={studioAgentController}
-            catalog={state.catalog}
-            mediaAssetsOverride={projectMediaAssets}
-            activeFolded={state.folded}
-            activeRootDraft={state.activeWork.draft}
-            focusedLayer={focusedBaseLayer ?? focusedEditableLayer}
-            layerTitles={layerTitles}
-            {...(pendingComposerInject !== undefined ? { pendingComposerInject } : {})}
-            onFocusLayer={(layerId) => {
-              store.openLayerForEditing(layerId);
+              {actionError !== null && (
+                <Badge variant="danger">
+                  {formatFluentMessage(l10n, 'lanes-board-save-error', { message: actionError })}
+                </Badge>
+              )}
+
+              {filesSnap.openFile.kind !== 'idle' ? (
+                <WorkspaceFileEditorPane
+                  filesStore={filesStore}
+                  folded={state.folded}
+                  {...(studioActiveProjectId !== undefined
+                    ? { projectId: studioActiveProjectId }
+                    : {})}
+                  projectTitle={activeWorkDisplayTitle}
+                  onOpenFullFrontendPreview={handleOpenFullFrontendPreview}
+                  onReferenceInAiChat={handleReferenceInAiChat}
+                />
+              ) : (
+                renderRightDetailPane()
+              )}
+            </section>
+
+            {/* ⑤ Right Panel: Collapsible Studio AI Agent Copilot Dock */}
+            {studioAgentOpen && (
+              <StudioAgentPane
+                controller={studioAgentController}
+                catalog={state.catalog}
+                mediaAssetsOverride={projectMediaAssets}
+                workspaceTree={filesSnap.unitSnapshot?.tree ?? []}
+                activeFolded={state.folded}
+                activeRootDraft={state.activeWork.draft}
+                focusedLayer={focusedBaseLayer ?? focusedEditableLayer}
+                layerTitles={layerTitles}
+                {...(pendingComposerInject !== undefined ? { pendingComposerInject } : {})}
+                onFocusLayer={(layerId) => {
+                  store.openLayerForEditing(layerId);
+                }}
+                onPreviewFrontend={handleStudioPreviewFrontend}
+                onOpenFileInIde={handleOpenFileInIde}
+                onNavigateToMention={handleNavigateToMention}
+                onClose={() => {
+                  setStudioAgentOpen(false);
+                  setPendingComposerInject(undefined);
+                }}
+              />
+            )}
+          </div>
+
+          {/* ⑥ Dedicated 32px IDE Bottom Function Bar (all panel toggles + status telemetry) */}
+          <StudioBottomBar
+            explorerOpen={explorerOpen}
+            stackWorkbenchOpen={stackWorkbenchOpen}
+            studioAgentOpen={studioAgentOpen}
+            studioAgentBusy={studioAgentBusy}
+            autoSaveStatus={state.autoSaveStatus}
+            hasPendingDirty={state.dirtyLayerIds.length > 0}
+            {...(state.autoSaveError !== undefined ? { autoSaveError: state.autoSaveError } : {})}
+            totalLayerCount={state.totalLayerCount}
+            estimatedPrefixTokens={state.estimatedPrefixTokens}
+            onToggleExplorer={() => setExplorerOpen((prev) => !prev)}
+            onToggleStackWorkbench={() => setStackWorkbenchOpen((prev) => !prev)}
+            onToggleStudioAgent={() => {
+              setStudioAgentOpen((prev) => {
+                if (prev) {
+                  setPendingComposerInject(undefined);
+                }
+                return !prev;
+              });
             }}
-            onPreviewFrontend={handleStudioPreviewFrontend}
-            onNavigateToMention={handleNavigateToMention}
-            onClose={() => {
-              setStudioAgentOpen(false);
-              setPendingComposerInject(undefined);
+            onRetryAutoSave={() => {
+              void flushAutoSave();
             }}
+            onOpenCompilePreview={() => setCompilePreviewOpen(true)}
           />
-        )}
-      </div>
-
-      {/* ⑥ Dedicated 32px IDE Bottom Function Bar (all panel toggles + status telemetry) */}
-      <StudioBottomBar
-        explorerOpen={explorerOpen}
-        stackWorkbenchOpen={stackWorkbenchOpen}
-        studioAgentOpen={studioAgentOpen}
-        studioAgentBusy={studioAgentBusy}
-        autoSaveStatus={state.autoSaveStatus}
-        hasPendingDirty={state.dirtyLayerIds.length > 0}
-        {...(state.autoSaveError !== undefined ? { autoSaveError: state.autoSaveError } : {})}
-        totalLayerCount={state.totalLayerCount}
-        estimatedPrefixTokens={state.estimatedPrefixTokens}
-        onToggleExplorer={() => setExplorerOpen((prev) => !prev)}
-        onToggleStackWorkbench={() => setStackWorkbenchOpen((prev) => !prev)}
-        onToggleStudioAgent={() => {
-          setStudioAgentOpen((prev) => {
-            if (prev) {
-              setPendingComposerInject(undefined);
-            }
-            return !prev;
-          });
-        }}
-        onRetryAutoSave={() => {
-          void flushAutoSave();
-        }}
-        onOpenCompilePreview={() => setCompilePreviewOpen(true)}
-      />
+        </>
+      )}
 
       {/* Document / Layer Properties Modal Dialog */}
       <DocPropertiesDrawer

@@ -1,4 +1,4 @@
-import type { CasAssetUri, CharacterId, JsonObject } from './ids.ts';
+import type { AssetUri, CharacterId, JsonObject } from './ids.ts';
 
 export { mergeStateContract, mergeStateContracts } from './manifest/overlay-merge.ts';
 export {
@@ -68,9 +68,9 @@ export interface CharacterVoiceDef {
 }
 
 export interface CharacterPresentationDef {
-  /** On-disk manifests may use relative paths rewritten to CasAssetUri during import; runtime memory strictly uses CasAssetUri when present. */
-  readonly avatar?: CasAssetUri;
-  readonly sprites?: Readonly<Record<string, CasAssetUri>>;
+  /** Authoring workspaces resolve relative paths to `vt-asset://...`; frozen/runtime blobs may use `cas://sha256/...`. */
+  readonly avatar?: AssetUri;
+  readonly sprites?: Readonly<Record<string, AssetUri>>;
   readonly accentHue?: number;
   readonly voice?: CharacterVoiceDef;
 }

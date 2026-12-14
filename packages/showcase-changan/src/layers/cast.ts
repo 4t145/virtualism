@@ -1,6 +1,6 @@
 import {
+  type AssetUri,
   BUILTIN_CAPABILITY_IDS,
-  type CasAssetUri,
   type CharacterId,
   type JsonObject,
   type LayerSectionPatch,
@@ -16,7 +16,7 @@ import {
   XIEYUN_ID,
 } from './manifest.ts';
 
-export type PortraitUris = Readonly<Record<PortraitKey, CasAssetUri>>;
+export type PortraitUris = Readonly<Record<PortraitKey, AssetUri>>;
 
 interface CastMember {
   readonly id: CharacterId;
@@ -84,7 +84,7 @@ function personaSection(member: CastMember): LayerSectionPatch {
   };
 }
 
-function castActor(member: CastMember, avatar: CasAssetUri): JsonObject {
+function castActor(member: CastMember, avatar: AssetUri): JsonObject {
   return {
     id: member.id,
     name: member.name,

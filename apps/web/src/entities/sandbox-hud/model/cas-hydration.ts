@@ -1,11 +1,20 @@
-import type { CharacterDef, RawCharacterPresentationDef } from '@virtualism/shared';
-import { resolveCasAssetUrl } from '../../../shared/rpc-client.ts';
+import {
+  type AssetUri,
+  type CharacterDef,
+  isAssetUri,
+  isWorkspaceAssetUri,
+  type RawCharacterPresentationDef,
+  WORKSPACE_ASSET_URI_PREFIX,
+} from '@virtualism/shared';
+import { resolveAssetUrl } from '../../../shared/rpc-client.ts';
 
 export const CAS_DATA_URI_CACHE_MAX_ENTRIES = 64;
 
 const CAS_SHA256_EXACT_PATTERN = /^[a-f0-9]{64}$/;
 const CAS_URI_EXACT_PATTERN = /^cas:\/\/sha256\/([a-f0-9]{64})$/;
 const CAS_URI_GLOBAL_PATTERN = /cas:\/\/sha256\/([a-f0-9]{64})/g;
+const VT_ASSET_URI_GLOBAL_PATTERN =
+  /vt-asset:\/\/(?:project|module)\/[a-z0-9][a-z0-9._-]{0,63}\/[A-Za-z0-9._/-]+/g;
 const MIME_TYPE_PATTERN = /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/;
 const BASE64_CHUNK_SIZE = 0x8000;
 
@@ -18,6 +27,8 @@ export interface SandboxActorView extends Omit<CharacterDef, 'presentation'> {
 export interface FetchCasAsDataUriOptions {
   readonly fetchImpl?: typeof fetch;
   readonly signal?: AbortSignal;
+  /** Bypasses in-memory cache for mutable `vt-asset://` workspace files when hot-reloading. */
+  readonly bypassWorkspaceCache?: boolean;
 }
 
 const defaultCasDataUriCache = new Map<string, string>();
@@ -35,27 +46,26 @@ function getCacheForFetch(fetchImpl?: typeof fetch): Map<string, string> {
   return cache;
 }
 
-function readCacheEntry(cache: Map<string, string>, sha256: string): string | undefined {
-  const existing = cache.get(sha256);
+function readCacheEntry(cache: Map<string, string>, key: string): string | undefined {
+  const existing = cache.get(key);
   if (existing === undefined) {
     return undefined;
   }
-  // Refresh LRU recency by moving the entry to the end of Map iteration order.
-  cache.delete(sha256);
-  cache.set(sha256, existing);
+  cache.delete(key);
+  cache.set(key, existing);
   return existing;
 }
 
-function writeCacheEntry(cache: Map<string, string>, sha256: string, dataUri: string): void {
-  if (cache.has(sha256)) {
-    cache.delete(sha256);
+function writeCacheEntry(cache: Map<string, string>, key: string, dataUri: string): void {
+  if (cache.has(key)) {
+    cache.delete(key);
   } else if (cache.size >= CAS_DATA_URI_CACHE_MAX_ENTRIES) {
     const oldestKey = cache.keys().next().value;
     if (oldestKey !== undefined) {
       cache.delete(oldestKey);
     }
   }
-  cache.set(sha256, dataUri);
+  cache.set(key, dataUri);
 }
 
 function bytesToBase64(bytes: Uint8Array): string {
@@ -77,6 +87,21 @@ function normalizeContentType(rawHeader: string | null): string {
   }
   const candidate = rawHeader.split(';')[0]?.trim().toLowerCase() ?? '';
   return MIME_TYPE_PATTERN.test(candidate) ? candidate : 'application/octet-stream';
+}
+
+function normalizeAssetCacheKey(uriOrSha: string): string | undefined {
+  const trimmed = uriOrSha.trim();
+  if (CAS_SHA256_EXACT_PATTERN.test(trimmed.toLowerCase())) {
+    return trimmed.toLowerCase();
+  }
+  const casSha = extractCasSha256FromUri(trimmed.toLowerCase());
+  if (casSha !== undefined) {
+    return casSha;
+  }
+  if (isWorkspaceAssetUri(trimmed)) {
+    return trimmed;
+  }
+  return undefined;
 }
 
 /**
@@ -125,31 +150,101 @@ export function extractCasSha256SetFromSurface(
 }
 
 /**
- * Replaces every `cas://sha256/<64-hex>` occurrence in `html` that exists in `resolvedBySha`
- * with its parent-hydrated `data:` URI. Returns `html` unchanged when no substitution occurs.
+ * Scans custom sandbox HTML, character presentations, and compiled relative-path `assetAliases`
+ * for all `vt-asset://...` and `cas://sha256/<64-hex>` asset references (normalized to cache keys).
  */
-export function substituteCasUrisInHtml(
+export function extractAssetKeysFromSurface(
   html: string,
-  resolvedBySha: ReadonlyMap<string, string>,
-): string {
-  if (resolvedBySha.size === 0 || !html.includes('cas://sha256/')) {
-    return html;
+  actors: Readonly<Record<string, CharacterDef>>,
+  assetAliases?: Readonly<Record<string, AssetUri>>,
+): ReadonlySet<string> {
+  const keys = new Set<string>();
+
+  for (const sha of extractCasSha256SetFromSurface(html, actors)) {
+    keys.add(sha);
   }
-  return html.replace(
-    CAS_URI_GLOBAL_PATTERN,
-    (fullMatch, sha: string) => resolvedBySha.get(sha) ?? fullMatch,
-  );
+
+  for (const match of html.matchAll(VT_ASSET_URI_GLOBAL_PATTERN)) {
+    const candidate = match[0];
+    if (isWorkspaceAssetUri(candidate)) {
+      keys.add(candidate);
+    }
+  }
+
+  for (const actor of Object.values(actors)) {
+    if (actor.presentation.avatar !== undefined && isWorkspaceAssetUri(actor.presentation.avatar)) {
+      keys.add(actor.presentation.avatar);
+    }
+    if (actor.presentation.sprites !== undefined) {
+      for (const spriteUri of Object.values(actor.presentation.sprites)) {
+        if (isWorkspaceAssetUri(spriteUri)) {
+          keys.add(spriteUri);
+        }
+      }
+    }
+  }
+
+  if (assetAliases !== undefined) {
+    for (const uri of Object.values(assetAliases)) {
+      const key = normalizeAssetCacheKey(uri);
+      if (key !== undefined) {
+        keys.add(key);
+      }
+    }
+  }
+
+  return keys;
 }
 
 /**
- * Replaces `cas://sha256/<64-hex>` URIs inside `actors[*].presentation.{avatar, sprites}`
+ * Replaces every `cas://sha256/<64-hex>` (and `vt-asset://...`) occurrence in `html` that exists
+ * in `resolvedByKey` with its parent-hydrated `data:` URI.
+ */
+export function substituteCasUrisInHtml(
+  html: string,
+  resolvedByKey: ReadonlyMap<string, string>,
+): string {
+  if (resolvedByKey.size === 0) {
+    return html;
+  }
+  let next = html;
+  if (next.includes('cas://sha256/')) {
+    next = next.replace(
+      CAS_URI_GLOBAL_PATTERN,
+      (fullMatch, sha: string) =>
+        resolvedByKey.get(sha) ?? resolvedByKey.get(fullMatch) ?? fullMatch,
+    );
+  }
+  if (next.includes(WORKSPACE_ASSET_URI_PREFIX)) {
+    next = next.replace(
+      VT_ASSET_URI_GLOBAL_PATTERN,
+      (fullMatch) => resolvedByKey.get(fullMatch) ?? fullMatch,
+    );
+  }
+  return next;
+}
+
+function lookupHydratedUri(
+  uri: string,
+  resolvedByKey: ReadonlyMap<string, string>,
+): string | undefined {
+  const direct = resolvedByKey.get(uri);
+  if (direct !== undefined) {
+    return direct;
+  }
+  const sha = extractCasSha256FromUri(uri);
+  return sha !== undefined ? resolvedByKey.get(sha) : undefined;
+}
+
+/**
+ * Replaces `cas://sha256/<64-hex>` and `vt-asset://...` URIs inside `actors[*].presentation`
  * with hydrated `data:` URIs. Preserves the exact `actors` reference when nothing changes.
  */
 export function substituteCasUrisInActors(
   actors: Readonly<Record<string, CharacterDef>>,
-  resolvedBySha: ReadonlyMap<string, string>,
+  resolvedByKey: ReadonlyMap<string, string>,
 ): Readonly<Record<string, SandboxActorView>> {
-  if (resolvedBySha.size === 0) {
+  if (resolvedByKey.size === 0) {
     return actors;
   }
 
@@ -162,8 +257,7 @@ export function substituteCasUrisInActors(
     let presentationChanged = false;
 
     if (presentation.avatar !== undefined) {
-      const avatarSha = extractCasSha256FromUri(presentation.avatar);
-      const resolvedAvatar = avatarSha !== undefined ? resolvedBySha.get(avatarSha) : undefined;
+      const resolvedAvatar = lookupHydratedUri(presentation.avatar, resolvedByKey);
       if (resolvedAvatar !== undefined && resolvedAvatar !== presentation.avatar) {
         nextAvatar = resolvedAvatar;
         presentationChanged = true;
@@ -175,8 +269,7 @@ export function substituteCasUrisInActors(
       let spritesChanged = false;
       const updatedSprites: Record<string, string> = {};
       for (const [emotion, spriteUri] of Object.entries(presentation.sprites)) {
-        const spriteSha = extractCasSha256FromUri(spriteUri);
-        const resolvedSprite = spriteSha !== undefined ? resolvedBySha.get(spriteSha) : undefined;
+        const resolvedSprite = lookupHydratedUri(spriteUri, resolvedByKey);
         if (resolvedSprite !== undefined && resolvedSprite !== spriteUri) {
           updatedSprites[emotion] = resolvedSprite;
           spritesChanged = true;
@@ -211,18 +304,50 @@ export function substituteCasUrisInActors(
 }
 
 /**
- * Synchronously reads already-cached `sha256 -> data:` URI entries for the requested digests.
+ * Builds a pre-hydrated relative-path & URI lookup map (`../assets/...`, `./assets/...`, `vt-asset://...`)
+ * for `window.Virtualism.assetUrl(...)` and `window.Virtualism.resolveAsset(...)` inside isolated iframes.
+ */
+export function buildHydratedAssetAliasMap(
+  assetAliases: Readonly<Record<string, AssetUri>> | undefined,
+  resolvedByKey: ReadonlyMap<string, string>,
+): Readonly<Record<string, string>> {
+  const out: Record<string, string> = {};
+  for (const [key, dataUri] of resolvedByKey) {
+    if (key.startsWith(WORKSPACE_ASSET_URI_PREFIX)) {
+      out[key] = dataUri;
+    } else if (CAS_SHA256_EXACT_PATTERN.test(key)) {
+      out[`cas://sha256/${key}`] = dataUri;
+    }
+  }
+  if (assetAliases !== undefined) {
+    for (const [relAlias, targetUri] of Object.entries(assetAliases)) {
+      const hydrated = lookupHydratedUri(targetUri, resolvedByKey);
+      if (hydrated !== undefined) {
+        out[relAlias] = hydrated;
+        out[targetUri] = hydrated;
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Synchronously reads already-cached `key -> data:` URI entries for the requested digests/URIs.
  */
 export function readCachedCasDataUris(
-  digests: ReadonlySet<string>,
+  keys: ReadonlySet<string>,
   fetchImpl?: typeof fetch,
 ): ReadonlyMap<string, string> {
   const cache = getCacheForFetch(fetchImpl);
   const result = new Map<string, string>();
-  for (const sha of digests) {
-    const cached = readCacheEntry(cache, sha);
+  for (const rawKey of keys) {
+    const key = normalizeAssetCacheKey(rawKey) ?? rawKey;
+    const cached = readCacheEntry(cache, key);
     if (cached !== undefined) {
-      result.set(sha, cached);
+      result.set(rawKey, cached);
+      if (key !== rawKey) {
+        result.set(key, cached);
+      }
     }
   }
   return result;
@@ -233,25 +358,27 @@ function isSignalAborted(signal: AbortSignal | undefined): boolean {
 }
 
 /**
- * Fetches an authenticated CAS blob from the host parent frame (`credentials: 'same-origin'`)
- * and encodes it as a self-contained `data:<mime>;base64,...` URI suitable for injection into
- * an opaque-origin `<iframe sandbox="allow-scripts">` document.
- *
- * Results are cached in a bounded 64-entry LRU map because CAS blobs are immutable by SHA-256.
+ * Fetches an authenticated workspace asset (`vt-asset://...`) or CAS blob (`cas://sha256/<hex>` / `<64-hex>`)
+ * from the host parent frame (`credentials: 'same-origin'`) and encodes it as a `data:` URI
+ * suitable for opaque-origin `<iframe sandbox="allow-scripts">` rendering.
  */
-export async function fetchCasAsDataUri(
-  sha256: string,
+export async function fetchAssetAsDataUri(
+  uriOrSha: string,
   options?: Readonly<FetchCasAsDataUriOptions>,
 ): Promise<string | null> {
-  const normalizedSha = sha256.trim().toLowerCase();
-  if (!CAS_SHA256_EXACT_PATTERN.test(normalizedSha)) {
+  const trimmed = uriOrSha.trim();
+  const cacheKey = normalizeAssetCacheKey(trimmed);
+  if (cacheKey === undefined) {
     return null;
   }
 
+  const isWsUri = cacheKey.startsWith(WORKSPACE_ASSET_URI_PREFIX);
   const cache = getCacheForFetch(options?.fetchImpl);
-  const cached = readCacheEntry(cache, normalizedSha);
-  if (cached !== undefined) {
-    return cached;
+  if (!(isWsUri && options?.bypassWorkspaceCache === true)) {
+    const cached = readCacheEntry(cache, cacheKey);
+    if (cached !== undefined) {
+      return cached;
+    }
   }
 
   const signal = options?.signal;
@@ -266,7 +393,12 @@ export async function fetchCasAsDataUri(
     return null;
   }
 
-  const url = resolveCasAssetUrl(`cas://sha256/${normalizedSha}`);
+  const targetUri = isWsUri ? cacheKey : `cas://sha256/${cacheKey}`;
+  if (!isAssetUri(targetUri)) {
+    return null;
+  }
+
+  const url = resolveAssetUrl(targetUri);
   let response: Response;
   try {
     response = await fetchFn(url, {
@@ -294,12 +426,38 @@ export async function fetchCasAsDataUri(
 
   const mimeType = normalizeContentType(response.headers.get('content-type'));
   const dataUri = `data:${mimeType};base64,${bytesToBase64(new Uint8Array(buffer))}`;
-  writeCacheEntry(cache, normalizedSha, dataUri);
+  writeCacheEntry(cache, cacheKey, dataUri);
   return dataUri;
 }
 
 /**
- * Clears the default module-level CAS data-URI cache (primarily for tests).
+ * Fetches an authenticated CAS blob by 64-char SHA-256 digest as a `data:` URI.
+ */
+export async function fetchCasAsDataUri(
+  sha256: string,
+  options?: Readonly<FetchCasAsDataUriOptions>,
+): Promise<string | null> {
+  const normalizedSha = sha256.trim().toLowerCase();
+  if (!CAS_SHA256_EXACT_PATTERN.test(normalizedSha)) {
+    return null;
+  }
+  return fetchAssetAsDataUri(normalizedSha, options);
+}
+
+/**
+ * Invalidates mutable `vt-asset://...` entries from the default data-URI cache when workspace files hot-reload.
+ */
+export function invalidateWorkspaceAssetDataUriCache(fetchImpl?: typeof fetch): void {
+  const cache = getCacheForFetch(fetchImpl);
+  for (const key of [...cache.keys()]) {
+    if (key.startsWith(WORKSPACE_ASSET_URI_PREFIX)) {
+      cache.delete(key);
+    }
+  }
+}
+
+/**
+ * Clears the default module-level CAS & workspace data-URI cache (primarily for tests).
  */
 export function clearCasDataUriCache(): void {
   defaultCasDataUriCache.clear();

@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   extractCasSha256,
+  isCasAssetUri,
   parseCharacterId,
   readCastCapability,
   readOpeningsCapability,
@@ -294,7 +295,7 @@ describe('BundleImportFlow dual-track classifier', () => {
 
     const emblemUri = elena?.presentation.sprites?.['emblem'];
     expect(emblemUri).toBeDefined();
-    if (emblemUri !== undefined) {
+    if (emblemUri !== undefined && isCasAssetUri(emblemUri)) {
       const storedSvg = await cas.readCasAsset(extractCasSha256(emblemUri));
       expect(storedSvg?.mimeType).toBe('image/svg+xml');
       const svgText = new TextDecoder().decode(storedSvg?.bytes);

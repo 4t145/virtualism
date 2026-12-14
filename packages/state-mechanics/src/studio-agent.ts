@@ -34,9 +34,11 @@ import {
   type FoldedLayerComposition,
   foldLayerStack,
   formatCasAssetUri,
+  formatWorkspaceAssetUri,
   type ImageGenConfigSnapshot,
   inferSectionSlotFromLegacyOrder,
   inspectLayerPrimitives,
+  isBinaryMediaPath,
   isTopLevelProject,
   type JsonObject,
   type JsonValue,
@@ -46,6 +48,7 @@ import {
   linearizeLayerIncludes,
   type MediaAssetSummary,
   type ParsedStudioElementMention,
+  type ParsedStudioFileMention,
   PLUGIN_RECORD_TYPES,
   type PromptLayerDef,
   type ResolvedLayerSection,
@@ -58,6 +61,8 @@ import {
   type VirtualismImageGenFace,
   type VirtualismRpcRequest,
   type VirtualismRpcResponse,
+  type WorkspaceEntryNode,
+  type WorkspaceScope,
 } from '@virtualism/shared';
 import type { SandboxScriptRunner } from './sandbox.ts';
 import { buildStudioArchitectSystemPrompt } from './studio-agent/prompt.ts';
@@ -71,19 +76,42 @@ export { buildStudioArchitectSystemPrompt } from './studio-agent/prompt.ts';
 export {
   createStudioTools,
   type FoldedCompositionSummary,
-  STUDIO_DELETE_LAYER_TOOL_NAME,
-  STUDIO_DESIGN_FRONTEND_TOOL_NAME,
+  STUDIO_CREATE_PROJECT_TOOL_NAME,
+  STUDIO_DELETE_FILE_TOOL_NAME,
+  STUDIO_EDIT_FILE_TOOL_NAME,
   STUDIO_GENERATE_IMAGE_TOOL_NAME,
-  STUDIO_INSPECT_WORKSPACE_TOOL_NAME,
-  STUDIO_READ_LAYER_TOOL_NAME,
+  STUDIO_GREP_FILES_TOOL_NAME,
+  STUDIO_LIST_FILES_TOOL_NAME,
+  STUDIO_MOVE_FILE_TOOL_NAME,
+  STUDIO_READ_FILE_TOOL_NAME,
   STUDIO_TEST_MECHANIC_TOOL_NAME,
   STUDIO_TOOL_NAMES,
-  STUDIO_UPSERT_LAYER_TOOL_NAME,
+  STUDIO_VALIDATE_PROJECT_TOOL_NAME,
+  STUDIO_WRITE_FILE_TOOL_NAME,
+  type StudioFileDiffHunk,
   type StudioToolName,
   type StudioToolsBundle,
   type StudioToolsDeps,
   summarizeFoldedComposition,
 } from './studio-agent/tools.ts';
+
+const MAX_HYDRATED_FILE_CHARS = 32_768;
+const MAX_WORKSPACE_FOCUS_FILES = 64;
+
+function collectFlatFilePaths(nodes: readonly WorkspaceEntryNode[]): readonly string[] {
+  const out: string[] = [];
+  const visit = (entries: readonly WorkspaceEntryNode[]) => {
+    for (const entry of entries) {
+      if (entry.kind === 'file') {
+        out.push(entry.relPath);
+      } else {
+        visit(entry.children);
+      }
+    }
+  };
+  visit(nodes);
+  return out;
+}
 
 export const MAX_HYDRATED_LAYERS_PER_TURN = 8;
 export const MAX_HYDRATED_ELEMENTS_PER_TURN = 16;
@@ -990,6 +1018,7 @@ export class VirtualismStudioAgent {
       sandboxRunner: deps.sandboxRunner,
       ...(deps.imageGen !== undefined ? { imageGen: deps.imageGen } : {}),
       ...(deps.getImageGen !== undefined ? { getImageGen: deps.getImageGen } : {}),
+      ...(deps.getAttachments !== undefined ? { getAttachments: deps.getAttachments } : {}),
     });
     this.toolRegistry = this.tools.toolRegistry;
     this.lifecycleHooks = {
@@ -1247,11 +1276,21 @@ export class VirtualismStudioAgent {
           const foldedProject = foldLayerStack(linearized);
           foldedCache.set(project.id, foldedProject);
           const foldedSummary = summarizeFoldedComposition(foldedProject);
+          const projectSnap = this.deps.assets.getWorkspaceSnapshot?.('project', project.id);
+          const allProjectFiles =
+            projectSnap !== undefined ? collectFlatFilePaths(projectSnap.tree) : undefined;
           focusLines.push(
             `  <active_project id="${escapeXmlAttr(project.id)}" title="${escapeXmlAttr(project.title)}">${escapeXmlText(
               JSON.stringify({
                 version: project.version,
                 includes: [...(project.includes ?? [])],
+                ...(allProjectFiles !== undefined
+                  ? {
+                      files: allProjectFiles.slice(0, MAX_WORKSPACE_FOCUS_FILES),
+                      totalFileCount: allProjectFiles.length,
+                      diagnosticsCount: projectSnap?.diagnostics.length ?? 0,
+                    }
+                  : {}),
                 ...foldedSummary,
               }),
             )}</active_project>`,
@@ -1350,12 +1389,143 @@ export class VirtualismStudioAgent {
         },
       };
 
+      const hydrateFileMention = async (mention: ParsedStudioFileMention): Promise<string> => {
+        let targetScope: WorkspaceScope | undefined;
+        let targetOwnerId: LayerId | undefined;
+        let displayPath: string;
+
+        if (mention.moduleId !== undefined) {
+          targetScope = 'module';
+          targetOwnerId = mention.moduleId;
+          displayPath = `@modules/${mention.moduleId}/${mention.relPath}`;
+        } else {
+          const fallbackOwnerId = studioLock?.activeProjectId ?? studioLock?.focusedLayerId;
+          if (fallbackOwnerId !== undefined) {
+            if (this.deps.assets.getWorkspaceSnapshot?.('project', fallbackOwnerId) !== undefined) {
+              targetScope = 'project';
+              targetOwnerId = fallbackOwnerId;
+            } else if (
+              this.deps.assets.getWorkspaceSnapshot?.('module', fallbackOwnerId) !== undefined
+            ) {
+              targetScope = 'module';
+              targetOwnerId = fallbackOwnerId;
+            } else {
+              const layer = this.deps.assets.getLayer(fallbackOwnerId);
+              if (layer !== undefined) {
+                targetScope = isTopLevelProject(layer) ? 'project' : 'module';
+                targetOwnerId = fallbackOwnerId;
+              }
+            }
+          }
+          displayPath = mention.relPath;
+        }
+
+        if (targetScope === undefined || targetOwnerId === undefined) {
+          return `  <missing_file path="${escapeXmlAttr(displayPath)}" reason="no_active_project" />`;
+        }
+
+        if (isBinaryMediaPath(mention.relPath)) {
+          const uri = formatWorkspaceAssetUri(targetScope, targetOwnerId, mention.relPath);
+          const blob =
+            this.deps.assets.readAsset !== undefined
+              ? await this.deps.assets.readAsset(uri, input.signal)
+              : undefined;
+          input.signal.throwIfAborted();
+          if (blob === undefined) {
+            return `  <missing_file path="${escapeXmlAttr(displayPath)}" />`;
+          }
+          let attachedAsImage = false;
+          const attachments = resolveAttachmentsFace(this.deps.getAttachments?.());
+          if (
+            isRasterImageMediaType(blob.mimeType) &&
+            attachments !== undefined &&
+            imageBlocks.length < MAX_HYDRATED_CAS_ASSETS_PER_TURN
+          ) {
+            try {
+              const saved = await attachments.saveImages([
+                {
+                  data: blob.bytes,
+                  mediaType: blob.mimeType,
+                  name: mention.relPath,
+                },
+              ]);
+              input.signal.throwIfAborted();
+              const first = saved[0];
+              if (first !== undefined) {
+                imageBlocks.push({ type: 'image', attachment: first });
+                attachedAsImage = true;
+              }
+            } catch (err: unknown) {
+              if (input.signal.aborted) {
+                throw err;
+              }
+            }
+          }
+          const attrs = [
+            `path="${escapeXmlAttr(displayPath)}"`,
+            `uri="${escapeXmlAttr(uri)}"`,
+            `mimeType="${escapeXmlAttr(blob.mimeType)}"`,
+            `byteSize="${blob.bytes.byteLength}"`,
+            ...(attachedAsImage ? ['attachedAsImage="true"'] : []),
+          ];
+          return `  <referenced_file ${attrs.join(' ')} />`;
+        }
+
+        if (this.deps.assets.readWorkspaceFile === undefined) {
+          return `  <missing_file path="${escapeXmlAttr(displayPath)}" reason="workspace_unavailable" />`;
+        }
+
+        try {
+          const readRes = await this.deps.assets.readWorkspaceFile(
+            targetScope,
+            targetOwnerId,
+            mention.relPath,
+            input.signal,
+          );
+          input.signal.throwIfAborted();
+          if (readRes.kind === 'binary') {
+            return `  <referenced_file path="${escapeXmlAttr(displayPath)}" mimeType="${escapeXmlAttr(readRes.mimeType)}" byteSize="${readRes.sizeBytes}" />`;
+          }
+          const truncated = readRes.content.length > MAX_HYDRATED_FILE_CHARS;
+          const slice = truncated
+            ? readRes.content.slice(0, MAX_HYDRATED_FILE_CHARS)
+            : readRes.content;
+          const attrs = [
+            `path="${escapeXmlAttr(displayPath)}"`,
+            `role="${escapeXmlAttr(readRes.role)}"`,
+            `byteSize="${readRes.sizeBytes}"`,
+            ...(truncated ? ['truncated="true"'] : []),
+          ];
+          return `  <referenced_file ${attrs.join(' ')}>\n${escapeXmlText(slice)}\n  </referenced_file>`;
+        } catch (err: unknown) {
+          if (input.signal.aborted) {
+            throw err;
+          }
+          return `  <missing_file path="${escapeXmlAttr(displayPath)}" />`;
+        }
+      };
+
       const emittedLayerIds = new Set<LayerId>();
+      const emittedFileKeys = new Set<string>();
       let hydratedElements = 0;
       let omittedElements = 0;
 
       for (const mention of mentions.elements) {
         if (mention.kind === 'cas') {
+          continue;
+        }
+        if (mention.kind === 'file') {
+          const fileKey = `${mention.moduleId ?? ''}:${mention.relPath}`;
+          if (emittedFileKeys.has(fileKey)) {
+            continue;
+          }
+          if (hydratedElements >= MAX_HYDRATED_ELEMENTS_PER_TURN) {
+            omittedElements += 1;
+            continue;
+          }
+          emittedFileKeys.add(fileKey);
+          assetLines.push(await hydrateFileMention(mention));
+          hydratedElements += 1;
           continue;
         }
         if (

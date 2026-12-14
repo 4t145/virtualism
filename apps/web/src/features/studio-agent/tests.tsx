@@ -14,8 +14,10 @@ import {
   parseCasSha256,
   parseCharacterId,
   parseLayerId,
+  parseWorkspaceRelPath,
   SessionId,
   VIRTUALISM_RPC_SCHEMAS,
+  type WorkspaceEntryNode,
 } from '@virtualism/shared';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createTavernI18nService } from '../../shared/i18n.ts';
@@ -1224,9 +1226,38 @@ describe('features/studio-agent', () => {
       ],
     };
 
+    const sampleWorkspaceTree: readonly WorkspaceEntryNode[] = [
+      {
+        kind: 'file',
+        name: 'project.yaml',
+        relPath: parseWorkspaceRelPath('project.yaml'),
+        role: 'manifest',
+        sizeBytes: 120,
+        updatedAtMs: 1700000000000,
+        isBinary: false,
+      },
+      {
+        kind: 'directory',
+        name: 'ui',
+        relPath: parseWorkspaceRelPath('ui'),
+        children: [
+          {
+            kind: 'file',
+            name: 'stage.js',
+            relPath: parseWorkspaceRelPath('ui/stage.js'),
+            role: 'ui',
+            sizeBytes: 420,
+            updatedAtMs: 1700000000000,
+            isBinary: false,
+          },
+        ],
+      },
+    ];
+
     const workspaceCtx: StudioMentionWorkspaceContext = {
       catalog,
       mediaAssets,
+      workspaceTree: sampleWorkspaceTree,
       activeFolded: folded,
       activeRootDraft,
       focusedLayer: localLayer,
@@ -1234,10 +1265,11 @@ describe('features/studio-agent', () => {
       imageGenConfig,
     };
 
-    // 1. Pure harvester covers all 8 categories and all 12 editable element kinds
+    // 1. Pure harvester covers all 9 categories and all 13 editable element kinds
     const allCandidates = buildAssetMentionCandidates(workspaceCtx, '');
     const summary = summarizeMentionCategories(allCandidates);
     expect(summary.nonEmptyCategories).toEqual(STUDIO_MENTION_CATEGORY_ORDER);
+    expect(summary.counts.files).toBe(2); // project.yaml, ui/stage.js
     expect(summary.counts.sections).toBe(3); // rules:dm-core, world:opening-tone, draft:unsaved-note
     expect(summary.counts.triggers).toBe(2); // rule:bloodied, lore:amber-shard
     expect(summary.counts.state).toBeGreaterThanOrEqual(10); // pc, pc.hp, pc.ac, pc.gold, actors, actors.mood, secrets, secrets.vaultCode, weather, weather.fog + loot_table
@@ -1424,6 +1456,7 @@ describe('features/studio-agent', () => {
           <StudioAgentPane
             controller={controller}
             catalog={catalog}
+            workspaceTree={sampleWorkspaceTree}
             activeFolded={folded}
             activeRootDraft={activeRootDraft}
             focusedLayer={localLayer}
@@ -3402,6 +3435,203 @@ describe('features/studio-agent', () => {
     } finally {
       queueB.close();
       store.dispose();
+    }
+  });
+
+  it('renders inline unified diffs and 1-click Open-in-IDE jumps on studio_edit_file tool cards while firing onWorkspaceMutated', async () => {
+    const projId = parseLayerId('diff-card-project');
+    const studioSessionId = SessionId('studio-file-diff-session');
+    const queue = createManualAsyncQueue<FollowFrame>();
+    const workspaceMutations: Array<{
+      readonly toolName: string;
+      readonly filePath?: string;
+      readonly createdProjectId?: string;
+    }> = [];
+    const openedIdePaths: string[] = [];
+
+    const projLayer: PromptLayerDef = {
+      id: projId,
+      version: '1.0.0',
+      kind: 'vrecipe',
+      title: 'Diff Card Project',
+      includes: [],
+      sections: {},
+      triggers: {},
+    };
+
+    const rpc = createTavernRpcClient({
+      call: async (_channel, endpoint) => {
+        if (endpoint === 'settings/getOverview') {
+          return {
+            ok: true,
+            value: {
+              defaultModel: { provider: 'deepseek', model: 'deepseek-chat' },
+              catalog: [
+                {
+                  provider: 'deepseek',
+                  models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat', reasoning: false }],
+                },
+              ],
+              deepseekAccount: { connected: false },
+              providers: [],
+            },
+          };
+        }
+        if (endpoint === 'assets/listMedia') {
+          return { ok: true, value: { assets: [] } };
+        }
+        if (endpoint === 'studio/setSessionContext') {
+          return {
+            ok: true,
+            value: {
+              sessionId: studioSessionId,
+              lock: { schemaVersion: 1, activeProjectId: projId, createdAtMs: 1000 },
+            },
+          };
+        }
+        return { ok: false, error: { code: 'UNUSED', message: endpoint, details: {} } };
+      },
+    });
+
+    const remote: StudioAgentRemoteFace = {
+      session: {
+        list: async () => ({
+          ok: true,
+          value: {
+            items: [
+              makeMockSummary(studioSessionId, {
+                title: 'Diff Session',
+                virtualismStudioSession: {
+                  schemaVersion: 1,
+                  activeProjectId: projId,
+                  createdAtMs: 1000,
+                },
+              }),
+            ],
+            hasMore: false,
+          },
+        }),
+        follow: () => queue.iterable as unknown as FollowStream,
+      },
+    };
+
+    const controller = createStudioAgentStore({
+      rpc,
+      remote,
+      autoSelectProjectSession: true,
+      initialWorkspaceFocus: { activeProjectId: projId, focusedLayerId: projId },
+      onWorkspaceMutated: (notice) => {
+        workspaceMutations.push(notice);
+      },
+    });
+
+    const i18nCtrl = createTavernI18nService({ initialLocale: 'zh-CN' });
+    const disposeAgent = i18nCtrl.service.registerResources({
+      namespace: 'features.studio-agent',
+      resources: { 'zh-CN': studioAgentZhCn, 'en-US': studioAgentEnUs },
+    });
+
+    try {
+      await controller.bootstrap();
+      const view = render(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <StudioAgentPane
+            controller={controller}
+            catalog={[projLayer]}
+            activeRootDraft={projLayer}
+            layerTitles={new Map([[projId, projLayer.title]])}
+            onFocusLayer={() => undefined}
+            onPreviewFrontend={() => undefined}
+            onOpenFileInIde={(filePath) => openedIdePaths.push(filePath)}
+            onClose={() => undefined}
+          />
+        </LocalizationProvider>,
+      );
+
+      queue.push({
+        type: 'event',
+        event: { type: 'turn/start', data: { turn: 1 } },
+      } as unknown as FollowFrame);
+      queue.push({
+        type: 'event',
+        event: {
+          type: 'user/message',
+          data: {
+            source: { kind: 'user' },
+            content: [{ type: 'text', text: 'Update @file:ui/style.css accent' }],
+          },
+        },
+      } as unknown as FollowFrame);
+      queue.push({
+        type: 'event',
+        event: {
+          type: 'tool/call',
+          data: {
+            turn: 1,
+            step: 1,
+            callId: 'edit-css-1',
+            name: 'studio_edit_file',
+            arguments: JSON.stringify({ path: 'ui/style.css' }),
+          },
+        },
+      } as unknown as FollowFrame);
+      queue.push({
+        type: 'event',
+        event: {
+          type: 'tool/result',
+          data: {
+            turn: 1,
+            step: 1,
+            message: {
+              source: { callId: 'edit-css-1' },
+              content: [
+                {
+                  type: 'text',
+                  text: JSON.stringify({
+                    ok: true,
+                    path: 'ui/style.css',
+                    editsApplied: 1,
+                    diffs: [
+                      {
+                        path: 'ui/style.css',
+                        oldText: '.stage {\n  opacity: 0.7;\n}',
+                        newText: '.stage {\n  opacity: 1;\n}',
+                      },
+                    ],
+                  }),
+                },
+              ],
+            },
+          },
+        },
+      } as unknown as FollowFrame);
+      queue.push({
+        type: 'event',
+        event: { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+      } as unknown as FollowFrame);
+
+      await waitFor(() => {
+        expect(workspaceMutations).toEqual([
+          {
+            toolName: 'studio_edit_file',
+            filePath: 'ui/style.css',
+          },
+        ]);
+        expect(
+          view.container.querySelector('[data-studio-open-file-ide="ui/style.css"]'),
+        ).not.toBeNull();
+      });
+
+      const openIdeBtn = view.container.querySelector('[data-studio-open-file-ide="ui/style.css"]');
+      if (openIdeBtn instanceof HTMLButtonElement) {
+        fireEvent.click(openIdeBtn);
+      }
+      expect(openedIdePaths).toEqual(['ui/style.css']);
+    } finally {
+      queue.close();
+      controller.dispose();
+      disposeAgent();
+      i18nCtrl.dispose();
     }
   });
 });

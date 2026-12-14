@@ -5,9 +5,10 @@ import type {
   StoryPreStepVisualHydratorInput,
 } from '@virtualism/prompt-composer';
 import {
-  type CasAssetUri,
+  type AssetUri,
   compareUtf16,
   extractCasSha256,
+  isCasAssetUri,
   isPlainObject,
   type VirtualismAssetsServiceFace,
 } from '@virtualism/shared';
@@ -18,7 +19,7 @@ export const MAX_HYDRATED_STORY_CAST_PORTRAITS = 6;
 type RasterImageMediaType = 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif';
 
 export interface CastVisualHydratorDeps {
-  readonly assets: Pick<VirtualismAssetsServiceFace, 'readCasAsset'>;
+  readonly assets: Pick<VirtualismAssetsServiceFace, 'readCasAsset' | 'readAsset'>;
   readonly getAttachments?: () => unknown;
   readonly getLlm?: () => unknown;
   readonly getAgentDefaultModel?: () => AgentDefaultModelConfig | undefined;
@@ -141,7 +142,7 @@ export function createCastVisualHydrator(
     const candidates: Array<{
       readonly id: string;
       readonly name: string;
-      readonly uri: CasAssetUri;
+      readonly uri: AssetUri;
     }> = [];
     const sortedCharacters = Object.values(input.lock.characterSnapshots).sort((a, b) =>
       compareUtf16(a.id, b.id),
@@ -198,8 +199,12 @@ export function createCastVisualHydrator(
     let attachedCount = 0;
 
     for (const candidate of candidates) {
-      const sha256 = extractCasSha256(candidate.uri);
-      const blob = await deps.assets.readCasAsset(sha256);
+      const blob =
+        deps.assets.readAsset !== undefined
+          ? await deps.assets.readAsset(candidate.uri, input.signal)
+          : isCasAssetUri(candidate.uri)
+            ? await deps.assets.readCasAsset(extractCasSha256(candidate.uri), input.signal)
+            : undefined;
       input.signal.throwIfAborted();
       if (blob === undefined || !isRasterImageMediaType(blob.mimeType)) {
         continue;

@@ -4,10 +4,11 @@ import type {
   SessionSummary,
 } from '@deepseek-ai/dsh-api-remotes/client';
 import {
-  type CasAssetUri,
-  casAssetUriSchema,
+  type AssetUri,
+  assetUriSchema,
   extractStudioAssetMentions,
   formatCasMention,
+  formatFileMention,
   type ImageGenConfigSnapshot,
   isPlainObject,
   type LayerId,
@@ -113,6 +114,18 @@ export interface StudioReasoningEntry {
   readonly streaming: boolean;
 }
 
+export interface StudioToolDiffHunk {
+  readonly path: string;
+  readonly oldText: string | null;
+  readonly newText: string;
+}
+
+export interface StudioWorkspaceMutationNotice {
+  readonly toolName: string;
+  readonly filePath?: string;
+  readonly createdProjectId?: LayerId;
+}
+
 export interface StudioToolCallView {
   readonly callId: string;
   readonly step: number;
@@ -128,10 +141,19 @@ export interface StudioToolCallView {
   readonly targetLayerId?: LayerId;
   readonly promptPreview?: string;
   readonly scriptId?: string;
-  readonly generatedAssetUri?: CasAssetUri;
+  readonly generatedAssetUri?: AssetUri;
   readonly generatedImageModel?: string;
   readonly generatedAspectRatio?: string;
   readonly generatedImageRouteId?: string;
+  readonly filePath?: string;
+  readonly fromPath?: string;
+  readonly addedLines?: number;
+  readonly removedLines?: number;
+  readonly createdFile?: boolean;
+  readonly diffs?: readonly StudioToolDiffHunk[];
+  readonly createdProjectId?: LayerId;
+  readonly validationValid?: boolean;
+  readonly validationErrorCount?: number;
 }
 
 export interface StudioAgentTurn {
@@ -232,6 +254,7 @@ export interface StudioAgentControllerDeps {
   readonly remote: StudioAgentRemoteFace;
   readonly onLayersMutated?: (layers: readonly PromptLayerDef[]) => void;
   readonly onLayersDeleted?: (layerIds: readonly LayerId[]) => void;
+  readonly onWorkspaceMutated?: (notice: Readonly<StudioWorkspaceMutationNotice>) => void;
   readonly onSessionChange?: (sessionId: SessionId | undefined) => void;
   readonly onProjectSessionsChange?: (byProject: Readonly<Record<string, SessionId>>) => void;
   readonly initialSessionId?: SessionId;
@@ -280,13 +303,27 @@ interface MutableTurnState {
   errorMessage?: string;
 }
 
-const EMPTY_MENTIONS: StudioAssetMentions = { layerIds: [], casSha256s: [], elements: [] };
+const EMPTY_MENTIONS: StudioAssetMentions = {
+  layerIds: [],
+  casSha256s: [],
+  elements: [],
+  fileMentions: [],
+};
 const MAX_FALLBACK_SESSION_TITLE_CHARS = 48;
 const MAX_TOOL_PROMPT_PREVIEW_CHARS = 96;
 const MAX_TOOL_SCRIPT_ID_CHARS = 64;
 const MAX_PARTIAL_JSON_SCAN_CHARS = 1024;
 const STUDIO_GENERATE_IMAGE_TOOL_NAME = 'studio_generate_image';
 const STUDIO_TEST_MECHANIC_TOOL_NAME = 'studio_test_mechanic';
+const WORKSPACE_MUTATING_TOOL_NAMES: ReadonlySet<string> = new Set([
+  'studio_write_file',
+  'studio_edit_file',
+  'studio_move_file',
+  'studio_delete_file',
+  'studio_create_project',
+  'studio_generate_image',
+]);
+const MAX_TOOL_FILE_PATH_CHARS = 180;
 
 interface LocalSessionTitleEntry {
   readonly title: string;
@@ -587,6 +624,30 @@ function tryParseScriptIdFromArgs(argumentsRaw: string): string | undefined {
   return trimmed.slice(0, MAX_TOOL_SCRIPT_ID_CHARS);
 }
 
+function tryParseFilePathFromArgs(argumentsRaw: string): {
+  readonly filePath?: string;
+  readonly fromPath?: string;
+} {
+  const rawPath =
+    extractJsonStringProperty(argumentsRaw, 'path', true) ??
+    extractJsonStringProperty(argumentsRaw, 'outputPath', true) ??
+    extractJsonStringProperty(argumentsRaw, 'toPath', true) ??
+    extractJsonStringProperty(argumentsRaw, 'scriptPath', true);
+  const rawFrom = extractJsonStringProperty(argumentsRaw, 'fromPath', true);
+  const filePath =
+    rawPath !== undefined && rawPath.trim().length > 0
+      ? rawPath.trim().slice(0, MAX_TOOL_FILE_PATH_CHARS)
+      : undefined;
+  const fromPath =
+    rawFrom !== undefined && rawFrom.trim().length > 0
+      ? rawFrom.trim().slice(0, MAX_TOOL_FILE_PATH_CHARS)
+      : undefined;
+  return {
+    ...(filePath !== undefined ? { filePath } : {}),
+    ...(fromPath !== undefined ? { fromPath } : {}),
+  };
+}
+
 function extractToolArgMetadata(
   toolName: string,
   argumentsRaw: string,
@@ -595,20 +656,27 @@ function extractToolArgMetadata(
   readonly targetLayerId?: LayerId;
   readonly promptPreview?: string;
   readonly scriptId?: string;
+  readonly filePath?: string;
+  readonly fromPath?: string;
 } {
   const targetLayerId = prev?.targetLayerId ?? tryParseLayerIdFromArgs(argumentsRaw);
   const promptPreview =
     toolName === STUDIO_GENERATE_IMAGE_TOOL_NAME
       ? (tryParsePromptPreviewFromArgs(argumentsRaw) ?? prev?.promptPreview)
       : prev?.promptPreview;
+  const parsedPaths = tryParseFilePathFromArgs(argumentsRaw);
+  const filePath = prev?.filePath ?? parsedPaths.filePath;
+  const fromPath = prev?.fromPath ?? parsedPaths.fromPath;
   const scriptId =
     toolName === STUDIO_TEST_MECHANIC_TOOL_NAME
-      ? (prev?.scriptId ?? tryParseScriptIdFromArgs(argumentsRaw))
+      ? (prev?.scriptId ?? tryParseScriptIdFromArgs(argumentsRaw) ?? filePath)
       : prev?.scriptId;
   return {
     ...(targetLayerId !== undefined ? { targetLayerId } : {}),
     ...(promptPreview !== undefined ? { promptPreview } : {}),
     ...(scriptId !== undefined ? { scriptId } : {}),
+    ...(filePath !== undefined ? { filePath } : {}),
+    ...(fromPath !== undefined ? { fromPath } : {}),
   };
 }
 
@@ -668,10 +736,19 @@ function parseToolResultMutations(resultJson: unknown): {
   readonly deletedLayerIds: readonly LayerId[];
   readonly designedFrontendMode?: SandboxUiLayoutMode | null;
   readonly targetLayerId?: LayerId;
-  readonly generatedAssetUri?: CasAssetUri;
+  readonly generatedAssetUri?: AssetUri;
   readonly generatedImageModel?: string;
   readonly generatedAspectRatio?: string;
   readonly generatedImageRouteId?: string;
+  readonly filePath?: string;
+  readonly fromPath?: string;
+  readonly addedLines?: number;
+  readonly removedLines?: number;
+  readonly createdFile?: boolean;
+  readonly diffs?: readonly StudioToolDiffHunk[];
+  readonly createdProjectId?: LayerId;
+  readonly validationValid?: boolean;
+  readonly validationErrorCount?: number;
 } {
   if (!isPlainObject(resultJson)) {
     return { mutatedLayers: [], deletedLayerIds: [] };
@@ -728,7 +805,7 @@ function parseToolResultMutations(resultJson: unknown): {
     }
   }
 
-  const parsedUri = casAssetUriSchema.safeParse(resultJson['uri']);
+  const parsedUri = assetUriSchema.safeParse(resultJson['uri']);
   const generatedAssetUri = parsedUri.success ? parsedUri.data : undefined;
   const rawModel = typeof resultJson['model'] === 'string' ? resultJson['model'].trim() : '';
   const generatedImageModel = rawModel.length > 0 ? rawModel : undefined;
@@ -737,6 +814,72 @@ function parseToolResultMutations(resultJson: unknown): {
   const generatedAspectRatio = rawAspectRatio.length > 0 ? rawAspectRatio : undefined;
   const rawRouteId = typeof resultJson['routeId'] === 'string' ? resultJson['routeId'].trim() : '';
   const generatedImageRouteId = rawRouteId.length > 0 ? rawRouteId : undefined;
+
+  const rawFilePathCandidate =
+    typeof resultJson['path'] === 'string'
+      ? resultJson['path']
+      : typeof resultJson['outputPath'] === 'string'
+        ? resultJson['outputPath']
+        : typeof resultJson['toPath'] === 'string'
+          ? resultJson['toPath']
+          : typeof resultJson['manifestPath'] === 'string'
+            ? resultJson['manifestPath']
+            : undefined;
+  const filePath =
+    rawFilePathCandidate !== undefined && rawFilePathCandidate.trim().length > 0
+      ? rawFilePathCandidate.trim()
+      : undefined;
+  const fromPath =
+    typeof resultJson['fromPath'] === 'string' && resultJson['fromPath'].trim().length > 0
+      ? resultJson['fromPath'].trim()
+      : undefined;
+
+  const addedLines =
+    typeof resultJson['addedLines'] === 'number' && Number.isFinite(resultJson['addedLines'])
+      ? Math.max(0, Math.trunc(resultJson['addedLines']))
+      : undefined;
+  const removedLines =
+    typeof resultJson['removedLines'] === 'number' && Number.isFinite(resultJson['removedLines'])
+      ? Math.max(0, Math.trunc(resultJson['removedLines']))
+      : undefined;
+  const createdFile =
+    typeof resultJson['created'] === 'boolean' ? resultJson['created'] : undefined;
+
+  let diffs: readonly StudioToolDiffHunk[] | undefined;
+  if (Array.isArray(resultJson['diffs'])) {
+    const parsedDiffs: StudioToolDiffHunk[] = [];
+    for (const item of resultJson['diffs']) {
+      if (
+        isPlainObject(item) &&
+        typeof item['path'] === 'string' &&
+        (typeof item['oldText'] === 'string' || item['oldText'] === null) &&
+        typeof item['newText'] === 'string'
+      ) {
+        parsedDiffs.push({
+          path: item['path'],
+          oldText: item['oldText'],
+          newText: item['newText'],
+        });
+      }
+    }
+    if (parsedDiffs.length > 0) {
+      diffs = parsedDiffs;
+    }
+  }
+
+  let createdProjectId: LayerId | undefined;
+  if (resultJson['scope'] === 'project' && resultJson['focusedInSession'] === true) {
+    const parsedProjId = layerIdSchema.safeParse(resultJson['id']);
+    if (parsedProjId.success) {
+      createdProjectId = parsedProjId.data;
+    }
+  }
+
+  const validationValid =
+    typeof resultJson['valid'] === 'boolean' ? resultJson['valid'] : undefined;
+  const validationErrorCount = Array.isArray(resultJson['errors'])
+    ? resultJson['errors'].length
+    : undefined;
 
   return {
     ...(ok !== undefined ? { ok } : {}),
@@ -750,6 +893,15 @@ function parseToolResultMutations(resultJson: unknown): {
     ...(generatedImageModel !== undefined ? { generatedImageModel } : {}),
     ...(generatedAspectRatio !== undefined ? { generatedAspectRatio } : {}),
     ...(generatedImageRouteId !== undefined ? { generatedImageRouteId } : {}),
+    ...(filePath !== undefined ? { filePath } : {}),
+    ...(fromPath !== undefined ? { fromPath } : {}),
+    ...(addedLines !== undefined ? { addedLines } : {}),
+    ...(removedLines !== undefined ? { removedLines } : {}),
+    ...(createdFile !== undefined ? { createdFile } : {}),
+    ...(diffs !== undefined ? { diffs } : {}),
+    ...(createdProjectId !== undefined ? { createdProjectId } : {}),
+    ...(validationValid !== undefined ? { validationValid } : {}),
+    ...(validationErrorCount !== undefined ? { validationErrorCount } : {}),
   };
 }
 
@@ -1094,6 +1246,7 @@ export function createStudioAgentStore(
     readonly mutatedLayers: readonly PromptLayerDef[];
     readonly deletedLayerIds: readonly LayerId[];
     readonly shouldRefreshMediaAssets: boolean;
+    readonly workspaceMutation?: StudioWorkspaceMutationNotice;
   } => {
     const NO_CHANGE = {
       mutated: false,
@@ -1326,6 +1479,8 @@ export function createStudioAgentStore(
               ? { promptPreview: argMeta.promptPreview }
               : {}),
             ...(argMeta.scriptId !== undefined ? { scriptId: argMeta.scriptId } : {}),
+            ...(argMeta.filePath !== undefined ? { filePath: argMeta.filePath } : {}),
+            ...(argMeta.fromPath !== undefined ? { fromPath: argMeta.fromPath } : {}),
             ...(prev?.generatedAssetUri !== undefined
               ? { generatedAssetUri: prev.generatedAssetUri }
               : {}),
@@ -1503,6 +1658,8 @@ export function createStudioAgentStore(
           ...(argMeta.targetLayerId !== undefined ? { targetLayerId: argMeta.targetLayerId } : {}),
           ...(argMeta.promptPreview !== undefined ? { promptPreview: argMeta.promptPreview } : {}),
           ...(argMeta.scriptId !== undefined ? { scriptId: argMeta.scriptId } : {}),
+          ...(argMeta.filePath !== undefined ? { filePath: argMeta.filePath } : {}),
+          ...(argMeta.fromPath !== undefined ? { fromPath: argMeta.fromPath } : {}),
           ...(prev?.generatedAssetUri !== undefined
             ? { generatedAssetUri: prev.generatedAssetUri }
             : {}),
@@ -1590,6 +1747,8 @@ export function createStudioAgentStore(
 
         const argMeta = extractToolArgMetadata(resolvedName, prev?.argumentsRaw ?? '', prev);
         const targetLayerId = parsed.targetLayerId ?? argMeta.targetLayerId;
+        const resolvedFilePath = parsed.filePath ?? argMeta.filePath;
+        const resolvedFromPath = parsed.fromPath ?? argMeta.fromPath;
 
         turnState.toolCallsMap.set(callId, {
           callId,
@@ -1620,11 +1779,27 @@ export function createStudioAgentStore(
           ...(parsed.generatedImageRouteId !== undefined
             ? { generatedImageRouteId: parsed.generatedImageRouteId }
             : {}),
+          ...(resolvedFilePath !== undefined ? { filePath: resolvedFilePath } : {}),
+          ...(resolvedFromPath !== undefined ? { fromPath: resolvedFromPath } : {}),
+          ...(parsed.addedLines !== undefined ? { addedLines: parsed.addedLines } : {}),
+          ...(parsed.removedLines !== undefined ? { removedLines: parsed.removedLines } : {}),
+          ...(parsed.createdFile !== undefined ? { createdFile: parsed.createdFile } : {}),
+          ...(parsed.diffs !== undefined ? { diffs: parsed.diffs } : {}),
+          ...(parsed.createdProjectId !== undefined
+            ? { createdProjectId: parsed.createdProjectId }
+            : {}),
+          ...(parsed.validationValid !== undefined
+            ? { validationValid: parsed.validationValid }
+            : {}),
+          ...(parsed.validationErrorCount !== undefined
+            ? { validationErrorCount: parsed.validationErrorCount }
+            : {}),
         });
 
         let liveMutatedLayers: readonly PromptLayerDef[] = [];
         let liveDeletedLayerIds: readonly LayerId[] = [];
         let shouldRefreshMediaAssets = false;
+        let workspaceMutation: StudioWorkspaceMutationNotice | undefined;
         if (!isLive) {
           // Record historical call IDs so reconnects never replay stale tool mutations over live edits.
           seenAppliedToolCallIds.add(callId);
@@ -1633,8 +1808,29 @@ export function createStudioAgentStore(
           if (effectiveOk) {
             liveMutatedLayers = parsed.mutatedLayers;
             liveDeletedLayerIds = parsed.deletedLayerIds;
-            if (resolvedName === STUDIO_GENERATE_IMAGE_TOOL_NAME) {
+            if (
+              resolvedName === STUDIO_GENERATE_IMAGE_TOOL_NAME ||
+              resolvedName === 'studio_delete_file' ||
+              resolvedName === 'studio_move_file'
+            ) {
               shouldRefreshMediaAssets = true;
+            }
+            if (WORKSPACE_MUTATING_TOOL_NAMES.has(resolvedName)) {
+              if (parsed.createdProjectId !== undefined) {
+                localSessionOwnerById.set(targetSessionId, parsed.createdProjectId);
+                selectedSessionByProject.set(parsed.createdProjectId, targetSessionId);
+                workspaceFocus = {
+                  activeProjectId: parsed.createdProjectId,
+                  focusedLayerId: parsed.createdProjectId,
+                };
+              }
+              workspaceMutation = {
+                toolName: resolvedName,
+                ...(resolvedFilePath !== undefined ? { filePath: resolvedFilePath } : {}),
+                ...(parsed.createdProjectId !== undefined
+                  ? { createdProjectId: parsed.createdProjectId }
+                  : {}),
+              };
             }
           }
         }
@@ -1665,6 +1861,7 @@ export function createStudioAgentStore(
           mutatedLayers: liveMutatedLayers,
           deletedLayerIds: liveDeletedLayerIds,
           shouldRefreshMediaAssets,
+          ...(workspaceMutation !== undefined ? { workspaceMutation } : {}),
         };
       }
 
@@ -1895,6 +2092,9 @@ export function createStudioAgentStore(
             }
             if (outcome.deletedLayerIds.length > 0) {
               deps.onLayersDeleted?.(outcome.deletedLayerIds);
+            }
+            if (outcome.workspaceMutation !== undefined) {
+              deps.onWorkspaceMutated?.(outcome.workspaceMutation);
             }
             if (outcome.shouldRefreshMediaAssets) {
               void refreshMediaAssets();
@@ -2679,7 +2879,10 @@ export function createStudioAgentStore(
           ok: true,
           asset: res.value.asset,
           deduplicated: res.value.deduplicated,
-          mention: formatCasMention(res.value.asset.sha256),
+          mention:
+            res.value.asset.relPath !== undefined
+              ? formatFileMention(res.value.asset.relPath)
+              : formatCasMention(res.value.asset.sha256),
         };
       } finally {
         if (!disposed) {

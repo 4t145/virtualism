@@ -20,12 +20,16 @@ export {
   sandboxInboundMessageSchema,
 } from './sandbox-hud/model/bridge-protocol.ts';
 export {
+  buildHydratedAssetAliasMap,
   CAS_DATA_URI_CACHE_MAX_ENTRIES,
   clearCasDataUriCache,
+  extractAssetKeysFromSurface,
   extractCasSha256FromUri,
   extractCasSha256SetFromSurface,
   type FetchCasAsDataUriOptions,
+  fetchAssetAsDataUri,
   fetchCasAsDataUri,
+  invalidateWorkspaceAssetDataUriCache,
   readCachedCasDataUris,
   type SandboxActorPresentation,
   type SandboxActorView,

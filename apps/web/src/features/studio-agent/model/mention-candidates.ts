@@ -1,13 +1,14 @@
 import {
+  type AssetUri,
   AUTO_IMAGE_ROUTE_ID,
   assertNever,
   BUILTIN_CAPABILITY_IDS,
   type CapabilityConfigValue,
-  type CasAssetUri,
   type CastActorProfile,
   type FoldedLayerComposition,
   formatActorMention,
   formatCasMention,
+  formatFileMention,
   formatImageModelMention,
   formatLayerMention,
   formatOpeningMention,
@@ -21,6 +22,7 @@ import {
   type ImageGenConfigSnapshot,
   type ImageProviderProtocol,
   inferSectionSlotFromLegacyOrder,
+  isBinaryMediaPath,
   isPlainObject,
   isTopLevelProject,
   type JsonObject,
@@ -38,6 +40,9 @@ import {
   type SandboxUiSurfaceDef,
   type StateFieldSchema,
   type StudioMentionCategory,
+  type WorkspaceEntryNode,
+  type WorkspaceFileRole,
+  type WorkspaceRelPath,
 } from '@virtualism/shared';
 
 export type MentionLayerCategory = 'project' | 'local' | 'shared';
@@ -49,6 +54,7 @@ export type MentionStateValueKind = StateFieldSchema['kind'] | 'value';
  * domain authoring primitives surface ahead of catalog layers, media blobs, and image models.
  */
 export const STUDIO_MENTION_CATEGORY_ORDER: readonly StudioMentionCategory[] = [
+  'files',
   'sections',
   'triggers',
   'state',
@@ -78,6 +84,18 @@ export interface StudioMentionWorkspaceContext {
   readonly layerTitles?: ReadonlyMap<LayerId, string>;
   /** Configured image generation routes for `@image-model:<routeId>` autocomplete & chip labels. */
   readonly imageGenConfig?: ImageGenConfigSnapshot;
+  /** Optional on-disk directory tree of the active workspace unit for `@file:<relPath>` autocomplete. */
+  readonly workspaceTree?: readonly WorkspaceEntryNode[];
+}
+
+export interface AssetMentionCandidateFile {
+  readonly kind: 'file';
+  readonly category: 'files';
+  readonly key: string;
+  readonly relPath: WorkspaceRelPath;
+  readonly role: WorkspaceFileRole;
+  readonly sizeBytes: number;
+  readonly insertText: string;
 }
 
 export interface AssetMentionCandidateSection {
@@ -214,6 +232,7 @@ export interface AssetMentionCandidateImageModel {
 }
 
 export type AssetMentionCandidate =
+  | AssetMentionCandidateFile
   | AssetMentionCandidateSection
   | AssetMentionCandidateTrigger
   | AssetMentionCandidateState
@@ -249,7 +268,7 @@ export interface ResolvedMentionChipMeta {
   readonly category: StudioMentionCategory;
   readonly label: string;
   readonly canonical: string;
-  readonly imageUri?: CasAssetUri;
+  readonly imageUri?: AssetUri;
   readonly interactive: boolean;
 }
 
@@ -259,6 +278,8 @@ interface PrefixRoute {
 }
 
 const EXPLICIT_PREFIX_ROUTES: Readonly<Record<string, PrefixRoute>> = {
+  file: { kinds: new Set(['file', 'media']), category: 'files' },
+  path: { kinds: new Set(['file', 'media']), category: 'files' },
   section: { kinds: new Set(['section']), category: 'sections' },
   sec: { kinds: new Set(['section']), category: 'sections' },
   prompt: { kinds: new Set(['section']), category: 'sections' },
@@ -1032,15 +1053,49 @@ function harvestLayerCandidates(
   return out;
 }
 
+function harvestFileCandidates(
+  context: Readonly<StudioMentionWorkspaceContext>,
+): readonly AssetMentionCandidateFile[] {
+  if (context.workspaceTree === undefined || context.workspaceTree.length === 0) {
+    return [];
+  }
+  const out: AssetMentionCandidateFile[] = [];
+  const visit = (nodes: readonly WorkspaceEntryNode[]) => {
+    for (const node of nodes) {
+      if (node.kind === 'directory') {
+        visit(node.children);
+        continue;
+      }
+      if (isBinaryMediaPath(node.relPath)) {
+        continue;
+      }
+      out.push({
+        kind: 'file',
+        category: 'files',
+        key: `file:${node.relPath}`,
+        relPath: node.relPath,
+        role: node.role,
+        sizeBytes: node.sizeBytes,
+        insertText: `${formatFileMention(node.relPath)} `,
+      });
+    }
+  };
+  visit(context.workspaceTree);
+  return out;
+}
+
 function harvestMediaCandidates(
   context: Readonly<StudioMentionWorkspaceContext>,
 ): readonly AssetMentionCandidateMedia[] {
   return context.mediaAssets.map((asset) => ({
     kind: 'media',
     category: 'media',
-    key: `cas:${asset.sha256}`,
+    key: asset.relPath !== undefined ? `media:${asset.relPath}` : `cas:${asset.sha256}`,
     asset,
-    insertText: `${formatCasMention(asset.sha256)} `,
+    insertText:
+      asset.relPath !== undefined
+        ? `${formatFileMention(asset.relPath)} `
+        : `${formatCasMention(asset.sha256)} `,
   }));
 }
 
@@ -1146,6 +1201,8 @@ function matchesCandidateQuery(
   }
 
   switch (candidate.kind) {
+    case 'file':
+      return matchesAnyField(needle, [candidate.relPath, candidate.role, candidate.insertText]);
     case 'section':
       return matchesAnyField(needle, [
         candidate.sectionId,
@@ -1232,6 +1289,7 @@ function matchesCandidateQuery(
     case 'media':
       return matchesAnyField(needle, [
         candidate.asset.label,
+        candidate.asset.relPath,
         candidate.asset.sha256,
         candidate.asset.mimeType,
         candidate.insertText,
@@ -1265,6 +1323,7 @@ export function buildAssetMentionCandidates(
   const categoryFilter = options?.category ?? 'all';
 
   const allCandidates: AssetMentionCandidate[] = [
+    ...harvestFileCandidates(context),
     ...harvestSectionCandidates(context, layerLookup),
     ...harvestTriggerCandidates(context, layerLookup),
     ...harvestStateAndTableCandidates(context, layerLookup),
@@ -1291,6 +1350,7 @@ export function summarizeMentionCategories(
   candidates: readonly AssetMentionCandidate[],
 ): StudioMentionCategorySummary {
   const counts: Record<StudioMentionCategory, number> = {
+    files: 0,
     sections: 0,
     triggers: 0,
     state: 0,
@@ -1443,6 +1503,26 @@ export function resolveMentionChipMeta(
   const layerLookup = buildLayerLookup(context);
 
   switch (mention.kind) {
+    case 'file': {
+      const displayPath =
+        mention.moduleId !== undefined
+          ? `@modules/${mention.moduleId}/${mention.relPath}`
+          : mention.relPath;
+      const matchedMedia =
+        mention.category === 'media'
+          ? context.mediaAssets.find((item) => item.relPath === mention.relPath)
+          : undefined;
+      const isImage = matchedMedia?.mimeType.startsWith('image/') ?? false;
+      return {
+        kind: 'file',
+        category: mention.category,
+        label: displayPath,
+        canonical: mention.canonical,
+        ...(isImage && matchedMedia !== undefined ? { imageUri: matchedMedia.uri } : {}),
+        interactive: true,
+      };
+    }
+
     case 'project':
     case 'layer': {
       const title = resolveLayerTitle(mention.layerId, context, layerLookup);

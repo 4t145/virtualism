@@ -479,6 +479,9 @@ describe('pages/chat session management UI & i18n parity', () => {
       resolveCasUrl(uri) {
         return String(uri);
       },
+      resolveAssetUrl(uri) {
+        return String(uri);
+      },
     };
 
     const fakeRemote = {

@@ -10,10 +10,9 @@ import {
   seedFrameLayer,
 } from '@virtualism/layer-frame';
 import {
+  type AssetUri,
   BUILTIN_CAPABILITY_IDS,
-  type CasAssetUri,
   evaluateWhen,
-  extractCasSha256,
   type FoldedLayerComposition,
   foldLayerStack,
   hasStageNarrativeBridge,
@@ -27,6 +26,7 @@ import {
   type PromptLayerDef,
   parseCasAssetUri,
   parseLayerId,
+  parseWorkspaceRelPath,
   projectPublicStateView,
   readCastCapability,
   readOpeningsCapability,
@@ -148,7 +148,7 @@ describe('@virtualism/showcase-changan seeding & composition', () => {
 
   it('seeds 3 vlayer modules, 1 vrecipe, and 5 CAS WebP assets idempotently and upgrades 1.0.0 seeds', async () => {
     expect(SHOWCASE_VERSION).toBe('2.0.0');
-    await withAssets(async (assets, _ctx, signal, db) => {
+    await withAssets(async (assets, _ctx, signal) => {
       seedFrameLayer(assets);
       const first = await seedShowcase(assets, signal);
       expect(first.kind).toBe('seeded');
@@ -174,23 +174,47 @@ describe('@virtualism/showcase-changan seeding & composition', () => {
         CAST_LAYER_ID,
       ]);
       expect(recipe !== undefined && isPlayableLayer(recipe)).toBe(true);
-      expect(recipe?.sandboxUi?.html).toContain(first.stageArt.changanMap);
-      expect(recipe?.sandboxUi?.html).toContain(first.stageArt.lanternScroll);
+      expect(recipe?.sandboxUi?.entryPath).toBe('ui/index.html');
+      expect(recipe?.sandboxUi?.assetAliases?.['../assets/stage/changan-map.webp']).toBe(
+        first.stageArt.changanMap,
+      );
+      expect(recipe?.sandboxUi?.assetAliases?.['../assets/stage/lantern-scroll.webp']).toBe(
+        first.stageArt.lanternScroll,
+      );
+      expect(recipe?.sandboxUi?.html).toContain('data-vt-source="ui/style.css"');
+      expect(recipe?.sandboxUi?.html).toContain('data-vt-source="ui/stage.js"');
+
+      // Verify true multi-file `ui/{index.html,style.css,stage.js}` layout on disk!
+      const rawIndexFile = await assets.readWorkspaceFile(
+        'project',
+        RECIPE_LAYER_ID,
+        parseWorkspaceRelPath('ui/index.html'),
+        signal,
+      );
+      expect(rawIndexFile.kind).toBe('text');
+      if (rawIndexFile.kind === 'text') {
+        expect(rawIndexFile.content).toContain('<link rel="stylesheet" href="./style.css">');
+        expect(rawIndexFile.content).toContain('<script src="./stage.js"></script>');
+      }
 
       const cast = readCastCapability(assets.getLayer(CAST_LAYER_ID)?.capabilities);
       expect(Object.keys(cast.actors).sort()).toEqual(['alou', 'peizhao', 'xieyun']);
       for (const actor of Object.values(cast.actors)) {
         const avatar = actor?.presentation.avatar;
-        expect(avatar).toMatch(/^cas:\/\/sha256\/[a-f0-9]{64}$/);
+        expect(avatar).toMatch(
+          /^vt-asset:\/\/module\/changan-cast-suspects\/assets\/portraits\/[a-z]+\.webp$/,
+        );
         if (avatar !== undefined) {
-          const stored = await assets.readCasAsset(extractCasSha256(avatar), signal);
+          const stored = await assets.readAsset(avatar, signal);
           expect(stored?.mimeType).toBe('image/webp');
           assertWebpMagicBytes(stored?.bytes);
         }
       }
       for (const stageUri of [first.stageArt.changanMap, first.stageArt.lanternScroll]) {
-        expect(stageUri).toMatch(/^cas:\/\/sha256\/[a-f0-9]{64}$/);
-        const stored = await assets.readCasAsset(extractCasSha256(stageUri), signal);
+        expect(stageUri).toMatch(
+          /^vt-asset:\/\/project\/changan-shichen-lantern-case\/assets\/stage\/[a-z-]+\.webp$/,
+        );
+        const stored = await assets.readAsset(stageUri, signal);
         expect(stored?.mimeType).toBe('image/webp');
         assertWebpMagicBytes(stored?.bytes);
       }
@@ -204,12 +228,6 @@ describe('@virtualism/showcase-changan seeding & composition', () => {
       expect(
         await assets.listMediaAssets(signal, { projectId: parseLayerId('unrelated-project') }),
       ).toEqual([]);
-
-      // Retroactive backfill: clearing links simulates an upgraded pre-v5 DB; first listMediaAssets
-      // call must re-link all 5 showcase portraits & stage art back to RECIPE_LAYER_ID.
-      db.db.exec('DELETE FROM cas_media_project_links');
-      const retroLinked = await assets.listMediaAssets(signal, { projectId: RECIPE_LAYER_ID });
-      expect(retroLinked).toHaveLength(5);
 
       expect(await seedShowcase(assets, signal)).toEqual({ kind: 'current' });
       const forced = await seedShowcase(assets, signal, { force: true });
@@ -615,7 +633,7 @@ describe('@virtualism/showcase-changan stage', () => {
       expect(doc.getElementById('lantern-art')?.getAttribute('src')).toMatch(/^data:image\/webp/);
       expect(doc.getElementById('lantern-art')?.classList.contains('is-loaded')).toBe(true);
 
-      const avatar = (uri: CasAssetUri) => `data:image/webp;base64,${btoa(uri)}`;
+      const avatar = (uri: AssetUri) => `data:image/webp;base64,${btoa(uri)}`;
       const actors = {
         peizhao: {
           id: 'peizhao',

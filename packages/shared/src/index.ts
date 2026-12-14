@@ -11,3 +11,5 @@ export * from './rpc.ts';
 export * from './state.ts';
 export * from './state-merge.ts';
 export * from './studio-mentions.ts';
+export * from './workspace/schemas.ts';
+export * from './workspace.ts';

@@ -942,6 +942,15 @@ describe('Virtualism full-stack Cordis + SQLite E2E narrative engine', () => {
           'studio/createSession',
           'studio/setWorkspaceContext',
           'triggers/probe',
+          'workspace/createDirectory',
+          'workspace/createUnit',
+          'workspace/deleteEntry',
+          'workspace/getRevision',
+          'workspace/getSnapshot',
+          'workspace/moveEntry',
+          'workspace/readFile',
+          'workspace/uploadBinary',
+          'workspace/writeFile',
         ]);
 
         expect(host.ctx.virtualismMechanics.has(DICE_CHECK_MECHANIC_ID)).toBe(true);
@@ -1051,13 +1060,16 @@ describe('Virtualism full-stack Cordis + SQLite E2E narrative engine', () => {
 
         expect(host1.ctx.virtualismState.worldStateOf(agent1.session).worldState['coins']).toBe(16);
 
-        // Mutate & delete the external layers inside @virtualism/assets!
-        host1.ctx.virtualismDb.withTransaction((db) => {
-          db.prepare('DELETE FROM prompt_layers WHERE id = ?').run(scenarioLayerId);
-          db.prepare('DELETE FROM prompt_layers WHERE id = ?').run(elenaLayerId);
-          db.prepare(
-            `UPDATE prompt_layers SET def_json = json_replace(def_json, '$.title', 'MUTATED_WORLD_V2') WHERE id = ?`,
-          ).run(worldLayerId);
+        // Mutate & delete the external on-disk workspace layers inside @virtualism/assets!
+        host1.ctx.virtualismAssets.deleteLayer(scenarioLayerId);
+        host1.ctx.virtualismAssets.deleteLayer(elenaLayerId);
+        const existingWorld = requireDefined(
+          host1.ctx.virtualismAssets.getLayer(worldLayerId),
+          'existing world layer',
+        );
+        host1.ctx.virtualismAssets.saveLayer({
+          ...existingWorld,
+          title: 'MUTATED_WORLD_V2',
         });
         expect(host1.ctx.virtualismAssets.getLayer(elenaLayerId)).toBeUndefined();
         expect(host1.ctx.virtualismAssets.getLayer(scenarioLayerId)).toBeUndefined();

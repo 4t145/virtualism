@@ -1,8 +1,8 @@
 import { useLocalization } from '@fluent/react';
 import {
+  type AssetUri,
   assertNever,
   BUILTIN_CAPABILITY_IDS,
-  type CasAssetUri,
   type CharacterDef,
   characterDefSchema,
   type FoldedLayerComposition,
@@ -51,7 +51,7 @@ import {
   TabsList,
   TabsTrigger,
   TavernJsonTree,
-  useTavernShell,
+  useOptionalTavernShell,
 } from '../../../shared/ui.ts';
 
 export type SandboxPreviewViewportPreset = 'fluid' | 'desktop' | 'mobile';
@@ -194,7 +194,8 @@ export function SandboxPreviewWorkbench({
   className,
 }: SandboxPreviewWorkbenchProps) {
   const { l10n } = useLocalization();
-  const { rpc } = useTavernShell();
+  const shell = useOptionalTavernShell();
+  const rpc = shell?.rpc;
   const [reloadNonce, setReloadNonce] = useState(0);
   const [viewportPreset, setViewportPreset] = useState<SandboxPreviewViewportPreset>('fluid');
   const [inspectorOpen, setInspectorOpen] = useState(false);
@@ -342,7 +343,10 @@ export function SandboxPreviewWorkbench({
   );
 
   const handlePreviewGenerateImage = useCallback(
-    async (input: Readonly<SandboxGenerateImageInput>): Promise<{ readonly uri: CasAssetUri }> => {
+    async (input: Readonly<SandboxGenerateImageInput>): Promise<{ readonly uri: AssetUri }> => {
+      if (rpc === undefined) {
+        throw new Error('RPC client unavailable in standalone preview');
+      }
       const mergedPrompt =
         previewImageGenCap.stylePrompt !== undefined && previewImageGenCap.stylePrompt.length > 0
           ? `${previewImageGenCap.stylePrompt}\n\n${input.prompt}`

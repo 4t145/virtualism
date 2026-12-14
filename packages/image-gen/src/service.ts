@@ -17,6 +17,7 @@ import {
   type ImageGenRouteConfig,
   type ImageGenRouteStatus,
   imageGenGenerateInputSchema,
+  isCasAssetUri,
   type VirtualismAssetsServiceFace,
   type VirtualismDbServiceFace,
   type VirtualismImageGenFace,
@@ -323,13 +324,17 @@ export class VirtualismImageGenService extends Service implements VirtualismImag
     const referenceImages: ReferenceImageBlob[] = [];
     for (const refUri of parsed.referenceAssets ?? []) {
       effectiveSignal.throwIfAborted();
-      const sha256 = extractCasSha256(refUri);
-      const blob = await this.assets.readCasAsset(sha256, effectiveSignal);
+      const blob =
+        this.assets.readAsset !== undefined
+          ? await this.assets.readAsset(refUri, effectiveSignal)
+          : isCasAssetUri(refUri)
+            ? await this.assets.readCasAsset(extractCasSha256(refUri), effectiveSignal)
+            : undefined;
       effectiveSignal.throwIfAborted();
       if (blob === undefined) {
         throw new DomainError(
           'REFERENCE_ASSET_NOT_FOUND',
-          `Reference CAS asset "${refUri}" does not exist`,
+          `Reference asset "${refUri}" does not exist`,
         );
       }
       referenceImages.push({
@@ -379,6 +384,7 @@ export class VirtualismImageGenService extends Service implements VirtualismImag
         label: parsed.label ?? deriveLabelFromPrompt(parsed.prompt),
         tags: uploadTags,
         ...(parsed.projectId !== undefined ? { projectId: parsed.projectId } : {}),
+        ...(parsed.outputPath !== undefined ? { relPath: parsed.outputPath } : {}),
       },
       effectiveSignal,
     );

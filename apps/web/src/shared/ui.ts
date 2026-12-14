@@ -101,6 +101,7 @@ export {
   type TavernShellContextValue,
   TavernShellProvider,
   type TavernShellProviderProps,
+  useOptionalTavernShell,
   useOptionalTavernStoryUI,
   useOptionalTavernStudio,
   useTavernI18nState,

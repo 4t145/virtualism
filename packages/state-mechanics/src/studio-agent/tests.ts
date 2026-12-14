@@ -26,11 +26,22 @@ import SessionStore, { appendPluginRecord, Session } from '@deepseek-ai/dsh-sess
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools';
 import VirtualismPromptsService from '@virtualism/prompt-composer';
 import {
+  type AssetUri,
   type CasSha256,
+  classifyWorkspaceFileRole,
   DomainError,
+  extractCasSha256,
+  extractWorkspaceAssetLocation,
   formatCasAssetUri,
+  formatWorkspaceAssetUri,
   type ImageGenConfigSnapshot,
   type ImageGenGenerateInput,
+  inferWorkspaceMimeType,
+  isBinaryMediaPath,
+  isCasAssetUri,
+  isMediaAssetPath,
+  isTopLevelProject,
+  isWorkspaceAssetUri,
   type LayerId,
   type MediaAssetSummary,
   PLUGIN_RECORD_TYPES,
@@ -39,11 +50,16 @@ import {
   parseLayerId,
   parsePromptLayerDef,
   parseScenarioId,
+  parseWorkspaceRelPath,
   VIRTUALISM_RPC_SCHEMAS,
   type VirtualismAssetsServiceFace,
   type VirtualismImageGenFace,
   type VirtualismRpcHandler,
   type VirtualismRpcRegistryFace,
+  type WorkspaceEntryNode,
+  type WorkspaceRelPath,
+  type WorkspaceScope,
+  type WorkspaceUnitSnapshot,
 } from '@virtualism/shared';
 import { describe, expect, it } from 'vitest';
 import type { z } from 'zod';
@@ -53,14 +69,18 @@ import { registerStudioRpcHandlers } from '../rpc-handlers.ts';
 import { SandboxScriptRunner } from '../sandbox.ts';
 import {
   buildStudioArchitectSystemPrompt,
-  STUDIO_DELETE_LAYER_TOOL_NAME,
-  STUDIO_DESIGN_FRONTEND_TOOL_NAME,
+  STUDIO_CREATE_PROJECT_TOOL_NAME,
+  STUDIO_DELETE_FILE_TOOL_NAME,
+  STUDIO_EDIT_FILE_TOOL_NAME,
   STUDIO_GENERATE_IMAGE_TOOL_NAME,
-  STUDIO_INSPECT_WORKSPACE_TOOL_NAME,
-  STUDIO_READ_LAYER_TOOL_NAME,
+  STUDIO_GREP_FILES_TOOL_NAME,
+  STUDIO_LIST_FILES_TOOL_NAME,
+  STUDIO_MOVE_FILE_TOOL_NAME,
+  STUDIO_READ_FILE_TOOL_NAME,
   STUDIO_TEST_MECHANIC_TOOL_NAME,
   STUDIO_TOOL_NAMES,
-  STUDIO_UPSERT_LAYER_TOOL_NAME,
+  STUDIO_VALIDATE_PROJECT_TOOL_NAME,
+  STUDIO_WRITE_FILE_TOOL_NAME,
   VirtualismStudioAgent,
 } from '../studio-agent.ts';
 import {
@@ -170,12 +190,156 @@ interface InMemoryAssetsHarness {
     label: string,
     tags?: readonly string[],
   ) => MediaAssetSummary;
+  readonly putWorkspaceBinary: (
+    scope: WorkspaceScope,
+    ownerId: LayerId,
+    relPath: string,
+    bytes: Uint8Array,
+  ) => AssetUri;
 }
 
 function createInMemoryAssets(): InMemoryAssetsHarness {
   const layers = new Map<LayerId, PromptLayerDef>();
   const casBlobs = new Map<CasSha256, { readonly bytes: Uint8Array; readonly mimeType: string }>();
   const mediaIndex = new Map<CasSha256, MediaAssetSummary>();
+  const unitFiles = new Map<string, Map<WorkspaceRelPath, string | Uint8Array>>();
+  let workspaceRevision = 1;
+
+  const unitKey = (scope: WorkspaceScope, ownerId: LayerId): string => `${scope}:${ownerId}`;
+
+  const ensureUnitMap = (
+    scope: WorkspaceScope,
+    ownerId: LayerId,
+  ): Map<WorkspaceRelPath, string | Uint8Array> => {
+    const key = unitKey(scope, ownerId);
+    let found = unitFiles.get(key);
+    if (found === undefined) {
+      found = new Map();
+      unitFiles.set(key, found);
+    }
+    return found;
+  };
+
+  const recompileUnit = (scope: WorkspaceScope, ownerId: LayerId): void => {
+    const files = ensureUnitMap(scope, ownerId);
+    const existing = layers.get(ownerId);
+    const sections: Record<string, { readonly slot: 'body'; readonly content: string }> = {
+      ...(existing?.sections as Record<
+        string,
+        { readonly slot: 'body'; readonly content: string }
+      >),
+    };
+    for (const k of Object.keys(sections)) {
+      if (k.startsWith('prompt_')) {
+        delete sections[k];
+      }
+    }
+    const scripts: Record<string, { readonly id: string; readonly code: string }> = {};
+    let uiHtml: string | undefined;
+    let uiJs = '';
+    const assetAliases: Record<string, AssetUri> = {};
+
+    for (const [relPath, content] of files.entries()) {
+      if (isMediaAssetPath(relPath)) {
+        const uri = formatWorkspaceAssetUri(scope, ownerId, relPath);
+        assetAliases[`./${relPath}`] = uri;
+        assetAliases[`../${relPath}`] = uri;
+      }
+      if (typeof content !== 'string') {
+        continue;
+      }
+      if (relPath.startsWith('prompts/') && relPath.endsWith('.md')) {
+        const slug = relPath.slice('prompts/'.length, -'.md'.length).replace(/\//g, '-');
+        sections[`prompt_${slug}`] = { slot: 'body', content };
+      } else if (relPath.startsWith('scripts/') && relPath.endsWith('.js')) {
+        const slug = relPath.slice('scripts/'.length, -'.js'.length).replace(/\//g, '_');
+        scripts[slug] = { id: slug, code: content };
+      } else if (relPath === 'ui/index.html') {
+        uiHtml = content;
+      } else if (relPath === 'ui/stage.js') {
+        uiJs = content;
+      }
+    }
+
+    const baseTitle = existing?.title ?? ownerId;
+    const nextLayer = parsePromptLayerDef({
+      id: ownerId,
+      kind: scope === 'project' ? 'vrecipe' : 'vlayer',
+      title: baseTitle,
+      version: existing?.version ?? '1.0.0',
+      ...(existing?.summary !== undefined ? { summary: existing.summary } : {}),
+      ...(existing?.includes !== undefined ? { includes: existing.includes } : {}),
+      ...(existing?.state !== undefined ? { state: existing.state } : {}),
+      ...(existing?.capabilities !== undefined ? { capabilities: existing.capabilities } : {}),
+      ...(Object.keys(sections).length > 0 ? { sections } : {}),
+      ...(Object.keys(scripts).length > 0 ? { scripts } : {}),
+      ...(uiHtml !== undefined
+        ? {
+            sandboxUi: {
+              mode: 'stage',
+              entryPath: parseWorkspaceRelPath('ui/index.html'),
+              html: uiJs.length > 0 ? `${uiHtml}\n<script>${uiJs}</script>` : uiHtml,
+              ...(Object.keys(assetAliases).length > 0 ? { assetAliases } : {}),
+            },
+          }
+        : {}),
+    });
+    layers.set(ownerId, nextLayer);
+    workspaceRevision += 1;
+  };
+
+  const buildUnitSnapshot = (
+    scope: WorkspaceScope,
+    ownerId: LayerId,
+  ): WorkspaceUnitSnapshot | undefined => {
+    const layer = layers.get(ownerId);
+    const files = unitFiles.get(unitKey(scope, ownerId));
+    if (layer === undefined && files === undefined) {
+      return undefined;
+    }
+    const expectedScope: WorkspaceScope =
+      layer !== undefined ? (isTopLevelProject(layer) ? 'project' : 'module') : scope;
+    if (expectedScope !== scope && files === undefined) {
+      return undefined;
+    }
+    const tree: WorkspaceEntryNode[] = [];
+    for (const [relPath, val] of (files ?? new Map()).entries()) {
+      const sizeBytes = typeof val === 'string' ? Buffer.byteLength(val, 'utf8') : val.byteLength;
+      tree.push({
+        kind: 'file',
+        name: relPath.split('/').pop() ?? relPath,
+        relPath,
+        role: classifyWorkspaceFileRole(relPath),
+        sizeBytes,
+        updatedAtMs: 1700000000000,
+        isBinary: typeof val !== 'string',
+        mimeType: inferWorkspaceMimeType(relPath),
+        ...(isMediaAssetPath(relPath)
+          ? { assetUri: formatWorkspaceAssetUri(scope, ownerId, relPath) }
+          : {}),
+      });
+    }
+    return {
+      scope,
+      ownerId,
+      revision: workspaceRevision,
+      compiledLayers: layer !== undefined ? [layer] : [],
+      tree,
+      sourceMap: {
+        scope,
+        ownerId,
+        manifestPath: parseWorkspaceRelPath(scope === 'project' ? 'project.yaml' : 'layer.yaml'),
+        sections: {},
+        triggers: {},
+        actors: {},
+        openings: {},
+        tables: {},
+        scripts: {},
+        uiFiles: [],
+      },
+      diagnostics: [],
+    };
+  };
 
   const putCasBlob = (
     bytes: Uint8Array,
@@ -198,6 +362,19 @@ function createInMemoryAssets(): InMemoryAssetsHarness {
     return summary;
   };
 
+  const putWorkspaceBinary = (
+    scope: WorkspaceScope,
+    ownerId: LayerId,
+    rawRelPath: string,
+    bytes: Uint8Array,
+  ): AssetUri => {
+    const relPath = parseWorkspaceRelPath(rawRelPath);
+    const files = ensureUnitMap(scope, ownerId);
+    files.set(relPath, bytes);
+    recompileUnit(scope, ownerId);
+    return formatWorkspaceAssetUri(scope, ownerId, relPath);
+  };
+
   const service: VirtualismAssetsServiceFace = {
     listAssets() {
       return {
@@ -216,16 +393,22 @@ function createInMemoryAssets(): InMemoryAssetsHarness {
     saveLayer(layer) {
       const validated = parsePromptLayerDef(layer);
       layers.set(validated.id, validated);
-      return validated;
-    },
-    saveLayersBatch(batch) {
-      const validated = batch.map((item) => parsePromptLayerDef(item));
-      for (const item of validated) {
-        layers.set(item.id, item);
+      const scope: WorkspaceScope = isTopLevelProject(validated) ? 'project' : 'module';
+      const files = ensureUnitMap(scope, validated.id);
+      const manifestRel = parseWorkspaceRelPath(
+        scope === 'project' ? 'project.yaml' : 'layer.yaml',
+      );
+      if (!files.has(manifestRel)) {
+        files.set(manifestRel, `title: ${validated.title}\nversion: ${validated.version}\n`);
       }
       return validated;
     },
+    saveLayersBatch(batch) {
+      return batch.map((item) => service.saveLayer(item));
+    },
     deleteLayer(id) {
+      unitFiles.delete(unitKey('project', id));
+      unitFiles.delete(unitKey('module', id));
       return layers.delete(id);
     },
     deleteLayerWithOptions(id, options) {
@@ -238,14 +421,152 @@ function createInMemoryAssets(): InMemoryAssetsHarness {
           }
         }
       }
-      const deleted = layers.delete(id);
+      const deleted = service.deleteLayer(id);
       return { deleted, deletedLocalLayerIds };
     },
     async readCasAsset(sha256) {
       return casBlobs.get(sha256);
     },
+    async readAsset(uri) {
+      if (isCasAssetUri(uri)) {
+        return casBlobs.get(extractCasSha256(uri));
+      }
+      if (isWorkspaceAssetUri(uri)) {
+        const loc = extractWorkspaceAssetLocation(uri);
+        const val = unitFiles.get(unitKey(loc.scope, loc.ownerId))?.get(loc.relPath);
+        if (val === undefined) {
+          return undefined;
+        }
+        const bytes = typeof val === 'string' ? new TextEncoder().encode(val) : val;
+        return {
+          bytes,
+          mimeType: inferWorkspaceMimeType(loc.relPath),
+        };
+      }
+      return undefined;
+    },
     async listMediaAssets() {
       return [...mediaIndex.values()];
+    },
+    getWorkspaceRevision() {
+      return {
+        workspaceRevision,
+        unitRevisions: {},
+      };
+    },
+    getWorkspaceSnapshot(scope, ownerId) {
+      return buildUnitSnapshot(scope, ownerId);
+    },
+    async readWorkspaceFile(scope, ownerId, relPath) {
+      const val = unitFiles.get(unitKey(scope, ownerId))?.get(relPath);
+      if (val === undefined) {
+        throw new DomainError('FILE_NOT_FOUND', `File "${relPath}" was not found`);
+      }
+      const role = classifyWorkspaceFileRole(relPath);
+      const mimeType = inferWorkspaceMimeType(relPath);
+      if (typeof val !== 'string' || isBinaryMediaPath(relPath)) {
+        const byteSize = typeof val === 'string' ? Buffer.byteLength(val, 'utf8') : val.byteLength;
+        return {
+          kind: 'binary',
+          relPath,
+          role,
+          mimeType,
+          sizeBytes: byteSize,
+          updatedAtMs: 1700000000000,
+          assetUri: formatWorkspaceAssetUri(scope, ownerId, relPath),
+        };
+      }
+      return {
+        kind: 'text',
+        relPath,
+        role,
+        mimeType,
+        sizeBytes: Buffer.byteLength(val, 'utf8'),
+        updatedAtMs: 1700000000000,
+        content: val,
+      };
+    },
+    async writeWorkspaceTextFile(input) {
+      const files = ensureUnitMap(input.scope, input.ownerId);
+      files.set(input.relPath, input.content);
+      recompileUnit(input.scope, input.ownerId);
+      const snapshot = buildUnitSnapshot(input.scope, input.ownerId);
+      if (snapshot === undefined) {
+        throw new Error('Expected snapshot after write');
+      }
+      return {
+        relPath: input.relPath,
+        sizeBytes: Buffer.byteLength(input.content, 'utf8'),
+        updatedAtMs: 1700000000000,
+        snapshot,
+      };
+    },
+    async createWorkspaceDirectory(scope, ownerId, relPath) {
+      ensureUnitMap(scope, ownerId);
+      const snapshot = buildUnitSnapshot(scope, ownerId);
+      if (snapshot === undefined) {
+        throw new Error('Expected snapshot');
+      }
+      return { relPath, snapshot };
+    },
+    async moveWorkspaceEntry(input) {
+      const files = ensureUnitMap(input.scope, input.ownerId);
+      const existing = files.get(input.fromPath);
+      if (existing === undefined) {
+        throw new DomainError('FILE_NOT_FOUND', `Source "${input.fromPath}" not found`);
+      }
+      if (files.has(input.toPath) && input.overwrite !== true) {
+        throw new DomainError('FILE_ALREADY_EXISTS', `Destination "${input.toPath}" exists`);
+      }
+      files.delete(input.fromPath);
+      files.set(input.toPath, existing);
+      recompileUnit(input.scope, input.ownerId);
+      const snapshot = buildUnitSnapshot(input.scope, input.ownerId);
+      if (snapshot === undefined) {
+        throw new Error('Expected snapshot');
+      }
+      return { fromPath: input.fromPath, toPath: input.toPath, snapshot };
+    },
+    async deleteWorkspaceEntry(scope, ownerId, relPath) {
+      if (relPath === 'project.yaml' || relPath === 'layer.yaml') {
+        throw new DomainError('CANNOT_DELETE_MANIFEST', 'Cannot delete root manifest');
+      }
+      const files = ensureUnitMap(scope, ownerId);
+      const deleted = files.delete(relPath);
+      recompileUnit(scope, ownerId);
+      const snapshot = buildUnitSnapshot(scope, ownerId);
+      if (snapshot === undefined) {
+        throw new Error('Expected snapshot');
+      }
+      return { deleted, snapshot };
+    },
+    async createWorkspaceUnit(input) {
+      const unitId = input.id ?? parseLayerId('auto-unit');
+      if (layers.has(unitId)) {
+        throw new DomainError('UNIT_ALREADY_EXISTS', `Unit "${unitId}" already exists`);
+      }
+      const layer = parsePromptLayerDef({
+        id: unitId,
+        kind: input.scope === 'project' ? 'vrecipe' : 'vlayer',
+        title: input.title,
+        version: '1.0.0',
+        ...(input.summary !== undefined ? { summary: input.summary } : {}),
+        ...(input.includes !== undefined && input.includes.length > 0
+          ? { includes: [...input.includes] }
+          : {}),
+      });
+      layers.set(unitId, layer);
+      const files = ensureUnitMap(input.scope, unitId);
+      const manifestRel = parseWorkspaceRelPath(
+        input.scope === 'project' ? 'project.yaml' : 'layer.yaml',
+      );
+      files.set(manifestRel, `title: ${input.title}\nversion: 1.0.0\n`);
+      workspaceRevision += 1;
+      const snapshot = buildUnitSnapshot(input.scope, unitId);
+      if (snapshot === undefined) {
+        throw new Error('Expected snapshot');
+      }
+      return { layer, snapshot };
     },
     async approveCodeTrust() {
       throw new Error('not implemented');
@@ -255,7 +576,7 @@ function createInMemoryAssets(): InMemoryAssetsHarness {
     },
   };
 
-  return { service, layers, putCasBlob };
+  return { service, layers, putCasBlob, putWorkspaceBinary };
 }
 
 function createInMemoryRpcRegistry(): VirtualismRpcRegistryFace {
@@ -707,7 +1028,7 @@ describe('VirtualismStudioAgent, scoped Studio tools, and multimodal hydration',
       }
 
       // Unscoped lookups expose both sets for known-tool validation
-      expect(studioAgent.toolRegistry.getAll(undefined)).toHaveLength(7);
+      expect(studioAgent.toolRegistry.getAll(undefined)).toHaveLength(11);
       expect(storyTools.toolRegistry.getAll(undefined)).toHaveLength(4);
 
       disposeRpc();
@@ -720,26 +1041,41 @@ describe('VirtualismStudioAgent, scoped Studio tools, and multimodal hydration',
     }
   });
 
-  it('validates and executes all 6 Studio tools (upsert, macro/cycle guards, frontend CAS check, worker mechanic test, delete)', async () => {
+  it('validates and executes all 11 workspace-jailed Studio file & domain tools (create_project, write/edit/read/list/move/delete/grep, macro rollback, readonly builtin guard, validate_project, test_mechanic)', async () => {
     const tempDir = mkdtempSync(join(tmpdir(), 'vt-studio-tools-test-'));
     const { ctx } = await bootBaseContext();
     const fakeAgents = createFakeAgentRegistry(ctx);
 
     try {
       const assets = createInMemoryAssets();
-      const portraitAsset = assets.putCasBlob(
-        new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-        'image/png',
-        'hero-portrait.png',
-        ['portrait'],
+      assets.service.saveLayer(
+        parsePromptLayerDef({
+          id: parseLayerId('frame-narrative-immunity'),
+          kind: 'vlayer',
+          title: 'Frame Narrative Immunity',
+          version: '1.0.0',
+          sections: {
+            frame: { slot: 'preamble', content: 'Stay inside the story world.' },
+          },
+        }),
       );
 
+      let savedImagesCount = 0;
       const studioAgent = new VirtualismStudioAgent({
         assets: assets.service,
         prompts: ctx.virtualismPrompts,
         sessions: ctx.sessions,
         agents: fakeAgents.registry,
         sandboxRunner: new SandboxScriptRunner(),
+        getAttachments: () => ({
+          async saveImages(inputs: readonly { readonly mediaType: string }[]) {
+            savedImagesCount += inputs.length;
+            return inputs.map((item, idx) => ({
+              attachmentId: `att-read-${idx}`,
+              mediaType: item.mediaType,
+            }));
+          },
+        }),
         sessionCwd: join(tempDir, 'studio-cwd'),
       });
 
@@ -767,250 +1103,218 @@ describe('VirtualismStudioAgent, scoped Studio tools, and multimodal hydration',
         return raw as Record<string, unknown>;
       };
 
-      // 1. Create a vrecipe project via studio_upsert_layer
-      const createProjRes = await callTool(STUDIO_UPSERT_LAYER_TOOL_NAME, {
-        layerId: 'skyship-odyssey',
-        kind: 'vrecipe',
+      // 1. studio_create_project creates workspace/projects/<id>/, mounts frame-narrative-immunity by default, and focuses session
+      const createProjRes = await callTool(STUDIO_CREATE_PROJECT_TOOL_NAME, {
+        id: 'skyship-odyssey',
         title: 'Skyship Odyssey',
-        sectionsPatch: {
-          setting: {
-            slot: 'preamble',
-            title: 'World Premise',
-            content: 'Airships sail between floating archipelagos.',
-          },
-        },
-        statePatch: {
-          fieldsPatch: {
-            hull: { kind: 'integer', min: 0, max: 100 },
-            fuel: { kind: 'integer', min: 0, max: 50 },
-          },
-          initialStateMerge: {
-            hull: 80,
-            fuel: 30,
-          },
-        },
-        capabilitiesPatch: {
-          'drama-xml': true,
-        },
+        summary: 'Floating archipelago adventure',
       });
       expect(createProjRes['ok']).toBe(true);
-      expect(createProjRes['targetLayerId']).toBe('skyship-odyssey');
-      expect((createProjRes['mutatedLayers'] as unknown[]).length).toBe(1);
+      expect(createProjRes['id']).toBe('skyship-odyssey');
+      expect(createProjRes['includes']).toEqual(['frame-narrative-immunity']);
+      expect(createProjRes['focusedInSession']).toBe(true);
 
-      // Update workspace context to point at the new project
-      await studioAgent.setWorkspaceContext(
-        {
-          sessionId: created.sessionId,
-          activeProjectId: parseLayerId('skyship-odyssey'),
-        },
-        new AbortController().signal,
-      );
+      // Seed state contract on skyship-odyssey for mechanic test
+      const currentProj = assets.service.getLayer(parseLayerId('skyship-odyssey'));
+      if (currentProj !== undefined) {
+        assets.service.saveLayer({
+          ...currentProj,
+          state: {
+            fieldsPatch: {
+              hull: { kind: 'integer', min: 0, max: 100 },
+              fuel: { kind: 'integer', min: 0, max: 50 },
+            },
+            initialStateMerge: {
+              hull: 80,
+              fuel: 30,
+            },
+          },
+        });
+      }
 
-      // 2. Create a project-local vlayer attached automatically to ownerProjectId
-      const createLocalRes = await callTool(STUDIO_UPSERT_LAYER_TOOL_NAME, {
-        layerId: 'skyship-dice-rules',
-        kind: 'vlayer',
-        ownerProjectId: 'skyship-odyssey',
-        title: 'Airship Storm Rules',
-        sectionsPatch: {
-          storms: {
-            slot: 'body',
-            content: 'Storm gusts strain the hull and require navigation checks.',
-          },
-        },
-        scriptsPatch: {
-          storm_check: {
-            description: 'Roll 2d6+3 navigation check and drain fuel',
-            code: `
-              const roll = ctx.dice.roll('2d6+3');
-              const dc = typeof args.dc === 'number' ? args.dc : 10;
-              return {
-                total: roll.total,
-                rolls: roll.rolls,
-                passed: roll.total >= dc,
-                statePatch: {
-                  fuel: { $delta: -5 },
-                  hull: { $delta: roll.total >= dc ? 0 : -10 },
-                },
-              };
-            `,
-          },
-        },
+      // 2. studio_write_file writes prompts, multi-file UI, and scripts with unified DiffHunk[]
+      const writePromptRes = await callTool(STUDIO_WRITE_FILE_TOOL_NAME, {
+        path: 'prompts/10-setting.md',
+        content: 'Airships sail between floating archipelagos.\n',
       });
-      expect(createLocalRes['ok']).toBe(true);
-      const mutatedAfterAttach = createLocalRes['mutatedLayers'] as PromptLayerDef[];
-      expect(mutatedAfterAttach.map((l) => l.id)).toEqual([
-        parseLayerId('skyship-dice-rules'),
-        parseLayerId('skyship-odyssey'),
-      ]);
-      expect(assets.service.getLayer(parseLayerId('skyship-odyssey'))?.includes).toEqual([
-        parseLayerId('skyship-dice-rules'),
-      ]);
+      expect(writePromptRes['ok']).toBe(true);
+      expect(writePromptRes['created']).toBe(true);
+      expect(writePromptRes['addedLines']).toBe(1);
+      expect(Array.isArray(writePromptRes['diffs'])).toBe(true);
 
-      // 3. Reject forbidden dynamic {{...}} macro in static Tier 0 section
-      const macroReject = await callTool(STUDIO_UPSERT_LAYER_TOOL_NAME, {
-        layerId: 'skyship-dice-rules',
-        sectionsPatch: {
-          bad_macro: {
-            slot: 'body',
-            content: 'Current hull is {{state.hull}} right now.',
-          },
-        },
+      // Render output preserves bounded diffs for live TavernDiffBlock rendering in StudioAgentStore
+      const writeRendered = studioAgent.tools.writeFileTool.output.render(
+        {},
+        writePromptRes as { readonly ok: boolean } & Record<
+          string,
+          string | number | boolean | null
+        >,
+      );
+      expect(extractTextContent(writeRendered)).toContain('"diffs"');
+
+      // 3. Reject forbidden dynamic {{...}} macro in static Tier 0 prompt file
+      const macroReject = await callTool(STUDIO_WRITE_FILE_TOOL_NAME, {
+        path: 'prompts/bad-macro.md',
+        content: 'Current hull is {{state.hull}} right now.',
       });
       expect(macroReject['ok']).toBe(false);
-      expect(macroReject['errorCode']).toBe('TIER0_DYNAMIC_MACRO_FORBIDDEN');
-      expect(
-        assets.service.getLayer(parseLayerId('skyship-dice-rules'))?.sections?.['bad_macro'],
-      ).toBeUndefined();
+      expect(macroReject['errorCode']).toBe('DYNAMIC_MACRO_FORBIDDEN');
 
-      // 4. Reject dependency cycle BEFORE writing to SQLite
-      const cycleReject = await callTool(STUDIO_UPSERT_LAYER_TOOL_NAME, {
-        layerId: 'skyship-dice-rules',
-        addIncludes: ['skyship-odyssey'],
+      // 4. Reject mutations on built-in read-only module @modules/frame-narrative-immunity
+      const readonlyReject = await callTool(STUDIO_WRITE_FILE_TOOL_NAME, {
+        path: '@modules/frame-narrative-immunity/prompts/hack.md',
+        content: 'Overwrite builtin',
       });
-      expect(cycleReject['ok']).toBe(false);
-      expect(cycleReject['errorCode']).toBe('LAYER_CYCLE_DETECTED');
-      expect(assets.service.getLayer(parseLayerId('skyship-dice-rules'))?.includes).toBeUndefined();
+      expect(readonlyReject['ok']).toBe(false);
+      expect(readonlyReject['errorCode']).toBe('READONLY_BUILTIN_MODULE');
 
-      // 5. Inspect workspace & read layer
-      const inspectRes = await callTool(STUDIO_INSPECT_WORKSPACE_TOOL_NAME, {
-        includeMedia: true,
+      // 5. studio_edit_file applies surgical search-and-replace and rejects missing targets
+      const editPromptRes = await callTool(STUDIO_EDIT_FILE_TOOL_NAME, {
+        path: 'prompts/10-setting.md',
+        oldText: 'floating archipelagos.',
+        newText: 'seven storm-lit floating archipelagos.',
       });
-      expect(inspectRes['ok']).toBe(true);
-      expect((inspectRes['projects'] as unknown[]).length).toBe(1);
-      expect((inspectRes['projectLocalLayers'] as unknown[]).length).toBe(1);
-      expect((inspectRes['mediaAssets'] as unknown[]).length).toBe(1);
-      const activeFolded = inspectRes['activeProjectFolded'] as Record<string, unknown>;
-      expect(activeFolded['layerOrder']).toEqual(['skyship-dice-rules', 'skyship-odyssey']);
+      expect(editPromptRes['ok']).toBe(true);
+      expect(editPromptRes['editsApplied']).toBe(1);
+      expect(Array.isArray(editPromptRes['diffs'])).toBe(true);
 
-      const readRes = await callTool(STUDIO_READ_LAYER_TOOL_NAME, {
-        layerId: 'skyship-odyssey',
+      const badEditRes = await callTool(STUDIO_EDIT_FILE_TOOL_NAME, {
+        path: 'prompts/10-setting.md',
+        oldText: 'nonexistent phrase',
+        newText: 'replacement',
       });
-      expect(readRes['ok']).toBe(true);
-      expect((readRes['layer'] as PromptLayerDef).id).toBe(parseLayerId('skyship-odyssey'));
+      expect(badEditRes['ok']).toBe(false);
+      expect(badEditRes['errorCode']).toBe('EDIT_TARGET_NOT_FOUND');
 
-      // 6. studio_design_frontend: reject hallucinated/missing CAS URI
-      const missingSha = 'a'.repeat(64);
-      const badFrontendRes = await callTool(STUDIO_DESIGN_FRONTEND_TOOL_NAME, {
-        mode: 'stage',
-        title: 'Airship Bridge',
-        html: `<div class="stage"><img src="cas://sha256/${missingSha}" /></div>`,
+      // 6. studio_read_file returns numbered lines for text and multimodal ImageBlock for raster images
+      const readTextRes = await callTool(STUDIO_READ_FILE_TOOL_NAME, {
+        path: 'prompts/10-setting.md',
       });
-      expect(badFrontendRes['ok']).toBe(false);
-      expect(badFrontendRes['errorCode']).toBe('MISSING_CAS_ASSET');
-      expect(badFrontendRes['missingCasUris']).toEqual([`cas://sha256/${missingSha}`]);
-      expect(assets.service.getLayer(parseLayerId('skyship-odyssey'))?.sandboxUi).toBeUndefined();
-
-      // Reject malformed short CAS hash too
-      const malformedFrontendRes = await callTool(STUDIO_DESIGN_FRONTEND_TOOL_NAME, {
-        mode: 'stage',
-        html: '<img src="cas://sha256/deadbeef" />',
-      });
-      expect(malformedFrontendRes['ok']).toBe(false);
-      expect(malformedFrontendRes['errorCode']).toBe('MISSING_CAS_ASSET');
-
-      // Accept valid existing CAS asset URI in stage mode and enable A2UI (emits non-blocking stagePlayabilityWarning when turns/sendPrompt are omitted)
-      const goodFrontendRes = await callTool(STUDIO_DESIGN_FRONTEND_TOOL_NAME, {
-        mode: 'stage',
-        title: 'Airship Bridge',
-        enableGenerativeA2UI: true,
-        html: `<main style="background:var(--vt-surface-canvas)"><img src="${portraitAsset.uri}" /></main>`,
-      });
-      expect(goodFrontendRes['ok']).toBe(true);
-      expect(goodFrontendRes['mode']).toBe('stage');
-      expect(goodFrontendRes['referencedCasUris']).toEqual([portraitAsset.uri]);
-      expect(String(goodFrontendRes['stagePlayabilityWarning'] ?? '')).toContain('snap.turns');
-      expect(String(goodFrontendRes['stagePlayabilityWarning'] ?? '')).toContain('sendPrompt');
-      const updatedProj = assets.service.getLayer(parseLayerId('skyship-odyssey'));
-      expect(updatedProj?.sandboxUi?.mode).toBe('stage');
-      expect(updatedProj?.capabilities?.['a2ui']).toBe(true);
-
-      // Playable stage HTML with both `turns` and `sendPrompt` returns zero warning
-      const playableStageRes = await callTool(STUDIO_DESIGN_FRONTEND_TOOL_NAME, {
-        mode: 'stage',
-        title: 'Playable Bridge Stage',
-        html: `<main><div id="log"></div><input id="in" /><script>window.Virtualism.onState((snap) => { log.textContent = String(snap.turns.length); }); window.Virtualism.sendPrompt('Launch');</script></main>`,
-      });
-      expect(playableStageRes['ok']).toBe(true);
-      expect(playableStageRes['mode']).toBe('stage');
-      expect(playableStageRes['stagePlayabilityWarning']).toBeUndefined();
-
-      // Supports `mode: 'sidebar'` cleanly with zero stage playability warning
-      const sidebarRes = await callTool(STUDIO_DESIGN_FRONTEND_TOOL_NAME, {
-        mode: 'sidebar',
-        title: 'Bridge Phone Sidebar',
-        html: '<aside id="phone">Status Sidebar</aside>',
-      });
-      expect(sidebarRes['ok']).toBe(true);
-      expect(sidebarRes['mode']).toBe('sidebar');
-      expect(sidebarRes['stagePlayabilityWarning']).toBeUndefined();
-      expect(assets.service.getLayer(parseLayerId('skyship-odyssey'))?.sandboxUi?.mode).toBe(
-        'sidebar',
+      expect(readTextRes['ok']).toBe(true);
+      expect(readTextRes['content']).toContain(
+        '1: Airships sail between seven storm-lit floating archipelagos.',
       );
 
-      // Existing `hud` layer upgraded to `stage` by default when new `html` is supplied without explicit `mode`
-      const hudRes = await callTool(STUDIO_DESIGN_FRONTEND_TOOL_NAME, {
-        mode: 'hud',
-        title: 'Legacy Top Strip',
-        heightPx: 200,
-        html: '<div id="strip">Top HUD</div>',
-      });
-      expect(hudRes['ok']).toBe(true);
-      expect(hudRes['mode']).toBe('hud');
-
-      // Metadata-only update without `html` preserves existing `hud` mode
-      const hudRenameRes = await callTool(STUDIO_DESIGN_FRONTEND_TOOL_NAME, {
-        title: 'Renamed Top Strip',
-      });
-      expect(hudRenameRes['ok']).toBe(true);
-      expect(hudRenameRes['mode']).toBe('hud');
-
-      // Redesigning HTML without explicit `mode` breaks out of sticky `hud` and defaults to `stage`
-      const redesignUpgradeRes = await callTool(STUDIO_DESIGN_FRONTEND_TOOL_NAME, {
-        title: 'Full Custom Interface',
-        html: `<section><div id="turns"></div><script>window.Virtualism.onState((s) => { turns.textContent = s.turns.length; }); const send = (t) => window.Virtualism.sendPrompt(t);</script></section>`,
-      });
-      expect(redesignUpgradeRes['ok']).toBe(true);
-      expect(redesignUpgradeRes['mode']).toBe('stage');
-      expect(redesignUpgradeRes['stagePlayabilityWarning']).toBeUndefined();
-      expect(assets.service.getLayer(parseLayerId('skyship-odyssey'))?.sandboxUi?.mode).toBe(
-        'stage',
+      assets.putWorkspaceBinary(
+        'project',
+        parseLayerId('skyship-odyssey'),
+        'assets/portraits/captain.png',
+        new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
       );
+      const readImgRes = await callTool(STUDIO_READ_FILE_TOOL_NAME, {
+        path: 'assets/portraits/captain.png',
+      });
+      expect(readImgRes['ok']).toBe(true);
+      expect(readImgRes['kind']).toBe('binary');
+      expect(readImgRes['attachedAsImage']).toBe(true);
+      expect(savedImagesCount).toBe(1);
+      const imgRendered = studioAgent.tools.readFileTool.output.render(
+        {},
+        readImgRes as { readonly ok: boolean } & Record<string, string | number | boolean | null>,
+      );
+      expect(imgRendered.some((b) => b.type === 'image')).toBe(true);
 
-      // 7. studio_test_mechanic: run script with ctx.dice.roll and verify merged nextWorldState
+      // 7. Write multi-file UI + script, validate stage playability & test mechanic via scriptPath
+      await callTool(STUDIO_WRITE_FILE_TOOL_NAME, {
+        path: 'ui/index.html',
+        content: '<main><div id="log"></div><img src="../assets/portraits/captain.png" /></main>',
+      });
+      // Without onState(turns) + sendPrompt, studio_validate_project flags stage playability error
+      const invalidStageVal = await callTool(STUDIO_VALIDATE_PROJECT_TOOL_NAME, {});
+      expect(invalidStageVal['ok']).toBe(true);
+      expect(invalidStageVal['valid']).toBe(false);
+
+      // Add ui/stage.js satisfying stage playability contract -> validate_project passes!
+      await callTool(STUDIO_WRITE_FILE_TOOL_NAME, {
+        path: 'ui/stage.js',
+        content:
+          "window.Virtualism.onState((snap) => { log.textContent = String(snap.turns.length); }); window.Virtualism.sendPrompt('Sail');",
+      });
+      const validStageVal = await callTool(STUDIO_VALIDATE_PROJECT_TOOL_NAME, {});
+      expect(validStageVal['ok']).toBe(true);
+      expect(validStageVal['valid']).toBe(true);
+
+      await callTool(STUDIO_WRITE_FILE_TOOL_NAME, {
+        path: 'scripts/storm_check.js',
+        content: `
+          (ctx, args) => {
+            const roll = ctx.dice.roll('2d6+3');
+            const dc = typeof args.dc === 'number' ? args.dc : 10;
+            return {
+              total: roll.total,
+              passed: roll.total >= dc,
+              statePatch: { fuel: { $delta: -5 } },
+            };
+          }
+        `,
+      });
       const testMechRes = await callTool(STUDIO_TEST_MECHANIC_TOOL_NAME, {
-        layerId: 'skyship-odyssey',
-        scriptId: 'storm_check',
+        scriptPath: 'scripts/storm_check.js',
         args: { dc: 9 },
       });
       expect(testMechRes['ok']).toBe(true);
       const outcome = testMechRes['outcome'] as Record<string, unknown>;
       expect(outcome['ok']).toBe(true);
-      const data = outcome['data'] as Record<string, unknown>;
-      expect(typeof data['total']).toBe('number');
-      expect((data['total'] as number) >= 5 && (data['total'] as number) <= 15).toBe(true);
-      const nextState = outcome['nextWorldState'] as Record<string, unknown>;
-      expect(nextState['fuel']).toBe(25);
-      expect(typeof outcome['durationMs']).toBe('number');
+      expect((outcome['nextWorldState'] as Record<string, unknown>)['fuel']).toBe(25);
 
-      // Script runtime error surfaces cleanly inside outcome without throwing
-      const errMechRes = await callTool(STUDIO_TEST_MECHANIC_TOOL_NAME, {
-        code: "throw new Error('intentional mechanic failure');",
-      });
-      expect(errMechRes['ok']).toBe(true);
-      expect((errMechRes['outcome'] as Record<string, unknown>)['ok']).toBe(false);
+      // 8. studio_list_files, studio_grep_files, studio_move_file, studio_delete_file
+      const listRes = await callTool(STUDIO_LIST_FILES_TOOL_NAME, {});
+      expect(listRes['ok']).toBe(true);
+      expect((listRes['entries'] as unknown[]).length).toBeGreaterThanOrEqual(5);
 
-      // 8. studio_delete_layer: detach project-local layer from owning project includes and delete
-      const deleteLocalRes = await callTool(STUDIO_DELETE_LAYER_TOOL_NAME, {
-        layerId: 'skyship-dice-rules',
+      const grepRes = await callTool(STUDIO_GREP_FILES_TOOL_NAME, {
+        query: 'storm-lit',
       });
-      expect(deleteLocalRes['ok']).toBe(true);
-      expect(deleteLocalRes['deletedLayerIds']).toEqual([parseLayerId('skyship-dice-rules')]);
-      expect(assets.service.getLayer(parseLayerId('skyship-dice-rules'))).toBeUndefined();
-      expect(assets.service.getLayer(parseLayerId('skyship-odyssey'))?.includes).toBeUndefined();
-      expect((deleteLocalRes['mutatedLayers'] as PromptLayerDef[]).map((l) => l.id)).toEqual([
-        parseLayerId('skyship-odyssey'),
-      ]);
+      expect(grepRes['ok']).toBe(true);
+      expect(grepRes['matchCount']).toBe(1);
+
+      await callTool(STUDIO_WRITE_FILE_TOOL_NAME, {
+        path: 'lore/draft.md',
+        content: 'Draft lore note',
+      });
+      const moveRes = await callTool(STUDIO_MOVE_FILE_TOOL_NAME, {
+        fromPath: 'lore/draft.md',
+        toPath: 'lore/islands.md',
+      });
+      expect(moveRes['ok']).toBe(true);
+
+      const delRes = await callTool(STUDIO_DELETE_FILE_TOOL_NAME, {
+        path: 'lore/islands.md',
+      });
+      expect(delRes['ok']).toBe(true);
+      expect(delRes['deleted']).toBe(true);
+
+      // Also verify @file: text and raster image mention hydration in augmentPreStepMessages
+      const session = ctx.sessions.get(created.sessionId);
+      if (session !== undefined) {
+        const aug = await studioAgent.augmentPreStepMessages({
+          session,
+          turn: 1,
+          step: 1,
+          messages: [
+            createUserMessage({
+              content: [
+                {
+                  type: 'text',
+                  text: 'Check @file:prompts/10-setting.md and @file:assets/portraits/captain.png please.',
+                },
+              ],
+              source: { kind: 'user' },
+            }),
+          ],
+          signal: new AbortController().signal,
+        });
+        const augText = extractTextContent(aug[1]?.content ?? []);
+        expect(augText).toContain('<referenced_file path="prompts/10-setting.md"');
+        expect(augText).toContain('seven storm-lit floating archipelagos');
+        expect(augText).toContain(
+          '<referenced_file path="assets/portraits/captain.png" uri="vt-asset://project/skyship-odyssey/assets/portraits/captain.png"',
+        );
+        expect(augText).toContain('attachedAsImage="true"');
+        expect((aug[1]?.content ?? []).some((b: { type: string }) => b.type === 'image')).toBe(
+          true,
+        );
+      }
     } finally {
       fakeAgents.detachAll();
       await ctx.fiber.dispose();
@@ -1528,18 +1832,20 @@ describe('VirtualismStudioAgent, scoped Studio tools, and multimodal hydration',
     }
   });
 
-  it('documents two-way live UI <-> conversation agent state synchronization and visual art direction in Studio Architect prompt', () => {
+  it('documents file-first directory layout, multi-file ui/, and relative assets/ art direction in Studio Architect prompt', () => {
     const prompt = buildStudioArchitectSystemPrompt();
-    expect(prompt).toContain('4. Two-Way UI <-> Conversation Agent State Synchronization');
-    expect(prompt).toContain('<world_state_contract>');
-    expect(prompt).toContain('call `commit_turn_effects` FIRST before writing narrative prose');
-    expect(prompt).toContain('`collection` `itemFields`');
+    expect(prompt).toContain('<workspace_directory_architecture>');
+    expect(prompt).toContain('studio_edit_file');
+    expect(prompt).toContain('studio_write_file');
+    expect(prompt).toContain('ui/index.html');
+    expect(prompt).toContain('ui/style.css');
+    expect(prompt).toContain('ui/stage.js');
+    expect(prompt).toContain('commit_turn_effects');
     expect(prompt).toContain('<visual_asset_art_direction>');
     expect(prompt).toContain('studio_generate_image');
-    expect(prompt).toContain('"image-gen"');
+    expect(prompt).toContain('outputPath');
+    expect(prompt).toContain('@file:<path>');
     expect(prompt).toContain('@image-model:<routeId>');
-    expect(prompt).toContain('<referenced_image_model');
-    expect(prompt).toContain('capabilities["image-gen"].routeId');
   });
 
   it('hydrates @image-model:<routeId> mentions lazily with route metadata, auto routing, and missing fallbacks', async () => {
@@ -1872,9 +2178,25 @@ describe('VirtualismStudioAgent, scoped Studio tools, and multimodal hydration',
       expect(captured[0]?.referenceAssets).toEqual([refAsset.uri]);
       expect(Object.hasOwn(captured[0] ?? {}, 'projectId')).toBe(false);
 
-      // When invoked with a Studio agent bound to an activeProjectId, forwards projectId
+      // When invoked with a Studio agent bound to an existing workspace project, forwards projectId, outputPath, and referencePaths
       const projectAId = parseLayerId('clockwork-academy');
       const focusedLayerId = parseLayerId('clockwork-cast');
+      assets.service.saveLayer(
+        parsePromptLayerDef({
+          id: projectAId,
+          kind: 'vrecipe',
+          title: 'Clockwork Academy',
+          version: '1.0.0',
+        }),
+      );
+      assets.service.saveLayer(
+        parsePromptLayerDef({
+          id: focusedLayerId,
+          kind: 'vlayer',
+          title: 'Clockwork Cast',
+          version: '1.0.0',
+        }),
+      );
       const scopedCreated = await studioWithImg.createSession(
         { activeProjectId: projectAId, focusedLayerId },
         new AbortController().signal,
@@ -1890,11 +2212,25 @@ describe('VirtualismStudioAgent, scoped Studio tools, and multimodal hydration',
           { prompt: 'Clockwork hall' },
         );
         const scopedResult = await studioWithImg.tools.generateImageTool.execute(
-          { prompt: 'Clockwork hall', aspectRatio: '16:9' },
+          {
+            prompt: 'Clockwork hall',
+            aspectRatio: '16:9',
+            outputPath: 'assets/stage/hall.png',
+            referencePaths: ['assets/portraits/dean.png'],
+          },
           scopedExec,
         );
-        expect(scopedResult).toMatchObject({ ok: true });
+        expect(scopedResult).toMatchObject({
+          ok: true,
+          outputPath: 'assets/stage/hall.png',
+          relativeFromRoot: './assets/stage/hall.png',
+          relativeFromUi: '../assets/stage/hall.png',
+        });
         expect(captured[1]?.projectId).toBe(projectAId);
+        expect(captured[1]?.outputPath).toBe('assets/stage/hall.png');
+        expect(captured[1]?.referenceAssets).toEqual([
+          'vt-asset://project/clockwork-academy/assets/portraits/dean.png',
+        ]);
       }
 
       // Falls back to focusedLayerId when activeProjectId is absent

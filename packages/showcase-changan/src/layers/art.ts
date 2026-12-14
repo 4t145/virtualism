@@ -1,30 +1,34 @@
 import { readFile } from 'node:fs/promises';
-import type { CasAssetUri } from '@virtualism/shared';
+import { type AssetUri, parseWorkspaceRelPath, type WorkspaceRelPath } from '@virtualism/shared';
 
 export interface ShowcaseArtSource {
   readonly label: string;
   readonly file: string;
+  readonly relPath: WorkspaceRelPath;
   readonly mimeType: 'image/webp';
   readonly tag: string;
 }
 
-/** Keyed by cast actor id; `label` becomes the media library filename. */
+/** Keyed by cast actor id; `relPath` is the semantic workspace file path inside `changan-cast-suspects`. */
 export const SHOWCASE_PORTRAITS = {
   peizhao: {
-    label: 'changan-peizhao.webp',
+    label: 'peizhao.webp',
     file: 'peizhao.webp',
+    relPath: parseWorkspaceRelPath('assets/portraits/peizhao.webp'),
     mimeType: 'image/webp',
     tag: '肖像',
   },
   alou: {
-    label: 'changan-alou.webp',
+    label: 'alou.webp',
     file: 'alou.webp',
+    relPath: parseWorkspaceRelPath('assets/portraits/alou.webp'),
     mimeType: 'image/webp',
     tag: '肖像',
   },
   xieyun: {
-    label: 'changan-xieyun.webp',
+    label: 'xieyun.webp',
     file: 'xieyun.webp',
+    relPath: parseWorkspaceRelPath('assets/portraits/xieyun.webp'),
     mimeType: 'image/webp',
     tag: '肖像',
   },
@@ -32,17 +36,19 @@ export const SHOWCASE_PORTRAITS = {
 
 export type PortraitKey = keyof typeof SHOWCASE_PORTRAITS;
 
-/** Stage artwork assets ingested into CAS and resolved inside the stage via `window.Virtualism.resolveAsset`. */
+/** Stage artwork assets written directly under `assets/stage/` inside `changan-shichen-lantern-case`. */
 export const SHOWCASE_STAGE_ART = {
   changanMap: {
-    label: 'changan-five-wards-map.webp',
+    label: 'changan-map.webp',
     file: 'changan-map.webp',
+    relPath: parseWorkspaceRelPath('assets/stage/changan-map.webp'),
     mimeType: 'image/webp',
     tag: '舆图',
   },
   lanternScroll: {
-    label: 'changan-lantern-scroll.webp',
+    label: 'lantern-scroll.webp',
     file: 'lantern-scroll.webp',
+    relPath: parseWorkspaceRelPath('assets/stage/lantern-scroll.webp'),
     mimeType: 'image/webp',
     tag: '画心',
   },
@@ -50,7 +56,7 @@ export const SHOWCASE_STAGE_ART = {
 
 export type StageArtKey = keyof typeof SHOWCASE_STAGE_ART;
 
-export type StageArtUris = Readonly<Record<StageArtKey, CasAssetUri>>;
+export type StageArtUris = Readonly<Record<StageArtKey, AssetUri>>;
 
 const assetBytesCache = new Map<string, Uint8Array>();
 

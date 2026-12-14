@@ -7,8 +7,11 @@ import {
   layerIdSchema,
   sessionIdSchema,
   sessionSeqSchema,
+  workspaceRelPathSchema,
+  workspaceScopeSchema,
 } from './ids/schemas.ts';
 import type {
+  AssetUri,
   CasSha256,
   CharacterId,
   JsonObject,
@@ -16,6 +19,8 @@ import type {
   ScenarioId,
   SessionId,
   SessionSeq,
+  WorkspaceRelPath,
+  WorkspaceScope,
 } from './ids.ts';
 import {
   imageGenConfigSnapshotSchema,
@@ -43,11 +48,29 @@ import { type CharacterDef, type StateContractDef, stateContractDefSchema } from
 import type { NarrativeSegment } from './narrative-xml.ts';
 import { mediaAssetSummarySchema } from './studio-mentions/schemas.ts';
 import type { MediaAssetSummary, UploadMediaAssetInput } from './studio-mentions.ts';
+import {
+  workspaceReadFileResultSchema,
+  workspaceRevisionSnapshotSchema,
+  workspaceUnitSnapshotSchema,
+  workspaceUnitTemplateSchema,
+} from './workspace/schemas.ts';
+import type {
+  CreateWorkspaceUnitInput,
+  MoveWorkspaceEntryInput,
+  UploadWorkspaceBinaryFileInput,
+  UploadWorkspaceBinaryFileOutput,
+  WorkspaceReadFileResult,
+  WorkspaceRevisionSnapshot,
+  WorkspaceUnitSnapshot,
+  WriteWorkspaceTextFileInput,
+  WriteWorkspaceTextFileOutput,
+} from './workspace.ts';
 
 export { mediaAssetSummarySchema };
 
 export const VIRTUALISM_RPC_CHANNEL = '/virtualism' as const;
 export const VIRTUALISM_FETCH_CAS_PATH = '/api/virtualism/cas' as const;
+export const VIRTUALISM_FETCH_ASSET_PATH = '/api/virtualism/asset' as const;
 export const VIRTUALISM_FETCH_UPLOAD_PATH = '/api/virtualism/bundles/upload' as const;
 
 export const PLUGIN_RECORD_TYPES = {
@@ -387,6 +410,18 @@ export interface VirtualismAssetsServiceFace {
     sha256: CasSha256,
     signal?: AbortSignal,
   ): Promise<{ readonly bytes: Uint8Array; readonly mimeType: string } | undefined>;
+  readAsset?(
+    uri: AssetUri,
+    signal?: AbortSignal,
+  ): Promise<
+    | {
+        readonly bytes: Uint8Array;
+        readonly mimeType: string;
+        readonly etag?: string;
+        readonly immutable?: boolean;
+      }
+    | undefined
+  >;
   listMediaAssets?(
     signal?: AbortSignal,
     options?: Readonly<{ readonly projectId?: LayerId }>,
@@ -395,6 +430,46 @@ export interface VirtualismAssetsServiceFace {
     input: Readonly<UploadMediaAssetInput>,
     signal?: AbortSignal,
   ): Promise<{ readonly asset: MediaAssetSummary; readonly deduplicated: boolean }>;
+  getWorkspaceRevision?(): WorkspaceRevisionSnapshot;
+  getWorkspaceSnapshot?(scope: WorkspaceScope, ownerId: LayerId): WorkspaceUnitSnapshot | undefined;
+  readWorkspaceFile?(
+    scope: WorkspaceScope,
+    ownerId: LayerId,
+    relPath: WorkspaceRelPath,
+    signal?: AbortSignal,
+  ): Promise<WorkspaceReadFileResult>;
+  writeWorkspaceTextFile?(
+    input: Readonly<WriteWorkspaceTextFileInput>,
+    signal?: AbortSignal,
+  ): Promise<WriteWorkspaceTextFileOutput>;
+  uploadWorkspaceBinaryFile?(
+    input: Readonly<UploadWorkspaceBinaryFileInput>,
+    signal?: AbortSignal,
+  ): Promise<UploadWorkspaceBinaryFileOutput>;
+  createWorkspaceDirectory?(
+    scope: WorkspaceScope,
+    ownerId: LayerId,
+    relPath: WorkspaceRelPath,
+    signal?: AbortSignal,
+  ): Promise<{ readonly relPath: WorkspaceRelPath; readonly snapshot: WorkspaceUnitSnapshot }>;
+  moveWorkspaceEntry?(
+    input: Readonly<MoveWorkspaceEntryInput>,
+    signal?: AbortSignal,
+  ): Promise<{
+    readonly fromPath: WorkspaceRelPath;
+    readonly toPath: WorkspaceRelPath;
+    readonly snapshot: WorkspaceUnitSnapshot;
+  }>;
+  deleteWorkspaceEntry?(
+    scope: WorkspaceScope,
+    ownerId: LayerId,
+    relPath: WorkspaceRelPath,
+    signal?: AbortSignal,
+  ): Promise<{ readonly deleted: boolean; readonly snapshot: WorkspaceUnitSnapshot }>;
+  createWorkspaceUnit?(
+    input: Readonly<CreateWorkspaceUnitInput>,
+    signal?: AbortSignal,
+  ): Promise<{ readonly layer: PromptLayerDef; readonly snapshot: WorkspaceUnitSnapshot }>;
   approveCodeTrust(
     stagingId: string,
     approved: boolean,
@@ -619,6 +694,8 @@ export const VIRTUALISM_RPC_SCHEMAS = {
         bytesBase64: z.string().min(1),
         tags: z.array(z.string().trim().min(1).max(32)).max(16).optional(),
         projectId: layerIdSchema.optional(),
+        relPath: workspaceRelPathSchema.optional(),
+        ownerScope: workspaceScopeSchema.optional(),
       })
       .transform((raw) => ({
         label: raw.label,
@@ -626,6 +703,8 @@ export const VIRTUALISM_RPC_SCHEMAS = {
         bytesBase64: raw.bytesBase64,
         ...(raw.tags !== undefined ? { tags: raw.tags } : {}),
         ...(raw.projectId !== undefined ? { projectId: raw.projectId } : {}),
+        ...(raw.relPath !== undefined ? { relPath: raw.relPath } : {}),
+        ...(raw.ownerScope !== undefined ? { ownerScope: raw.ownerScope } : {}),
       })),
     response: z.object({
       asset: mediaAssetSummarySchema,
@@ -1119,6 +1198,150 @@ export const VIRTUALISM_RPC_SCHEMAS = {
   'imageGen/generate': {
     request: imageGenGenerateInputSchema,
     response: imageGenGenerateOutputSchema,
+  },
+  'workspace/getRevision': {
+    request: emptyRequestSchema,
+    response: workspaceRevisionSnapshotSchema,
+  },
+  'workspace/getSnapshot': {
+    request: z.object({
+      scope: workspaceScopeSchema,
+      ownerId: layerIdSchema,
+    }),
+    response: z.object({
+      snapshot: workspaceUnitSnapshotSchema,
+      workspaceRevision: z.number().int().nonnegative(),
+    }),
+  },
+  'workspace/readFile': {
+    request: z.object({
+      scope: workspaceScopeSchema,
+      ownerId: layerIdSchema,
+      relPath: workspaceRelPathSchema,
+    }),
+    response: workspaceReadFileResultSchema,
+  },
+  'workspace/writeFile': {
+    request: z
+      .object({
+        scope: workspaceScopeSchema,
+        ownerId: layerIdSchema,
+        relPath: workspaceRelPathSchema,
+        content: z.string(),
+        overwrite: z.boolean().optional(),
+      })
+      .transform((raw) => ({
+        scope: raw.scope,
+        ownerId: raw.ownerId,
+        relPath: raw.relPath,
+        content: raw.content,
+        ...(raw.overwrite !== undefined ? { overwrite: raw.overwrite } : {}),
+      })),
+    response: z.object({
+      relPath: workspaceRelPathSchema,
+      sizeBytes: z.number().int().nonnegative(),
+      updatedAtMs: z.number().nonnegative(),
+      snapshot: workspaceUnitSnapshotSchema,
+    }),
+  },
+  'workspace/uploadBinary': {
+    request: z
+      .object({
+        scope: workspaceScopeSchema,
+        ownerId: layerIdSchema,
+        relPath: workspaceRelPathSchema,
+        bytesBase64: z.string().min(1),
+        mimeType: z.string().trim().min(1).optional(),
+        overwrite: z.boolean().optional(),
+      })
+      .transform((raw) => ({
+        scope: raw.scope,
+        ownerId: raw.ownerId,
+        relPath: raw.relPath,
+        bytesBase64: raw.bytesBase64,
+        ...(raw.mimeType !== undefined ? { mimeType: raw.mimeType } : {}),
+        ...(raw.overwrite !== undefined ? { overwrite: raw.overwrite } : {}),
+      })),
+    response: z.object({
+      relPath: workspaceRelPathSchema,
+      asset: mediaAssetSummarySchema,
+      snapshot: workspaceUnitSnapshotSchema,
+    }),
+  },
+  'workspace/createDirectory': {
+    request: z.object({
+      scope: workspaceScopeSchema,
+      ownerId: layerIdSchema,
+      relPath: workspaceRelPathSchema,
+    }),
+    response: z.object({
+      relPath: workspaceRelPathSchema,
+      snapshot: workspaceUnitSnapshotSchema,
+    }),
+  },
+  'workspace/moveEntry': {
+    request: z
+      .object({
+        scope: workspaceScopeSchema,
+        ownerId: layerIdSchema,
+        fromPath: workspaceRelPathSchema,
+        toPath: workspaceRelPathSchema,
+        overwrite: z.boolean().optional(),
+      })
+      .transform((raw) => ({
+        scope: raw.scope,
+        ownerId: raw.ownerId,
+        fromPath: raw.fromPath,
+        toPath: raw.toPath,
+        ...(raw.overwrite !== undefined ? { overwrite: raw.overwrite } : {}),
+      })),
+    response: z.object({
+      fromPath: workspaceRelPathSchema,
+      toPath: workspaceRelPathSchema,
+      snapshot: workspaceUnitSnapshotSchema,
+    }),
+  },
+  'workspace/deleteEntry': {
+    request: z.object({
+      scope: workspaceScopeSchema,
+      ownerId: layerIdSchema,
+      relPath: workspaceRelPathSchema,
+    }),
+    response: z.object({
+      deleted: z.boolean(),
+      snapshot: workspaceUnitSnapshotSchema,
+    }),
+  },
+  'workspace/createUnit': {
+    request: z
+      .object({
+        scope: workspaceScopeSchema,
+        id: layerIdSchema.optional(),
+        title: z.string().trim().min(1).max(160),
+        summary: z.string().trim().max(2000).optional(),
+        folder: z.string().max(128).optional(),
+        tags: z.array(z.string().trim().min(1).max(32)).max(16).optional(),
+        includes: z.array(layerIdSchema).max(64).optional(),
+        template: workspaceUnitTemplateSchema.optional(),
+      })
+      .transform(
+        (raw): CreateWorkspaceUnitInput => ({
+          scope: raw.scope,
+          ...(raw.id !== undefined ? { id: raw.id } : {}),
+          title: raw.title,
+          ...(raw.summary !== undefined && raw.summary.length > 0 ? { summary: raw.summary } : {}),
+          ...(raw.folder !== undefined && raw.folder.trim().length > 0
+            ? { folder: raw.folder }
+            : {}),
+          ...(raw.tags !== undefined ? { tags: raw.tags } : {}),
+          ...(raw.includes !== undefined ? { includes: raw.includes } : {}),
+          ...(raw.template !== undefined ? { template: raw.template } : {}),
+        }),
+      ),
+    response: z.object({
+      layer: promptLayerDefSchema,
+      snapshot: workspaceUnitSnapshotSchema,
+    }),
   },
 } as const;
 

@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { tryNormalizeFolderPath } from './folder-tags.ts';
 import type { StudioPrimitiveKey } from './geometric-matrix.ts';
 import type { StudioStackFocus } from './layer-algebra-store.ts';
+import type { EngineeringWorkbenchNavMode, StudioViewMode } from './workspace-files-store.ts';
 
 export const WORKSPACE_STORAGE_KEY = 'virtualism.ide.workspace.v2';
 
@@ -21,10 +22,15 @@ const studioStackFocusSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('base'), layerId: layerIdSchema }),
 ]);
 
+const studioViewModeSchema = z.enum(['agentic', 'engineering']);
+const engineeringNavModeSchema = z.enum(['layers', 'files']);
+
 const persistedIdeWorkspaceSchema = z.object({
   activeRootId: layerIdSchema.optional(),
   focus: studioStackFocusSchema.optional(),
   activeTab: studioPrimitiveKeySchema.optional(),
+  studioViewMode: studioViewModeSchema.optional(),
+  engineeringNavMode: engineeringNavModeSchema.optional(),
   explorerOpen: z.boolean().optional(),
   stackWorkbenchOpen: z.boolean().optional(),
   studioAgentOpen: z.boolean().optional(),
@@ -38,6 +44,8 @@ export interface PersistedIdeWorkspace {
   readonly activeRootId?: LayerId;
   readonly focus?: StudioStackFocus;
   readonly activeTab?: StudioPrimitiveKey;
+  readonly studioViewMode?: StudioViewMode;
+  readonly engineeringNavMode?: EngineeringWorkbenchNavMode;
   readonly explorerOpen?: boolean;
   readonly stackWorkbenchOpen?: boolean;
   readonly studioAgentOpen?: boolean;
@@ -124,6 +132,10 @@ export function readPersistedWorkspace(): PersistedIdeWorkspace | undefined {
       ...(data.activeRootId !== undefined ? { activeRootId: data.activeRootId } : {}),
       ...(data.focus !== undefined ? { focus: data.focus } : {}),
       ...(data.activeTab !== undefined ? { activeTab: data.activeTab } : {}),
+      ...(data.studioViewMode !== undefined ? { studioViewMode: data.studioViewMode } : {}),
+      ...(data.engineeringNavMode !== undefined
+        ? { engineeringNavMode: data.engineeringNavMode }
+        : {}),
       ...(data.explorerOpen !== undefined ? { explorerOpen: data.explorerOpen } : {}),
       ...(data.stackWorkbenchOpen !== undefined
         ? { stackWorkbenchOpen: data.stackWorkbenchOpen }
@@ -156,6 +168,12 @@ export function writePersistedWorkspace(workspace: Readonly<PersistedIdeWorkspac
       ...(workspace.activeRootId !== undefined ? { activeRootId: workspace.activeRootId } : {}),
       ...(workspace.focus !== undefined ? { focus: workspace.focus } : {}),
       ...(workspace.activeTab !== undefined ? { activeTab: workspace.activeTab } : {}),
+      ...(workspace.studioViewMode !== undefined
+        ? { studioViewMode: workspace.studioViewMode }
+        : {}),
+      ...(workspace.engineeringNavMode !== undefined
+        ? { engineeringNavMode: workspace.engineeringNavMode }
+        : {}),
       ...(workspace.explorerOpen !== undefined ? { explorerOpen: workspace.explorerOpen } : {}),
       ...(workspace.stackWorkbenchOpen !== undefined
         ? { stackWorkbenchOpen: workspace.stackWorkbenchOpen }

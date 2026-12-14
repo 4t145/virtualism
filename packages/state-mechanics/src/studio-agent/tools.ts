@@ -1,53 +1,45 @@
 import type { Agent } from '@deepseek-ai/dsh-agent';
+import type { ContentBlock, ImageBlock } from '@deepseek-ai/dsh-llm';
+import { appendPluginRecord } from '@deepseek-ai/dsh-session-store';
 import { defineTool, type ToolDefinition, type ToolRegistry } from '@deepseek-ai/dsh-tools';
 import { findDynamicMacroMatch, type VirtualismPromptsService } from '@virtualism/prompt-composer';
 import {
-  BUILTIN_CAPABILITY_IDS,
-  type CasAssetUri,
-  type CasSha256,
+  type AssetUri,
+  classifyWorkspaceFileRole,
   DomainError,
   type FoldedLayerComposition,
   foldLayerStack,
-  formatCasAssetUri,
+  formatWorkspaceAssetUri,
   hasStageNarrativeBridge,
   IMAGE_ASPECT_RATIOS,
   type ImageAspectRatio,
   imageAspectRatioSchema,
-  inspectLayerPrimitives,
+  inferWorkspaceMimeType,
+  isBinaryMediaPath,
   isPlainObject,
-  isProjectLocalLayer,
-  isSharedLibraryLayer,
   isTopLevelProject,
   type JsonObject,
-  type JsonValue,
   jsonObjectSchema,
   type LayerId,
-  type LayerKind,
-  type LayerSectionPatch,
-  type LayerTriggerPatch,
-  layerSectionPatchSchema,
-  layerTriggerPatchSchema,
   linearizeLayerIncludes,
   MAX_IMAGE_GEN_REFERENCE_ASSETS,
   mergeWorldState,
+  PLUGIN_RECORD_TYPES,
   type PromptLayerDef,
-  parseCasAssetUri,
-  parseCasSha256,
+  parseAssetUri,
   parseLayerId,
-  parsePromptLayerDef,
-  promptLayerDefSchema,
+  parseWorkspaceRelPath,
   readCastCapability,
   readOpeningsCapability,
-  type SandboxMechanicScriptDef,
-  type SandboxPermissionsDef,
   type SandboxUiLayoutMode,
-  type SandboxUiSurfaceDef,
-  type StateContractPatchDef,
-  sandboxMechanicScriptDefSchema,
-  sandboxPermissionsDefSchema,
-  stateContractPatchDefSchema,
+  type StudioSessionLockPayload,
   type VirtualismAssetsServiceFace,
   type VirtualismImageGenFace,
+  type WorkspaceDiagnostic,
+  type WorkspaceEntryNode,
+  type WorkspaceRelPath,
+  type WorkspaceScope,
+  type WorkspaceUnitSnapshot,
 } from '@virtualism/shared';
 import {
   extractSandboxStatePatch,
@@ -57,31 +49,48 @@ import {
   STUDIO_TEST_PREVIEW_SEED,
 } from '../sandbox.ts';
 
-export const STUDIO_INSPECT_WORKSPACE_TOOL_NAME = 'studio_inspect_workspace' as const;
-export const STUDIO_READ_LAYER_TOOL_NAME = 'studio_read_layer' as const;
-export const STUDIO_UPSERT_LAYER_TOOL_NAME = 'studio_upsert_layer' as const;
-export const STUDIO_DESIGN_FRONTEND_TOOL_NAME = 'studio_design_frontend' as const;
+export const STUDIO_LIST_FILES_TOOL_NAME = 'studio_list_files' as const;
+export const STUDIO_READ_FILE_TOOL_NAME = 'studio_read_file' as const;
+export const STUDIO_WRITE_FILE_TOOL_NAME = 'studio_write_file' as const;
+export const STUDIO_EDIT_FILE_TOOL_NAME = 'studio_edit_file' as const;
+export const STUDIO_MOVE_FILE_TOOL_NAME = 'studio_move_file' as const;
+export const STUDIO_DELETE_FILE_TOOL_NAME = 'studio_delete_file' as const;
+export const STUDIO_GREP_FILES_TOOL_NAME = 'studio_grep_files' as const;
+export const STUDIO_CREATE_PROJECT_TOOL_NAME = 'studio_create_project' as const;
+export const STUDIO_VALIDATE_PROJECT_TOOL_NAME = 'studio_validate_project' as const;
 export const STUDIO_TEST_MECHANIC_TOOL_NAME = 'studio_test_mechanic' as const;
-export const STUDIO_DELETE_LAYER_TOOL_NAME = 'studio_delete_layer' as const;
 export const STUDIO_GENERATE_IMAGE_TOOL_NAME = 'studio_generate_image' as const;
 
 export const STUDIO_TOOL_NAMES = [
-  STUDIO_INSPECT_WORKSPACE_TOOL_NAME,
-  STUDIO_READ_LAYER_TOOL_NAME,
-  STUDIO_UPSERT_LAYER_TOOL_NAME,
-  STUDIO_DESIGN_FRONTEND_TOOL_NAME,
+  STUDIO_LIST_FILES_TOOL_NAME,
+  STUDIO_READ_FILE_TOOL_NAME,
+  STUDIO_WRITE_FILE_TOOL_NAME,
+  STUDIO_EDIT_FILE_TOOL_NAME,
+  STUDIO_MOVE_FILE_TOOL_NAME,
+  STUDIO_DELETE_FILE_TOOL_NAME,
+  STUDIO_GREP_FILES_TOOL_NAME,
+  STUDIO_CREATE_PROJECT_TOOL_NAME,
+  STUDIO_VALIDATE_PROJECT_TOOL_NAME,
   STUDIO_TEST_MECHANIC_TOOL_NAME,
-  STUDIO_DELETE_LAYER_TOOL_NAME,
   STUDIO_GENERATE_IMAGE_TOOL_NAME,
 ] as const;
 
 export type StudioToolName = (typeof STUDIO_TOOL_NAMES)[number];
 
-const MIN_HUD_HEIGHT_PX = 120;
-const MAX_HUD_HEIGHT_PX = 720;
+export interface StudioFileDiffHunk {
+  readonly path: string;
+  readonly oldText: string | null;
+  readonly newText: string;
+}
+
+type StudioImageMediaType = 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif';
+
 const FORBIDDEN_KEYS: ReadonlySet<string> = new Set(['__proto__', 'prototype', 'constructor']);
-const CAS_URI_SCAN_PATTERN = /cas:\/\/sha256\/([A-Za-z0-9_-]+)/gi;
-const HEX_SHA256_PATTERN = /^[0-9a-f]{64}$/i;
+const READONLY_BUILTIN_MODULE_IDS: ReadonlySet<string> = new Set(['frame-narrative-immunity']);
+const DEFAULT_READ_MAX_LINES = 400;
+const HARD_READ_MAX_LINES = 800;
+const MAX_DIFF_PREVIEW_CHARS = 4_000;
+const MAX_GREP_MATCHES = 100;
 
 export interface StudioToolsDeps {
   readonly assets: VirtualismAssetsServiceFace;
@@ -89,15 +98,20 @@ export interface StudioToolsDeps {
   readonly sandboxRunner: SandboxScriptRunner;
   readonly imageGen?: VirtualismImageGenFace;
   readonly getImageGen?: () => VirtualismImageGenFace | undefined;
+  readonly getAttachments?: () => unknown;
 }
 
 export interface StudioToolsBundle {
-  readonly inspectWorkspaceTool: ToolDefinition;
-  readonly readLayerTool: ToolDefinition;
-  readonly upsertLayerTool: ToolDefinition;
-  readonly designFrontendTool: ToolDefinition;
+  readonly listFilesTool: ToolDefinition;
+  readonly readFileTool: ToolDefinition;
+  readonly writeFileTool: ToolDefinition;
+  readonly editFileTool: ToolDefinition;
+  readonly moveFileTool: ToolDefinition;
+  readonly deleteFileTool: ToolDefinition;
+  readonly grepFilesTool: ToolDefinition;
+  readonly createProjectTool: ToolDefinition;
+  readonly validateProjectTool: ToolDefinition;
   readonly testMechanicTool: ToolDefinition;
-  readonly deleteLayerTool: ToolDefinition;
   readonly generateImageTool: ToolDefinition;
   readonly toolRegistry: Pick<ToolRegistry, 'get' | 'getAll'>;
 }
@@ -161,72 +175,10 @@ function isAgentScope(scope: ToolViewerScope): scope is Pick<Agent, 'session'> {
 }
 
 function isStudioScopeAllowed(deps: Readonly<StudioToolsDeps>, scope: ToolViewerScope): boolean {
-  // Unscoped lookup (e.g. dsh-system-prompt known tool inspection) exposes all studio tools.
   if (!isAgentScope(scope)) {
     return true;
   }
   return deps.prompts.isStudioSession(scope.session);
-}
-
-function mergeJsonObjectRfc7396(
-  base: Readonly<JsonObject>,
-  patch: Readonly<JsonObject>,
-): JsonObject {
-  const next: Record<string, JsonValue> = {};
-  for (const [k, v] of Object.entries(base)) {
-    if (!FORBIDDEN_KEYS.has(k) && Object.hasOwn(base, k)) {
-      next[k] = v;
-    }
-  }
-  for (const [k, v] of Object.entries(patch)) {
-    if (FORBIDDEN_KEYS.has(k) || !Object.hasOwn(patch, k)) {
-      continue;
-    }
-    if (v === null) {
-      delete next[k];
-      continue;
-    }
-    if (isPlainObject(v)) {
-      const prev = next[k];
-      const baseChild: JsonObject = isPlainObject(prev) ? prev : {};
-      next[k] = mergeJsonObjectRfc7396(baseChild, v);
-    } else {
-      next[k] = v;
-    }
-  }
-  return next;
-}
-
-/**
- * Merges an incremental `initialStateMerge` patch while preserving explicit `null` tombstones
- * (which remain load-bearing in `LayerMonoid` state folding to remove inherited keys).
- */
-function mergeStateDefaultsPreservingNulls(
-  base: Readonly<JsonObject>,
-  patch: Readonly<JsonObject>,
-): JsonObject {
-  const next: Record<string, JsonValue> = {};
-  for (const [k, v] of Object.entries(base)) {
-    if (!FORBIDDEN_KEYS.has(k) && Object.hasOwn(base, k)) {
-      next[k] = v;
-    }
-  }
-  for (const [k, v] of Object.entries(patch)) {
-    if (FORBIDDEN_KEYS.has(k) || !Object.hasOwn(patch, k)) {
-      continue;
-    }
-    if (isPlainObject(v)) {
-      const prev = next[k];
-      if (isPlainObject(prev)) {
-        next[k] = mergeStateDefaultsPreservingNulls(prev, v);
-      } else {
-        next[k] = v;
-      }
-    } else {
-      next[k] = v;
-    }
-  }
-  return next;
 }
 
 function formatErrorResponse(
@@ -250,6 +202,46 @@ function handleCaughtError(err: unknown, fallbackCode: string): MutableJsonObjec
     return formatErrorResponse(fallbackCode, err.message);
   }
   return formatErrorResponse(fallbackCode, String(err));
+}
+
+function isRasterImageMediaType(mimeType: string): mimeType is StudioImageMediaType {
+  return (
+    mimeType === 'image/png' ||
+    mimeType === 'image/jpeg' ||
+    mimeType === 'image/webp' ||
+    mimeType === 'image/gif'
+  );
+}
+
+function isImageAttachmentRef(value: unknown): value is ImageBlock['attachment'] {
+  return (
+    isPlainObject(value) &&
+    typeof value['attachmentId'] === 'string' &&
+    typeof value['mediaType'] === 'string'
+  );
+}
+
+async function saveRasterImageAttachment(
+  rawAttachments: unknown,
+  bytes: Uint8Array,
+  mimeType: StudioImageMediaType,
+  name: string,
+): Promise<ImageBlock['attachment'] | undefined> {
+  if (typeof rawAttachments !== 'object' || rawAttachments === null) {
+    return undefined;
+  }
+  const saveImagesFn: unknown = Reflect.get(rawAttachments, 'saveImages');
+  if (typeof saveImagesFn !== 'function') {
+    return undefined;
+  }
+  const result: unknown = await Reflect.apply(saveImagesFn, rawAttachments, [
+    [{ data: bytes, mediaType: mimeType, name }],
+  ]);
+  if (!Array.isArray(result)) {
+    return undefined;
+  }
+  const first: unknown = result[0];
+  return isImageAttachmentRef(first) ? first : undefined;
 }
 
 export interface FoldedCompositionSummary {
@@ -292,6 +284,7 @@ export interface FoldedCompositionSummary {
         readonly mode: SandboxUiLayoutMode;
         readonly title?: string;
         readonly heightPx?: number;
+        readonly entryPath?: string;
         readonly htmlBytes: number;
       }
     | { readonly present: false };
@@ -352,6 +345,9 @@ export function summarizeFoldedComposition(
             ...(folded.sandboxUi.heightPx !== undefined
               ? { heightPx: folded.sandboxUi.heightPx }
               : {}),
+            ...(folded.sandboxUi.entryPath !== undefined
+              ? { entryPath: folded.sandboxUi.entryPath }
+              : {}),
             htmlBytes: Buffer.byteLength(folded.sandboxUi.html, 'utf8'),
           }
         : { present: false },
@@ -359,144 +355,346 @@ export function summarizeFoldedComposition(
   };
 }
 
-function summarizeLayerListEntry(layer: Readonly<PromptLayerDef>): MutableJsonObject {
-  const inspection = inspectLayerPrimitives(layer);
-  const sandboxUi = layer.sandboxUi;
-  return toMutableJsonObject({
-    id: layer.id,
-    title: layer.title,
-    version: layer.version,
-    kind: layer.kind ?? (isTopLevelProject(layer) ? 'vrecipe' : 'vlayer'),
-    ...(layer.ownerProjectId !== undefined ? { ownerProjectId: layer.ownerProjectId } : {}),
-    ...(layer.summary !== undefined ? { summary: layer.summary } : {}),
-    ...(layer.folder !== undefined ? { folder: layer.folder } : {}),
-    ...(layer.tags !== undefined ? { tags: [...layer.tags] } : {}),
-    ...(layer.includes !== undefined && layer.includes.length > 0
-      ? { includes: [...layer.includes] }
-      : {}),
-    hasSandboxUi: inspection.hasSandboxUi,
-    ...(sandboxUi !== undefined && sandboxUi !== null
-      ? { sandboxUiMode: sandboxUi.mode ?? 'hud' }
-      : {}),
-    primitiveCounts: inspection.counts,
-  });
+interface ResolvedWorkspaceUnitTarget {
+  readonly scope: WorkspaceScope;
+  readonly ownerId: LayerId;
 }
 
-function normalizeSectionPatchInput(raw: unknown): unknown {
-  if (raw === null || !isPlainObject(raw)) {
-    return raw;
-  }
-  const normalized: Record<string, unknown> = { ...raw };
-  if (normalized['content'] === undefined && typeof normalized['body'] === 'string') {
-    normalized['content'] = normalized['body'];
-    delete normalized['body'];
-  }
-  return normalized;
+interface ResolvedWorkspacePathTarget extends ResolvedWorkspaceUnitTarget {
+  readonly relPath?: WorkspaceRelPath;
+  readonly displayPath: string;
 }
 
-function normalizeTriggerPatchInput(raw: unknown): unknown {
-  if (raw === null || !isPlainObject(raw)) {
-    return raw;
-  }
-  const normalized: Record<string, unknown> = { ...raw };
-  if (normalized['anchors'] === undefined && Array.isArray(normalized['keywords'])) {
-    normalized['anchors'] = normalized['keywords'];
-    delete normalized['keywords'];
-  }
-  if (normalized['channel'] === undefined && typeof normalized['injectionKind'] === 'string') {
-    normalized['channel'] = normalized['injectionKind'];
-    delete normalized['injectionKind'];
-  }
-  if (normalized['cue'] === undefined && typeof normalized['semanticQuery'] === 'string') {
-    normalized['cue'] = normalized['semanticQuery'];
-    delete normalized['semanticQuery'];
-  }
-  if (
-    normalized['lifecycle'] === undefined &&
-    (normalized['stickyTurns'] !== undefined || normalized['cooldownTurns'] !== undefined)
-  ) {
-    const lifecycle: Record<string, unknown> = {};
-    if (normalized['stickyTurns'] !== undefined) {
-      lifecycle['stickyTurns'] = normalized['stickyTurns'];
-      delete normalized['stickyTurns'];
+function inferUnitScopeForLayer(
+  assets: VirtualismAssetsServiceFace,
+  layerId: LayerId,
+): ResolvedWorkspaceUnitTarget | undefined {
+  if (assets.getWorkspaceSnapshot !== undefined) {
+    const projectSnap = assets.getWorkspaceSnapshot('project', layerId);
+    if (projectSnap !== undefined) {
+      return { scope: 'project', ownerId: layerId };
     }
-    if (normalized['cooldownTurns'] !== undefined) {
-      lifecycle['cooldownTurns'] = normalized['cooldownTurns'];
-      delete normalized['cooldownTurns'];
+    const moduleSnap = assets.getWorkspaceSnapshot('module', layerId);
+    if (moduleSnap !== undefined) {
+      return { scope: 'module', ownerId: layerId };
     }
-    normalized['lifecycle'] = lifecycle;
-  }
-  return normalized;
-}
-
-function normalizeStatePatchInput(raw: unknown): unknown {
-  if (!isPlainObject(raw)) {
-    return raw;
-  }
-  const normalized: Record<string, unknown> = { ...raw };
-  if (normalized['fieldsPatch'] === undefined && isPlainObject(normalized['fields'])) {
-    normalized['fieldsPatch'] = normalized['fields'];
-    delete normalized['fields'];
-  }
-  if (normalized['initialStateMerge'] === undefined && isPlainObject(normalized['defaults'])) {
-    normalized['initialStateMerge'] = normalized['defaults'];
-    delete normalized['defaults'];
-  }
-  return normalized;
-}
-
-function normalizeScriptPatchInput(scriptKey: string, raw: unknown): unknown {
-  if (raw === null || !isPlainObject(raw)) {
-    return raw;
-  }
-  if (raw['id'] === undefined) {
-    return { ...raw, id: scriptKey };
-  }
-  return raw;
-}
-
-function parseLayerIdList(raw: readonly string[], fieldName: string): readonly LayerId[] {
-  const seen = new Set<LayerId>();
-  const out: LayerId[] = [];
-  for (const entry of raw) {
-    let parsed: LayerId;
-    try {
-      parsed = parseLayerId(entry);
-    } catch (err: unknown) {
-      throw new DomainError('INVALID_LAYER_ID', `Invalid layerId "${entry}" in ${fieldName}`, {
-        cause: err,
-      });
-    }
-    if (!seen.has(parsed)) {
-      seen.add(parsed);
-      out.push(parsed);
-    }
-  }
-  return out;
-}
-
-function findMacroInLayerSections(
-  sections: Readonly<Record<string, LayerSectionPatch | null>> | undefined,
-): { readonly sectionId: string; readonly match: string } | undefined {
-  if (sections === undefined) {
     return undefined;
   }
-  for (const [sectionId, patch] of Object.entries(sections)) {
-    if (patch === null || !Object.hasOwn(sections, sectionId)) {
-      continue;
-    }
-    const contentMatch = findDynamicMacroMatch(patch.content);
-    if (contentMatch !== undefined) {
-      return { sectionId, match: contentMatch };
-    }
-    if (patch.title !== undefined) {
-      const titleMatch = findDynamicMacroMatch(patch.title);
-      if (titleMatch !== undefined) {
-        return { sectionId, match: titleMatch };
+  const layer = assets.getLayer(layerId);
+  if (layer === undefined) {
+    return undefined;
+  }
+  return {
+    scope: isTopLevelProject(layer) ? 'project' : 'module',
+    ownerId: layer.id,
+  };
+}
+
+function resolveDefaultUnitTarget(
+  deps: Readonly<StudioToolsDeps>,
+  agent: Agent | undefined,
+): ResolvedWorkspaceUnitTarget | undefined {
+  const sessionState =
+    agent !== undefined ? deps.prompts.studioSessionStateOf(agent.session) : null;
+  if (sessionState?.activeProjectId !== undefined) {
+    const activeTarget = inferUnitScopeForLayer(deps.assets, sessionState.activeProjectId);
+    if (activeTarget !== undefined) {
+      // Allow editing a shared module directly when the creator explicitly focused a module without activeProjectId match.
+      if (
+        sessionState.focusedLayerId !== undefined &&
+        sessionState.focusedLayerId !== sessionState.activeProjectId
+      ) {
+        const focusedTarget = inferUnitScopeForLayer(deps.assets, sessionState.focusedLayerId);
+        if (focusedTarget?.scope === 'module') {
+          // Default unprefixed paths still target activeProjectId so project authoring never accidentally mutates shared modules;
+          // shared modules are addressed unambiguously via `@modules/<id>/...` (or when no activeProjectId is set).
+          return activeTarget;
+        }
       }
+      return activeTarget;
+    }
+  }
+  if (sessionState?.focusedLayerId !== undefined) {
+    const focusedTarget = inferUnitScopeForLayer(deps.assets, sessionState.focusedLayerId);
+    if (focusedTarget !== undefined) {
+      return focusedTarget;
     }
   }
   return undefined;
+}
+
+function stripLeadingDotSlash(raw: string): string {
+  let trimmed = raw.trim();
+  while (trimmed.startsWith('./')) {
+    trimmed = trimmed.slice(2);
+  }
+  if (trimmed === '.') {
+    return '';
+  }
+  return trimmed.replace(/\/+$/, '');
+}
+
+function formatWorkspaceDisplayPath(
+  defaultUnit: ResolvedWorkspaceUnitTarget | undefined,
+  target: Readonly<{ scope: WorkspaceScope; ownerId: LayerId; relPath?: WorkspaceRelPath }>,
+): string {
+  const isDefault =
+    defaultUnit !== undefined &&
+    defaultUnit.scope === target.scope &&
+    defaultUnit.ownerId === target.ownerId;
+  const prefix = isDefault
+    ? ''
+    : target.scope === 'module'
+      ? `@modules/${target.ownerId}`
+      : `@projects/${target.ownerId}`;
+  if (target.relPath === undefined) {
+    return prefix.length > 0 ? prefix : '.';
+  }
+  return prefix.length > 0 ? `${prefix}/${target.relPath}` : target.relPath;
+}
+
+/**
+ * Resolves a tool-facing path string into `(scope, ownerId, relPath?)`:
+ * - `""` / `"."` -> root of active workspace unit
+ * - `"ui/style.css"` -> `<activeUnit>/ui/style.css`
+ * - `"@modules/<moduleId>"` or `"@modules/<moduleId>/<relPath>"` -> `modules/<moduleId>/...`
+ * - `"@projects/<projectId>"` or `"@projects/<projectId>/<relPath>"` -> `projects/<projectId>/...`
+ */
+function resolveWorkspacePath(
+  deps: Readonly<StudioToolsDeps>,
+  agent: Agent | undefined,
+  rawPath: string | undefined,
+  options?: Readonly<{ requireRelPath?: boolean }>,
+): ResolvedWorkspacePathTarget {
+  const defaultUnit = resolveDefaultUnitTarget(deps, agent);
+  const cleaned = stripLeadingDotSlash(rawPath ?? '');
+
+  if (cleaned.startsWith('@modules/') || cleaned.startsWith('@projects/')) {
+    const isMod = cleaned.startsWith('@modules/');
+    const scope: WorkspaceScope = isMod ? 'module' : 'project';
+    const rest = cleaned.slice(isMod ? '@modules/'.length : '@projects/'.length);
+    const slashIdx = rest.indexOf('/');
+    const rawOwner = (slashIdx >= 0 ? rest.slice(0, slashIdx) : rest).trim();
+    const rawRel = slashIdx >= 0 ? stripLeadingDotSlash(rest.slice(slashIdx + 1)) : '';
+    const ownerId = parseLayerId(rawOwner);
+    if (rawRel.length === 0) {
+      if (options?.requireRelPath === true) {
+        throw new DomainError(
+          'MISSING_FILE_PATH',
+          `Expected a file path inside @${scope}s/${ownerId}/<path>`,
+        );
+      }
+      return {
+        scope,
+        ownerId,
+        displayPath: formatWorkspaceDisplayPath(defaultUnit, { scope, ownerId }),
+      };
+    }
+    const relPath = parseWorkspaceRelPath(rawRel);
+    return {
+      scope,
+      ownerId,
+      relPath,
+      displayPath: formatWorkspaceDisplayPath(defaultUnit, { scope, ownerId, relPath }),
+    };
+  }
+
+  if (cleaned.startsWith('@')) {
+    throw new DomainError(
+      'INVALID_WORKSPACE_PREFIX',
+      `Unsupported workspace prefix in "${cleaned}". Use relative paths (e.g. "ui/index.html"), "@modules/<id>/<path>", or "@projects/<id>/<path>".`,
+    );
+  }
+
+  if (defaultUnit === undefined) {
+    throw new DomainError(
+      'NO_ACTIVE_PROJECT',
+      'No active project is focused in this Studio session. Call studio_create_project first, or specify an explicit "@projects/<id>/<path>" or "@modules/<id>/<path>" target.',
+    );
+  }
+
+  if (cleaned.length === 0) {
+    if (options?.requireRelPath === true) {
+      throw new DomainError(
+        'MISSING_FILE_PATH',
+        'A non-empty workspace relative file path is required',
+      );
+    }
+    return {
+      ...defaultUnit,
+      displayPath: '.',
+    };
+  }
+
+  const relPath = parseWorkspaceRelPath(cleaned);
+  return {
+    ...defaultUnit,
+    relPath,
+    displayPath: relPath,
+  };
+}
+
+function assertWritableWorkspaceUnit(target: ResolvedWorkspaceUnitTarget): void {
+  if (target.scope === 'module' && READONLY_BUILTIN_MODULE_IDS.has(target.ownerId)) {
+    throw new DomainError(
+      'READONLY_BUILTIN_MODULE',
+      `Built-in standard library module "${target.ownerId}" is read-only. Override its sections or triggers inside your project instead.`,
+    );
+  }
+}
+
+function assertWorkspaceApiSupported(
+  assets: VirtualismAssetsServiceFace,
+): asserts assets is VirtualismAssetsServiceFace &
+  Required<
+    Pick<
+      VirtualismAssetsServiceFace,
+      | 'getWorkspaceSnapshot'
+      | 'readWorkspaceFile'
+      | 'writeWorkspaceTextFile'
+      | 'createWorkspaceDirectory'
+      | 'moveWorkspaceEntry'
+      | 'deleteWorkspaceEntry'
+      | 'createWorkspaceUnit'
+    >
+  > {
+  if (
+    assets.getWorkspaceSnapshot === undefined ||
+    assets.readWorkspaceFile === undefined ||
+    assets.writeWorkspaceTextFile === undefined ||
+    assets.createWorkspaceDirectory === undefined ||
+    assets.moveWorkspaceEntry === undefined ||
+    assets.deleteWorkspaceEntry === undefined ||
+    assets.createWorkspaceUnit === undefined
+  ) {
+    throw new DomainError(
+      'WORKSPACE_API_UNAVAILABLE',
+      'Assets service does not expose file-first workspace primitives',
+    );
+  }
+}
+
+function flattenTreeEntries(
+  nodes: readonly WorkspaceEntryNode[],
+  subPrefix?: WorkspaceRelPath,
+): readonly {
+  readonly relPath: WorkspaceRelPath;
+  readonly kind: 'file' | 'directory';
+  readonly role?: string;
+  readonly sizeBytes?: number;
+}[] {
+  const out: Array<{
+    readonly relPath: WorkspaceRelPath;
+    readonly kind: 'file' | 'directory';
+    readonly role?: string;
+    readonly sizeBytes?: number;
+  }> = [];
+
+  const visit = (list: readonly WorkspaceEntryNode[]) => {
+    for (const node of list) {
+      const matchesPrefix =
+        subPrefix === undefined ||
+        node.relPath === subPrefix ||
+        node.relPath.startsWith(`${subPrefix}/`);
+      if (matchesPrefix) {
+        out.push({
+          relPath: node.relPath,
+          kind: node.kind,
+          ...(node.kind === 'file' ? { role: node.role, sizeBytes: node.sizeBytes } : {}),
+        });
+      }
+      if (node.kind === 'directory') {
+        visit(node.children);
+      }
+    }
+  };
+  visit(nodes);
+  return out;
+}
+
+function splitLinesNormalized(text: string): readonly string[] {
+  const normalized = text.replace(/\r\n/g, '\n');
+  if (normalized.length === 0) {
+    return [];
+  }
+  const lines = normalized.split('\n');
+  if (lines[lines.length - 1] === '') {
+    lines.pop();
+  }
+  return lines;
+}
+
+function countLineDelta(
+  oldText: string | null,
+  newText: string,
+): { readonly addedLines: number; readonly removedLines: number } {
+  const oldLines = oldText !== null ? splitLinesNormalized(oldText) : [];
+  const newLines = splitLinesNormalized(newText);
+  if (oldText === null) {
+    return { addedLines: newLines.length, removedLines: 0 };
+  }
+  // Fast prefix + suffix trim for exact line delta accounting
+  let start = 0;
+  while (
+    start < oldLines.length &&
+    start < newLines.length &&
+    oldLines[start] === newLines[start]
+  ) {
+    start += 1;
+  }
+  let oldEnd = oldLines.length - 1;
+  let newEnd = newLines.length - 1;
+  while (oldEnd >= start && newEnd >= start && oldLines[oldEnd] === newLines[newEnd]) {
+    oldEnd -= 1;
+    newEnd -= 1;
+  }
+  return {
+    removedLines: Math.max(0, oldEnd - start + 1),
+    addedLines: Math.max(0, newEnd - start + 1),
+  };
+}
+
+function clampDiffPreviewText(text: string): string {
+  if (text.length <= MAX_DIFF_PREVIEW_CHARS) {
+    return text;
+  }
+  return `${text.slice(0, MAX_DIFF_PREVIEW_CHARS)}\n... [diff preview truncated]`;
+}
+
+function buildWindowedEditDiffHunk(
+  displayPath: string,
+  fullBefore: string,
+  matchIndex: number,
+  oldChunk: string,
+  newChunk: string,
+): StudioFileDiffHunk {
+  const normalizedBefore = fullBefore.replace(/\r\n/g, '\n');
+  const beforeLines = normalizedBefore.split('\n');
+  const prefix = normalizedBefore.slice(0, matchIndex);
+  const startLineIdx = prefix.split('\n').length - 1;
+  const oldChunkLineCount = oldChunk.replace(/\r\n/g, '\n').split('\n').length;
+  const ctxStart = Math.max(0, startLineIdx - 3);
+  const ctxEnd = Math.min(beforeLines.length, startLineIdx + oldChunkLineCount + 3);
+  const contextPre = beforeLines.slice(ctxStart, startLineIdx).join('\n');
+  const contextPost = beforeLines.slice(startLineIdx + oldChunkLineCount, ctxEnd).join('\n');
+
+  const joinParts = (mid: string): string => {
+    const parts: string[] = [];
+    if (contextPre.length > 0) {
+      parts.push(contextPre);
+    }
+    parts.push(mid);
+    if (contextPost.length > 0) {
+      parts.push(contextPost);
+    }
+    return clampDiffPreviewText(parts.join('\n'));
+  };
+
+  return {
+    path: displayPath,
+    oldText: joinParts(oldChunk.replace(/\r\n/g, '\n')),
+    newText: joinParts(newChunk.replace(/\r\n/g, '\n')),
+  };
 }
 
 function findMacroInFoldedSections(
@@ -511,6 +709,32 @@ function findMacroInFoldedSections(
       const titleMatch = findDynamicMacroMatch(section.title);
       if (titleMatch !== undefined) {
         return { sectionId: section.id, match: titleMatch };
+      }
+    }
+  }
+  return undefined;
+}
+
+function findMacroInCompiledLayers(
+  layers: readonly PromptLayerDef[],
+): { readonly sectionId: string; readonly match: string } | undefined {
+  for (const layer of layers) {
+    if (layer.sections === undefined) {
+      continue;
+    }
+    for (const [sectionId, patch] of Object.entries(layer.sections)) {
+      if (patch === null || !Object.hasOwn(layer.sections, sectionId)) {
+        continue;
+      }
+      const m1 = findDynamicMacroMatch(patch.content);
+      if (m1 !== undefined) {
+        return { sectionId, match: m1 };
+      }
+      if (patch.title !== undefined) {
+        const m2 = findDynamicMacroMatch(patch.title);
+        if (m2 !== undefined) {
+          return { sectionId, match: m2 };
+        }
       }
     }
   }
@@ -535,20 +759,18 @@ function extractActorsFromFolded(
   return out;
 }
 
-function hasInheritedSandboxUi(
-  layer: Readonly<PromptLayerDef>,
-  assets: VirtualismAssetsServiceFace,
-): boolean {
-  const includes = layer.includes;
-  if (includes === undefined || includes.length === 0) {
-    return false;
-  }
-  try {
-    const baseLinearized = linearizeLayerIncludes(includes, (id) => assets.getLayer(id));
-    return foldLayerStack(baseLinearized).sandboxUi !== undefined;
-  } catch {
-    return false;
-  }
+function slugifyTitleToLayerId(title: string): LayerId {
+  const ascii = title
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48);
+  const candidate =
+    ascii.length > 0 && /^[a-z0-9]/.test(ascii)
+      ? ascii
+      : `project-${Date.now().toString(36).slice(-6)}`;
+  return parseLayerId(candidate);
 }
 
 const STUDIO_OUTPUT_SPEC = {
@@ -559,998 +781,1105 @@ const STUDIO_OUTPUT_SPEC = {
       ok: { type: 'boolean', required: true },
     },
   },
-  render: (_args: unknown, value: unknown) => [
-    { type: 'text' as const, text: JSON.stringify(value) },
-  ],
+  render: (_args: unknown, value: unknown): ContentBlock[] => {
+    if (isPlainObject(value)) {
+      const attachmentCandidate = value['imageAttachment'];
+      const llmCopy: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(value)) {
+        if (k === 'imageAttachment') {
+          continue;
+        }
+        llmCopy[k] = v;
+      }
+      const blocks: ContentBlock[] = [{ type: 'text', text: JSON.stringify(llmCopy) }];
+      if (isImageAttachmentRef(attachmentCandidate)) {
+        blocks.push({ type: 'image', attachment: attachmentCandidate });
+      }
+      return blocks;
+    }
+    return [{ type: 'text', text: JSON.stringify(value) }];
+  },
 } as const;
 
 /**
- * Creates the 6 scoped Studio Architect tools and their scope-gated `ToolRegistry`.
- * Story Play sessions never observe any `studio_*` tools; Studio Agent sessions observe all 6.
+ * Creates the 11 workspace-jailed Studio Architect Coding-Agent tools and their scope-gated `ToolRegistry`.
+ * Story Play sessions never observe any `studio_*` tools; Studio Agent sessions observe all 11.
  */
 export function createStudioTools(deps: Readonly<StudioToolsDeps>): StudioToolsBundle {
-  const inspectWorkspaceTool = defineTool({
-    name: STUDIO_INSPECT_WORKSPACE_TOOL_NAME,
+  const listFilesTool = defineTool({
+    name: STUDIO_LIST_FILES_TOOL_NAME,
     description:
-      'Inspect the current Virtualism Studio workspace: lists playable projects (vrecipe), project-local layers, shared library layers, indexed CAS media assets, and (when an active project is present) its folded composition summary.',
+      'List files and directories inside the active project workspace (e.g. ".", "ui", "assets"), inside a shared module ("@modules/<moduleId>"), or list all workspace projects ("@projects") / shared modules ("@modules").',
     parameters: {
-      includeMedia: {
-        type: 'boolean',
-        description:
-          'Include indexed CAS media assets with their exact cas://sha256/<64-hex> URIs (default: true).',
-      },
-      activeProjectId: {
+      path: {
         type: 'string',
         description:
-          'Optional project or layer ID to fold and summarize; defaults to the Studio session activeProjectId.',
+          'Optional relative directory path (default "."), "@modules" to list shared library modules, "@modules/<id>" to inspect a module file tree, or "@projects" to list all projects.',
       },
     },
     output: STUDIO_OUTPUT_SPEC,
     async execute(args, exec) {
       exec.signal.throwIfAborted();
       try {
+        assertWorkspaceApiSupported(deps.assets);
+        const raw = stripLeadingDotSlash(args.path ?? '');
         const sessionState =
           exec.agent !== undefined ? deps.prompts.studioSessionStateOf(exec.agent.session) : null;
-        const allLayers = deps.assets.listLayers();
 
-        const projects: MutableJsonObject[] = [];
-        const projectLocalLayers: MutableJsonObject[] = [];
-        const libraryLayers: MutableJsonObject[] = [];
-
-        for (const layer of allLayers) {
-          if (isProjectLocalLayer(layer)) {
-            projectLocalLayers.push(summarizeLayerListEntry(layer));
-          } else if (isTopLevelProject(layer)) {
-            projects.push(summarizeLayerListEntry(layer));
-          } else if (isSharedLibraryLayer(layer)) {
-            libraryLayers.push(summarizeLayerListEntry(layer));
-          } else {
-            libraryLayers.push(summarizeLayerListEntry(layer));
-          }
-        }
-
-        const mediaAssets =
-          args.includeMedia !== false && deps.assets.listMediaAssets !== undefined
-            ? await deps.assets.listMediaAssets(exec.signal)
-            : [];
-        exec.signal.throwIfAborted();
-
-        const targetProjectId: LayerId | undefined =
-          args.activeProjectId !== undefined
-            ? parseLayerId(args.activeProjectId)
-            : sessionState?.activeProjectId;
-
-        let activeProjectFolded: FoldedCompositionSummary | undefined;
-        let activeProjectError: string | undefined;
-        if (targetProjectId !== undefined && deps.assets.getLayer(targetProjectId) !== undefined) {
-          try {
-            const linearized = linearizeLayerIncludes([targetProjectId], (id) =>
-              deps.assets.getLayer(id),
+        if (raw === '@modules' || raw === '@projects') {
+          const wantProjects = raw === '@projects';
+          const units = deps.assets
+            .listLayers()
+            .filter((layer) =>
+              wantProjects ? isTopLevelProject(layer) : !isTopLevelProject(layer),
+            )
+            .map((layer) =>
+              toMutableJsonObject({
+                id: layer.id,
+                title: layer.title,
+                version: layer.version,
+                scope: wantProjects ? 'project' : 'module',
+                ...(layer.summary !== undefined ? { summary: layer.summary } : {}),
+                ...(layer.includes !== undefined && layer.includes.length > 0
+                  ? { includes: [...layer.includes] }
+                  : {}),
+              }),
             );
-            activeProjectFolded = summarizeFoldedComposition(foldLayerStack(linearized));
-          } catch (err: unknown) {
-            activeProjectError = err instanceof Error ? err.message : String(err);
-          }
+          return {
+            ok: true,
+            scope: wantProjects ? 'projects-catalog' : 'modules-catalog',
+            units,
+          };
         }
 
+        const defaultUnit = resolveDefaultUnitTarget(deps, exec.agent);
+        if (
+          defaultUnit === undefined &&
+          !raw.startsWith('@modules/') &&
+          !raw.startsWith('@projects/')
+        ) {
+          const allLayers = deps.assets.listLayers();
+          return {
+            ok: true,
+            activeProjectId: null,
+            projects: allLayers
+              .filter((l) => isTopLevelProject(l))
+              .map((l) => toMutableJsonObject({ id: l.id, title: l.title, version: l.version })),
+            modules: allLayers
+              .filter((l) => !isTopLevelProject(l))
+              .map((l) => toMutableJsonObject({ id: l.id, title: l.title, version: l.version })),
+          };
+        }
+
+        const resolved = resolveWorkspacePath(deps, exec.agent, raw);
+        const snapshot = deps.assets.getWorkspaceSnapshot(resolved.scope, resolved.ownerId);
+        if (snapshot === undefined) {
+          return formatErrorResponse(
+            'WORKSPACE_UNIT_NOT_FOUND',
+            `Workspace ${resolved.scope} "${resolved.ownerId}" was not found`,
+          );
+        }
+
+        const entries = flattenTreeEntries(snapshot.tree, resolved.relPath);
         return {
           ok: true,
-          workspaceContext: toMutableJsonObject({
-            ...(sessionState?.activeProjectId !== undefined
-              ? { activeProjectId: sessionState.activeProjectId }
-              : {}),
-            ...(sessionState?.focusedLayerId !== undefined
-              ? { focusedLayerId: sessionState.focusedLayerId }
-              : {}),
-          }),
-          projects,
-          projectLocalLayers,
-          libraryLayers,
-          ...(args.includeMedia !== false
-            ? {
-                mediaAssets: mediaAssets.map((asset) =>
-                  toMutableJsonObject({
-                    sha256: asset.sha256,
-                    uri: asset.uri,
-                    mimeType: asset.mimeType,
-                    sizeBytes: asset.sizeBytes,
-                    label: asset.label,
-                    tags: [...asset.tags],
-                  }),
-                ),
-              }
+          scope: resolved.scope,
+          ownerId: resolved.ownerId,
+          ...(sessionState?.activeProjectId !== undefined
+            ? { activeProjectId: sessionState.activeProjectId }
             : {}),
-          ...(activeProjectFolded !== undefined
-            ? {
-                activeProjectFolded: toMutableJsonObject({
-                  projectId: targetProjectId,
-                  ...activeProjectFolded,
-                }),
-              }
+          path: resolved.displayPath,
+          entries: toMutableJsonValue(entries),
+          diagnosticsCount: snapshot.diagnostics.length,
+          ...(snapshot.diagnostics.length > 0
+            ? { diagnostics: toMutableJsonValue(snapshot.diagnostics) }
             : {}),
-          ...(activeProjectError !== undefined ? { activeProjectError } : {}),
         };
       } catch (err: unknown) {
-        return handleCaughtError(err, 'INSPECT_WORKSPACE_FAILED');
+        return handleCaughtError(err, 'LIST_FILES_FAILED');
       }
     },
   });
 
-  const readLayerTool = defineTool({
-    name: STUDIO_READ_LAYER_TOOL_NAME,
+  const readFileTool = defineTool({
+    name: STUDIO_READ_FILE_TOOL_NAME,
     description:
-      'Read the complete PromptLayerDef JSON for a specific project (vrecipe) or layer (vlayer), along with its linearized & folded composition summary.',
+      'Read a file from the active project workspace (e.g. "project.yaml", "ui/index.html", "ui/style.css", "ui/stage.js", "cast/hero.yaml", "assets/portraits/hero.webp") or a shared module ("@modules/<id>/..."). Returns 1-based numbered lines for text files, and attaches multimodal image vision blocks for raster images.',
     parameters: {
-      layerId: {
+      path: {
         type: 'string',
         required: true,
-        description: 'Target layer or project slug ID (e.g. "fantasy-tavern").',
+        description:
+          'Workspace-relative file path (e.g. "ui/stage.js" or "@modules/frame-narrative-immunity/layer.yaml").',
       },
-      includeFolded: {
-        type: 'boolean',
-        description: 'Also linearize includes and return foldedSummary (default: true).',
+      startLine: {
+        type: 'integer',
+        description: 'Optional 1-based start line (inclusive, default 1).',
+      },
+      endLine: {
+        type: 'integer',
+        description: `Optional 1-based end line (inclusive, max ${HARD_READ_MAX_LINES} lines per read).`,
       },
     },
     output: STUDIO_OUTPUT_SPEC,
     async execute(args, exec) {
       exec.signal.throwIfAborted();
       try {
-        const layerId = parseLayerId(args.layerId);
-        const layer = deps.assets.getLayer(layerId);
-        if (layer === undefined) {
-          return formatErrorResponse('LAYER_NOT_FOUND', `Layer "${layerId}" was not found`);
+        assertWorkspaceApiSupported(deps.assets);
+        const target = resolveWorkspacePath(deps, exec.agent, args.path, { requireRelPath: true });
+        if (target.relPath === undefined) {
+          return formatErrorResponse('MISSING_FILE_PATH', 'File path is required');
         }
 
-        let foldedSummary: FoldedCompositionSummary | undefined;
-        let foldedError: string | undefined;
-        if (args.includeFolded !== false) {
+        if (isBinaryMediaPath(target.relPath)) {
+          const assetUri = formatWorkspaceAssetUri(target.scope, target.ownerId, target.relPath);
+          const blob =
+            deps.assets.readAsset !== undefined
+              ? await deps.assets.readAsset(assetUri, exec.signal)
+              : undefined;
+          exec.signal.throwIfAborted();
+          if (blob === undefined) {
+            return formatErrorResponse(
+              'FILE_NOT_FOUND',
+              `Media file "${target.displayPath}" was not found`,
+            );
+          }
+
+          let imageAttachment: ImageBlock['attachment'] | undefined;
+          if (isRasterImageMediaType(blob.mimeType)) {
+            try {
+              imageAttachment = await saveRasterImageAttachment(
+                deps.getAttachments?.(),
+                blob.bytes,
+                blob.mimeType,
+                target.relPath,
+              );
+              exec.signal.throwIfAborted();
+            } catch (err: unknown) {
+              if (exec.signal.aborted) {
+                throw err;
+              }
+            }
+          }
+
+          return {
+            ok: true,
+            kind: 'binary',
+            path: target.displayPath,
+            scope: target.scope,
+            ownerId: target.ownerId,
+            relPath: target.relPath,
+            uri: assetUri,
+            mimeType: blob.mimeType,
+            sizeBytes: blob.bytes.byteLength,
+            attachedAsImage: imageAttachment !== undefined,
+            ...(imageAttachment !== undefined
+              ? { imageAttachment: toMutableJsonValue(imageAttachment) }
+              : {}),
+          };
+        }
+
+        const fileRes = await deps.assets.readWorkspaceFile(
+          target.scope,
+          target.ownerId,
+          target.relPath,
+          exec.signal,
+        );
+        exec.signal.throwIfAborted();
+
+        if (fileRes.kind === 'binary') {
+          return {
+            ok: true,
+            kind: 'binary',
+            path: target.displayPath,
+            scope: target.scope,
+            ownerId: target.ownerId,
+            relPath: target.relPath,
+            uri: fileRes.assetUri,
+            mimeType: fileRes.mimeType,
+            sizeBytes: fileRes.sizeBytes,
+          };
+        }
+
+        const allLines = fileRes.content.replace(/\r\n/g, '\n').split('\n');
+        const totalLines = allLines.length;
+        const startLine = Math.max(1, args.startLine ?? 1);
+        const requestedEnd =
+          args.endLine ?? Math.min(totalLines, startLine + DEFAULT_READ_MAX_LINES - 1);
+        const endLine = Math.min(
+          totalLines,
+          Math.max(startLine, Math.min(requestedEnd, startLine + HARD_READ_MAX_LINES - 1)),
+        );
+
+        const slice =
+          startLine <= totalLines ? allLines.slice(startLine - 1, endLine) : ([] as string[]);
+        const numbered = slice.map((line, idx) => `${startLine + idx}: ${line}`).join('\n');
+
+        return {
+          ok: true,
+          kind: 'text',
+          path: target.displayPath,
+          scope: target.scope,
+          ownerId: target.ownerId,
+          relPath: target.relPath,
+          role: fileRes.role,
+          mimeType: fileRes.mimeType,
+          sizeBytes: fileRes.sizeBytes,
+          totalLines,
+          startLine,
+          endLine,
+          truncated: endLine < totalLines,
+          content: numbered,
+        };
+      } catch (err: unknown) {
+        return handleCaughtError(err, 'READ_FILE_FAILED');
+      }
+    },
+  });
+
+  const writeFileTool = defineTool({
+    name: STUDIO_WRITE_FILE_TOOL_NAME,
+    description:
+      'Create a new text file or overwrite an existing text file in the project workspace (e.g. "project.yaml", "state.yaml", "prompts/10-core.md", "lore/entry.md", "cast/actor.yaml", "openings/01-intro.yaml", "tables/items.yaml", "scripts/check.js", "ui/index.html", "ui/style.css", "ui/stage.js", "assets/icon.svg"). Parent folders are created automatically and the live Studio preview hot-reloads immediately.',
+    parameters: {
+      path: {
+        type: 'string',
+        required: true,
+        description:
+          'Target workspace-relative text file path (for existing large files, prefer studio_edit_file for surgical edits).',
+      },
+      content: {
+        type: 'string',
+        required: true,
+        description: 'Complete UTF-8 text content to write to the file.',
+      },
+      overwrite: {
+        type: 'boolean',
+        description:
+          'Whether overwriting an existing file is permitted (default: true). Pass false to fail if the file already exists.',
+      },
+    },
+    output: STUDIO_OUTPUT_SPEC,
+    async execute(args, exec) {
+      exec.signal.throwIfAborted();
+      try {
+        assertWorkspaceApiSupported(deps.assets);
+        const target = resolveWorkspacePath(deps, exec.agent, args.path, { requireRelPath: true });
+        if (target.relPath === undefined) {
+          return formatErrorResponse('MISSING_FILE_PATH', 'File path is required');
+        }
+        assertWritableWorkspaceUnit(target);
+
+        if (isBinaryMediaPath(target.relPath)) {
+          return formatErrorResponse(
+            'BINARY_PATH_FORBIDDEN',
+            `Cannot write text to binary media path "${target.displayPath}". Use studio_generate_image to generate raster images into assets/.`,
+          );
+        }
+
+        const role = classifyWorkspaceFileRole(target.relPath);
+        if (role === 'prompt') {
+          const macroHit = findDynamicMacroMatch(args.content);
+          if (macroHit !== undefined) {
+            return formatErrorResponse(
+              'DYNAMIC_MACRO_FORBIDDEN',
+              `Static Tier-0 prompt file "${target.displayPath}" cannot contain dynamic runtime macro "${macroHit}" (breaks Prefix KV Cache). Put mutable data in state.yaml and conditional rules in lore/*.md.`,
+            );
+          }
+        }
+
+        let priorText: string | null = null;
+        try {
+          const existing = await deps.assets.readWorkspaceFile(
+            target.scope,
+            target.ownerId,
+            target.relPath,
+            exec.signal,
+          );
+          if (existing.kind === 'text') {
+            priorText = existing.content;
+          }
+        } catch {
+          priorText = null;
+        }
+        exec.signal.throwIfAborted();
+
+        if (priorText !== null && args.overwrite === false) {
+          return formatErrorResponse(
+            'FILE_ALREADY_EXISTS',
+            `File "${target.displayPath}" already exists and overwrite=false was set.`,
+          );
+        }
+
+        const writeRes = await deps.assets.writeWorkspaceTextFile(
+          {
+            scope: target.scope,
+            ownerId: target.ownerId,
+            relPath: target.relPath,
+            content: args.content,
+          },
+          exec.signal,
+        );
+        exec.signal.throwIfAborted();
+
+        const compiledMacroHit = findMacroInCompiledLayers(writeRes.snapshot.compiledLayers);
+        if (compiledMacroHit !== undefined) {
+          if (priorText !== null) {
+            await deps.assets.writeWorkspaceTextFile(
+              {
+                scope: target.scope,
+                ownerId: target.ownerId,
+                relPath: target.relPath,
+                content: priorText,
+              },
+              exec.signal,
+            );
+          } else {
+            await deps.assets.deleteWorkspaceEntry(
+              target.scope,
+              target.ownerId,
+              target.relPath,
+              exec.signal,
+            );
+          }
+          return formatErrorResponse(
+            'DYNAMIC_MACRO_FORBIDDEN',
+            `Static section "${compiledMacroHit.sectionId}" cannot contain dynamic macro "${compiledMacroHit.match}". Changes were rolled back.`,
+          );
+        }
+
+        const { addedLines, removedLines } = countLineDelta(priorText, args.content);
+        const diffs: readonly StudioFileDiffHunk[] = [
+          {
+            path: target.displayPath,
+            oldText: priorText !== null ? clampDiffPreviewText(priorText) : null,
+            newText: clampDiffPreviewText(args.content),
+          },
+        ];
+
+        return {
+          ok: true,
+          path: target.displayPath,
+          scope: target.scope,
+          ownerId: target.ownerId,
+          relPath: target.relPath,
+          role,
+          created: priorText === null,
+          addedLines,
+          removedLines,
+          diffs: toMutableJsonValue(diffs),
+          diagnostics: toMutableJsonValue(writeRes.snapshot.diagnostics),
+        };
+      } catch (err: unknown) {
+        return handleCaughtError(err, 'WRITE_FILE_FAILED');
+      }
+    },
+  });
+
+  const editFileTool = defineTool({
+    name: STUDIO_EDIT_FILE_TOOL_NAME,
+    description:
+      'Apply surgical search-and-replace edits to an existing text file in the project workspace without rewriting the entire file. Provide either (oldText, newText) for one edit or edits: [{ oldText, newText }] for multiple edits in one file.',
+    parameters: {
+      path: {
+        type: 'string',
+        required: true,
+        description: 'Workspace-relative path of the existing text file to edit.',
+      },
+      oldText: {
+        type: 'string',
+        description:
+          'Exact existing text snippet to replace (include 2-3 surrounding lines so it matches uniquely). Required unless edits is set.',
+      },
+      newText: {
+        type: 'string',
+        description: 'Replacement text for oldText. Required unless edits is set.',
+      },
+      replaceAll: {
+        type: 'boolean',
+        description: 'Replace every occurrence of oldText instead of requiring a unique match.',
+      },
+      edits: {
+        type: 'array',
+        description:
+          'Optional batch of sequential { oldText, newText, replaceAll? } edits in the same file.',
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            oldText: { type: 'string', required: true },
+            newText: { type: 'string', required: true },
+            replaceAll: { type: 'boolean' },
+          },
+        },
+      },
+    },
+    output: STUDIO_OUTPUT_SPEC,
+    async execute(args, exec) {
+      exec.signal.throwIfAborted();
+      try {
+        assertWorkspaceApiSupported(deps.assets);
+        const target = resolveWorkspacePath(deps, exec.agent, args.path, { requireRelPath: true });
+        if (target.relPath === undefined) {
+          return formatErrorResponse('MISSING_FILE_PATH', 'File path is required');
+        }
+        assertWritableWorkspaceUnit(target);
+
+        const editList: Array<{
+          readonly oldText: string;
+          readonly newText: string;
+          readonly replaceAll: boolean;
+        }> = [];
+
+        if (Array.isArray(args.edits) && args.edits.length > 0) {
+          for (const item of args.edits) {
+            editList.push({
+              oldText: item.oldText,
+              newText: item.newText,
+              replaceAll: item.replaceAll === true,
+            });
+          }
+        } else if (typeof args.oldText === 'string' && typeof args.newText === 'string') {
+          editList.push({
+            oldText: args.oldText,
+            newText: args.newText,
+            replaceAll: args.replaceAll === true,
+          });
+        } else {
+          return formatErrorResponse(
+            'INVALID_EDIT_ARGS',
+            'Provide either (oldText, newText) or a non-empty edits array.',
+          );
+        }
+
+        const currentFile = await deps.assets.readWorkspaceFile(
+          target.scope,
+          target.ownerId,
+          target.relPath,
+          exec.signal,
+        );
+        exec.signal.throwIfAborted();
+
+        if (currentFile.kind !== 'text') {
+          return formatErrorResponse(
+            'BINARY_FILE_NOT_EDITABLE',
+            `File "${target.displayPath}" is a binary asset and cannot be edited as text.`,
+          );
+        }
+
+        const originalContent = currentFile.content;
+        let working = originalContent.replace(/\r\n/g, '\n');
+        const hunks: StudioFileDiffHunk[] = [];
+
+        for (let i = 0; i < editList.length; i += 1) {
+          const step = editList[i];
+          if (step === undefined) {
+            continue;
+          }
+          const needle = step.oldText.replace(/\r\n/g, '\n');
+          const replacement = step.newText.replace(/\r\n/g, '\n');
+          if (needle.length === 0) {
+            return formatErrorResponse(
+              'EMPTY_EDIT_TARGET',
+              `Edit #${i + 1}: oldText must be non-empty. Use studio_write_file to write an empty file.`,
+            );
+          }
+
+          const firstIdx = working.indexOf(needle);
+          if (firstIdx < 0) {
+            const totalLines = working.split('\n').length;
+            return formatErrorResponse(
+              'EDIT_TARGET_NOT_FOUND',
+              `Edit #${i + 1}: oldText was not found in "${target.displayPath}" (${totalLines} lines). Call studio_read_file to inspect exact current lines.`,
+            );
+          }
+
+          if (step.replaceAll) {
+            hunks.push(
+              buildWindowedEditDiffHunk(target.displayPath, working, firstIdx, needle, replacement),
+            );
+            working = working.split(needle).join(replacement);
+          } else {
+            const secondIdx = working.indexOf(needle, firstIdx + needle.length);
+            if (secondIdx >= 0) {
+              return formatErrorResponse(
+                'EDIT_TARGET_AMBIGUOUS',
+                `Edit #${i + 1}: oldText matched multiple locations in "${target.displayPath}". Include more surrounding lines to make oldText unique, or set replaceAll: true.`,
+              );
+            }
+            hunks.push(
+              buildWindowedEditDiffHunk(target.displayPath, working, firstIdx, needle, replacement),
+            );
+            working = `${working.slice(0, firstIdx)}${replacement}${working.slice(firstIdx + needle.length)}`;
+          }
+        }
+
+        const role = classifyWorkspaceFileRole(target.relPath);
+        if (role === 'prompt') {
+          const macroHit = findDynamicMacroMatch(working);
+          if (macroHit !== undefined) {
+            return formatErrorResponse(
+              'DYNAMIC_MACRO_FORBIDDEN',
+              `Static Tier-0 prompt file "${target.displayPath}" cannot contain dynamic runtime macro "${macroHit}".`,
+            );
+          }
+        }
+
+        const writeRes = await deps.assets.writeWorkspaceTextFile(
+          {
+            scope: target.scope,
+            ownerId: target.ownerId,
+            relPath: target.relPath,
+            content: working,
+          },
+          exec.signal,
+        );
+        exec.signal.throwIfAborted();
+
+        const compiledMacroHit = findMacroInCompiledLayers(writeRes.snapshot.compiledLayers);
+        if (compiledMacroHit !== undefined) {
+          await deps.assets.writeWorkspaceTextFile(
+            {
+              scope: target.scope,
+              ownerId: target.ownerId,
+              relPath: target.relPath,
+              content: originalContent,
+            },
+            exec.signal,
+          );
+          return formatErrorResponse(
+            'DYNAMIC_MACRO_FORBIDDEN',
+            `Static section "${compiledMacroHit.sectionId}" cannot contain dynamic macro "${compiledMacroHit.match}". Edit was rolled back.`,
+          );
+        }
+
+        const { addedLines, removedLines } = countLineDelta(originalContent, working);
+
+        return {
+          ok: true,
+          path: target.displayPath,
+          scope: target.scope,
+          ownerId: target.ownerId,
+          relPath: target.relPath,
+          role,
+          editsApplied: editList.length,
+          addedLines,
+          removedLines,
+          diffs: toMutableJsonValue(hunks),
+          diagnostics: toMutableJsonValue(writeRes.snapshot.diagnostics),
+        };
+      } catch (err: unknown) {
+        return handleCaughtError(err, 'EDIT_FILE_FAILED');
+      }
+    },
+  });
+
+  const moveFileTool = defineTool({
+    name: STUDIO_MOVE_FILE_TOOL_NAME,
+    description:
+      'Rename or move a file or folder within the same workspace project or module (e.g. fromPath: "assets/raw.webp", toPath: "assets/portraits/hero.webp").',
+    parameters: {
+      fromPath: {
+        type: 'string',
+        required: true,
+        description: 'Existing workspace-relative file or directory path.',
+      },
+      toPath: {
+        type: 'string',
+        required: true,
+        description: 'Destination workspace-relative file or directory path.',
+      },
+      overwrite: {
+        type: 'boolean',
+        description: 'Overwrite destination if it already exists (default: false).',
+      },
+    },
+    output: STUDIO_OUTPUT_SPEC,
+    async execute(args, exec) {
+      exec.signal.throwIfAborted();
+      try {
+        assertWorkspaceApiSupported(deps.assets);
+        const src = resolveWorkspacePath(deps, exec.agent, args.fromPath, { requireRelPath: true });
+        const dst = resolveWorkspacePath(deps, exec.agent, args.toPath, { requireRelPath: true });
+        if (src.relPath === undefined || dst.relPath === undefined) {
+          return formatErrorResponse('MISSING_FILE_PATH', 'Both fromPath and toPath are required');
+        }
+        if (src.scope !== dst.scope || src.ownerId !== dst.ownerId) {
+          return formatErrorResponse(
+            'CROSS_UNIT_MOVE_UNSUPPORTED',
+            'fromPath and toPath must belong to the same project or module.',
+          );
+        }
+        assertWritableWorkspaceUnit(src);
+
+        const res = await deps.assets.moveWorkspaceEntry(
+          {
+            scope: src.scope,
+            ownerId: src.ownerId,
+            fromPath: src.relPath,
+            toPath: dst.relPath,
+            ...(args.overwrite !== undefined ? { overwrite: args.overwrite } : {}),
+          },
+          exec.signal,
+        );
+        exec.signal.throwIfAborted();
+
+        return {
+          ok: true,
+          scope: src.scope,
+          ownerId: src.ownerId,
+          fromPath: src.displayPath,
+          toPath: dst.displayPath,
+          diagnostics: toMutableJsonValue(res.snapshot.diagnostics),
+        };
+      } catch (err: unknown) {
+        return handleCaughtError(err, 'MOVE_FILE_FAILED');
+      }
+    },
+  });
+
+  const deleteFileTool = defineTool({
+    name: STUDIO_DELETE_FILE_TOOL_NAME,
+    description:
+      'Delete a file or directory inside a project or module workspace (cannot delete the root manifest project.yaml or layer.yaml).',
+    parameters: {
+      path: {
+        type: 'string',
+        required: true,
+        description: 'Workspace-relative file or directory path to delete.',
+      },
+    },
+    output: STUDIO_OUTPUT_SPEC,
+    async execute(args, exec) {
+      exec.signal.throwIfAborted();
+      try {
+        assertWorkspaceApiSupported(deps.assets);
+        const target = resolveWorkspacePath(deps, exec.agent, args.path, { requireRelPath: true });
+        if (target.relPath === undefined) {
+          return formatErrorResponse('MISSING_FILE_PATH', 'File path is required');
+        }
+        assertWritableWorkspaceUnit(target);
+
+        const res = await deps.assets.deleteWorkspaceEntry(
+          target.scope,
+          target.ownerId,
+          target.relPath,
+          exec.signal,
+        );
+        exec.signal.throwIfAborted();
+
+        return {
+          ok: true,
+          path: target.displayPath,
+          scope: target.scope,
+          ownerId: target.ownerId,
+          relPath: target.relPath,
+          deleted: res.deleted,
+          diagnostics: toMutableJsonValue(res.snapshot.diagnostics),
+        };
+      } catch (err: unknown) {
+        return handleCaughtError(err, 'DELETE_FILE_FAILED');
+      }
+    },
+  });
+
+  const grepFilesTool = defineTool({
+    name: STUDIO_GREP_FILES_TOOL_NAME,
+    description:
+      'Search text across files in the active project workspace (and optionally included shared modules) by substring or regular expression.',
+    parameters: {
+      query: {
+        type: 'string',
+        required: true,
+        description: 'Search text or regular expression pattern.',
+      },
+      path: {
+        type: 'string',
+        description:
+          'Optional directory or file path filter (e.g. "ui", "prompts", "@modules/changan-engine-shichen").',
+      },
+      isRegex: {
+        type: 'boolean',
+        description:
+          'Treat query as a JavaScript RegExp pattern (default: false, case-insensitive substring).',
+      },
+      includeModules: {
+        type: 'boolean',
+        description:
+          'Also search shared modules mounted in active project includes (default: false).',
+      },
+    },
+    output: STUDIO_OUTPUT_SPEC,
+    async execute(args, exec) {
+      exec.signal.throwIfAborted();
+      try {
+        assertWorkspaceApiSupported(deps.assets);
+        const needle = args.query.trim();
+        if (needle.length === 0) {
+          return formatErrorResponse('EMPTY_GREP_QUERY', 'Search query must be non-empty');
+        }
+
+        let regex: RegExp | undefined;
+        if (args.isRegex === true) {
           try {
-            const linearized = linearizeLayerIncludes([layerId], (id) => deps.assets.getLayer(id));
-            foldedSummary = summarizeFoldedComposition(foldLayerStack(linearized));
+            regex = new RegExp(needle, 'i');
           } catch (err: unknown) {
-            foldedError = err instanceof Error ? err.message : String(err);
+            return formatErrorResponse(
+              'INVALID_REGEX',
+              err instanceof Error ? err.message : String(err),
+            );
+          }
+        }
+        const lowerNeedle = needle.toLowerCase();
+
+        const defaultUnit = resolveDefaultUnitTarget(deps, exec.agent);
+        const targets: Array<{
+          readonly scope: WorkspaceScope;
+          readonly ownerId: LayerId;
+          readonly subPath?: WorkspaceRelPath;
+        }> = [];
+
+        if (args.path !== undefined && stripLeadingDotSlash(args.path).length > 0) {
+          const resolved = resolveWorkspacePath(deps, exec.agent, args.path);
+          targets.push({
+            scope: resolved.scope,
+            ownerId: resolved.ownerId,
+            ...(resolved.relPath !== undefined ? { subPath: resolved.relPath } : {}),
+          });
+        } else if (defaultUnit !== undefined) {
+          targets.push(defaultUnit);
+          if (args.includeModules === true) {
+            const rootLayer = deps.assets.getLayer(defaultUnit.ownerId);
+            for (const incId of rootLayer?.includes ?? []) {
+              const incTarget = inferUnitScopeForLayer(deps.assets, incId);
+              if (incTarget !== undefined) {
+                targets.push(incTarget);
+              }
+            }
+          }
+        } else {
+          return formatErrorResponse(
+            'NO_ACTIVE_PROJECT',
+            'No active project is focused; pass an explicit path such as "@projects/<id>".',
+          );
+        }
+
+        const matches: Array<{
+          readonly path: string;
+          readonly line: number;
+          readonly text: string;
+        }> = [];
+        let truncated = false;
+
+        for (const unit of targets) {
+          if (truncated) {
+            break;
+          }
+          const snap = deps.assets.getWorkspaceSnapshot(unit.scope, unit.ownerId);
+          if (snap === undefined) {
+            continue;
+          }
+          const files = flattenTreeEntries(snap.tree, unit.subPath).filter(
+            (entry) => entry.kind === 'file' && !isBinaryMediaPath(entry.relPath),
+          );
+          for (const file of files) {
+            exec.signal.throwIfAborted();
+            if (matches.length >= MAX_GREP_MATCHES) {
+              truncated = true;
+              break;
+            }
+            const readRes = await deps.assets.readWorkspaceFile(
+              unit.scope,
+              unit.ownerId,
+              file.relPath,
+              exec.signal,
+            );
+            if (readRes.kind !== 'text') {
+              continue;
+            }
+            const displayPath = formatWorkspaceDisplayPath(defaultUnit, {
+              scope: unit.scope,
+              ownerId: unit.ownerId,
+              relPath: file.relPath,
+            });
+            const lines = readRes.content.replace(/\r\n/g, '\n').split('\n');
+            for (let idx = 0; idx < lines.length; idx += 1) {
+              const lineText = lines[idx] ?? '';
+              const hit =
+                regex !== undefined
+                  ? regex.test(lineText)
+                  : lineText.toLowerCase().includes(lowerNeedle);
+              if (hit) {
+                matches.push({
+                  path: displayPath,
+                  line: idx + 1,
+                  text: lineText.slice(0, 240),
+                });
+                if (matches.length >= MAX_GREP_MATCHES) {
+                  truncated = true;
+                  break;
+                }
+              }
+            }
           }
         }
 
         return {
           ok: true,
-          layer: toMutableJsonValue(layer),
-          ...(foldedSummary !== undefined
-            ? { foldedSummary: toMutableJsonValue(foldedSummary) }
-            : {}),
-          ...(foldedError !== undefined ? { foldedError } : {}),
+          query: needle,
+          matchCount: matches.length,
+          truncated,
+          matches: toMutableJsonValue(matches),
         };
       } catch (err: unknown) {
-        return handleCaughtError(err, 'READ_LAYER_FAILED');
+        return handleCaughtError(err, 'GREP_FILES_FAILED');
       }
     },
   });
 
-  const upsertLayerTool = defineTool({
-    name: STUDIO_UPSERT_LAYER_TOOL_NAME,
+  const createProjectTool = defineTool({
+    name: STUDIO_CREATE_PROJECT_TOOL_NAME,
     description:
-      'Create a new Virtualism project (vrecipe) or layer (vlayer), or incrementally patch an existing one. Validates schema, forbids Tier 0 dynamic macros, rejects dependency cycles, and atomically attaches project-local layers to their ownerProjectId.',
+      'Create a new directory-backed Virtualism project (workspace/projects/<id>/) or reusable module (workspace/modules/<id>/) and automatically focus the current Studio session onto it.',
     parameters: {
-      layerId: {
-        type: 'string',
-        required: true,
-        description: 'Target layer or project slug ID matching /^[a-z0-9][a-z0-9._-]{0,63}$/.',
-      },
-      kind: {
-        type: 'string',
-        enum: ['vlayer', 'vrecipe'],
-        description: 'Artifact kind: "vrecipe" (playable project) or "vlayer" (modular layer).',
-      },
-      artifactKind: {
-        type: 'string',
-        enum: ['vlayer', 'vrecipe'],
-        description: 'Optional alias for kind ("vlayer" | "vrecipe").',
-      },
-      ownerProjectId: {
-        oneOf: [{ type: 'string' }, { type: 'null' }],
-        description:
-          'Bind this vlayer as project-local to an existing vrecipe project ID, or pass null to promote to the shared library.',
-      },
-      attachToProject: {
-        type: 'boolean',
-        description:
-          'When ownerProjectId is set, automatically append layerId to that project includes if absent (default: true).',
-      },
       title: {
         type: 'string',
-        description: 'Human-readable title.',
+        required: true,
+        description: 'Human-readable project or module title.',
+      },
+      id: {
+        type: 'string',
+        description:
+          'Optional slug ID matching /^[a-z0-9][a-z0-9._-]{0,63}$/ (auto-derived from title if omitted).',
+      },
+      scope: {
+        type: 'string',
+        enum: ['project', 'module'],
+        description: 'Create a playable "project" (default) or reusable "module".',
       },
       summary: {
-        oneOf: [{ type: 'string' }, { type: 'null' }],
-        description: 'Short description (null clears summary).',
-      },
-      version: {
         type: 'string',
-        description: 'Semver string (defaults to existing version or "1.0.0").',
-      },
-      folder: {
-        oneOf: [{ type: 'string' }, { type: 'null' }],
-        description: 'Slash-delimited virtual folder path (null moves to root).',
-      },
-      tags: {
-        oneOf: [{ type: 'array', items: { type: 'string' } }, { type: 'null' }],
-        description: 'Tag list (null clears tags).',
+        description: 'Optional short summary written to project.yaml / layer.yaml.',
       },
       includes: {
         type: 'array',
         items: { type: 'string' },
-        description: 'Replaces the ordered bottom-to-top includes array of LayerIds.',
-      },
-      addIncludes: {
-        type: 'array',
-        items: { type: 'string' },
-        description: 'Appends LayerIds to existing includes (used when includes is omitted).',
-      },
-      removeIncludes: {
-        type: 'array',
-        items: { type: 'string' },
-        description: 'Removes LayerIds from existing includes (used when includes is omitted).',
-      },
-      sectionOrder: {
-        oneOf: [{ type: 'array', items: { type: 'string' } }, { type: 'null' }],
-        description: 'Optional Tier-3 section ID pinning list (null clears inherited pinning).',
-      },
-      sectionsPatch: {
-        type: 'object',
-        additionalProperties: true,
         description:
-          'Map of sectionId -> { content, title?, slot?: "preamble"|"body"|"postamble", before?, after?, mode?, actor? } | null (null tombstones an inherited section).',
-      },
-      unsetSections: {
-        type: 'array',
-        items: { type: 'string' },
-        description: 'Section keys to remove completely from this layer own sections map.',
-      },
-      triggersPatch: {
-        type: 'object',
-        additionalProperties: true,
-        description:
-          'Map of triggerId -> { content?, channel?: "lore"|"rule", anchors?, secondaryAnchors?, cue?, guard?, scanWindowTurns?, allowRecursion?, lifecycle?, actor? } | null.',
-      },
-      unsetTriggers: {
-        type: 'array',
-        items: { type: 'string' },
-        description: 'Trigger keys to remove completely from this layer own triggers map.',
-      },
-      statePatch: {
-        type: 'object',
-        additionalProperties: true,
-        description:
-          'State contract patch: { fieldsPatch?: Record<string, StateFieldSchema | null>, initialStateMerge?: JsonObject }.',
-      },
-      replaceState: {
-        type: 'boolean',
-        description:
-          'When true, replaces this layer own state patch completely instead of merging.',
-      },
-      capabilitiesPatch: {
-        type: 'object',
-        additionalProperties: true,
-        description:
-          'Map of capabilityId -> true | false | JsonObject | null (e.g. drama-xml, cast, openings, a2ui, mechanics, multi-actor).',
-      },
-      unsetCapabilities: {
-        type: 'array',
-        items: { type: 'string' },
-        description: 'Capability keys to remove from this layer own capabilities map.',
-      },
-      tablesPatch: {
-        type: 'object',
-        additionalProperties: true,
-        description: 'Map of tableId -> JsonObject | null (lookup tables excluded from Tier 0).',
-      },
-      unsetTables: {
-        type: 'array',
-        items: { type: 'string' },
-        description: 'Table keys to remove from this layer own tables map.',
-      },
-      scriptsPatch: {
-        type: 'object',
-        additionalProperties: true,
-        description: 'Map of scriptKey -> { id?, description?, code } | null.',
-      },
-      unsetScripts: {
-        type: 'array',
-        items: { type: 'string' },
-        description: 'Script keys to remove from this layer own scripts map.',
-      },
-      permissions: {
-        oneOf: [{ type: 'object', additionalProperties: true }, { type: 'null' }],
-        description: 'Tier-1 sandbox permissions { storage?, net?, llm? } or null to clear.',
+          'Ordered base module IDs to mount in includes (defaults to ["frame-narrative-immunity"] for new projects when available).',
       },
     },
     output: STUDIO_OUTPUT_SPEC,
     async execute(args, exec) {
       exec.signal.throwIfAborted();
       try {
-        const layerId = parseLayerId(args.layerId);
-        const existing = deps.assets.getLayer(layerId);
-
-        const requestedKind: LayerKind | undefined = args.kind ?? args.artifactKind;
-        const resolvedKind: LayerKind =
-          requestedKind ??
-          existing?.kind ??
-          (args.ownerProjectId !== undefined && args.ownerProjectId !== null ? 'vlayer' : 'vlayer');
-
-        let resolvedOwnerProjectId: LayerId | undefined = existing?.ownerProjectId;
-        if (args.ownerProjectId === null) {
-          resolvedOwnerProjectId = undefined;
-        } else if (args.ownerProjectId !== undefined) {
-          resolvedOwnerProjectId = parseLayerId(args.ownerProjectId);
+        assertWorkspaceApiSupported(deps.assets);
+        const scope: WorkspaceScope = args.scope === 'module' ? 'module' : 'project';
+        const title = args.title.trim();
+        if (title.length === 0) {
+          return formatErrorResponse('INVALID_TITLE', 'Title must be non-empty');
         }
+        const id = args.id !== undefined ? parseLayerId(args.id) : slugifyTitleToLayerId(title);
 
-        if (resolvedOwnerProjectId !== undefined) {
-          if (resolvedOwnerProjectId === layerId) {
-            return formatErrorResponse(
-              'INVALID_OWNER_PROJECT',
-              `Layer "${layerId}" cannot set ownerProjectId to itself`,
-            );
-          }
-          if (resolvedKind === 'vrecipe') {
-            return formatErrorResponse(
-              'INVALID_OWNER_PROJECT',
-              'Playable project ("vrecipe") cannot be project-local; set kind: "vlayer" or clear ownerProjectId.',
-            );
-          }
-          if (deps.assets.getLayer(resolvedOwnerProjectId) === undefined) {
-            return formatErrorResponse(
-              'OWNER_PROJECT_NOT_FOUND',
-              `Owner project "${resolvedOwnerProjectId}" does not exist. Create the project first before attaching local layers.`,
-            );
-          }
-        }
-
-        const resolvedTitle =
-          args.title !== undefined && args.title.trim().length > 0
-            ? args.title.trim()
-            : (existing?.title ?? layerId);
-        const resolvedVersion =
-          args.version !== undefined && args.version.trim().length > 0
-            ? args.version.trim()
-            : (existing?.version ?? '1.0.0');
-        const resolvedSummary =
-          args.summary === null
-            ? undefined
-            : args.summary !== undefined
-              ? args.summary
-              : existing?.summary;
-        const resolvedFolder =
-          args.folder === null
-            ? undefined
-            : args.folder !== undefined
-              ? args.folder
-              : existing?.folder;
-        const resolvedTags =
-          args.tags === null ? undefined : args.tags !== undefined ? args.tags : existing?.tags;
-
-        // Includes
-        let resolvedIncludes: readonly LayerId[] | undefined;
+        let includes: readonly LayerId[] | undefined;
         if (args.includes !== undefined) {
-          resolvedIncludes = parseLayerIdList(args.includes, 'includes');
-        } else {
-          const baseIncludes = [...(existing?.includes ?? [])];
-          const toRemove = new Set<LayerId>(
-            args.removeIncludes !== undefined
-              ? parseLayerIdList(args.removeIncludes, 'removeIncludes')
-              : [],
-          );
-          const filtered = baseIncludes.filter((id) => !toRemove.has(id));
-          if (args.addIncludes !== undefined) {
-            for (const addId of parseLayerIdList(args.addIncludes, 'addIncludes')) {
-              if (!filtered.includes(addId)) {
-                filtered.push(addId);
-              }
-            }
-          }
-          resolvedIncludes =
-            filtered.length > 0
-              ? filtered
-              : existing?.includes !== undefined &&
-                  (args.removeIncludes !== undefined || args.addIncludes !== undefined)
-                ? undefined
-                : existing?.includes;
-        }
-
-        const resolvedSectionOrder =
-          args.sectionOrder !== undefined ? args.sectionOrder : existing?.sectionOrder;
-
-        // Sections
-        let resolvedSections: Record<string, LayerSectionPatch | null> | undefined =
-          existing?.sections !== undefined ? { ...existing.sections } : undefined;
-        if (args.sectionsPatch !== undefined) {
-          if (resolvedSections === undefined) {
-            resolvedSections = {};
-          }
-          for (const [secId, rawPatch] of Object.entries(args.sectionsPatch)) {
-            if (FORBIDDEN_KEYS.has(secId) || !Object.hasOwn(args.sectionsPatch, secId)) {
-              continue;
-            }
-            if (rawPatch === null) {
-              resolvedSections[secId] = null;
-              continue;
-            }
-            const parsedPatch = layerSectionPatchSchema.safeParse(
-              normalizeSectionPatchInput(rawPatch),
-            );
-            if (!parsedPatch.success) {
-              return formatErrorResponse(
-                'INVALID_SECTION_PATCH',
-                `Invalid section patch "${secId}": ${parsedPatch.error.message}`,
-              );
-            }
-            resolvedSections[secId] = parsedPatch.data;
-          }
-        }
-        if (args.unsetSections !== undefined && resolvedSections !== undefined) {
-          for (const secId of args.unsetSections) {
-            delete resolvedSections[secId];
-          }
-        }
-        if (resolvedSections !== undefined && Object.keys(resolvedSections).length === 0) {
-          resolvedSections = undefined;
-        }
-
-        // Triggers
-        let resolvedTriggers: Record<string, LayerTriggerPatch | null> | undefined =
-          existing?.triggers !== undefined ? { ...existing.triggers } : undefined;
-        if (args.triggersPatch !== undefined) {
-          if (resolvedTriggers === undefined) {
-            resolvedTriggers = {};
-          }
-          for (const [trigId, rawPatch] of Object.entries(args.triggersPatch)) {
-            if (FORBIDDEN_KEYS.has(trigId) || !Object.hasOwn(args.triggersPatch, trigId)) {
-              continue;
-            }
-            if (rawPatch === null) {
-              resolvedTriggers[trigId] = null;
-              continue;
-            }
-            const parsedPatch = layerTriggerPatchSchema.safeParse(
-              normalizeTriggerPatchInput(rawPatch),
-            );
-            if (!parsedPatch.success) {
-              return formatErrorResponse(
-                'INVALID_TRIGGER_PATCH',
-                `Invalid trigger patch "${trigId}": ${parsedPatch.error.message}`,
-              );
-            }
-            resolvedTriggers[trigId] = parsedPatch.data;
-          }
-        }
-        if (args.unsetTriggers !== undefined && resolvedTriggers !== undefined) {
-          for (const trigId of args.unsetTriggers) {
-            delete resolvedTriggers[trigId];
-          }
-        }
-        if (resolvedTriggers !== undefined && Object.keys(resolvedTriggers).length === 0) {
-          resolvedTriggers = undefined;
-        }
-
-        // State contract patch
-        let resolvedState: StateContractPatchDef | undefined =
-          args.replaceState === true ? undefined : existing?.state;
-        if (args.statePatch !== undefined) {
-          const parsedState = stateContractPatchDefSchema.safeParse(
-            normalizeStatePatchInput(args.statePatch),
-          );
-          if (!parsedState.success) {
-            return formatErrorResponse(
-              'INVALID_STATE_PATCH',
-              `Invalid statePatch: ${parsedState.error.message}`,
-            );
-          }
-          if (args.replaceState === true || resolvedState === undefined) {
-            resolvedState = parsedState.data;
-          } else {
-            const nextFieldsPatch =
-              parsedState.data.fieldsPatch !== undefined
-                ? { ...(resolvedState.fieldsPatch ?? {}), ...parsedState.data.fieldsPatch }
-                : resolvedState.fieldsPatch;
-            const nextInitialMerge =
-              parsedState.data.initialStateMerge !== undefined
-                ? mergeStateDefaultsPreservingNulls(
-                    resolvedState.initialStateMerge ?? {},
-                    parsedState.data.initialStateMerge,
-                  )
-                : resolvedState.initialStateMerge;
-            resolvedState = {
-              ...(nextFieldsPatch !== undefined ? { fieldsPatch: nextFieldsPatch } : {}),
-              ...(nextInitialMerge !== undefined ? { initialStateMerge: nextInitialMerge } : {}),
-            };
+          includes = args.includes.map((rawId) => parseLayerId(rawId));
+        } else if (scope === 'project') {
+          const builtinFrameId = parseLayerId('frame-narrative-immunity');
+          if (deps.assets.getLayer(builtinFrameId) !== undefined) {
+            includes = [builtinFrameId];
           }
         }
 
-        // Capabilities
-        let resolvedCapabilities: Record<string, boolean | JsonObject | null> | undefined =
-          existing?.capabilities !== undefined ? { ...existing.capabilities } : undefined;
-        if (args.capabilitiesPatch !== undefined) {
-          if (resolvedCapabilities === undefined) {
-            resolvedCapabilities = {};
-          }
-          for (const [capId, rawVal] of Object.entries(args.capabilitiesPatch)) {
-            if (FORBIDDEN_KEYS.has(capId) || !Object.hasOwn(args.capabilitiesPatch, capId)) {
-              continue;
-            }
-            if (rawVal === null || typeof rawVal === 'boolean') {
-              resolvedCapabilities[capId] = rawVal;
-              continue;
-            }
-            const parsedObj = jsonObjectSchema.safeParse(rawVal);
-            if (!parsedObj.success) {
-              return formatErrorResponse(
-                'INVALID_CAPABILITY_PATCH',
-                `Capability "${capId}" must be boolean, JSON object, or null`,
-              );
-            }
-            const prevVal = resolvedCapabilities[capId];
-            resolvedCapabilities[capId] = isPlainObject(prevVal)
-              ? mergeJsonObjectRfc7396(prevVal, parsedObj.data)
-              : parsedObj.data;
-          }
-        }
-        if (args.unsetCapabilities !== undefined && resolvedCapabilities !== undefined) {
-          for (const capId of args.unsetCapabilities) {
-            delete resolvedCapabilities[capId];
-          }
-        }
-        if (resolvedCapabilities !== undefined && Object.keys(resolvedCapabilities).length === 0) {
-          resolvedCapabilities = undefined;
-        }
+        const created = await deps.assets.createWorkspaceUnit(
+          {
+            scope,
+            id,
+            title,
+            ...(args.summary !== undefined ? { summary: args.summary } : {}),
+            ...(includes !== undefined ? { includes } : {}),
+          },
+          exec.signal,
+        );
+        exec.signal.throwIfAborted();
 
-        // Tables
-        let resolvedTables: Record<string, JsonObject | null> | undefined =
-          existing?.tables !== undefined ? { ...existing.tables } : undefined;
-        if (args.tablesPatch !== undefined) {
-          if (resolvedTables === undefined) {
-            resolvedTables = {};
-          }
-          for (const [tableId, rawVal] of Object.entries(args.tablesPatch)) {
-            if (FORBIDDEN_KEYS.has(tableId) || !Object.hasOwn(args.tablesPatch, tableId)) {
-              continue;
-            }
-            if (rawVal === null) {
-              resolvedTables[tableId] = null;
-              continue;
-            }
-            const parsedObj = jsonObjectSchema.safeParse(rawVal);
-            if (!parsedObj.success) {
-              return formatErrorResponse(
-                'INVALID_TABLE_PATCH',
-                `Table "${tableId}" must be a JSON object or null`,
-              );
-            }
-            const prevVal = resolvedTables[tableId];
-            resolvedTables[tableId] = isPlainObject(prevVal)
-              ? mergeJsonObjectRfc7396(prevVal, parsedObj.data)
-              : parsedObj.data;
-          }
+        // Focus the active Studio session onto the newly created project so subsequent file tools
+        // in the same turn write directly into it and the Studio UI switches to it seamlessly.
+        if (exec.agent !== undefined && deps.prompts.isStudioSession(exec.agent.session)) {
+          const prev = deps.prompts.studioSessionStateOf(exec.agent.session);
+          const nextLock: StudioSessionLockPayload =
+            scope === 'project'
+              ? {
+                  schemaVersion: 1,
+                  activeProjectId: created.layer.id,
+                  focusedLayerId: created.layer.id,
+                  createdAtMs: prev?.createdAtMs ?? Date.now(),
+                }
+              : {
+                  schemaVersion: 1,
+                  ...(prev?.activeProjectId !== undefined
+                    ? { activeProjectId: prev.activeProjectId }
+                    : {}),
+                  focusedLayerId: created.layer.id,
+                  createdAtMs: prev?.createdAtMs ?? Date.now(),
+                };
+          appendPluginRecord(exec.agent.session, PLUGIN_RECORD_TYPES.studioSessionLock, nextLock);
         }
-        if (args.unsetTables !== undefined && resolvedTables !== undefined) {
-          for (const tableId of args.unsetTables) {
-            delete resolvedTables[tableId];
-          }
-        }
-        if (resolvedTables !== undefined && Object.keys(resolvedTables).length === 0) {
-          resolvedTables = undefined;
-        }
-
-        // Scripts
-        let resolvedScripts: Record<string, SandboxMechanicScriptDef | null> | undefined =
-          existing?.scripts !== undefined ? { ...existing.scripts } : undefined;
-        if (args.scriptsPatch !== undefined) {
-          if (resolvedScripts === undefined) {
-            resolvedScripts = {};
-          }
-          for (const [scriptKey, rawVal] of Object.entries(args.scriptsPatch)) {
-            if (FORBIDDEN_KEYS.has(scriptKey) || !Object.hasOwn(args.scriptsPatch, scriptKey)) {
-              continue;
-            }
-            if (rawVal === null) {
-              resolvedScripts[scriptKey] = null;
-              continue;
-            }
-            const parsedScript = sandboxMechanicScriptDefSchema.safeParse(
-              normalizeScriptPatchInput(scriptKey, rawVal),
-            );
-            if (!parsedScript.success) {
-              return formatErrorResponse(
-                'INVALID_SCRIPT_PATCH',
-                `Invalid script "${scriptKey}": ${parsedScript.error.message}`,
-              );
-            }
-            resolvedScripts[scriptKey] = parsedScript.data;
-          }
-        }
-        if (args.unsetScripts !== undefined && resolvedScripts !== undefined) {
-          for (const scriptKey of args.unsetScripts) {
-            delete resolvedScripts[scriptKey];
-          }
-        }
-        if (resolvedScripts !== undefined && Object.keys(resolvedScripts).length === 0) {
-          resolvedScripts = undefined;
-        }
-
-        // Permissions
-        let resolvedPermissions: SandboxPermissionsDef | null | undefined = existing?.permissions;
-        if (args.permissions === null) {
-          resolvedPermissions = null;
-        } else if (args.permissions !== undefined) {
-          const parsedPerm = sandboxPermissionsDefSchema.safeParse(args.permissions);
-          if (!parsedPerm.success) {
-            return formatErrorResponse(
-              'INVALID_PERMISSIONS',
-              `Invalid permissions: ${parsedPerm.error.message}`,
-            );
-          }
-          resolvedPermissions = parsedPerm.data;
-        }
-
-        const candidateLayer: Record<string, unknown> = {
-          id: layerId,
-          version: resolvedVersion,
-          title: resolvedTitle,
-          kind: resolvedKind,
-          ...(resolvedSummary !== undefined ? { summary: resolvedSummary } : {}),
-          ...(resolvedOwnerProjectId !== undefined
-            ? { ownerProjectId: resolvedOwnerProjectId }
-            : {}),
-          ...(resolvedFolder !== undefined ? { folder: resolvedFolder } : {}),
-          ...(resolvedTags !== undefined ? { tags: [...resolvedTags] } : {}),
-          ...(resolvedIncludes !== undefined && resolvedIncludes.length > 0
-            ? { includes: [...resolvedIncludes] }
-            : {}),
-          ...(existing?.remoteInputs !== undefined ? { remoteInputs: existing.remoteInputs } : {}),
-          ...(resolvedSectionOrder !== undefined ? { sectionOrder: resolvedSectionOrder } : {}),
-          ...(resolvedSections !== undefined ? { sections: resolvedSections } : {}),
-          ...(resolvedTriggers !== undefined ? { triggers: resolvedTriggers } : {}),
-          ...(resolvedState !== undefined ? { state: resolvedState } : {}),
-          ...(resolvedCapabilities !== undefined ? { capabilities: resolvedCapabilities } : {}),
-          ...(resolvedTables !== undefined ? { tables: resolvedTables } : {}),
-          ...(resolvedScripts !== undefined ? { scripts: resolvedScripts } : {}),
-          ...(existing?.sandboxUi !== undefined ? { sandboxUi: existing.sandboxUi } : {}),
-          ...(resolvedPermissions !== undefined ? { permissions: resolvedPermissions } : {}),
-        };
-
-        const parsedLayerRes = promptLayerDefSchema.safeParse(candidateLayer);
-        if (!parsedLayerRes.success) {
-          return formatErrorResponse(
-            'INVALID_LAYER_DEF',
-            `Layer "${layerId}" failed validation: ${parsedLayerRes.error.message}`,
-          );
-        }
-        const nextLayer = parsedLayerRes.data;
-
-        // Tier 0 dynamic macro check on the layer's own sections
-        const ownMacroViolation = findMacroInLayerSections(nextLayer.sections);
-        if (ownMacroViolation !== undefined) {
-          return formatErrorResponse(
-            'TIER0_DYNAMIC_MACRO_FORBIDDEN',
-            `Forbidden dynamic macro "${ownMacroViolation.match}" in static Tier 0 section "${ownMacroViolation.sectionId}". Move dynamic runtime state to state contracts or dynamic triggers so Prefix KV Cache stays byte-stable.`,
-            {
-              sectionId: ownMacroViolation.sectionId,
-              match: ownMacroViolation.match,
-            },
-          );
-        }
-
-        // Attach to owning project if requested (default: true when ownerProjectId is set)
-        let updatedOwnerProject: PromptLayerDef | undefined;
-        if (nextLayer.ownerProjectId !== undefined && args.attachToProject !== false) {
-          const owner = deps.assets.getLayer(nextLayer.ownerProjectId);
-          if (owner !== undefined && !(owner.includes ?? []).includes(nextLayer.id)) {
-            updatedOwnerProject = parsePromptLayerDef({
-              ...owner,
-              includes: [...(owner.includes ?? []), nextLayer.id],
-            });
-          }
-        }
-
-        // Pre-save DAG linearization, cycle detection, and fold verification on an in-memory overlay
-        const overlay = new Map<LayerId, PromptLayerDef>();
-        overlay.set(nextLayer.id, nextLayer);
-        if (updatedOwnerProject !== undefined) {
-          overlay.set(updatedOwnerProject.id, updatedOwnerProject);
-        }
-        const overlayLookup = (id: LayerId): PromptLayerDef | undefined =>
-          overlay.get(id) ?? deps.assets.getLayer(id);
-
-        let foldedSummary: FoldedCompositionSummary;
-        try {
-          const linearizedTarget = linearizeLayerIncludes([nextLayer.id], overlayLookup);
-          const foldedTarget = foldLayerStack(linearizedTarget);
-          const foldedMacro = findMacroInFoldedSections(foldedTarget);
-          if (foldedMacro !== undefined) {
-            return formatErrorResponse(
-              'TIER0_DYNAMIC_MACRO_FORBIDDEN',
-              `Forbidden dynamic macro "${foldedMacro.match}" in folded Tier 0 section "${foldedMacro.sectionId}". Move dynamic runtime values into state or triggers.`,
-              {
-                sectionId: foldedMacro.sectionId,
-                match: foldedMacro.match,
-              },
-            );
-          }
-
-          if (updatedOwnerProject !== undefined) {
-            const linearizedOwner = linearizeLayerIncludes([updatedOwnerProject.id], overlayLookup);
-            const foldedOwner = foldLayerStack(linearizedOwner);
-            const ownerMacro = findMacroInFoldedSections(foldedOwner);
-            if (ownerMacro !== undefined) {
-              return formatErrorResponse(
-                'TIER0_DYNAMIC_MACRO_FORBIDDEN',
-                `Forbidden dynamic macro "${ownerMacro.match}" in owning project folded Tier 0 section "${ownerMacro.sectionId}".`,
-                {
-                  sectionId: ownerMacro.sectionId,
-                  match: ownerMacro.match,
-                },
-              );
-            }
-          }
-
-          // Also check existing layers that already include `nextLayer.id` to prevent cycles
-          for (const stored of deps.assets.listLayers()) {
-            if (
-              stored.id !== nextLayer.id &&
-              stored.id !== updatedOwnerProject?.id &&
-              (stored.includes ?? []).includes(nextLayer.id)
-            ) {
-              linearizeLayerIncludes([stored.id], overlayLookup);
-            }
-          }
-
-          foldedSummary = summarizeFoldedComposition(foldedTarget);
-        } catch (err: unknown) {
-          if (err instanceof DomainError) {
-            if (err.code === 'LAYER_INCLUDE_CYCLE') {
-              return formatErrorResponse('LAYER_CYCLE_DETECTED', err.message);
-            }
-            if (err.code === 'LAYER_NOT_FOUND') {
-              return formatErrorResponse('MISSING_INCLUDED_LAYER', err.message);
-            }
-          }
-          throw err;
-        }
-
-        const layersToSave: readonly PromptLayerDef[] =
-          updatedOwnerProject !== undefined ? [nextLayer, updatedOwnerProject] : [nextLayer];
-        const savedLayers: readonly PromptLayerDef[] =
-          deps.assets.saveLayersBatch !== undefined
-            ? deps.assets.saveLayersBatch(layersToSave)
-            : layersToSave.map((item) => deps.assets.saveLayer(item));
 
         return {
           ok: true,
-          targetLayerId: nextLayer.id,
-          mutatedLayers: toMutableJsonValue(savedLayers),
-          foldedSummary: toMutableJsonValue(foldedSummary),
+          scope,
+          id: created.layer.id,
+          title: created.layer.title,
+          manifestPath:
+            scope === 'project' ? 'project.yaml' : `@modules/${created.layer.id}/layer.yaml`,
+          includes: [...(created.layer.includes ?? [])],
+          focusedInSession: scope === 'project',
         };
       } catch (err: unknown) {
-        return handleCaughtError(err, 'UPSERT_LAYER_FAILED');
+        return handleCaughtError(err, 'CREATE_PROJECT_FAILED');
       }
     },
   });
 
-  const designFrontendTool = defineTool({
-    name: STUDIO_DESIGN_FRONTEND_TOOL_NAME,
+  const validateProjectTool = defineTool({
+    name: STUDIO_VALIDATE_PROJECT_TOOL_NAME,
     description:
-      'Author, update, or clear a custom sandbox HTML/CSS/JS frontend (sandboxUi) in "stage" (DEFAULT — 100% full-viewport custom interface replacing built-in chat & composer), "sidebar" (left side-docked split panel beside native chat), or "hud" (compact top strip pinned above chat ONLY), validating all referenced cas://sha256/<64-hex> media URIs against the local CAS store.',
+      'Compile and validate the active project (or a specified projectId/moduleId): checks YAML/Markdown/UI syntax diagnostics, verifies includes linearization, checks Tier-0 static prompt macro purity, verifies mode:"stage" playability hooks, and checks that all referenced local assets exist on disk.',
     parameters: {
-      layerId: {
+      projectId: {
         type: 'string',
-        description:
-          'Target project or layer ID; defaults to the Studio session activeProjectId or focusedLayerId.',
-      },
-      mode: {
-        type: 'string',
-        enum: ['stage', 'sidebar', 'hud'],
-        description:
-          'Layout mode: "stage" (DEFAULT — 100% full-viewport custom interface; HTML MUST render snap.turns and provide player input calling window.Virtualism.sendPrompt), "sidebar" (full-height left companion panel beside native chat column), or "hud" (compact top strip pinned above chat ONLY; 120..260px heightPx).',
-      },
-      title: {
-        type: 'string',
-        description: 'Optional display title for the custom frontend surface.',
-      },
-      heightPx: {
-        type: 'integer',
-        description:
-          'Fixed panel height in pixels (120..720); used ONLY in "hud" mode (prefer 120..260 for compact top strips). Ignored in "stage" and "sidebar" modes.',
-      },
-      html: {
-        type: 'string',
-        description:
-          'Complete self-contained HTML/CSS/JS document or body fragment using window.Virtualism. Isolated from host theme by default: define a self-contained :root palette, explicit color-scheme, and explicit button/input/textarea/select styles (host tokens are exposed non-invasively as --vt-host-*; add data-vt-theme-sync="host" on <html> ONLY to opt into live --vt-* & color-scheme inheritance).',
-      },
-      clear: {
-        type: 'boolean',
-        description: 'When true, removes/masks sandboxUi on the target layer.',
-      },
-      enableGenerativeA2UI: {
-        type: 'boolean',
-        description:
-          'Optional toggle: true enables capabilities.a2ui for generative cards; false disables/removes it.',
+        description: 'Optional project or module ID to validate (defaults to active project).',
       },
     },
     output: STUDIO_OUTPUT_SPEC,
     async execute(args, exec) {
       exec.signal.throwIfAborted();
       try {
-        const sessionState =
-          exec.agent !== undefined ? deps.prompts.studioSessionStateOf(exec.agent.session) : null;
-        const rawTargetId =
-          args.layerId ?? sessionState?.activeProjectId ?? sessionState?.focusedLayerId;
-        if (rawTargetId === undefined) {
+        assertWorkspaceApiSupported(deps.assets);
+        const unit =
+          args.projectId !== undefined
+            ? inferUnitScopeForLayer(deps.assets, parseLayerId(args.projectId))
+            : resolveDefaultUnitTarget(deps, exec.agent);
+        if (unit === undefined) {
           return formatErrorResponse(
-            'NO_TARGET_LAYER',
-            'Specify layerId or focus a project/layer in Studio before designing a frontend.',
+            'PROJECT_NOT_FOUND',
+            args.projectId !== undefined
+              ? `Project or module "${args.projectId}" was not found`
+              : 'No active project is focused in this Studio session.',
           );
         }
 
-        const targetLayerId = parseLayerId(rawTargetId);
-        const existing = deps.assets.getLayer(targetLayerId);
-        if (existing === undefined) {
-          return formatErrorResponse('LAYER_NOT_FOUND', `Layer "${targetLayerId}" was not found`);
-        }
-
-        const referencedCasUris: string[] = [];
-        let nextSandboxUi: SandboxUiSurfaceDef | null | undefined;
-        let stagePlayabilityWarning: string | undefined;
-
-        if (args.clear === true) {
-          nextSandboxUi = hasInheritedSandboxUi(existing, deps.assets) ? null : undefined;
-        } else {
-          const existingUi =
-            existing.sandboxUi !== undefined && existing.sandboxUi !== null
-              ? existing.sandboxUi
-              : undefined;
-          const nextHtml = args.html ?? existingUi?.html;
-          if (nextHtml === undefined || nextHtml.trim().length === 0) {
-            return formatErrorResponse(
-              'MISSING_HTML',
-              'Provide non-empty html for sandboxUi or pass clear: true.',
-            );
-          }
-
-          if (
-            args.heightPx !== undefined &&
-            (!Number.isInteger(args.heightPx) ||
-              args.heightPx < MIN_HUD_HEIGHT_PX ||
-              args.heightPx > MAX_HUD_HEIGHT_PX)
-          ) {
-            return formatErrorResponse(
-              'INVALID_HEIGHT_PX',
-              `heightPx must be an integer between ${MIN_HUD_HEIGHT_PX} and ${MAX_HUD_HEIGHT_PX}`,
-            );
-          }
-
-          // Verify all cas://sha256/... references against local CAS storage
-          const missingCasUris: string[] = [];
-          const seenValidSha = new Set<CasSha256>();
-          const seenMissing = new Set<string>();
-
-          for (const match of nextHtml.matchAll(CAS_URI_SCAN_PATTERN)) {
-            const rawHash = match[1];
-            if (rawHash === undefined) {
-              continue;
-            }
-            if (!HEX_SHA256_PATTERN.test(rawHash)) {
-              const malformedUri = `cas://sha256/${rawHash}`;
-              if (!seenMissing.has(malformedUri)) {
-                seenMissing.add(malformedUri);
-                missingCasUris.push(malformedUri);
-              }
-              continue;
-            }
-            const sha256 = parseCasSha256(rawHash.toLowerCase());
-            if (seenValidSha.has(sha256)) {
-              continue;
-            }
-            seenValidSha.add(sha256);
-            const canonicalUri = formatCasAssetUri(sha256);
-            const found = await deps.assets.readCasAsset(sha256);
-            exec.signal.throwIfAborted();
-            if (found === undefined) {
-              if (!seenMissing.has(canonicalUri)) {
-                seenMissing.add(canonicalUri);
-                missingCasUris.push(canonicalUri);
-              }
-            } else {
-              referencedCasUris.push(canonicalUri);
-            }
-          }
-
-          if (missingCasUris.length > 0) {
-            return formatErrorResponse(
-              'MISSING_CAS_ASSET',
-              `Referenced CAS asset URI(s) not found in local media store: ${missingCasUris.join(', ')}. Use only exact cas://sha256/<64-hex> URIs from <referenced_assets> or studio_inspect_workspace.`,
-              { missingCasUris },
-            );
-          }
-
-          const nextMode: SandboxUiLayoutMode =
-            args.mode ?? (args.html !== undefined ? 'stage' : (existingUi?.mode ?? 'stage'));
-          const nextTitle =
-            args.title !== undefined && args.title.trim().length > 0
-              ? args.title.trim()
-              : existingUi?.title;
-          const nextHeightPx = args.heightPx ?? existingUi?.heightPx;
-
-          if (nextMode === 'stage' && !hasStageNarrativeBridge(nextHtml)) {
-            const missing: string[] = [];
-            if (!/\bturns\b/.test(nextHtml)) {
-              missing.push('snap.turns rendering');
-            }
-            if (!/\bsendPrompt\b/.test(nextHtml)) {
-              missing.push('window.Virtualism.sendPrompt(...)');
-            }
-            if (missing.length > 0) {
-              stagePlayabilityWarning =
-                `WARNING: mode='stage' hides Virtualism's built-in chat stream and bottom input box. ` +
-                `Your HTML is missing ${missing.join(' and ')}. ` +
-                `Unless intentional, update the HTML to render snap.turns from window.Virtualism.onState(...) ` +
-                `and provide a player input calling window.Virtualism.sendPrompt(...), ` +
-                `OR use mode='sidebar' to dock your panel beside Virtualism's native chat column.`;
-            }
-          }
-
-          nextSandboxUi = {
-            ...(nextTitle !== undefined ? { title: nextTitle } : {}),
-            html: nextHtml,
-            ...(nextHeightPx !== undefined ? { heightPx: nextHeightPx } : {}),
-            mode: nextMode,
-          };
-        }
-
-        let nextCapabilities =
-          existing.capabilities !== undefined ? { ...existing.capabilities } : undefined;
-        if (args.enableGenerativeA2UI === true) {
-          if (nextCapabilities === undefined) {
-            nextCapabilities = {};
-          }
-          nextCapabilities[BUILTIN_CAPABILITY_IDS.a2ui] = true;
-        } else if (args.enableGenerativeA2UI === false) {
-          if (nextCapabilities === undefined) {
-            nextCapabilities = {};
-          }
-          nextCapabilities[BUILTIN_CAPABILITY_IDS.a2ui] = null;
-        }
-
-        const { sandboxUi: _prevUi, capabilities: _prevCaps, ...baseLayer } = existing;
-        const candidateLayer: Record<string, unknown> = {
-          ...baseLayer,
-          ...(nextSandboxUi !== undefined ? { sandboxUi: nextSandboxUi } : {}),
-          ...(nextCapabilities !== undefined && Object.keys(nextCapabilities).length > 0
-            ? { capabilities: nextCapabilities }
-            : {}),
-        };
-
-        const parsedRes = promptLayerDefSchema.safeParse(candidateLayer);
-        if (!parsedRes.success) {
+        const snapshot: WorkspaceUnitSnapshot | undefined = deps.assets.getWorkspaceSnapshot(
+          unit.scope,
+          unit.ownerId,
+        );
+        if (snapshot === undefined) {
           return formatErrorResponse(
-            'INVALID_LAYER_DEF',
-            `Failed to validate updated layer "${targetLayerId}": ${parsedRes.error.message}`,
+            'PROJECT_NOT_FOUND',
+            `Workspace unit "${unit.ownerId}" was not found`,
           );
         }
 
-        const saved = deps.assets.saveLayer(parsedRes.data);
-        const savedMode: SandboxUiLayoutMode | null =
-          saved.sandboxUi !== undefined && saved.sandboxUi !== null
-            ? (saved.sandboxUi.mode ?? 'hud')
-            : null;
+        const diagnostics: WorkspaceDiagnostic[] = [...snapshot.diagnostics];
+        const errors: string[] = diagnostics
+          .filter((d) => d.severity === 'error')
+          .map((d) => `${d.relPath}: [${d.code}] ${d.message}`);
+        const warnings: string[] = diagnostics
+          .filter((d) => d.severity === 'warning')
+          .map((d) => `${d.relPath}: [${d.code}] ${d.message}`);
+
+        let foldedSummary: FoldedCompositionSummary | undefined;
+        const rootLayer =
+          snapshot.compiledLayers.find((l) => l.id === unit.ownerId) ?? snapshot.compiledLayers[0];
+        if (rootLayer !== undefined) {
+          try {
+            const linearized = linearizeLayerIncludes([rootLayer.id], (id) =>
+              deps.assets.getLayer(id),
+            );
+            for (const depLayer of linearized) {
+              if (depLayer.id === rootLayer.id) {
+                continue;
+              }
+              const depUnit = inferUnitScopeForLayer(deps.assets, depLayer.id);
+              const depSnap =
+                depUnit !== undefined
+                  ? deps.assets.getWorkspaceSnapshot(depUnit.scope, depUnit.ownerId)
+                  : undefined;
+              for (const d of depSnap?.diagnostics ?? []) {
+                const msg = `@${depUnit?.scope ?? 'module'}s/${depLayer.id}/${d.relPath}: [${d.code}] ${d.message}`;
+                if (d.severity === 'error') {
+                  errors.push(msg);
+                } else {
+                  warnings.push(msg);
+                }
+              }
+            }
+
+            const folded = foldLayerStack(linearized);
+            foldedSummary = summarizeFoldedComposition(folded);
+
+            const macroHit = findMacroInFoldedSections(folded);
+            if (macroHit !== undefined) {
+              errors.push(
+                `Section "${macroHit.sectionId}" contains forbidden dynamic macro "${macroHit.match}" in Tier-0 static prompt.`,
+              );
+            }
+
+            if (folded.sandboxUi !== undefined && (folded.sandboxUi.mode ?? 'hud') === 'stage') {
+              if (!hasStageNarrativeBridge(folded.sandboxUi.html)) {
+                errors.push(
+                  'Custom ui/ in mode:"stage" replaces Virtualism native chat and MUST integrate both window.Virtualism.onState(...) narrative stream rendering and window.Virtualism.sendPrompt(...) player input.',
+                );
+              }
+            }
+
+            // Verify referenced asset URIs in cast & bundled UI assetAliases exist on disk
+            if (deps.assets.readAsset !== undefined) {
+              const urisToCheck = new Map<AssetUri, string>();
+              const cast = readCastCapability(folded.capabilities);
+              for (const actor of Object.values(cast.actors)) {
+                if (actor.presentation.avatar !== undefined) {
+                  urisToCheck.set(actor.presentation.avatar, `cast/${actor.id} avatar`);
+                }
+                for (const [spKey, spUri] of Object.entries(actor.presentation.sprites ?? {})) {
+                  urisToCheck.set(spUri, `cast/${actor.id} sprite "${spKey}"`);
+                }
+              }
+              for (const [aliasKey, aliasUri] of Object.entries(
+                folded.sandboxUi?.assetAliases ?? {},
+              )) {
+                urisToCheck.set(aliasUri, `ui asset "${aliasKey}"`);
+              }
+
+              for (const [uri, sourceDesc] of urisToCheck) {
+                const blob = await deps.assets.readAsset(uri, exec.signal);
+                exec.signal.throwIfAborted();
+                if (blob === undefined) {
+                  errors.push(`Missing media asset on disk for ${sourceDesc}: ${uri}`);
+                }
+              }
+            }
+          } catch (err: unknown) {
+            errors.push(err instanceof Error ? err.message : String(err));
+          }
+        } else if (errors.length === 0) {
+          errors.push(`Workspace unit "${unit.ownerId}" failed to compile a valid manifest.`);
+        }
 
         return {
           ok: true,
-          layerId: saved.id,
-          mode: savedMode,
-          mutatedLayers: toMutableJsonValue([saved]),
-          referencedCasUris,
-          ...(stagePlayabilityWarning !== undefined ? { stagePlayabilityWarning } : {}),
+          scope: unit.scope,
+          id: unit.ownerId,
+          valid: errors.length === 0,
+          errors,
+          warnings,
+          diagnostics: toMutableJsonValue(diagnostics),
+          ...(foldedSummary !== undefined
+            ? { foldedSummary: toMutableJsonValue(foldedSummary) }
+            : {}),
         };
       } catch (err: unknown) {
-        return handleCaughtError(err, 'DESIGN_FRONTEND_FAILED');
+        return handleCaughtError(err, 'VALIDATE_PROJECT_FAILED');
       }
     },
   });
@@ -1558,31 +1887,34 @@ export function createStudioTools(deps: Readonly<StudioToolsDeps>): StudioToolsB
   const testMechanicTool = defineTool({
     name: STUDIO_TEST_MECHANIC_TOOL_NAME,
     description:
-      'Execute a Tier-1 Worker-Thread rule mechanic script (either by scriptId from a project/layer or via inline code) against folded tables and state contract using a deterministic preview seed.',
+      'Execute a Tier-1 Worker-Thread rule mechanic script (by scriptPath like "scripts/check.js", by scriptId, or via inline code) against the project folded tables and state contract using a deterministic preview seed.',
     parameters: {
-      layerId: {
+      scriptPath: {
         type: 'string',
-        description:
-          'Optional project or layer ID supplying folded scripts, tables, and stateContract (defaults to activeProjectId or focusedLayerId).',
+        description: 'Workspace-relative JS mechanic file path (e.g. "scripts/shichen.js").',
       },
       scriptId: {
         type: 'string',
-        description: 'Key or script id inside folded layer scripts (used when code is omitted).',
+        description: 'Script ID inside folded project scripts (e.g. "shichen").',
       },
       code: {
         type: 'string',
-        description: 'Optional inline JS script source to run directly in the sandbox worker.',
+        description: 'Optional inline JS script source to execute directly in the sandbox worker.',
+      },
+      layerId: {
+        type: 'string',
+        description:
+          'Optional project or module ID supplying folded state & tables (defaults to active project).',
       },
       args: {
         type: 'object',
         additionalProperties: true,
-        description: 'JSON arguments object passed as `args` to the mechanic script.',
+        description: 'JSON arguments object passed as `args` to `(ctx, args)`.',
       },
       worldStateOverride: {
         type: 'object',
         additionalProperties: true,
-        description:
-          'Optional world state JSON object overriding the folded layer initialWorldState.',
+        description: 'Optional world state JSON object overriding initialWorldState.',
       },
     },
     output: STUDIO_OUTPUT_SPEC,
@@ -1601,13 +1933,39 @@ export function createStudioTools(deps: Readonly<StudioToolsDeps>): StudioToolsB
             const linearized = linearizeLayerIncludes([parsedId], (id) => deps.assets.getLayer(id));
             folded = foldLayerStack(linearized);
           } else if (args.layerId !== undefined) {
-            return formatErrorResponse('LAYER_NOT_FOUND', `Layer "${parsedId}" was not found`);
+            return formatErrorResponse(
+              'LAYER_NOT_FOUND',
+              `Project or module "${parsedId}" was not found`,
+            );
           }
         }
 
         let scriptCode: string | undefined;
         if (args.code !== undefined && args.code.trim().length > 0) {
           scriptCode = args.code;
+        } else if (args.scriptPath !== undefined && args.scriptPath.trim().length > 0) {
+          assertWorkspaceApiSupported(deps.assets);
+          const target = resolveWorkspacePath(deps, exec.agent, args.scriptPath, {
+            requireRelPath: true,
+          });
+          if (target.relPath !== undefined) {
+            const readRes = await deps.assets.readWorkspaceFile(
+              target.scope,
+              target.ownerId,
+              target.relPath,
+              exec.signal,
+            );
+            exec.signal.throwIfAborted();
+            if (readRes.kind === 'text') {
+              scriptCode = readRes.content;
+            }
+          }
+          if (scriptCode === undefined) {
+            return formatErrorResponse(
+              'SCRIPT_NOT_FOUND',
+              `Mechanic script file "${args.scriptPath}" could not be read as text.`,
+            );
+          }
         } else if (args.scriptId !== undefined && args.scriptId.trim().length > 0) {
           const scripts = folded?.scripts;
           if (scripts !== undefined) {
@@ -1619,13 +1977,13 @@ export function createStudioTools(deps: Readonly<StudioToolsDeps>): StudioToolsB
           if (scriptCode === undefined) {
             return formatErrorResponse(
               'SCRIPT_NOT_FOUND',
-              `Mechanic script "${args.scriptId}" was not found in target layer stack.`,
+              `Mechanic script "${args.scriptId}" was not found in target project stack.`,
             );
           }
         } else {
           return formatErrorResponse(
             'MISSING_SCRIPT_INPUT',
-            'Provide either scriptId (from layer scripts) or inline code to test.',
+            'Provide scriptPath (e.g. "scripts/check.js"), scriptId, or inline code to test.',
           );
         }
 
@@ -1704,105 +2062,56 @@ export function createStudioTools(deps: Readonly<StudioToolsDeps>): StudioToolsB
     },
   });
 
-  const deleteLayerTool = defineTool({
-    name: STUDIO_DELETE_LAYER_TOOL_NAME,
-    description:
-      'Delete a Virtualism project or layer by ID, automatically detaching project-local layers from their owning project includes and cascading deletion of owned local layers when deleting a project.',
-    parameters: {
-      layerId: {
-        type: 'string',
-        required: true,
-        description: 'Target layer or project slug ID to delete.',
-      },
-    },
-    output: STUDIO_OUTPUT_SPEC,
-    async execute(args, exec) {
-      exec.signal.throwIfAborted();
-      try {
-        const layerId = parseLayerId(args.layerId);
-        const target = deps.assets.getLayer(layerId);
-        if (target === undefined) {
-          return formatErrorResponse('LAYER_NOT_FOUND', `Layer "${layerId}" was not found`);
-        }
-
-        const mutatedLayers: PromptLayerDef[] = [];
-        if (target.ownerProjectId !== undefined) {
-          const owner = deps.assets.getLayer(target.ownerProjectId);
-          if (owner !== undefined && (owner.includes ?? []).includes(layerId)) {
-            const nextIncludes = (owner.includes ?? []).filter((id) => id !== layerId);
-            const { includes: _prevIncludes, ...ownerWithoutIncludes } = owner;
-            const updatedOwner = deps.assets.saveLayer(
-              parsePromptLayerDef({
-                ...ownerWithoutIncludes,
-                ...(nextIncludes.length > 0 ? { includes: nextIncludes } : {}),
-              }),
-            );
-            mutatedLayers.push(updatedOwner);
-          }
-        }
-
-        let deletedLayerIds: LayerId[];
-        if (deps.assets.deleteLayerWithOptions !== undefined) {
-          const res = deps.assets.deleteLayerWithOptions(layerId, { cascadeProjectLocal: true });
-          deletedLayerIds = res.deleted
-            ? [layerId, ...res.deletedLocalLayerIds]
-            : [...res.deletedLocalLayerIds];
-        } else {
-          const deleted = deps.assets.deleteLayer(layerId);
-          deletedLayerIds = deleted ? [layerId] : [];
-        }
-
-        return {
-          ok: true,
-          deletedLayerIds,
-          mutatedLayers: toMutableJsonValue(mutatedLayers),
-        };
-      } catch (err: unknown) {
-        return handleCaughtError(err, 'DELETE_LAYER_FAILED');
-      }
-    },
-  });
-
   const generateImageTool = defineTool({
     name: STUDIO_GENERATE_IMAGE_TOOL_NAME,
     description:
-      'Generate visual artwork (character avatars, emotion sprites, scene backgrounds, UI concept art, or ornamental textures) directly into Virtualism CAS and return its exact cas://sha256/<64-hex> URI for binding into cast presentations or Stage HTML.',
+      'Generate visual artwork (character portraits, expression sprites, stage backgrounds, maps, or UI textures) and save the image file directly to disk inside the active project workspace (e.g. outputPath: "assets/portraits/hero.png"). Reference generated files via clean relative paths ("./assets/..." in cast/*.yaml, "../assets/..." in ui/index.html & ui/style.css).',
     parameters: {
       prompt: {
         type: 'string',
         required: true,
         description:
-          'Detailed art-direction prompt including subject, composition, and visual style.',
+          'Detailed art-direction prompt including subject, framing, lighting, and visual style.',
       },
-      negativePrompt: {
+      outputPath: {
         type: 'string',
-        description: 'Optional artifacts or visual elements to avoid.',
-      },
-      aspectRatio: {
-        type: 'string',
-        enum: [...IMAGE_ASPECT_RATIOS],
         description:
-          'Target aspect ratio ("1:1" for avatars, "3:4" for portraits/sprites, "16:9" for backgrounds/CGs, "4:3", "9:16").',
+          'Target relative path under assets/ on disk (e.g. "assets/portraits/hero.png" or "assets/stage/backdrop.webp").',
+      },
+      referencePaths: {
+        type: 'array',
+        items: { type: 'string' },
+        description:
+          'Optional list of up to 4 workspace image paths (e.g. ["assets/portraits/hero.png", "@modules/cast/assets/hero.webp"]) to preserve character/style consistency.',
       },
       referenceAssets: {
         type: 'array',
         items: { type: 'string' },
         description:
-          'Optional list of up to 4 existing cas://sha256/<64-hex> URIs to maintain character or style consistency.',
+          'Optional list of up to 4 explicit asset URIs (vt-asset://... or cas://sha256/...).',
+      },
+      negativePrompt: {
+        type: 'string',
+        description: 'Optional visual artifacts or elements to avoid.',
+      },
+      aspectRatio: {
+        type: 'string',
+        enum: [...IMAGE_ASPECT_RATIOS],
+        description:
+          'Target aspect ratio ("1:1" for avatars, "3:4" for portraits/sprites, "16:9" for stage backdrops/CGs, "4:3", "9:16").',
       },
       label: {
         type: 'string',
-        description: 'Human-readable asset label stored in the CAS media index.',
+        description: 'Optional human-readable asset label.',
       },
       tags: {
         type: 'array',
         items: { type: 'string' },
-        description: 'Optional media tags (e.g. ["avatar", "elena"] or ["stage-bg"]).',
+        description: 'Optional media tags.',
       },
       routeId: {
         type: 'string',
-        description:
-          'Optional explicit image generation route ID override (defaults to configured route).',
+        description: 'Optional explicit image generation route ID override.',
       },
     },
     output: STUDIO_OUTPUT_SPEC,
@@ -1838,15 +2147,75 @@ export function createStudioTools(deps: Readonly<StudioToolsDeps>): StudioToolsB
           aspectRatio = parsedRatio.data;
         }
 
-        let referenceAssets: readonly CasAssetUri[] | undefined;
-        if (args.referenceAssets !== undefined && args.referenceAssets.length > 0) {
-          if (args.referenceAssets.length > MAX_IMAGE_GEN_REFERENCE_ASSETS) {
-            throw new DomainError(
-              'TOO_MANY_REFERENCE_ASSETS',
-              `At most ${MAX_IMAGE_GEN_REFERENCE_ASSETS} reference assets may be passed`,
-            );
+        let targetUnit = resolveDefaultUnitTarget(deps, exec.agent);
+        let outputPath: WorkspaceRelPath | undefined;
+        if (args.outputPath !== undefined && args.outputPath.trim().length > 0) {
+          const cleanedOut = stripLeadingDotSlash(args.outputPath);
+          if (cleanedOut.startsWith('@modules/') || cleanedOut.startsWith('@projects/')) {
+            const resolvedOut = resolveWorkspacePath(deps, exec.agent, cleanedOut, {
+              requireRelPath: true,
+            });
+            assertWritableWorkspaceUnit(resolvedOut);
+            targetUnit = { scope: resolvedOut.scope, ownerId: resolvedOut.ownerId };
+            const rawRel = resolvedOut.relPath ?? parseWorkspaceRelPath('assets/generated.png');
+            outputPath = rawRel.startsWith('assets/')
+              ? rawRel
+              : parseWorkspaceRelPath(`assets/${rawRel}`);
+          } else {
+            const normalizedRel = cleanedOut.startsWith('assets/')
+              ? cleanedOut
+              : `assets/${cleanedOut}`;
+            outputPath = parseWorkspaceRelPath(normalizedRel);
           }
-          referenceAssets = args.referenceAssets.map((uri) => parseCasAssetUri(uri));
+        }
+        if (targetUnit !== undefined) {
+          assertWritableWorkspaceUnit(targetUnit);
+        }
+
+        const resolvedRefUris: AssetUri[] = [];
+        for (const rawRefPath of args.referencePaths ?? []) {
+          const trimmed = stripLeadingDotSlash(rawRefPath);
+          if (trimmed.length === 0) {
+            continue;
+          }
+          if (trimmed.startsWith('vt-asset://') || trimmed.startsWith('cas://')) {
+            resolvedRefUris.push(parseAssetUri(trimmed));
+          } else {
+            const refTarget = resolveWorkspacePath(deps, exec.agent, trimmed, {
+              requireRelPath: true,
+            });
+            if (refTarget.relPath !== undefined) {
+              resolvedRefUris.push(
+                formatWorkspaceAssetUri(refTarget.scope, refTarget.ownerId, refTarget.relPath),
+              );
+            }
+          }
+        }
+        for (const rawUri of args.referenceAssets ?? []) {
+          const trimmed = rawUri.trim();
+          if (trimmed.length === 0) {
+            continue;
+          }
+          if (trimmed.startsWith('vt-asset://') || trimmed.startsWith('cas://')) {
+            resolvedRefUris.push(parseAssetUri(trimmed));
+          } else {
+            const refTarget = resolveWorkspacePath(deps, exec.agent, trimmed, {
+              requireRelPath: true,
+            });
+            if (refTarget.relPath !== undefined) {
+              resolvedRefUris.push(
+                formatWorkspaceAssetUri(refTarget.scope, refTarget.ownerId, refTarget.relPath),
+              );
+            }
+          }
+        }
+
+        const dedupedRefs = [...new Set(resolvedRefUris)];
+        if (dedupedRefs.length > MAX_IMAGE_GEN_REFERENCE_ASSETS) {
+          throw new DomainError(
+            'TOO_MANY_REFERENCE_ASSETS',
+            `At most ${MAX_IMAGE_GEN_REFERENCE_ASSETS} reference images may be passed`,
+          );
         }
 
         const negativePrompt =
@@ -1860,30 +2229,37 @@ export function createStudioTools(deps: Readonly<StudioToolsDeps>): StudioToolsB
             ? args.routeId.trim()
             : undefined;
 
-        const studioLock =
-          exec.agent !== undefined ? deps.prompts.studioSessionStateOf(exec.agent.session) : null;
-        const ownerProjectId = studioLock?.activeProjectId ?? studioLock?.focusedLayerId;
-
         const result = await imageGen.generate(
           {
             prompt,
             ...(negativePrompt !== undefined ? { negativePrompt } : {}),
             ...(aspectRatio !== undefined ? { aspectRatio } : {}),
-            ...(referenceAssets !== undefined ? { referenceAssets } : {}),
+            ...(dedupedRefs.length > 0 ? { referenceAssets: dedupedRefs } : {}),
             ...(label !== undefined ? { label } : {}),
             ...(args.tags !== undefined ? { tags: args.tags } : {}),
             ...(routeId !== undefined ? { routeId } : {}),
-            ...(ownerProjectId !== undefined ? { projectId: ownerProjectId } : {}),
+            ...(targetUnit !== undefined ? { projectId: targetUnit.ownerId } : {}),
+            ...(outputPath !== undefined ? { outputPath } : {}),
           },
           exec.signal,
         );
         exec.signal.throwIfAborted();
 
+        const finalRelPath = result.asset.relPath ?? outputPath;
         return {
           ok: true,
+          ...(finalRelPath !== undefined
+            ? {
+                outputPath: finalRelPath,
+                relativeFromRoot: `./${finalRelPath}`,
+                relativeFromUi: `../${finalRelPath}`,
+              }
+            : {}),
           uri: result.asset.uri,
           sha256: result.asset.sha256,
-          mimeType: result.asset.mimeType,
+          mimeType:
+            result.asset.mimeType ??
+            (finalRelPath !== undefined ? inferWorkspaceMimeType(finalRelPath) : 'image/png'),
           byteLength: result.asset.sizeBytes,
           aspectRatio: result.aspectRatio,
           routeId: result.routeId,
@@ -1908,22 +2284,30 @@ export function createStudioTools(deps: Readonly<StudioToolsDeps>): StudioToolsB
   });
 
   const toolByName = new Map<string, ToolDefinition>([
-    [STUDIO_INSPECT_WORKSPACE_TOOL_NAME, inspectWorkspaceTool],
-    [STUDIO_READ_LAYER_TOOL_NAME, readLayerTool],
-    [STUDIO_UPSERT_LAYER_TOOL_NAME, upsertLayerTool],
-    [STUDIO_DESIGN_FRONTEND_TOOL_NAME, designFrontendTool],
+    [STUDIO_LIST_FILES_TOOL_NAME, listFilesTool],
+    [STUDIO_READ_FILE_TOOL_NAME, readFileTool],
+    [STUDIO_WRITE_FILE_TOOL_NAME, writeFileTool],
+    [STUDIO_EDIT_FILE_TOOL_NAME, editFileTool],
+    [STUDIO_MOVE_FILE_TOOL_NAME, moveFileTool],
+    [STUDIO_DELETE_FILE_TOOL_NAME, deleteFileTool],
+    [STUDIO_GREP_FILES_TOOL_NAME, grepFilesTool],
+    [STUDIO_CREATE_PROJECT_TOOL_NAME, createProjectTool],
+    [STUDIO_VALIDATE_PROJECT_TOOL_NAME, validateProjectTool],
     [STUDIO_TEST_MECHANIC_TOOL_NAME, testMechanicTool],
-    [STUDIO_DELETE_LAYER_TOOL_NAME, deleteLayerTool],
     [STUDIO_GENERATE_IMAGE_TOOL_NAME, generateImageTool],
   ]);
 
   const allStudioTools: readonly ToolDefinition[] = [
-    inspectWorkspaceTool,
-    readLayerTool,
-    upsertLayerTool,
-    designFrontendTool,
+    listFilesTool,
+    readFileTool,
+    writeFileTool,
+    editFileTool,
+    moveFileTool,
+    deleteFileTool,
+    grepFilesTool,
+    createProjectTool,
+    validateProjectTool,
     testMechanicTool,
-    deleteLayerTool,
     generateImageTool,
   ];
 
@@ -1943,12 +2327,16 @@ export function createStudioTools(deps: Readonly<StudioToolsDeps>): StudioToolsB
   };
 
   return {
-    inspectWorkspaceTool,
-    readLayerTool,
-    upsertLayerTool,
-    designFrontendTool,
+    listFilesTool,
+    readFileTool,
+    writeFileTool,
+    editFileTool,
+    moveFileTool,
+    deleteFileTool,
+    grepFilesTool,
+    createProjectTool,
+    validateProjectTool,
     testMechanicTool,
-    deleteLayerTool,
     generateImageTool,
     toolRegistry,
   };

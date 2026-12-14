@@ -2,7 +2,10 @@ import type { Context } from '@deepseek-ai/cordis';
 import {
   CAS_SHA256_PATTERN,
   DomainError,
+  isAssetUri,
+  parseAssetUri,
   parseCasSha256,
+  VIRTUALISM_FETCH_ASSET_PATH,
   VIRTUALISM_FETCH_CAS_PATH,
   VIRTUALISM_FETCH_UPLOAD_PATH,
   VIRTUALISM_RPC_SCHEMAS,
@@ -12,6 +15,7 @@ import { MAX_ARCHIVE_COMPRESSED_BYTES } from './classifier/zip-guard.ts';
 import type { VirtualismAssetsService } from './service.ts';
 
 export const CAS_CACHE_CONTROL_HEADER = 'public, max-age=31536000, immutable' as const;
+export const WORKSPACE_ASSET_CACHE_CONTROL_HEADER = 'private, no-cache' as const;
 
 const STRICT_BASE64_PATTERN = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 
@@ -90,6 +94,70 @@ export async function handleCasFetchRequest(
   });
   if (asset.mimeType === 'image/svg+xml') {
     headers.set('content-security-policy', "default-src 'none'; sandbox");
+  }
+
+  if (request.method === 'HEAD') {
+    return new Response(null, { status: 200, headers });
+  }
+  return new Response(toArrayBufferViewCopy(asset.bytes), { status: 200, headers });
+}
+
+/**
+ * Handles `GET` / `HEAD` requests on `/api/virtualism/asset?uri=<vt-asset://... | cas://...>`
+ * with ETag revalidation (`304 Not Modified`) so overwritten workspace images hot-reload immediately.
+ */
+export async function handleAssetFetchRequest(
+  assets: VirtualismAssetsService,
+  request: Request,
+): Promise<Response> {
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    return jsonResponse(405, {
+      ok: false,
+      error: { code: 'METHOD_NOT_ALLOWED', message: `Unsupported method ${request.method}` },
+    });
+  }
+
+  const url = new URL(request.url);
+  const rawUri = url.searchParams.get('uri')?.trim() ?? '';
+  if (!isAssetUri(rawUri)) {
+    return jsonResponse(400, {
+      ok: false,
+      error: {
+        code: 'INVALID_ASSET_URI',
+        message: 'Query parameter "uri" must be a valid vt-asset:// or cas://sha256/ URI',
+      },
+    });
+  }
+
+  const uri = parseAssetUri(rawUri);
+  const asset = await assets.readAsset(uri, request.signal);
+  if (asset === undefined) {
+    return jsonResponse(404, {
+      ok: false,
+      error: {
+        code: 'ASSET_NOT_FOUND',
+        message: `Asset "${uri}" does not exist`,
+      },
+    });
+  }
+
+  const headers = new Headers({
+    'content-type': asset.mimeType,
+    'content-length': String(asset.bytes.byteLength),
+    'cache-control':
+      asset.immutable === true ? CAS_CACHE_CONTROL_HEADER : WORKSPACE_ASSET_CACHE_CONTROL_HEADER,
+    'x-content-type-options': 'nosniff',
+  });
+  if (asset.etag !== undefined) {
+    headers.set('etag', asset.etag);
+  }
+  if (asset.mimeType === 'image/svg+xml') {
+    headers.set('content-security-policy', "default-src 'none'; sandbox");
+  }
+
+  const ifNoneMatch = request.headers.get('if-none-match');
+  if (asset.etag !== undefined && ifNoneMatch === asset.etag) {
+    return new Response(null, { status: 304, headers });
   }
 
   if (request.method === 'HEAD') {
@@ -258,8 +326,8 @@ export async function handleBundleUploadFetchRequest(
 }
 
 /**
- * Reversibly mounts all `@virtualism/assets` endpoints onto `ctx.virtualismRpc` and exact binary
- * Fetch routes onto `ctx.connection.fetch` when `connection` is present.
+ * Reversibly mounts all `@virtualism/assets` & `workspace/*` endpoints onto `ctx.virtualismRpc`
+ * and exact binary Fetch routes onto `ctx.connection.fetch` when `connection` is present.
  */
 export function registerAssetsRpcAndFetchRoutes(
   ctx: Context,
@@ -309,6 +377,8 @@ export function registerAssetsRpcAndFetchRoutes(
               ...(req.mimeType !== undefined ? { expectedMimeType: req.mimeType } : {}),
               ...(req.tags !== undefined ? { tags: req.tags } : {}),
               ...(req.projectId !== undefined ? { projectId: req.projectId } : {}),
+              ...(req.relPath !== undefined ? { relPath: req.relPath } : {}),
+              ...(req.ownerScope !== undefined ? { ownerScope: req.ownerScope } : {}),
             },
             signal,
           );
@@ -383,6 +453,86 @@ export function registerAssetsRpcAndFetchRoutes(
         VIRTUALISM_RPC_SCHEMAS['layers/moveFolder'].response,
         (req) => assets.moveFolder(req.layerIds, req.folder),
       ),
+      rpc.register(
+        'workspace/getRevision',
+        VIRTUALISM_RPC_SCHEMAS['workspace/getRevision'].request,
+        VIRTUALISM_RPC_SCHEMAS['workspace/getRevision'].response,
+        () => assets.getWorkspaceRevision(),
+      ),
+      rpc.register(
+        'workspace/getSnapshot',
+        VIRTUALISM_RPC_SCHEMAS['workspace/getSnapshot'].request,
+        VIRTUALISM_RPC_SCHEMAS['workspace/getSnapshot'].response,
+        (req) => {
+          const snapshot = assets.getWorkspaceSnapshot(req.scope, req.ownerId);
+          if (snapshot === undefined) {
+            throw new DomainError(
+              'WORKSPACE_UNIT_NOT_FOUND',
+              `Workspace ${req.scope} "${req.ownerId}" was not found`,
+            );
+          }
+          return {
+            snapshot,
+            workspaceRevision: assets.getWorkspaceRevision().workspaceRevision,
+          };
+        },
+      ),
+      rpc.register(
+        'workspace/readFile',
+        VIRTUALISM_RPC_SCHEMAS['workspace/readFile'].request,
+        VIRTUALISM_RPC_SCHEMAS['workspace/readFile'].response,
+        (req, signal) => assets.readWorkspaceFile(req.scope, req.ownerId, req.relPath, signal),
+      ),
+      rpc.register(
+        'workspace/writeFile',
+        VIRTUALISM_RPC_SCHEMAS['workspace/writeFile'].request,
+        VIRTUALISM_RPC_SCHEMAS['workspace/writeFile'].response,
+        (req, signal) => assets.writeWorkspaceTextFile(req, signal),
+      ),
+      rpc.register(
+        'workspace/uploadBinary',
+        VIRTUALISM_RPC_SCHEMAS['workspace/uploadBinary'].request,
+        VIRTUALISM_RPC_SCHEMAS['workspace/uploadBinary'].response,
+        async (req, signal) => {
+          const bytes = decodeStrictMediaBase64(req.bytesBase64);
+          return assets.uploadWorkspaceBinaryFile(
+            {
+              scope: req.scope,
+              ownerId: req.ownerId,
+              relPath: req.relPath,
+              bytes,
+              ...(req.mimeType !== undefined ? { mimeType: req.mimeType } : {}),
+              ...(req.overwrite !== undefined ? { overwrite: req.overwrite } : {}),
+            },
+            signal,
+          );
+        },
+      ),
+      rpc.register(
+        'workspace/createDirectory',
+        VIRTUALISM_RPC_SCHEMAS['workspace/createDirectory'].request,
+        VIRTUALISM_RPC_SCHEMAS['workspace/createDirectory'].response,
+        (req, signal) =>
+          assets.createWorkspaceDirectory(req.scope, req.ownerId, req.relPath, signal),
+      ),
+      rpc.register(
+        'workspace/moveEntry',
+        VIRTUALISM_RPC_SCHEMAS['workspace/moveEntry'].request,
+        VIRTUALISM_RPC_SCHEMAS['workspace/moveEntry'].response,
+        (req, signal) => assets.moveWorkspaceEntry(req, signal),
+      ),
+      rpc.register(
+        'workspace/deleteEntry',
+        VIRTUALISM_RPC_SCHEMAS['workspace/deleteEntry'].request,
+        VIRTUALISM_RPC_SCHEMAS['workspace/deleteEntry'].response,
+        (req, signal) => assets.deleteWorkspaceEntry(req.scope, req.ownerId, req.relPath, signal),
+      ),
+      rpc.register(
+        'workspace/createUnit',
+        VIRTUALISM_RPC_SCHEMAS['workspace/createUnit'].request,
+        VIRTUALISM_RPC_SCHEMAS['workspace/createUnit'].response,
+        (req, signal) => assets.createWorkspaceUnit(req, signal),
+      ),
     ];
 
     return () => {
@@ -399,6 +549,15 @@ export function registerAssetsRpcAndFetchRoutes(
         methods: ['GET', 'HEAD'],
         requestBody: 'buffered',
         fetch: (request) => handleCasFetchRequest(assets, request),
+      }),
+    );
+
+    connCtx.effect(() =>
+      connCtx.connection.fetch.register({
+        path: VIRTUALISM_FETCH_ASSET_PATH,
+        methods: ['GET', 'HEAD'],
+        requestBody: 'buffered',
+        fetch: (request) => handleAssetFetchRequest(assets, request),
       }),
     );
 

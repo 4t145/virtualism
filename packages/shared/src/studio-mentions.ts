@@ -1,15 +1,20 @@
 import {
+  type AssetUri,
   assertNever,
   CAS_SHA256_PATTERN,
-  type CasAssetUri,
   type CasSha256,
   type LayerId,
   parseCasSha256,
   parseLayerId,
   SLUG_ID_PATTERN,
+  tryParseWorkspaceRelPath,
+  type WorkspaceRelPath,
+  type WorkspaceScope,
 } from './ids.ts';
 import type { PromptLayerDef } from './layer.ts';
+import { isMediaAssetPath } from './workspace.ts';
 
+export const STUDIO_FILE_MENTION_PREFIX = '@file:' as const;
 export const STUDIO_PROJECT_MENTION_PREFIX = '@project:' as const;
 export const STUDIO_LAYER_MENTION_PREFIX = '@layer:' as const;
 export const STUDIO_SECTION_MENTION_PREFIX = '@section:' as const;
@@ -24,6 +29,7 @@ export const STUDIO_CAS_MENTION_PREFIX = '@cas:' as const;
 export const STUDIO_IMAGE_MODEL_MENTION_PREFIX = '@image-model:' as const;
 
 export type StudioMentionCategory =
+  | 'files'
   | 'sections'
   | 'triggers'
   | 'state'
@@ -34,6 +40,7 @@ export type StudioMentionCategory =
   | 'image-models';
 
 export type StudioElementMentionKind =
+  | 'file'
   | 'project'
   | 'layer'
   | 'section'
@@ -47,7 +54,16 @@ export type StudioElementMentionKind =
   | 'cas'
   | 'image-model';
 
+export type ParsedStudioFileMention = {
+  readonly kind: 'file';
+  readonly category: 'files' | 'media';
+  readonly relPath: WorkspaceRelPath;
+  readonly moduleId?: LayerId;
+  readonly canonical: string;
+};
+
 export type ParsedStudioElementMention =
+  | ParsedStudioFileMention
   | {
       readonly kind: 'project';
       readonly category: 'layers';
@@ -138,13 +154,16 @@ export type StudioPromptSegment =
 
 export interface MediaAssetSummary {
   readonly sha256: CasSha256;
-  readonly uri: CasAssetUri;
+  readonly uri: AssetUri;
   readonly mimeType: string;
   readonly sizeBytes: number;
   readonly label: string;
   readonly tags: readonly string[];
   readonly createdAtMs: number;
   readonly projectIds?: readonly LayerId[];
+  readonly relPath?: WorkspaceRelPath;
+  readonly ownerScope?: WorkspaceScope;
+  readonly ownerId?: LayerId;
 }
 
 export interface UploadMediaAssetInput {
@@ -154,6 +173,8 @@ export interface UploadMediaAssetInput {
   readonly tags?: readonly string[];
   readonly projectId?: LayerId;
   readonly projectIds?: readonly LayerId[];
+  readonly relPath?: WorkspaceRelPath;
+  readonly ownerScope?: WorkspaceScope;
 }
 
 export interface ProjectMediaFilterScope {
@@ -165,6 +186,7 @@ export interface ProjectMediaFilterScope {
 export interface StudioAssetMentions {
   readonly layerIds: readonly LayerId[];
   readonly casSha256s: readonly CasSha256[];
+  readonly fileMentions: readonly ParsedStudioFileMention[];
   readonly elements: readonly ParsedStudioElementMention[];
 }
 
@@ -189,7 +211,7 @@ const FORBIDDEN_ELEMENT_KEYS: ReadonlySet<string> = new Set([
 // matching a truncated prefix, while stopping before CJK chars, whitespace, and enclosing
 // punctuation such as `,`, `;`, `)`, `]`, `"`, `'`, or `` ` ``.
 const STUDIO_MENTION_TOKEN_PATTERN =
-  /(?<![A-Za-z0-9_])(?:@(project|layer|section|trigger|state|table|script|ui|actor|opening|cas|image-model):|cas:\/\/sha256\/)([#$%&+\-./0-9:=@A-Z\\^_a-z|~]+)/g;
+  /(?<![A-Za-z0-9_])(?:@(file|project|layer|section|trigger|state|table|script|ui|actor|opening|cas|image-model):|cas:\/\/sha256\/)([#$%&+\-./0-9:=@A-Z\\^_a-z|~]+)/g;
 
 const TRAILING_PUNCTUATION_PATTERN = /[.:]+$/;
 const WHITESPACE_CHAR_PATTERN = /\s/;
@@ -235,6 +257,9 @@ export function filterMediaAssetsForProject(
   }
 
   return mediaAssets.filter((asset) => {
+    if (asset.ownerId !== undefined) {
+      return asset.ownerId === activeRootId || stackLayerIds.has(asset.ownerId);
+    }
     if (asset.projectIds === undefined) {
       return true;
     }
@@ -243,6 +268,17 @@ export function filterMediaAssetsForProject(
     }
     return asset.projectIds.some((pid) => pid === activeRootId || stackLayerIds.has(pid));
   });
+}
+
+export function formatFileMention(
+  relPath: WorkspaceRelPath | string,
+  options?: Readonly<{ readonly moduleId?: LayerId }>,
+): string {
+  const normalized = tryParseWorkspaceRelPath(relPath) ?? relPath.trim().replace(/^\.\//, '');
+  if (options?.moduleId !== undefined) {
+    return `${STUDIO_FILE_MENTION_PREFIX}@modules/${options.moduleId}/${normalized}`;
+  }
+  return `${STUDIO_FILE_MENTION_PREFIX}${normalized}`;
 }
 
 function formatQualifiedBody(target: string, layerId?: LayerId): string {
@@ -346,6 +382,7 @@ function parseMentionKind(raw: string | undefined): StudioElementMentionKind | u
     return 'cas';
   }
   switch (raw) {
+    case 'file':
     case 'project':
     case 'layer':
     case 'section':
@@ -373,6 +410,43 @@ function parseMentionBody(
   }
 
   switch (kind) {
+    case 'file': {
+      if (body.startsWith('@modules/')) {
+        const rest = body.slice('@modules/'.length);
+        const slashIdx = rest.indexOf('/');
+        if (slashIdx === -1) {
+          return undefined;
+        }
+        const rawModId = rest.slice(0, slashIdx);
+        const rawRel = rest.slice(slashIdx + 1);
+        if (!SLUG_ID_PATTERN.test(rawModId)) {
+          return undefined;
+        }
+        const relPath = tryParseWorkspaceRelPath(rawRel);
+        if (relPath === undefined) {
+          return undefined;
+        }
+        const moduleId = parseLayerId(rawModId);
+        return {
+          kind: 'file',
+          category: isMediaAssetPath(relPath) ? 'media' : 'files',
+          relPath,
+          moduleId,
+          canonical: formatFileMention(relPath, { moduleId }),
+        };
+      }
+      const relPath = tryParseWorkspaceRelPath(body);
+      if (relPath === undefined) {
+        return undefined;
+      }
+      return {
+        kind: 'file',
+        category: isMediaAssetPath(relPath) ? 'media' : 'files',
+        relPath,
+        canonical: formatFileMention(relPath),
+      };
+    }
+
     case 'project': {
       if (!SLUG_ID_PATTERN.test(body)) {
         return undefined;
@@ -605,6 +679,8 @@ export function extractStudioAssetMentions(text: string): StudioAssetMentions {
   const seenLayers = new Set<LayerId>();
   const casSha256s: CasSha256[] = [];
   const seenCas = new Set<CasSha256>();
+  const fileMentions: ParsedStudioFileMention[] = [];
+  const seenFileCanonical = new Set<string>();
 
   for (const segment of tokenizeStudioMentions(text)) {
     if (segment.kind !== 'mention') {
@@ -624,10 +700,13 @@ export function extractStudioAssetMentions(text: string): StudioAssetMentions {
     } else if (mention.kind === 'cas' && !seenCas.has(mention.sha256)) {
       seenCas.add(mention.sha256);
       casSha256s.push(mention.sha256);
+    } else if (mention.kind === 'file' && !seenFileCanonical.has(mention.canonical)) {
+      seenFileCanonical.add(mention.canonical);
+      fileMentions.push(mention);
     }
   }
 
-  return { layerIds, casSha256s, elements };
+  return { layerIds, casSha256s, fileMentions, elements };
 }
 
 /**

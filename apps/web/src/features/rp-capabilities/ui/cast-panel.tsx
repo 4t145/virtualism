@@ -1,10 +1,12 @@
 import { useLocalization } from '@fluent/react';
 import {
+  assetUriSchema,
   type CastActorProfile,
-  casAssetUriSchema,
   characterIdSchema,
   formatActorMention,
+  formatWorkspaceAssetUri,
   readCastCapability,
+  tryParseWorkspaceRelPath,
 } from '@virtualism/shared';
 import { AtSign, Pencil, Plus, Sparkles, Trash2 } from 'lucide-react';
 import { useMemo, useState } from 'react';
@@ -57,14 +59,33 @@ export function CastCapabilityPanel({
 
   const castData = useMemo(() => readCastCapability({ cast: config }), [config]);
   const castActors = Object.values(castData.actors);
-  const parsedDraftAvatar = useMemo(() => {
-    const trimmed = actorForm.avatar.trim();
+  const resolveAvatarInput = (
+    raw: string,
+  ): CastActorProfile['presentation']['avatar'] | undefined => {
+    const trimmed = raw.trim();
     if (trimmed.length === 0) {
       return undefined;
     }
-    const res = casAssetUriSchema.safeParse(trimmed);
-    return res.success ? res.data : undefined;
-  }, [actorForm.avatar]);
+    const directRes = assetUriSchema.safeParse(trimmed);
+    if (directRes.success) {
+      return directRes.data;
+    }
+    const stripped = trimmed.replace(/^(?:\.\.\/|\.\/)/, '');
+    if (stripped.startsWith('assets/')) {
+      const rel = tryParseWorkspaceRelPath(stripped);
+      const ownerId = projectId ?? layerId;
+      if (rel !== undefined && ownerId !== undefined) {
+        const ownerScope = projectId !== undefined ? 'project' : 'module';
+        return formatWorkspaceAssetUri(ownerScope, ownerId, rel);
+      }
+    }
+    return undefined;
+  };
+
+  const parsedDraftAvatar = useMemo(
+    () => resolveAvatarInput(actorForm.avatar),
+    [actorForm.avatar, projectId, layerId],
+  );
 
   const handleSaveActor = (): void => {
     setActorError(null);
@@ -90,12 +111,12 @@ export function CastCapabilityPanel({
     let validAvatar: CastActorProfile['presentation']['avatar'];
     const trimmedAvatar = actorForm.avatar.trim();
     if (trimmedAvatar.length > 0) {
-      const avatarRes = casAssetUriSchema.safeParse(trimmedAvatar);
-      if (!avatarRes.success) {
+      const resolvedAvatar = resolveAvatarInput(trimmedAvatar);
+      if (resolvedAvatar === undefined) {
         setActorError(formatFluentMessage(l10n, 'rp-cast-invalid-avatar'));
         return;
       }
-      validAvatar = avatarRes.data;
+      validAvatar = resolvedAvatar;
     }
 
     const aliases = actorForm.aliases

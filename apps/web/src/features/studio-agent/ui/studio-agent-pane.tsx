@@ -14,6 +14,7 @@ import {
   type SandboxUiLayoutMode,
   type SessionId,
   tokenizeStudioMentions,
+  type WorkspaceEntryNode,
 } from '@virtualism/shared';
 import {
   AlertCircle,
@@ -25,18 +26,24 @@ import {
   Database,
   Eye,
   FileAudio,
+  FileCode2,
+  FilePlus2,
   FileText,
   FolderKanban,
+  FolderSearch,
   Image as ImageIcon,
   ImagePlus,
   Layers,
   LayoutPanelTop,
   Loader2,
   Plus,
+  Search,
   SendHorizontal,
+  ShieldCheck,
   Sparkles,
   Square,
   Table2,
+  Trash2,
   User,
   Wrench,
   X,
@@ -69,6 +76,7 @@ import {
   SelectLabel,
   SelectTrigger,
   SelectValue,
+  TavernDiffBlock,
   Textarea,
 } from '../../../shared/ui.ts';
 import {
@@ -146,7 +154,7 @@ async function encodeFileToBase64(file: File): Promise<string> {
 }
 
 function tryResolveSafeCasUrl(uri: string | undefined): string | undefined {
-  if (uri === undefined || !uri.startsWith('cas://sha256/')) {
+  if (uri === undefined || (!uri.startsWith('cas://sha256/') && !uri.startsWith('vt-asset://'))) {
     return undefined;
   }
   try {
@@ -171,6 +179,24 @@ function resolveDesignedFrontendModeMessageId(mode: SandboxUiLayoutMode): string
 
 function resolveToolLabelMessageId(toolName: string): string | undefined {
   switch (toolName) {
+    case 'studio_list_files':
+      return 'studio-agent-tool-list-files';
+    case 'studio_read_file':
+      return 'studio-agent-tool-read-file';
+    case 'studio_write_file':
+      return 'studio-agent-tool-write-file';
+    case 'studio_edit_file':
+      return 'studio-agent-tool-edit-file';
+    case 'studio_move_file':
+      return 'studio-agent-tool-move-file';
+    case 'studio_delete_file':
+      return 'studio-agent-tool-delete-file';
+    case 'studio_grep_files':
+      return 'studio-agent-tool-grep-files';
+    case 'studio_create_project':
+      return 'studio-agent-tool-create-project';
+    case 'studio_validate_project':
+      return 'studio-agent-tool-validate-project';
     case 'studio_inspect_workspace':
       return 'studio-agent-tool-inspect-workspace';
     case 'studio_read_layer':
@@ -240,6 +266,8 @@ function resolveLiveActivityMessage(
 
 function resolveChipKindMessageId(kind: ParsedStudioElementMention['kind']): string {
   switch (kind) {
+    case 'file':
+      return 'studio-agent-chip-kind-file';
     case 'project':
       return 'studio-agent-chip-kind-project';
     case 'layer':
@@ -272,6 +300,8 @@ function resolveChipKindMessageId(kind: ParsedStudioElementMention['kind']): str
 function renderChipIcon(kind: ParsedStudioElementMention['kind']) {
   const iconClass = 'h-3 w-3 shrink-0 text-accent-primary';
   switch (kind) {
+    case 'file':
+      return <FileCode2 className={iconClass} aria-hidden="true" />;
     case 'project':
       return <FolderKanban className={iconClass} aria-hidden="true" />;
     case 'layer':
@@ -340,13 +370,17 @@ export interface StudioAgentPaneProps {
   readonly catalog: readonly PromptLayerDef[];
   /** Optional project-scoped media list overriding `@` mention media candidates. */
   readonly mediaAssetsOverride?: readonly MediaAssetSummary[];
+  readonly workspaceTree?: readonly WorkspaceEntryNode[];
   readonly activeFolded?: FoldedLayerComposition;
   readonly activeRootDraft?: PromptLayerDef;
   readonly focusedLayer?: PromptLayerDef;
   readonly layerTitles?: ReadonlyMap<LayerId, string>;
   readonly pendingComposerInject?: StudioAgentComposerInject;
+  readonly layoutVariant?: 'drawer' | 'primary';
+  readonly hideCloseButton?: boolean;
   readonly onFocusLayer: (layerId: LayerId) => void;
   readonly onPreviewFrontend: (layerId: LayerId) => void;
+  readonly onOpenFileInIde?: (filePath: string) => void;
   readonly onNavigateToMention?: (mention: ParsedStudioElementMention) => void;
   readonly onClose: () => void;
 }
@@ -355,13 +389,17 @@ export function StudioAgentPane({
   controller,
   catalog,
   mediaAssetsOverride,
+  workspaceTree,
   activeFolded,
   activeRootDraft,
   focusedLayer: focusedLayerProp,
   layerTitles,
   pendingComposerInject,
+  layoutVariant = 'drawer',
+  hideCloseButton = false,
   onFocusLayer,
   onPreviewFrontend,
+  onOpenFileInIde,
   onNavigateToMention,
   onClose,
 }: StudioAgentPaneProps) {
@@ -469,6 +507,7 @@ export function StudioAgentPane({
     () => ({
       catalog,
       mediaAssets: scopedMediaAssets,
+      ...(workspaceTree !== undefined ? { workspaceTree } : {}),
       ...(snapshot.imageGenConfig !== undefined ? { imageGenConfig: snapshot.imageGenConfig } : {}),
       ...(activeFolded !== undefined ? { activeFolded } : {}),
       ...(activeRootDraft !== undefined ? { activeRootDraft } : {}),
@@ -478,6 +517,7 @@ export function StudioAgentPane({
     [
       catalog,
       scopedMediaAssets,
+      workspaceTree,
       snapshot.imageGenConfig,
       activeFolded,
       activeRootDraft,
@@ -706,6 +746,8 @@ export function StudioAgentPane({
         onFocusLayer(mention.layerId);
       } else if (mention.kind === 'ui') {
         onPreviewFrontend(mention.layerId);
+      } else if (mention.kind === 'file') {
+        onOpenFileInIde?.(mention.relPath);
       } else if (
         mention.kind !== 'cas' &&
         mention.kind !== 'image-model' &&
@@ -714,7 +756,7 @@ export function StudioAgentPane({
         onFocusLayer(mention.layerId);
       }
     },
-    [onNavigateToMention, onFocusLayer, onPreviewFrontend],
+    [onNavigateToMention, onFocusLayer, onPreviewFrontend, onOpenFileInIde],
   );
 
   const handleToggleMentionTrigger = (): void => {
@@ -1076,15 +1118,37 @@ export function StudioAgentPane({
         : undefined;
 
     const toolIcon =
-      call.name === 'studio_design_frontend' ? (
+      call.name === 'studio_design_frontend' ||
+      (call.filePath?.startsWith('ui/') === true &&
+        (call.name === 'studio_write_file' || call.name === 'studio_edit_file')) ? (
         <LayoutPanelTop className="h-3.5 w-3.5 shrink-0 text-accent-primary" aria-hidden="true" />
       ) : call.name === 'studio_generate_image' ? (
         <ImageIcon className="h-3.5 w-3.5 shrink-0 text-accent-primary" aria-hidden="true" />
+      ) : call.name === 'studio_write_file' ? (
+        <FilePlus2 className="h-3.5 w-3.5 shrink-0 text-accent-primary" aria-hidden="true" />
+      ) : call.name === 'studio_edit_file' || call.name === 'studio_read_file' ? (
+        <FileCode2 className="h-3.5 w-3.5 shrink-0 text-accent-primary" aria-hidden="true" />
+      ) : call.name === 'studio_list_files' ? (
+        <FolderSearch className="h-3.5 w-3.5 shrink-0 text-accent-primary" aria-hidden="true" />
+      ) : call.name === 'studio_grep_files' ? (
+        <Search className="h-3.5 w-3.5 shrink-0 text-accent-primary" aria-hidden="true" />
+      ) : call.name === 'studio_delete_file' ? (
+        <Trash2 className="h-3.5 w-3.5 shrink-0 text-accent-primary" aria-hidden="true" />
+      ) : call.name === 'studio_validate_project' ? (
+        <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-accent-primary" aria-hidden="true" />
+      ) : call.name === 'studio_create_project' ? (
+        <FolderKanban className="h-3.5 w-3.5 shrink-0 text-accent-primary" aria-hidden="true" />
       ) : call.name === 'studio_test_mechanic' ? (
         <Code2 className="h-3.5 w-3.5 shrink-0 text-accent-primary" aria-hidden="true" />
       ) : (
         <Wrench className="h-3.5 w-3.5 shrink-0 text-accent-primary" aria-hidden="true" />
       );
+
+    const canOpenInIde =
+      onOpenFileInIde !== undefined &&
+      call.filePath !== undefined &&
+      call.filePath !== '.' &&
+      call.name !== 'studio_delete_file';
 
     return (
       <div
@@ -1102,17 +1166,39 @@ export function StudioAgentPane({
           <div className="flex min-w-0 items-center gap-1.5">
             {toolIcon}
             <span className="truncate font-medium text-fg-primary">{toolLabel}</span>
-            {call.name === 'studio_test_mechanic' && call.scriptId !== undefined && (
+            {call.filePath !== undefined && (
               <Badge
                 variant="muted"
-                className="max-w-[120px] truncate px-1.5 py-0.5 font-mono text-[10px] leading-none"
+                title={call.filePath}
+                className="max-w-[160px] truncate px-1.5 py-0.5 font-mono text-[10px] leading-none"
               >
-                {call.scriptId}
+                {call.filePath}
               </Badge>
             )}
+            {call.name === 'studio_test_mechanic' &&
+              call.scriptId !== undefined &&
+              call.scriptId !== call.filePath && (
+                <Badge
+                  variant="muted"
+                  className="max-w-[120px] truncate px-1.5 py-0.5 font-mono text-[10px] leading-none"
+                >
+                  {call.scriptId}
+                </Badge>
+              )}
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
+            {call.status === 'success' &&
+              (call.addedLines !== undefined || call.removedLines !== undefined) && (
+                <span className="flex items-center gap-1 font-mono text-[10px] tabular-nums">
+                  {(call.addedLines ?? 0) > 0 && (
+                    <span className="text-status-success">+{call.addedLines}</span>
+                  )}
+                  {(call.removedLines ?? 0) > 0 && (
+                    <span className="text-status-danger">-{call.removedLines}</span>
+                  )}
+                </span>
+              )}
             {call.status === 'running' && call.argumentsRaw.length > 0 && (
               <Badge
                 variant="accent"
@@ -1203,6 +1289,47 @@ export function StudioAgentPane({
               </div>
             </div>
           )}
+
+        {call.status === 'success' && call.diffs !== undefined && call.diffs.length > 0 && (
+          <div data-studio-tool-diff={call.filePath ?? call.callId} className="mt-2">
+            <TavernDiffBlock diffs={call.diffs} maxLines={12} />
+          </div>
+        )}
+
+        {call.name === 'studio_validate_project' &&
+          call.status === 'success' &&
+          call.validationValid !== undefined && (
+            <div className="mt-1.5 flex items-center gap-1.5 text-[11px]">
+              <Badge
+                variant={call.validationValid ? 'success' : 'warning'}
+                className="px-1.5 py-0.5 text-[10px] leading-none"
+              >
+                {formatFluentMessage(
+                  l10n,
+                  call.validationValid
+                    ? 'studio-agent-tool-validate-ok'
+                    : 'studio-agent-tool-validate-issues',
+                  { count: call.validationErrorCount ?? 0 },
+                )}
+              </Badge>
+            </div>
+          )}
+
+        {canOpenInIde && call.status === 'success' && call.filePath !== undefined && (
+          <div className="mt-2 flex items-center justify-end border-t border-border-subtle pt-1.5">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              data-studio-open-file-ide={call.filePath}
+              className="h-6 px-2 text-[11px]"
+              onClick={() => onOpenFileInIde(call.filePath ?? '')}
+            >
+              <FileCode2 className="h-3 w-3" aria-hidden="true" />
+              <span>{formatFluentMessage(l10n, 'studio-agent-tool-open-file-ide')}</span>
+            </Button>
+          </div>
+        )}
 
         {call.deletedLayerIds.length > 0 && (
           <div className="mt-1.5 flex flex-wrap items-center gap-1 text-[11px] text-fg-muted">
@@ -1295,7 +1422,13 @@ export function StudioAgentPane({
   return (
     <aside
       data-studio-agent-pane="true"
-      className="flex h-full min-h-0 w-[360px] shrink-0 flex-col border-l border-border-subtle bg-surface-panel xl:w-[400px]"
+      data-studio-agent-layout={layoutVariant}
+      className={cn(
+        'flex h-full min-h-0 flex-col bg-surface-panel',
+        layoutVariant === 'primary'
+          ? 'w-full min-w-0 flex-1 border-r border-border-subtle'
+          : 'w-[360px] shrink-0 border-l border-border-subtle xl:w-[400px]',
+      )}
     >
       {/* Top Bar & Session History Switcher */}
       <div className="flex h-11 shrink-0 items-center justify-between gap-1.5 border-b border-border-subtle px-3">
@@ -1378,18 +1511,20 @@ export function StudioAgentPane({
               <Plus className="h-3.5 w-3.5" aria-hidden="true" />
             )}
           </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            className="h-7 w-7"
-            data-studio-agent-close="true"
-            aria-label={formatFluentAttribute(l10n, 'studio-agent-close', 'aria-label')}
-            title={formatFluentAttribute(l10n, 'studio-agent-close', 'title')}
-            onClick={onClose}
-          >
-            <X className="h-3.5 w-3.5" aria-hidden="true" />
-          </Button>
+          {!hideCloseButton && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="h-7 w-7"
+              data-studio-agent-close="true"
+              aria-label={formatFluentAttribute(l10n, 'studio-agent-close', 'aria-label')}
+              title={formatFluentAttribute(l10n, 'studio-agent-close', 'title')}
+              onClick={onClose}
+            >
+              <X className="h-3.5 w-3.5" aria-hidden="true" />
+            </Button>
+          )}
         </div>
       </div>
 

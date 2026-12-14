@@ -348,6 +348,7 @@ describe('studio-mentions grammar and helpers', () => {
     expect(extractStudioAssetMentions(prompt)).toEqual({
       layerIds: [parseLayerId('ok-layer')],
       casSha256s: [SHA_A],
+      fileMentions: [],
       elements: [
         {
           kind: 'layer',

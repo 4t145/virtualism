@@ -1,5 +1,6 @@
 import { characterIdSchema, jsonObjectSchema } from './ids/schemas.ts';
 import {
+  type AssetUri,
   type CasSha256,
   type CharacterId,
   compareUtf16,
@@ -9,6 +10,7 @@ import {
   type JsonValue,
   type LayerId,
   parseLayerId,
+  type WorkspaceRelPath,
 } from './ids.ts';
 import { type ImageAspectRatio, imageAspectRatioSchema } from './image-gen.ts';
 import {
@@ -144,6 +146,10 @@ export interface SandboxUiSurfaceDef {
    * - `'hud'`: compact collapsible top strip pinned above the narrative stream (legacy default when omitted)
    */
   readonly mode?: SandboxUiLayoutMode;
+  /** Workspace relative HTML entry file (e.g. `'ui/index.html'`) when compiled from a multi-file `ui/` directory. */
+  readonly entryPath?: WorkspaceRelPath;
+  /** Maps relative asset paths authored in `ui/` (`../assets/...`, `./assets/...`, `assets/...`) to canonical `AssetUri`s. */
+  readonly assetAliases?: Readonly<Record<string, AssetUri>>;
 }
 
 export interface SandboxPermissionsDef {

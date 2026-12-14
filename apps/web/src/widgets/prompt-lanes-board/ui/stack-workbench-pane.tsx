@@ -608,7 +608,7 @@ export function StackWorkbenchPane({
   return (
     <aside
       data-stack-workbench-pane="true"
-      className="flex min-h-0 w-60 shrink-0 flex-col border-r border-border-subtle bg-surface-canvas/50"
+      className="flex min-h-0 w-full flex-1 flex-col bg-surface-canvas/50"
     >
       <section
         data-active-stack-section="true"

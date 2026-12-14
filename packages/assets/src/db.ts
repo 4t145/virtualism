@@ -12,7 +12,7 @@ import {
 export const DEFAULT_SQLITE_BUSY_TIMEOUT_MS = 5000;
 
 export const ASSETS_SCHEMA_MODULE_ID = 'assets' as const;
-export const LATEST_ASSETS_SCHEMA_VERSION = 5 as const;
+export const LATEST_ASSETS_SCHEMA_VERSION = 6 as const;
 
 export const ASSETS_SCHEMA_V1_SQL = `
 CREATE TABLE IF NOT EXISTS asset_packages (
@@ -100,6 +100,16 @@ CREATE TABLE IF NOT EXISTS cas_media_project_links (
 
 CREATE INDEX IF NOT EXISTS idx_cas_media_project_links_project
   ON cas_media_project_links (project_id, linked_at_ms DESC);
+`;
+
+/**
+ * Retires SQLite-backed authoring layer & CAS media catalog tables in favor of the
+ * File-First Workspace directory engine (`$DSH_HOME/virtualism/workspace/`).
+ */
+export const ASSETS_SCHEMA_V6_SQL = `
+DROP TABLE IF EXISTS cas_media_project_links;
+DROP TABLE IF EXISTS cas_media_assets;
+DROP TABLE IF EXISTS prompt_layers;
 `;
 
 const SCHEMA_MIGRATIONS_DDL = `
@@ -261,6 +271,7 @@ export function registerAssetsSchema(database: VirtualismDbServiceFace): void {
   database.migrate(ASSETS_SCHEMA_MODULE_ID, 3, ASSETS_SCHEMA_V3_SQL);
   database.migrate(ASSETS_SCHEMA_MODULE_ID, 4, ASSETS_SCHEMA_V4_SQL);
   database.migrate(ASSETS_SCHEMA_MODULE_ID, 5, ASSETS_SCHEMA_V5_SQL);
+  database.migrate(ASSETS_SCHEMA_MODULE_ID, 6, ASSETS_SCHEMA_V6_SQL);
 }
 
 /**

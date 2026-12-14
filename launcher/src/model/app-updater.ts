@@ -23,7 +23,7 @@ import {
 } from './service-supervisor';
 import { type LauncherSettings, parsePublicUrl } from './settings';
 
-export const LAUNCHER_VERSION = '0.1.0';
+export const LAUNCHER_VERSION = '0.2.0';
 export const DEFAULT_GITHUB_UPDATE_MANIFEST_URL =
   'https://github.com/4t145/virtualism/releases/latest/download/virtualism-update-manifest.json';
 

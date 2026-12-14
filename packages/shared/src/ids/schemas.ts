@@ -1,24 +1,34 @@
 import { z } from 'zod';
 import {
+  type AssetUri,
   CAS_ASSET_URI_PREFIX,
   CAS_SHA256_PATTERN,
   type CasAssetUri,
   type CasSha256,
   type CharacterId,
+  isAssetUri,
+  isWorkspaceAssetUri,
   type JsonObject,
   type JsonValue,
   type LayerId,
+  parseAssetUri,
   parseCasAssetUri,
   parseCasSha256,
   parseCharacterId,
   parseLayerId,
   parseScenarioId,
   parseThemeId,
+  parseWorkspaceAssetUri,
+  parseWorkspaceRelPath,
   type ScenarioId,
   SessionId,
   SessionSeq,
   SLUG_ID_PATTERN,
   type ThemeId,
+  tryParseWorkspaceRelPath,
+  type WorkspaceAssetUri,
+  type WorkspaceRelPath,
+  type WorkspaceScope,
 } from '../ids.ts';
 
 export const jsonValueSchema: z.ZodType<JsonValue> = z.lazy(() =>
@@ -69,6 +79,23 @@ export const casAssetUriSchema: z.ZodType<CasAssetUri> = z
     );
   }, 'Invalid CasAssetUri')
   .transform((raw) => parseCasAssetUri(raw));
+
+export const workspaceScopeSchema: z.ZodType<WorkspaceScope> = z.enum(['project', 'module']);
+
+export const workspaceRelPathSchema: z.ZodType<WorkspaceRelPath> = z
+  .string()
+  .refine((raw) => tryParseWorkspaceRelPath(raw) !== undefined, 'Invalid WorkspaceRelPath')
+  .transform((raw) => parseWorkspaceRelPath(raw));
+
+export const workspaceAssetUriSchema: z.ZodType<WorkspaceAssetUri> = z
+  .string()
+  .refine((raw) => isWorkspaceAssetUri(raw), 'Invalid WorkspaceAssetUri')
+  .transform((raw) => parseWorkspaceAssetUri(raw));
+
+export const assetUriSchema: z.ZodType<AssetUri> = z
+  .string()
+  .refine((raw) => isAssetUri(raw), 'Invalid AssetUri')
+  .transform((raw) => parseAssetUri(raw));
 
 export const sessionIdSchema: z.ZodType<SessionId> = z
   .string()

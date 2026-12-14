@@ -14,10 +14,10 @@ import type { VirtualismPromptsService } from '@virtualism/prompt-composer';
 import {
   type A2UIProtocolMessage,
   type A2UISurfaceSnapshot,
+  type AssetUri,
   a2uiProtocolMessageSchema,
   applyA2UIMessages,
   BUILTIN_CAPABILITY_IDS,
-  type CasAssetUri,
   DEFAULT_IMAGE_GEN_MAX_PER_TURN,
   DomainError,
   formatCompactPublicStateSchemaSummary,
@@ -31,7 +31,7 @@ import {
   MAX_IMAGE_GEN_REFERENCE_ASSETS,
   mergeWorldState,
   PLUGIN_RECORD_TYPES,
-  parseCasAssetUri,
+  parseAssetUri,
   parseLayerId,
   readImageGenCapability,
   type SandboxMechanicScriptDef,
@@ -941,7 +941,7 @@ export function createVirtualismTools(deps: Readonly<VirtualismToolsDeps>): Virt
         aspectRatio = parsedRatio.data;
       }
 
-      const explicitRefs: CasAssetUri[] = [];
+      const explicitRefs: AssetUri[] = [];
       if (args.referenceAssets !== undefined && args.referenceAssets.length > 0) {
         if (args.referenceAssets.length > MAX_IMAGE_GEN_REFERENCE_ASSETS) {
           return {
@@ -953,7 +953,7 @@ export function createVirtualismTools(deps: Readonly<VirtualismToolsDeps>): Virt
         }
         for (const rawRef of args.referenceAssets) {
           try {
-            explicitRefs.push(parseCasAssetUri(rawRef));
+            explicitRefs.push(parseAssetUri(rawRef));
           } catch (err: unknown) {
             return {
               ok: false,
@@ -965,7 +965,7 @@ export function createVirtualismTools(deps: Readonly<VirtualismToolsDeps>): Virt
         }
       }
 
-      const actorRefs: CasAssetUri[] = [];
+      const actorRefs: AssetUri[] = [];
       if (args.actors !== undefined && args.actors.length > 0 && scenarioLock !== null) {
         const rosterEntries = Object.values(scenarioLock.characterSnapshots);
         for (const rawActorQuery of args.actors) {
@@ -989,7 +989,7 @@ export function createVirtualismTools(deps: Readonly<VirtualismToolsDeps>): Virt
             continue;
           }
 
-          let candidateUri: CasAssetUri | undefined =
+          let candidateUri: AssetUri | undefined =
             spriteKey.length > 0 ? matched.presentation.sprites?.[spriteKey] : undefined;
           if (candidateUri === undefined) {
             candidateUri = matched.presentation.avatar;
@@ -1006,9 +1006,9 @@ export function createVirtualismTools(deps: Readonly<VirtualismToolsDeps>): Virt
         }
       }
 
-      const mergedRefSet = new Set<CasAssetUri>([...actorRefs, ...explicitRefs]);
+      const mergedRefSet = new Set<AssetUri>([...actorRefs, ...explicitRefs]);
       const combinedRefs = [...mergedRefSet].slice(0, MAX_IMAGE_GEN_REFERENCE_ASSETS);
-      const parsedRefs: readonly CasAssetUri[] | undefined =
+      const parsedRefs: readonly AssetUri[] | undefined =
         combinedRefs.length > 0 ? combinedRefs : undefined;
 
       const finalPrompt =

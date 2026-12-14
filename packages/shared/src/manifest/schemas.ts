@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { casAssetUriSchema, characterIdSchema, jsonObjectSchema } from '../ids/schemas.ts';
+import { assetUriSchema, characterIdSchema, jsonObjectSchema } from '../ids/schemas.ts';
 import { DomainError } from '../ids.ts';
 import type {
   CharacterDef,
@@ -132,8 +132,8 @@ const characterVoiceSchema: z.ZodType<CharacterVoiceDef> = z
 
 export const characterPresentationSchema: z.ZodType<CharacterPresentationDef> = z
   .object({
-    avatar: casAssetUriSchema.optional(),
-    sprites: z.record(z.string().min(1), casAssetUriSchema).optional(),
+    avatar: assetUriSchema.optional(),
+    sprites: z.record(z.string().min(1), assetUriSchema).optional(),
     accentHue: z.number().finite().min(0).max(360).optional(),
     voice: characterVoiceSchema.optional(),
   })

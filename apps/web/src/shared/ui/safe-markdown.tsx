@@ -1,25 +1,44 @@
 import { type MarkdownLabels, MarkdownText } from '@deepseek-ai/dsh-client-ui-primitives/client';
 import { useLocalization } from '@fluent/react';
-import { CAS_ASSET_URI_PREFIX } from '@virtualism/shared';
+import {
+  CAS_ASSET_URI_PREFIX,
+  isWorkspaceAssetUri,
+  WORKSPACE_ASSET_URI_PREFIX,
+} from '@virtualism/shared';
 import { useMemo } from 'react';
 import { formatFluentMessage } from '../i18n.ts';
 import { resolveCasAssetUrl } from '../rpc-client.ts';
 import { cn } from './cn.ts';
 
 const CANONICAL_CAS_URI_PATTERN = /cas:\/\/sha256\/([0-9a-f]{64})(?![0-9a-fA-F])/g;
+const CANONICAL_VT_ASSET_URI_PATTERN =
+  /vt-asset:\/\/(?:project|module)\/[a-z0-9][a-z0-9._-]{0,63}\/[A-Za-z0-9._/-]+/g;
 const FENCE_OPEN_PATTERN = /^[ ]{0,3}(`{3,}|~{3,})(.*)$/;
 const FENCE_CLOSE_PATTERN = /^[ ]{0,3}(`{3,}|~{3,})[ \t]*$/;
+
+function hasRewritableAssetPrefix(text: string): boolean {
+  return text.includes(CAS_ASSET_URI_PREFIX) || text.includes(WORKSPACE_ASSET_URI_PREFIX);
+}
 
 function replaceCasUrisInPlainSegment(
   segment: string,
   resolveUrl: (uri: string) => string,
 ): string {
-  if (!segment.includes(CAS_ASSET_URI_PREFIX)) {
+  if (!hasRewritableAssetPrefix(segment)) {
     return segment;
   }
-  return segment.replace(CANONICAL_CAS_URI_PATTERN, (_match, sha: string) =>
-    resolveUrl(`${CAS_ASSET_URI_PREFIX}${sha}`),
-  );
+  let next = segment;
+  if (next.includes(CAS_ASSET_URI_PREFIX)) {
+    next = next.replace(CANONICAL_CAS_URI_PATTERN, (_match, sha: string) =>
+      resolveUrl(`${CAS_ASSET_URI_PREFIX}${sha}`),
+    );
+  }
+  if (next.includes(WORKSPACE_ASSET_URI_PREFIX)) {
+    next = next.replace(CANONICAL_VT_ASSET_URI_PATTERN, (match) =>
+      isWorkspaceAssetUri(match) ? resolveUrl(match) : match,
+    );
+  }
+  return next;
 }
 
 function findMatchingBacktickClose(line: string, fromIndex: number, tickLength: number): number {
@@ -42,7 +61,7 @@ function findMatchingBacktickClose(line: string, fromIndex: number, tickLength: 
 }
 
 function rewriteCasUrisInLine(line: string, resolveUrl: (uri: string) => string): string {
-  if (!line.includes(CAS_ASSET_URI_PREFIX)) {
+  if (!hasRewritableAssetPrefix(line)) {
     return line;
   }
   if (!line.includes('`')) {
@@ -95,7 +114,7 @@ export function rewriteCasUrisInMarkdown(
   markdown: string,
   resolveUrl: (uri: string) => string = resolveCasAssetUrl,
 ): string {
-  if (!markdown.includes(CAS_ASSET_URI_PREFIX)) {
+  if (!hasRewritableAssetPrefix(markdown)) {
     return markdown;
   }
 

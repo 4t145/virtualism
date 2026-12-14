@@ -31,7 +31,11 @@ const ALLOWED_JSON_SCHEMA_TAGS: ReadonlySet<string> = new Set([
 
 const MAX_STRUCTURED_DEPTH = 32;
 
-function assertSafeJsonGraph(value: unknown, depth: number, pathLabel: string): void {
+function assertSafeJsonGraph(
+  value: unknown,
+  depth: number,
+  pathLabel: string,
+): asserts value is JsonValue {
   if (depth > MAX_STRUCTURED_DEPTH) {
     throw new DomainError(
       'STRUCTURED_DEPTH_EXCEEDED',
@@ -81,7 +85,11 @@ function assertSafeJsonGraph(value: unknown, depth: number, pathLabel: string): 
  * and prototype-pollution keys.
  * @throws {DomainError} `YAML_PARSE_ERROR` | `YAML_CUSTOM_TAG_FORBIDDEN` | `YAML_ALIAS_FORBIDDEN` | `FORBIDDEN_OBJECT_KEY`
  */
-export function parseSafeYaml(rawYaml: string, sourceLabel = '<yaml>'): unknown {
+export function isJsonObject(value: JsonValue): value is JsonObject {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+export function parseSafeYaml(rawYaml: string, sourceLabel = '<yaml>'): JsonValue {
   const doc = parseDocument(rawYaml, {
     version: '1.2',
     schema: 'core',
@@ -155,7 +163,7 @@ export function parseSafeYaml(rawYaml: string, sourceLabel = '<yaml>'): unknown 
 /**
  * Parses a `.json`, `.yaml`, or `.yml` file safely with JSON-only value semantics.
  */
-export function parseSafeStructuredText(archivePath: string, rawText: string): unknown {
+export function parseSafeStructuredText(archivePath: string, rawText: string): JsonValue {
   const lower = archivePath.toLowerCase();
   if (lower.endsWith('.json')) {
     let parsed: unknown;

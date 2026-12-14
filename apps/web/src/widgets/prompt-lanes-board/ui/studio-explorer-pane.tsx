@@ -4,6 +4,7 @@ import {
   compareUtf16,
   type ExportBundleFormat,
   formatCasMention,
+  formatFileMention,
   formatLayerMention,
   formatProjectMention,
   isProjectLocalLayer,
@@ -123,6 +124,7 @@ export interface StudioExplorerPaneProps {
   /** Currently active owning project ID for direct uploads and Explorer AI image generation. */
   readonly activeProjectId?: LayerId;
   readonly onMediaAssetsChanged?: () => void;
+  readonly onOpenWorkspaceFile?: (relPath: string) => void;
   readonly onReferenceInAiChat?: (mention: string) => void;
   readonly onOpenSettings?: () => void;
   readonly onStatusNotice: (message: string) => void;
@@ -1401,6 +1403,7 @@ export function StudioExplorerPane({
   allMediaAssets,
   activeProjectId,
   onMediaAssetsChanged,
+  onOpenWorkspaceFile,
   onReferenceInAiChat,
   onOpenSettings,
   onStatusNotice,
@@ -2861,32 +2864,69 @@ export function StudioExplorerPane({
                       thumbUrl = undefined;
                     }
                   }
-                  const casMention = formatCasMention(asset.sha256);
+                  const mentionToken =
+                    asset.relPath !== undefined
+                      ? formatFileMention(asset.relPath)
+                      : formatCasMention(asset.sha256);
+                  const displayPath = asset.relPath ?? asset.label;
+                  const canOpenFile =
+                    asset.relPath !== undefined && onOpenWorkspaceFile !== undefined;
                   return (
                     <li
-                      key={asset.sha256}
+                      key={asset.uri}
                       data-explorer-media-item={asset.sha256}
+                      data-explorer-media-path={asset.relPath ?? ''}
                       className="group flex items-center justify-between gap-1.5 rounded-md px-1.5 py-1 text-[11px] text-fg-secondary transition-colors hover:bg-surface-elevated/80 hover:text-fg-primary"
                     >
-                      <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                        {thumbUrl !== undefined ? (
-                          <img
-                            src={thumbUrl}
-                            alt={asset.label}
-                            className="h-5 w-5 shrink-0 rounded border border-border-subtle bg-surface-canvas object-cover"
-                          />
-                        ) : (
-                          <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded border border-border-subtle bg-surface-canvas text-accent-primary">
-                            <FileAudio className="h-3 w-3" aria-hidden="true" />
+                      {canOpenFile ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (asset.relPath !== undefined) {
+                              onOpenWorkspaceFile?.(asset.relPath);
+                            }
+                          }}
+                          className="flex min-w-0 flex-1 items-center gap-1.5 text-left cursor-pointer"
+                        >
+                          {thumbUrl !== undefined ? (
+                            <img
+                              src={thumbUrl}
+                              alt={asset.label}
+                              className="h-5 w-5 shrink-0 rounded border border-border-subtle bg-surface-canvas object-cover"
+                            />
+                          ) : (
+                            <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded border border-border-subtle bg-surface-canvas text-accent-primary">
+                              <FileAudio className="h-3 w-3" aria-hidden="true" />
+                            </span>
+                          )}
+                          <span
+                            className="min-w-0 flex-1 truncate font-mono text-[10px]"
+                            title={displayPath}
+                          >
+                            {displayPath}
                           </span>
-                        )}
-                        <span className="min-w-0 flex-1 truncate" title={asset.label}>
-                          {asset.label}
-                        </span>
-                      </div>
+                        </button>
+                      ) : (
+                        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                          {thumbUrl !== undefined ? (
+                            <img
+                              src={thumbUrl}
+                              alt={asset.label}
+                              className="h-5 w-5 shrink-0 rounded border border-border-subtle bg-surface-canvas object-cover"
+                            />
+                          ) : (
+                            <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded border border-border-subtle bg-surface-canvas text-accent-primary">
+                              <FileAudio className="h-3 w-3" aria-hidden="true" />
+                            </span>
+                          )}
+                          <span className="min-w-0 flex-1 truncate" title={displayPath}>
+                            {displayPath}
+                          </span>
+                        </div>
+                      )}
                       {onReferenceInAiChat !== undefined && (
                         <AiReferenceButton
-                          mention={casMention}
+                          mention={mentionToken}
                           onReference={onReferenceInAiChat}
                           className="h-5 w-5 opacity-60 hover:bg-surface-canvas group-hover:opacity-100 focus-visible:opacity-100"
                         />

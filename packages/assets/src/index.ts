@@ -115,6 +115,7 @@ export {
   ASSETS_SCHEMA_V3_SQL,
   ASSETS_SCHEMA_V4_SQL,
   ASSETS_SCHEMA_V5_SQL,
+  ASSETS_SCHEMA_V6_SQL,
   DEFAULT_SQLITE_BUSY_TIMEOUT_MS,
   defaultVirtualismDbPath,
   defaultVirtualismRootDir,
@@ -124,12 +125,6 @@ export {
   type VirtualismDatabaseOptions,
   VirtualismDbService,
 } from './db.ts';
-export {
-  type DeleteLayerOptions,
-  type DeleteLayerResult,
-  LayerStore,
-  type SaveLayerOptions,
-} from './layer-store.ts';
 export {
   type FetchRemoteBytesOptions,
   type FetchRemoteBytesResult,
@@ -178,15 +173,47 @@ export {
 export {
   type BundleUploadFetchOptions,
   CAS_CACHE_CONTROL_HEADER,
+  handleAssetFetchRequest,
   handleBundleUploadFetchRequest,
   handleCasFetchRequest,
   registerAssetsRpcAndFetchRoutes,
+  WORKSPACE_ASSET_CACHE_CONTROL_HEADER,
 } from './rpc-handlers.ts';
 export { VirtualismRpcRouter } from './rpc-router.ts';
 export {
   type ArchiveImportOutcome,
+  type DeleteLayerOptions,
+  type DeleteLayerResult,
   type ImportArchiveOptions,
   MAX_SINGLE_MEDIA_UPLOAD_BYTES,
   VirtualismAssetsService,
   type VirtualismAssetsServiceOptions,
 } from './service.ts';
+export {
+  type CompileWorkspaceUnitResult,
+  compileWorkspaceUnitDirectory,
+} from './workspace/compiler.ts';
+export {
+  type DecompileLayerOptions,
+  decompileLayerToDirectory,
+  rewriteAssetUriForDisk,
+} from './workspace/decompiler.ts';
+export {
+  type ParsedFrontmatterMarkdown,
+  parseMarkdownWithFrontmatter,
+  serializeCleanYaml,
+  serializeMarkdownWithFrontmatter,
+} from './workspace/frontmatter.ts';
+export {
+  type CompileWorkspaceUiInput,
+  type CompileWorkspaceUiResult,
+  compileWorkspaceUiDirectory,
+  resolveRelativeToUnitFile,
+  type WorkspaceUiManifestConfig,
+} from './workspace/ui-bundler.ts';
+export {
+  MAX_WORKSPACE_BINARY_FILE_BYTES,
+  MAX_WORKSPACE_TEXT_FILE_BYTES,
+  WorkspaceStore,
+  type WorkspaceStoreOptions,
+} from './workspace.ts';

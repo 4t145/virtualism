@@ -1,6 +1,7 @@
 export {
   type AssetMentionCandidate,
   type AssetMentionCandidateActor,
+  type AssetMentionCandidateFile,
   type AssetMentionCandidateImageModel,
   type AssetMentionCandidateLayer,
   type AssetMentionCandidateMedia,
@@ -44,8 +45,10 @@ export {
   type StudioModelCatalog,
   type StudioReasoningEntry,
   type StudioToolCallView,
+  type StudioToolDiffHunk,
   type StudioUploadMediaInput,
   type StudioWorkspaceFocus,
+  type StudioWorkspaceMutationNotice,
   VIRTUALISM_STUDIO_SESSION_PROJECTION_KEY,
 } from './studio-agent/model/studio-agent-store.ts';
 export {

@@ -1,8 +1,12 @@
-import type {
-  CasAssetUri,
-  LayerId,
-  PromptLayerDef,
-  UploadMediaAssetInput,
+import {
+  type AssetUri,
+  formatWorkspaceAssetUri,
+  type LayerId,
+  type PromptLayerDef,
+  parseWorkspaceRelPath,
+  type UploadMediaAssetInput,
+  type WorkspaceScope,
+  type WriteWorkspaceTextFileInput,
 } from '@virtualism/shared';
 import {
   loadShowcaseArtBytes,
@@ -22,6 +26,7 @@ import {
   WORLD_LAYER_ID,
 } from './layers/manifest.ts';
 import { buildRecipeLayer } from './layers/recipe.ts';
+import { buildStageUiFiles } from './layers/stage-html.ts';
 import { buildWorldLayer } from './layers/world.ts';
 
 export {
@@ -49,7 +54,12 @@ export {
   WORLD_LAYER_ID,
   XIEYUN_ID,
 } from './layers/manifest.ts';
-export { buildStageHtml, STAGE_HTML } from './layers/stage-html.ts';
+export {
+  buildStageHtml,
+  buildStageUiFiles,
+  type ShowcaseStageUiFiles,
+  STAGE_HTML,
+} from './layers/stage-html.ts';
 
 /** Every layer the showcase owns, in include order (modules first, recipe last). */
 export const SHOWCASE_LAYER_IDS: readonly LayerId[] = [
@@ -61,11 +71,6 @@ export const SHOWCASE_LAYER_IDS: readonly LayerId[] = [
 
 /**
  * Builds the complete showcase as pure data.
- *
- * @param portraits - CAS URIs of the ingested portraits for the cast layer.
- * @param stageArt - Optional CAS URIs of the map underlay and lantern scroll
- *   frontispiece baked into the recipe's stage HTML.
- * @returns fresh definitions in `SHOWCASE_LAYER_IDS` order.
  */
 export function buildShowcaseLayers(
   portraits: PortraitUris,
@@ -80,9 +85,7 @@ export function buildShowcaseLayers(
 }
 
 /**
- * The persistence surface seeding needs — a strict subset of
- * `VirtualismAssetsService`, kept narrow so tests and future hosts can supply
- * it without the archive importer and RPC router.
+ * The persistence surface seeding needs — a strict subset of `VirtualismAssetsService`.
  */
 export interface ShowcaseSink {
   getLayer(id: LayerId): PromptLayerDef | undefined;
@@ -90,7 +93,11 @@ export interface ShowcaseSink {
   uploadMediaAsset(
     input: Readonly<UploadMediaAssetInput>,
     signal?: AbortSignal,
-  ): Promise<{ readonly asset: { readonly uri: CasAssetUri } }>;
+  ): Promise<{ readonly asset: { readonly uri: AssetUri } }>;
+  writeWorkspaceTextFile?(
+    input: Readonly<WriteWorkspaceTextFileInput>,
+    signal?: AbortSignal,
+  ): Promise<unknown>;
 }
 
 export interface SeedShowcaseOptions {
@@ -110,55 +117,38 @@ function isCurrent(sink: ShowcaseSink): boolean {
   return SHOWCASE_LAYER_IDS.every((id) => sink.getLayer(id)?.version === SHOWCASE_VERSION);
 }
 
-async function uploadArtSource(
+async function uploadArtToWorkspace(
   sink: ShowcaseSink,
+  bytes: Uint8Array,
   source: Readonly<ShowcaseArtSource>,
+  ownerScope: WorkspaceScope,
+  ownerId: LayerId,
   signal: AbortSignal,
-): Promise<CasAssetUri> {
-  const bytes = await loadShowcaseArtBytes(source, signal);
-  signal.throwIfAborted();
+): Promise<AssetUri> {
   const { asset } = await sink.uploadMediaAsset(
     {
       label: source.label,
       bytes,
       expectedMimeType: source.mimeType,
       tags: [...SHOWCASE_TAGS, source.tag],
-      projectId: RECIPE_LAYER_ID,
+      projectId: ownerId,
+      ownerScope,
+      relPath: source.relPath,
     },
     signal,
   );
   return asset.uri;
 }
 
-async function ingestArtwork(
-  sink: ShowcaseSink,
-  signal: AbortSignal,
-): Promise<{ readonly portraits: PortraitUris; readonly stageArt: StageArtUris }> {
-  const [peizhao, alou, xieyun, changanMap, lanternScroll] = await Promise.all([
-    uploadArtSource(sink, SHOWCASE_PORTRAITS.peizhao, signal),
-    uploadArtSource(sink, SHOWCASE_PORTRAITS.alou, signal),
-    uploadArtSource(sink, SHOWCASE_PORTRAITS.xieyun, signal),
-    uploadArtSource(sink, SHOWCASE_STAGE_ART.changanMap, signal),
-    uploadArtSource(sink, SHOWCASE_STAGE_ART.lanternScroll, signal),
-  ]);
-  return {
-    portraits: { peizhao, alou, xieyun },
-    stageArt: { changanMap, lanternScroll },
-  };
-}
-
 /**
- * Idempotently installs the showcase: WebP portraits and stage artwork into
- * CAS, then all four layers in one atomic batch.
- *
- * Version-gated across the whole set rather than per layer: the recipe's stage,
- * the engine's state contract, and the cast's portrait URIs are co-designed, so
- * a partial upgrade would pair, say, a new stage with an old contract. When
- * every layer already carries `SHOWCASE_VERSION`, nothing is written, so a
- * locally edited copy survives restarts. CAS uploads are content-addressed, so
- * re-seeding never duplicates an asset.
- *
- * @throws {DomainError} from media ingestion or layer validation.
+ * Idempotently installs 《长安十二刻 · 上元灯劫》 as a clean, multi-file File-First Workspace:
+ * - Loads all 5 WebP artwork buffers before mutating the workspace so an early abort leaves zero partial writes.
+ * - Materializes `modules/{changan-engine-shichen,changan-world-wards,changan-cast-suspects}` and
+ *   `projects/changan-shichen-lantern-case`.
+ * - Writes portraits into `modules/changan-cast-suspects/assets/portraits/*.webp` and stage artwork
+ *   into `projects/changan-shichen-lantern-case/assets/stage/*.webp`.
+ * - Splits the custom stage UI into `ui/index.html`, `ui/style.css`, and `ui/stage.js` referencing
+ *   clean relative `../assets/stage/*.webp` paths.
  */
 export async function seedShowcase(
   sink: ShowcaseSink,
@@ -169,8 +159,117 @@ export async function seedShowcase(
   if (options.force !== true && isCurrent(sink)) {
     return { kind: 'current' };
   }
-  const { portraits, stageArt } = await ingestArtwork(sink, signal);
+
+  // Load all raw WebP bytes first so cancellation aborts cleanly before any workspace write.
+  const [peizhaoBytes, alouBytes, xieyunBytes, mapBytes, lanternBytes] = await Promise.all([
+    loadShowcaseArtBytes(SHOWCASE_PORTRAITS.peizhao, signal),
+    loadShowcaseArtBytes(SHOWCASE_PORTRAITS.alou, signal),
+    loadShowcaseArtBytes(SHOWCASE_PORTRAITS.xieyun, signal),
+    loadShowcaseArtBytes(SHOWCASE_STAGE_ART.changanMap, signal),
+    loadShowcaseArtBytes(SHOWCASE_STAGE_ART.lanternScroll, signal),
+  ]);
   signal.throwIfAborted();
-  sink.saveLayersBatch(buildShowcaseLayers(portraits, stageArt));
+
+  const expectedPortraits: PortraitUris = {
+    peizhao: formatWorkspaceAssetUri('module', CAST_LAYER_ID, SHOWCASE_PORTRAITS.peizhao.relPath),
+    alou: formatWorkspaceAssetUri('module', CAST_LAYER_ID, SHOWCASE_PORTRAITS.alou.relPath),
+    xieyun: formatWorkspaceAssetUri('module', CAST_LAYER_ID, SHOWCASE_PORTRAITS.xieyun.relPath),
+  };
+  const expectedStageArt: StageArtUris = {
+    changanMap: formatWorkspaceAssetUri(
+      'project',
+      RECIPE_LAYER_ID,
+      SHOWCASE_STAGE_ART.changanMap.relPath,
+    ),
+    lanternScroll: formatWorkspaceAssetUri(
+      'project',
+      RECIPE_LAYER_ID,
+      SHOWCASE_STAGE_ART.lanternScroll.relPath,
+    ),
+  };
+
+  // Initialize module & project directory skeletons so binary asset writes land directly on disk
+  sink.saveLayersBatch(buildShowcaseLayers(expectedPortraits, expectedStageArt));
+
+  const [peizhao, alou, xieyun, changanMap, lanternScroll] = await Promise.all([
+    uploadArtToWorkspace(
+      sink,
+      peizhaoBytes,
+      SHOWCASE_PORTRAITS.peizhao,
+      'module',
+      CAST_LAYER_ID,
+      signal,
+    ),
+    uploadArtToWorkspace(sink, alouBytes, SHOWCASE_PORTRAITS.alou, 'module', CAST_LAYER_ID, signal),
+    uploadArtToWorkspace(
+      sink,
+      xieyunBytes,
+      SHOWCASE_PORTRAITS.xieyun,
+      'module',
+      CAST_LAYER_ID,
+      signal,
+    ),
+    uploadArtToWorkspace(
+      sink,
+      mapBytes,
+      SHOWCASE_STAGE_ART.changanMap,
+      'project',
+      RECIPE_LAYER_ID,
+      signal,
+    ),
+    uploadArtToWorkspace(
+      sink,
+      lanternBytes,
+      SHOWCASE_STAGE_ART.lanternScroll,
+      'project',
+      RECIPE_LAYER_ID,
+      signal,
+    ),
+  ]);
+  signal.throwIfAborted();
+
+  const portraits: PortraitUris = { peizhao, alou, xieyun };
+  const stageArt: StageArtUris = { changanMap, lanternScroll };
+
+  // Re-save layers if a custom mock sink returned non-workspace URIs; otherwise write multi-file `ui/`!
+  if (sink.writeWorkspaceTextFile !== undefined) {
+    const uiFiles = buildStageUiFiles({
+      changanMap: '../assets/stage/changan-map.webp',
+      lanternScroll: '../assets/stage/lantern-scroll.webp',
+    });
+    await sink.writeWorkspaceTextFile(
+      {
+        scope: 'project',
+        ownerId: RECIPE_LAYER_ID,
+        relPath: parseWorkspaceRelPath('ui/style.css'),
+        content: uiFiles.styleCss,
+        overwrite: true,
+      },
+      signal,
+    );
+    await sink.writeWorkspaceTextFile(
+      {
+        scope: 'project',
+        ownerId: RECIPE_LAYER_ID,
+        relPath: parseWorkspaceRelPath('ui/stage.js'),
+        content: uiFiles.stageJs,
+        overwrite: true,
+      },
+      signal,
+    );
+    await sink.writeWorkspaceTextFile(
+      {
+        scope: 'project',
+        ownerId: RECIPE_LAYER_ID,
+        relPath: parseWorkspaceRelPath('ui/index.html'),
+        content: uiFiles.indexHtml,
+        overwrite: true,
+      },
+      signal,
+    );
+  } else {
+    sink.saveLayersBatch(buildShowcaseLayers(portraits, stageArt));
+  }
+
   return { kind: 'seeded', layerIds: SHOWCASE_LAYER_IDS, portraits, stageArt };
 }

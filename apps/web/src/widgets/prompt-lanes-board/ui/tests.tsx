@@ -2,28 +2,42 @@
 import { LocalizationProvider } from '@fluent/react';
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import {
+  foldLayerStack,
   formatCasAssetUri,
+  formatWorkspaceAssetUri,
   type ImageGenGenerateOutput,
   type MediaAssetSummary,
+  type PromptLayerDef,
   parseCasSha256,
   parseLayerId,
+  parseWorkspaceRelPath,
   VIRTUALISM_RPC_SCHEMAS,
+  type WorkspaceUnitSnapshot,
 } from '@virtualism/shared';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import imageGenEnUs from '../../../entities/image-gen/i18n/en-US.ftl';
 import imageGenZhCn from '../../../entities/image-gen/i18n/zh-CN.ftl';
+import sandboxHudEnUs from '../../../entities/sandbox-hud/i18n/en-US.ftl';
+import sandboxHudZhCn from '../../../entities/sandbox-hud/i18n/zh-CN.ftl';
 import bundleImportEnUs from '../../../features/bundle-import/i18n/en-US.ftl';
 import bundleImportZhCn from '../../../features/bundle-import/i18n/zh-CN.ftl';
 import {
   createBundleImportApi,
   createBundleImportFlowStore,
 } from '../../../features/bundle-import.ts';
+import studioAgentEnUs from '../../../features/studio-agent/i18n/en-US.ftl';
+import studioAgentZhCn from '../../../features/studio-agent/i18n/zh-CN.ftl';
+import { createStudioAgentStore } from '../../../features/studio-agent.ts';
 import { createTavernI18nService } from '../../../shared/i18n.ts';
 import { createTavernRpcClient } from '../../../shared/rpc-client.ts';
 import lanesEnUs from '../i18n/en-US.ftl';
 import lanesZhCn from '../i18n/zh-CN.ftl';
+import { createWorkspaceFilesStore } from '../model/workspace-files-store.ts';
+import { AgenticStudioView } from './agentic-studio-view.tsx';
 import { StudioBottomBar } from './studio-bottom-bar.tsx';
 import { StudioExplorerPane } from './studio-explorer-pane.tsx';
+import { StudioHeaderBar } from './studio-header-bar.tsx';
+import { WorkspaceFileEditorPane, WorkspaceFileTreePane } from './workspace-file-workbench.tsx';
 
 const REF_SHA = parseCasSha256('4'.repeat(64));
 const OUT_SHA = parseCasSha256('9'.repeat(64));
@@ -507,6 +521,409 @@ describe('widgets/prompt-lanes-board StudioExplorerPane AI Image Generation', ()
     } finally {
       disposeImport();
       disposeImg();
+      disposeLanes();
+      i18nCtrl.dispose();
+    }
+  });
+
+  it('syncs on-disk directory tree in WorkspaceFileTreePane and auto-saves code edits with live split preview in WorkspaceFileEditorPane', async () => {
+    const i18nCtrl = createTavernI18nService({ initialLocale: 'zh-CN' });
+    const disposeLanes = i18nCtrl.service.registerResources({
+      namespace: 'widgets.prompt-lanes-board',
+      resources: { 'zh-CN': lanesZhCn, 'en-US': lanesEnUs },
+    });
+    const disposeHud = i18nCtrl.service.registerResources({
+      namespace: 'entities.sandbox-hud',
+      resources: { 'zh-CN': sandboxHudZhCn, 'en-US': sandboxHudEnUs },
+    });
+
+    const projId = parseLayerId('changan-file-workbench');
+    const htmlPath = parseWorkspaceRelPath('ui/index.html');
+    let diskHtml = '<main data-stage="v1"><h1>Lantern Stage</h1></main>';
+
+    const buildCompiledLayer = (html: string): PromptLayerDef => ({
+      id: projId,
+      version: '1.0.0',
+      kind: 'vrecipe',
+      title: 'ChangAn File Workbench',
+      includes: [],
+      sections: {},
+      triggers: {},
+      sandboxUi: {
+        mode: 'stage',
+        entryPath: htmlPath,
+        html,
+      },
+    });
+
+    const buildSnapshot = (html: string): WorkspaceUnitSnapshot => ({
+      scope: 'project',
+      ownerId: projId,
+      revision: 1,
+      tree: [
+        {
+          kind: 'file',
+          name: 'project.yaml',
+          relPath: parseWorkspaceRelPath('project.yaml'),
+          role: 'manifest',
+          sizeBytes: 120,
+          updatedAtMs: 1_700_000_000_000,
+          isBinary: false,
+        },
+        {
+          kind: 'directory',
+          name: 'ui',
+          relPath: parseWorkspaceRelPath('ui'),
+          children: [
+            {
+              kind: 'file',
+              name: 'index.html',
+              relPath: htmlPath,
+              role: 'ui',
+              sizeBytes: html.length,
+              updatedAtMs: 1_700_000_000_100,
+              isBinary: false,
+            },
+          ],
+        },
+      ],
+      compiledLayers: [buildCompiledLayer(html)],
+      sourceMap: {
+        scope: 'project',
+        ownerId: projId,
+        manifestPath: parseWorkspaceRelPath('project.yaml'),
+        sections: {},
+        triggers: {},
+        actors: {},
+        openings: {},
+        tables: {},
+        scripts: {},
+        uiFiles: [htmlPath],
+        uiEntryPath: htmlPath,
+      },
+      diagnostics: [],
+    });
+
+    const writeCalls: Array<{ readonly relPath: string; readonly content: string }> = [];
+    const compiledNotifications: Array<readonly PromptLayerDef[]> = [];
+
+    const rpc = createTavernRpcClient({
+      call: async (_channel, endpoint, payload) => {
+        if (endpoint === 'workspace/getSnapshot') {
+          return { ok: true, value: { snapshot: buildSnapshot(diskHtml), workspaceRevision: 1 } };
+        }
+        if (endpoint === 'workspace/readFile') {
+          const req = VIRTUALISM_RPC_SCHEMAS['workspace/readFile'].request.parse(payload);
+          return {
+            ok: true,
+            value: {
+              kind: 'text',
+              relPath: req.relPath,
+              role: 'ui',
+              mimeType: 'text/html',
+              sizeBytes: diskHtml.length,
+              updatedAtMs: 1_700_000_000_100,
+              content: diskHtml,
+            },
+          };
+        }
+        if (endpoint === 'workspace/writeFile') {
+          const req = VIRTUALISM_RPC_SCHEMAS['workspace/writeFile'].request.parse(payload);
+          diskHtml = req.content;
+          writeCalls.push({ relPath: req.relPath, content: req.content });
+          return {
+            ok: true,
+            value: {
+              relPath: req.relPath,
+              sizeBytes: req.content.length,
+              updatedAtMs: 1_700_000_000_200,
+              snapshot: buildSnapshot(diskHtml),
+            },
+          };
+        }
+        return { ok: false, error: { code: 'UNUSED', message: endpoint, details: {} } };
+      },
+    });
+
+    const filesStore = createWorkspaceFilesStore({
+      rpc,
+      autoSaveDebounceMs: 25,
+      onCompiledLayersChanged: (layers) => {
+        compiledNotifications.push(layers);
+      },
+    });
+
+    try {
+      await filesStore.syncTargetUnit({ scope: 'project', ownerId: projId });
+      const initialFolded = foldLayerStack([buildCompiledLayer(diskHtml)]);
+
+      const { container } = render(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <div className="flex h-[600px]">
+            <WorkspaceFileTreePane filesStore={filesStore} />
+            <WorkspaceFileEditorPane
+              filesStore={filesStore}
+              folded={initialFolded}
+              projectId={projId}
+              projectTitle="ChangAn File Workbench"
+            />
+          </div>
+        </LocalizationProvider>,
+      );
+
+      const openHtmlBtn = container.querySelector('[data-workspace-open-file="ui/index.html"]');
+      expect(openHtmlBtn instanceof HTMLButtonElement).toBe(true);
+      if (openHtmlBtn instanceof HTMLButtonElement) {
+        fireEvent.click(openHtmlBtn);
+      }
+
+      await waitFor(() => {
+        expect(container.querySelector('[data-workspace-code-editor="true"]')).not.toBeNull();
+      });
+
+      // Split live preview is mounted alongside the line-numbered code editor for ui/index.html
+      expect(container.querySelector('[data-workspace-split-ui-preview="true"]')).not.toBeNull();
+
+      const editor = container.querySelector(
+        '[data-workspace-code-editor="true"]',
+      ) as HTMLTextAreaElement;
+      expect(editor.value).toContain('Lantern Stage');
+
+      const updatedHtml = '<main data-stage="v2"><h1>Moonlit Lantern Stage</h1></main>';
+      fireEvent.change(editor, { target: { value: updatedHtml } });
+
+      await waitFor(() => {
+        expect(writeCalls).toEqual([{ relPath: 'ui/index.html', content: updatedHtml }]);
+        expect(compiledNotifications.length).toBeGreaterThanOrEqual(1);
+        expect(
+          container
+            .querySelector('[data-workspace-file-save-status]')
+            ?.getAttribute('data-workspace-file-save-status'),
+        ).toBe('saved');
+      });
+
+      // Back to Visual Form closes the open file buffer cleanly
+      const backBtn = container.querySelector('[data-workspace-back-to-visual="true"]');
+      expect(backBtn instanceof HTMLButtonElement).toBe(true);
+      if (backBtn instanceof HTMLButtonElement) {
+        fireEvent.click(backBtn);
+      }
+      await waitFor(() => {
+        expect(filesStore.getSnapshot().openFile.kind).toBe('idle');
+      });
+    } finally {
+      filesStore.dispose();
+      disposeHud();
+      disposeLanes();
+      i18nCtrl.dispose();
+    }
+  });
+
+  it('switches StudioHeaderBar between Engineering IDE and Agentic View and jumps 1-click from Agentic View into Engineering file code', async () => {
+    const i18nCtrl = createTavernI18nService({ initialLocale: 'zh-CN' });
+    const disposeLanes = i18nCtrl.service.registerResources({
+      namespace: 'widgets.prompt-lanes-board',
+      resources: { 'zh-CN': lanesZhCn, 'en-US': lanesEnUs },
+    });
+    const disposeAgent = i18nCtrl.service.registerResources({
+      namespace: 'features.studio-agent',
+      resources: { 'zh-CN': studioAgentZhCn, 'en-US': studioAgentEnUs },
+    });
+    const disposeHud = i18nCtrl.service.registerResources({
+      namespace: 'entities.sandbox-hud',
+      resources: { 'zh-CN': sandboxHudZhCn, 'en-US': sandboxHudEnUs },
+    });
+    const disposeImg = i18nCtrl.service.registerResources({
+      namespace: 'entities.image-gen',
+      resources: { 'zh-CN': imageGenZhCn, 'en-US': imageGenEnUs },
+    });
+
+    const projId = parseLayerId('dual-studio-demo');
+    const entryRel = parseWorkspaceRelPath('ui/index.html');
+    const portraitRel = parseWorkspaceRelPath('assets/portraits/pei.webp');
+    const portraitUri = formatWorkspaceAssetUri('project', projId, portraitRel);
+    const projectLayer: PromptLayerDef = {
+      id: projId,
+      version: '1.0.0',
+      kind: 'vrecipe',
+      title: 'Dual Studio Demo',
+      includes: [],
+      sections: {},
+      triggers: {},
+      sandboxUi: {
+        mode: 'stage',
+        entryPath: entryRel,
+        html: '<section>Agentic Stage</section>',
+      },
+    };
+    const folded = foldLayerStack([projectLayer]);
+    const snapshot: WorkspaceUnitSnapshot = {
+      scope: 'project',
+      ownerId: projId,
+      revision: 1,
+      tree: [
+        {
+          kind: 'file',
+          name: 'index.html',
+          relPath: entryRel,
+          role: 'ui',
+          sizeBytes: 32,
+          updatedAtMs: 1_700_000_000_000,
+          isBinary: false,
+        },
+      ],
+      compiledLayers: [projectLayer],
+      sourceMap: {
+        scope: 'project',
+        ownerId: projId,
+        manifestPath: parseWorkspaceRelPath('project.yaml'),
+        sections: {},
+        triggers: {},
+        actors: {},
+        openings: {},
+        tables: {},
+        scripts: {},
+        uiFiles: [entryRel],
+        uiEntryPath: entryRel,
+      },
+      diagnostics: [],
+    };
+
+    const rpc = createTavernRpcClient({
+      call: async (_channel, endpoint) => {
+        if (endpoint === 'workspace/getSnapshot') {
+          return { ok: true, value: { snapshot, workspaceRevision: 1 } };
+        }
+        if (endpoint === 'assets/listMedia') {
+          return { ok: true, value: { assets: [] } };
+        }
+        return { ok: false, error: { code: 'UNUSED', message: endpoint, details: {} } };
+      },
+    });
+
+    const filesStore = createWorkspaceFilesStore({ rpc });
+    const studioAgent = createStudioAgentStore({
+      rpc,
+      remote: {
+        session: {
+          list: async () => ({ ok: true, value: { items: [], hasMore: false } }),
+          follow: () => {
+            const gen = (async function* () {
+              // idle mock follow stream
+            })();
+            return Object.assign(gen, {
+              send: (_msg: never) => undefined,
+              end: () => undefined,
+              dispose: () => undefined,
+            });
+          },
+        },
+      },
+    });
+
+    const viewModeChanges: string[] = [];
+    const openedIdeFiles: string[] = [];
+
+    try {
+      await filesStore.syncTargetUnit({ scope: 'project', ownerId: projId });
+      filesStore.recordTouchedFile('ui/index.html');
+
+      const mediaAsset: MediaAssetSummary = {
+        sha256: OUT_SHA,
+        uri: portraitUri,
+        mimeType: 'image/webp',
+        sizeBytes: 1024,
+        label: 'pei.webp',
+        tags: [],
+        createdAtMs: 1_700_000_000_000,
+        projectIds: [projId],
+        relPath: portraitRel,
+      };
+
+      const { container } = render(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <div>
+            <StudioHeaderBar
+              activeWork={{
+                draft: projectLayer,
+                isNew: false,
+                hasCustomId: true,
+                isDirty: false,
+              }}
+              focus={{ kind: 'self' }}
+              docPropsOpen={false}
+              launchingSession={false}
+              availableOpenings={[]}
+              selectedOpeningId=""
+              studioViewMode="agentic"
+              onChangeStudioViewMode={(mode) => viewModeChanges.push(mode)}
+              onToggleDocProps={() => undefined}
+              onSelectProjectRoot={() => undefined}
+              onUpdateTitle={() => undefined}
+              onUpdateKind={() => undefined}
+              onSelectOpeningId={() => undefined}
+              onOpenCompilePreview={() => undefined}
+              onStartSession={async () => undefined}
+            />
+            <AgenticStudioView
+              studioAgentController={studioAgent}
+              filesStore={filesStore}
+              catalog={[projectLayer]}
+              activeRootDraft={projectLayer}
+              folded={folded}
+              projectMediaAssets={[mediaAsset]}
+              layerTitles={new Map([[projId, projectLayer.title]])}
+              creatingProject={false}
+              onSelectProject={() => undefined}
+              onCreateProject={async () => undefined}
+              onPreviewFrontend={() => undefined}
+              onOpenFullFrontendPreview={() => undefined}
+              onOpenFileInIde={(path) => openedIdeFiles.push(path)}
+              onNavigateToMention={() => undefined}
+              onInjectPrompt={() => undefined}
+              onOpenSettings={() => undefined}
+            />
+          </div>
+        </LocalizationProvider>,
+      );
+
+      // Top header segmented toggle renders both modes and dispatches mode transitions
+      const engBtn = container.querySelector('[data-studio-view-mode="engineering"]');
+      expect(engBtn instanceof HTMLButtonElement).toBe(true);
+      if (engBtn instanceof HTMLButtonElement) {
+        fireEvent.click(engBtn);
+      }
+      expect(viewModeChanges).toEqual(['engineering']);
+
+      // Agentic View mounts primary StudioAgentPane (without drawer close button) + Stage / Gallery / Files tabs
+      expect(container.querySelector('[data-agentic-studio-view="true"]')).not.toBeNull();
+      expect(container.querySelector('[data-studio-agent-close="true"]')).toBeNull();
+
+      // Jump directly to UI source in Engineering IDE
+      const jumpUiBtn = container.querySelector('[data-agentic-jump-ui-source="true"]');
+      expect(jumpUiBtn instanceof HTMLButtonElement).toBe(true);
+      if (jumpUiBtn instanceof HTMLButtonElement) {
+        fireEvent.click(jumpUiBtn);
+      }
+      expect(openedIdeFiles).toEqual(['ui/index.html']);
+
+      // Switch right canvas to Project Files tab and open file
+      const filesTab = container.querySelector('[data-agentic-canvas-tab="files"]');
+      if (filesTab instanceof HTMLButtonElement) {
+        fireEvent.click(filesTab);
+      }
+      const openFileRow = container.querySelector('[data-agentic-open-file="ui/index.html"]');
+      expect(openFileRow instanceof HTMLButtonElement).toBe(true);
+      if (openFileRow instanceof HTMLButtonElement) {
+        fireEvent.click(openFileRow);
+      }
+      expect(openedIdeFiles).toEqual(['ui/index.html', 'ui/index.html']);
+    } finally {
+      studioAgent.dispose();
+      filesStore.dispose();
+      disposeImg();
+      disposeHud();
+      disposeAgent();
       disposeLanes();
       i18nCtrl.dispose();
     }

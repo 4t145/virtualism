@@ -9,11 +9,13 @@ import {
 } from '@virtualism/shared';
 import {
   ChevronRight,
+  Code2,
   FileCode2,
   LayoutPanelTop,
   Package,
   Play,
   SlidersHorizontal,
+  Sparkles,
 } from 'lucide-react';
 import { formatFluentAttribute, formatFluentMessage } from '../../../shared/i18n.ts';
 import {
@@ -29,6 +31,7 @@ import {
 } from '../../../shared/ui.ts';
 import { resolveLayerKind } from '../model/folder-tags.ts';
 import type { ActiveLayerEditorState, StudioStackFocus } from '../model/layer-algebra-store.ts';
+import type { StudioViewMode } from '../model/workspace-files-store.ts';
 import { AiReferenceButton } from './ai-reference-button.tsx';
 
 export interface StudioHeaderBarProps {
@@ -46,6 +49,8 @@ export interface StudioHeaderBarProps {
   readonly onSelectOpeningId: (openingId: string) => void;
   readonly onOpenCompilePreview: () => void;
   readonly hasSandboxUi?: boolean;
+  readonly studioViewMode?: StudioViewMode;
+  readonly onChangeStudioViewMode?: (mode: StudioViewMode) => void;
   readonly onOpenFrontendPreview?: () => void;
   readonly onReferenceInAiChat?: (mention: string) => void;
   readonly onStartSession: () => Promise<void>;
@@ -71,6 +76,8 @@ export function StudioHeaderBar({
   onSelectOpeningId,
   onOpenCompilePreview,
   hasSandboxUi = false,
+  studioViewMode = 'engineering',
+  onChangeStudioViewMode,
   onOpenFrontendPreview,
   onReferenceInAiChat,
   onStartSession,
@@ -212,6 +219,47 @@ export function StudioHeaderBar({
           />
         )}
       </div>
+
+      {/* Center: Top-Level Dual-Mode Studio Switcher (Agentic View vs Engineering IDE) */}
+      {onChangeStudioViewMode !== undefined && (
+        <fieldset
+          data-studio-view-mode-toggle="true"
+          aria-label={formatFluentMessage(l10n, 'lanes-studio-view-mode-aria')}
+          className="m-0 inline-flex shrink-0 items-center gap-0.5 rounded-lg border border-border-subtle bg-surface-canvas p-0.5 shadow-2xs"
+        >
+          <button
+            type="button"
+            data-studio-view-mode="agentic"
+            aria-pressed={studioViewMode === 'agentic'}
+            onClick={() => onChangeStudioViewMode('agentic')}
+            className={cn(
+              'flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors cursor-pointer',
+              studioViewMode === 'agentic'
+                ? 'bg-accent-primary text-accent-foreground shadow-xs'
+                : 'text-fg-secondary hover:text-fg-primary',
+            )}
+          >
+            <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>{formatFluentMessage(l10n, 'lanes-studio-view-agentic')}</span>
+          </button>
+
+          <button
+            type="button"
+            data-studio-view-mode="engineering"
+            aria-pressed={studioViewMode === 'engineering'}
+            onClick={() => onChangeStudioViewMode('engineering')}
+            className={cn(
+              'flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors cursor-pointer',
+              studioViewMode === 'engineering'
+                ? 'bg-accent-primary text-accent-foreground shadow-xs'
+                : 'text-fg-secondary hover:text-fg-primary',
+            )}
+          >
+            <Code2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>{formatFluentMessage(l10n, 'lanes-studio-view-engineering')}</span>
+          </button>
+        </fieldset>
+      )}
 
       {/* Right: Focused 2-Button Hierarchy (Preview Companion + #1 Primary CTA Test Play) */}
       <div className="flex shrink-0 items-center gap-1.5">

@@ -1,6 +1,6 @@
 import { fetchRemoteBytesSafe, MAX_SINGLE_MEDIA_UPLOAD_BYTES } from '@virtualism/assets';
 import {
-  type CasAssetUri,
+  type AssetUri,
   DomainError,
   type ImageAspectRatio,
   type ImageGenRouteConfig,
@@ -13,7 +13,7 @@ import { openAiImagesAdapter } from './adapters/openai-images.ts';
 import { sdWebUiAdapter } from './adapters/sd-webui.ts';
 
 export interface ReferenceImageBlob {
-  readonly uri: CasAssetUri;
+  readonly uri: AssetUri;
   readonly bytes: Uint8Array;
   readonly mimeType: string;
 }

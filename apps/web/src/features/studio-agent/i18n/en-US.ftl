@@ -38,6 +38,22 @@ studio-agent-starter-mechanic-label = Write & test a sandbox script
 studio-agent-starter-mechanic-prompt = Write a sandbox rule script using ctx.dice.roll for { $target }, then verify it with the sandbox test tool.
 studio-agent-starter-mechanic-prompt-generic = Write a sandbox rule script using ctx.dice.roll for the active project, then verify it with the sandbox test tool.
 
+studio-agent-tool-list-files = List Workspace Files
+studio-agent-tool-read-file = Read Workspace File
+studio-agent-tool-write-file = Write Workspace File
+studio-agent-tool-edit-file = Edit File Diff
+studio-agent-tool-move-file = Move / Rename File
+studio-agent-tool-delete-file = Delete Workspace File
+studio-agent-tool-grep-files = Search Workspace Files
+studio-agent-tool-create-project = Create Project Directory
+studio-agent-tool-validate-project = Validate Project
+studio-agent-tool-validate-ok = Validation passed
+studio-agent-tool-validate-issues =
+    { $count ->
+        [one] 1 issue found
+       *[other] { $count } issues found
+    }
+studio-agent-tool-open-file-ide = Open in IDE View
 studio-agent-tool-inspect-workspace = Inspect Workspace
 studio-agent-tool-read-layer = Read Layer Structure
 studio-agent-tool-upsert-layer = Edit Project / Layer
@@ -97,6 +113,7 @@ studio-agent-mention-popover-aria = Referenceable workspace elements and media f
 studio-agent-mention-categories-aria = Filter references by category
 studio-agent-mention-tab-hint = Tab category · ↑↓ select · Enter insert
 studio-agent-mention-cat-all = All
+studio-agent-mention-section-files = Files
 studio-agent-mention-section-sections = Prompts
 studio-agent-mention-section-triggers = Triggers
 studio-agent-mention-section-state = State & Tables
@@ -132,6 +149,7 @@ studio-agent-mention-image-model-ready = Ready
 studio-agent-mention-image-model-unconfigured = Unconfigured
 studio-agent-mention-empty = No matching prompts, triggers, state fields, scripts, characters, layers, media files, or image models.
 
+studio-agent-chip-kind-file = File
 studio-agent-chip-kind-project = Project
 studio-agent-chip-kind-layer = Layer
 studio-agent-chip-kind-section = Prompt

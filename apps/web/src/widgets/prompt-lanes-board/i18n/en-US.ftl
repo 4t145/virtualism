@@ -1078,3 +1078,81 @@ lanes-explorer-media-unsupported-file = Only image (PNG/JPEG/WebP/GIF/SVG) or au
 lanes-explorer-media-empty = No media assets in this project yet. Upload an image/audio file or click "AI Image" above.
 lanes-explorer-media-scope-project = Project ({ $count })
 lanes-explorer-media-scope-all = All ({ $total })
+
+# Dual-Mode Studio (Agentic View & File-First Engineering IDE)
+lanes-studio-view-mode-aria = Switch Studio view mode
+lanes-studio-view-agentic = Agentic View
+lanes-studio-view-engineering = Engineering IDE
+lanes-eng-nav-tabs-aria = Switch between Layer Stack and Project Files
+lanes-eng-nav-layers = Layer Stack
+lanes-eng-nav-files = Project Files
+
+lanes-ws-files-heading = Project Files
+lanes-ws-new-file-btn =
+    .aria-label = New file
+    .title = New file
+lanes-ws-new-folder-btn =
+    .aria-label = New folder
+    .title = New folder
+lanes-ws-upload-asset-btn =
+    .aria-label = Upload asset into assets/uploads/
+    .title = Upload image asset to project directory
+lanes-ws-refresh-btn =
+    .aria-label = Refresh on-disk file tree
+    .title = Refresh on-disk file tree
+lanes-ws-new-file-input =
+    .placeholder = Relative path, e.g. ui/hud.js or prompts/rules.md
+    .aria-label = New file relative path
+lanes-ws-new-folder-input =
+    .placeholder = Relative directory, e.g. assets/sprites
+    .aria-label = New folder relative path
+lanes-ws-create-confirm = Create
+lanes-ws-loading = Reading workspace files…
+lanes-ws-empty-tree = No files in this workspace directory yet.
+lanes-ws-diagnostics-count =
+    { $count ->
+        [one] 1 file diagnostic
+       *[other] { $count } file diagnostics
+    }
+lanes-ws-delete-file-aria =
+    .aria-label = Delete file { $path }
+    .title = Delete { $path }
+lanes-ws-back-to-visual-btn = Visual Form
+lanes-ws-save-error = Disk save failed
+lanes-ws-save-saving = Saving to disk…
+lanes-ws-save-synced = Synced on disk
+lanes-ws-split-preview-btn = Split Stage Preview
+lanes-ws-code-editor-aria =
+    .aria-label = Edit source file { $path }
+
+lanes-agentic-project-select-aria = Select active project
+lanes-agentic-new-project-btn = New Project
+lanes-agentic-canvas-tabs-aria = Switch live preview canvas
+lanes-agentic-tab-stage = Live Stage
+lanes-agentic-tab-gallery = Cast & Assets
+lanes-agentic-tab-files = Project Files
+lanes-agentic-open-ui-code-btn = Open UI Source in IDE
+lanes-agentic-no-ui-desc = Describe your world, cast, state mechanics, or custom frontend stage to the Studio Architect on the left. Files are written directly to disk and hot-reloaded here.
+lanes-agentic-stat-actors =
+    { $count ->
+        [one] 1 Character
+       *[other] { $count } Characters
+    }
+lanes-agentic-stat-state =
+    { $count ->
+        [one] 1 State Field
+       *[other] { $count } State Fields
+    }
+lanes-agentic-stat-openings =
+    { $count ->
+        [one] 1 Opening
+       *[other] { $count } Openings
+    }
+lanes-agentic-design-stage-prompt = Design a bespoke multi-file custom frontend stage across ui/index.html, ui/style.css, and ui/stage.js tailored to this project's world, characters, and state fields, and generate visual assets in assets/.
+lanes-agentic-design-stage-btn = Ask AI to Design Custom Stage
+lanes-agentic-cast-empty = No characters defined yet (cast/*.yaml). Ask the AI Architect on the left to author characters and portraits.
+lanes-agentic-upload-asset-btn = Upload Asset
+lanes-agentic-recent-files-heading = Recently Modified Files
+lanes-agentic-open-in-ide-aria =
+    .aria-label = Open { $path } in Engineering IDE
+lanes-agentic-open-in-ide-btn = Open in IDE

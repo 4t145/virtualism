@@ -1,7 +1,7 @@
 import { useLocalization } from '@fluent/react';
 import {
+  type AssetUri,
   assertNever,
-  type CasAssetUri,
   type LayerId,
   layerIdSchema,
   readImageGenCapability,
@@ -125,7 +125,7 @@ export function StoryStageWidget({
   }, [data.scenarioId, data.layerOrder]);
 
   const handleSandboxGenerateImage = useCallback(
-    async (input: Readonly<SandboxGenerateImageInput>): Promise<{ readonly uri: CasAssetUri }> => {
+    async (input: Readonly<SandboxGenerateImageInput>): Promise<{ readonly uri: AssetUri }> => {
       const mergedPrompt =
         imageGenCap.stylePrompt !== undefined && imageGenCap.stylePrompt.length > 0
           ? `${imageGenCap.stylePrompt}\n\n${input.prompt}`

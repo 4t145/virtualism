@@ -1,7 +1,7 @@
 import { useLocalization } from '@fluent/react';
 import {
+  type AssetUri,
   AUTO_IMAGE_ROUTE_ID,
-  type CasAssetUri,
   DEFAULT_IMAGE_ASPECT_RATIO,
   filterMediaAssetsForProject,
   IMAGE_ASPECT_RATIOS,
@@ -93,7 +93,7 @@ function ImageGenDialogBody({
   const [aspectRatio, setAspectRatio] = useState<ImageAspectRatio>(
     initialAspectRatio ?? DEFAULT_IMAGE_ASPECT_RATIO,
   );
-  const [selectedRefUris, setSelectedRefUris] = useState<readonly CasAssetUri[]>([]);
+  const [selectedRefUris, setSelectedRefUris] = useState<readonly AssetUri[]>([]);
   const [generating, setGenerating] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [result, setResult] = useState<ImageGenGenerateOutput | null>(null);
@@ -212,7 +212,7 @@ function ImageGenDialogBody({
     return formatFluentMessage(l10n, 'image-gen-dialog-route-auto');
   }, [config, l10n]);
 
-  const toggleReferenceAsset = (uri: CasAssetUri): void => {
+  const toggleReferenceAsset = (uri: AssetUri): void => {
     setSelectedRefUris((prev) => {
       if (prev.includes(uri)) {
         return prev.filter((item) => item !== uri);
