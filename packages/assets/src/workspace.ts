@@ -1036,7 +1036,10 @@ export class WorkspaceStore implements Disposable {
         );
       }
       this.emitChange();
-      const layer = snapshot.compiledLayers[0] ?? baseLayer;
+      const layer =
+        snapshot.compiledLayers.find((item) => item.id === ownerId) ??
+        snapshot.compiledLayers[0] ??
+        baseLayer;
       return { layer, snapshot };
     });
   }

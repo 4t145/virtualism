@@ -3472,17 +3472,33 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
       expect(bottomBar).not.toBeNull();
 
       // 1. Top bar houses the Projects & Modules popup trigger (`[data-open-workspace-catalog="true"]`),
-      // while keeping left/right panel toggles exclusively in StudioBottomBar and zero auto-save badge
+      // omits the accidental inline kind-mutation toggle (`[data-layer-kind-toggle]`),
+      // and keeps left/right panel toggles exclusively in StudioBottomBar and zero auto-save badge
       expect(headerBar.querySelector('[data-open-workspace-catalog="true"]')).not.toBeNull();
+      expect(headerBar.querySelector('[data-layer-kind-toggle]')).toBeNull();
+      expect(headerBar.querySelector('[data-studio-kind-badge="vrecipe"]')).not.toBeNull();
       expect(headerBar.querySelector('[data-toggle-studio-explorer]')).toBeNull();
       expect(headerBar.querySelector('[data-toggle-stack-workbench]')).toBeNull();
       expect(headerBar.querySelector('[data-toggle-studio-agent]')).toBeNull();
       expect(headerBar.querySelector('[data-studio-autosave-status]')).toBeNull();
 
-      // Grounded properties button displays tag count badge
+      // Compact properties icon button displays tag count badge, and clicking the quiet kind badge opens DocPropertiesDrawer containing `[data-layer-kind-toggle]`
       const docPropsBtn = headerBar.querySelector('[data-toggle-doc-properties="true"]');
       expect(docPropsBtn).not.toBeNull();
       expect(docPropsBtn?.querySelector('[data-doc-props-tag-count="2"]')).not.toBeNull();
+      const kindBadgeBtn = headerBar.querySelector('[data-studio-kind-badge="vrecipe"]');
+      if (kindBadgeBtn instanceof HTMLElement) {
+        fireEvent.click(kindBadgeBtn);
+      }
+      await waitFor(() => {
+        const drawer = document.querySelector('[data-doc-properties-drawer="true"]');
+        expect(drawer).not.toBeNull();
+        expect(drawer?.querySelector('[data-layer-kind-toggle="true"]')).not.toBeNull();
+      });
+      const closePropsBtn = document.querySelector('[data-doc-properties-close="true"]');
+      if (closePropsBtn instanceof HTMLElement) {
+        fireEvent.click(closePropsBtn);
+      }
 
       // 2. Bottom function bar houses popup & panel toggles + auto-save + compile summary
       const toggleExplorerBtn = bottomBar?.querySelector('[data-toggle-studio-explorer="true"]');

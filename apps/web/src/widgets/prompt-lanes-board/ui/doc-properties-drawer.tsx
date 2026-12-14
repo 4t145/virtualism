@@ -5,12 +5,13 @@ import {
   type PromptLayerDef,
   parseLayerId,
 } from '@virtualism/shared';
-import { CopyPlus, Plus, X } from 'lucide-react';
+import { CopyPlus, Package, Play, Plus, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { formatFluentAttribute, formatFluentMessage } from '../../../shared/i18n.ts';
 import {
   Badge,
   Button,
+  cn,
   Dialog,
   DialogContent,
   DialogDescription,
@@ -149,6 +150,62 @@ export function DocPropertiesDrawer({
         </DialogHeader>
 
         <div data-doc-properties-drawer="true" className="space-y-3 text-xs">
+          {!isProjectLocal && (
+            <div className="space-y-1">
+              <span className="block text-[11px] text-fg-secondary">
+                {formatFluentMessage(l10n, 'lanes-editor-kind-label')}
+              </span>
+              <fieldset
+                data-layer-kind-toggle="true"
+                aria-label={formatFluentMessage(l10n, 'lanes-editor-kind-label')}
+                className="m-0 grid grid-cols-2 gap-1.5 rounded-lg border border-border-subtle bg-surface-canvas p-1"
+              >
+                <button
+                  type="button"
+                  data-kind-option="vrecipe"
+                  aria-pressed={layerKind === 'vrecipe'}
+                  onClick={() => onUpdateMeta({ kind: 'vrecipe' })}
+                  className={cn(
+                    'flex h-8 items-center justify-center gap-1.5 rounded-md px-3 text-xs font-medium transition-colors cursor-pointer',
+                    layerKind === 'vrecipe'
+                      ? 'bg-surface-elevated text-fg-primary shadow-2xs ring-1 ring-inset ring-border-strong'
+                      : 'text-fg-secondary hover:text-fg-primary',
+                  )}
+                >
+                  <Play
+                    className={cn(
+                      'h-3.5 w-3.5 shrink-0',
+                      layerKind === 'vrecipe' ? 'text-status-success' : 'text-fg-muted',
+                    )}
+                    aria-hidden="true"
+                  />
+                  <span>{formatFluentMessage(l10n, 'lanes-studio-badge-vrecipe')}</span>
+                </button>
+                <button
+                  type="button"
+                  data-kind-option="vlayer"
+                  aria-pressed={layerKind === 'vlayer'}
+                  onClick={() => onUpdateMeta({ kind: 'vlayer' })}
+                  className={cn(
+                    'flex h-8 items-center justify-center gap-1.5 rounded-md px-3 text-xs font-medium transition-colors cursor-pointer',
+                    layerKind === 'vlayer'
+                      ? 'bg-surface-elevated text-fg-primary shadow-2xs ring-1 ring-inset ring-border-strong'
+                      : 'text-fg-secondary hover:text-fg-primary',
+                  )}
+                >
+                  <Package
+                    className={cn(
+                      'h-3.5 w-3.5 shrink-0',
+                      layerKind === 'vlayer' ? 'text-accent-primary' : 'text-fg-muted',
+                    )}
+                    aria-hidden="true"
+                  />
+                  <span>{formatFluentMessage(l10n, 'lanes-studio-badge-vlayer')}</span>
+                </button>
+              </fieldset>
+            </div>
+          )}
+
           <div
             className={
               isProjectLocal ? 'grid gap-2.5 sm:grid-cols-2' : 'grid gap-2.5 sm:grid-cols-3'

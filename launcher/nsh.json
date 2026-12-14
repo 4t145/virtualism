@@ -1,8 +1,8 @@
 {
   "name": "Virtualism",
   "id": "com.virtualism.launcher",
-  "version": "0.0.4",
-  "build": 4,
+  "version": "0.0.5",
+  "build": 5,
   "nsh": ">=0.9",
   "icon": "assets/icon.png",
   "singleInstance": true,

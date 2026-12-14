@@ -49,7 +49,7 @@ export interface StudioHeaderBarProps {
   readonly onToggleDocProps: () => void;
   readonly onSelectProjectRoot: () => void;
   readonly onUpdateTitle: (title: string) => void;
-  readonly onUpdateKind: (kind: LayerKind) => void;
+  readonly onUpdateKind?: (kind: LayerKind) => void;
   readonly onSelectOpeningId: (openingId: string) => void;
   readonly onOpenCompilePreview: () => void;
   readonly hasSandboxUi?: boolean;
@@ -61,9 +61,10 @@ export interface StudioHeaderBarProps {
 }
 
 /**
- * Single sleek 48px IDE top bar: grounded inline breadcrumb & title editor (targeting the active
- * Project root or focused Project-Local Layer), Document Properties trigger, and focused right
- * action hierarchy (Preview companion + #1 Primary CTA Test Play).
+ * Symmetric 3-zone 48px Studio Top Bar:
+ * - Left (`flex-1`): Projects & Modules popup trigger + quiet document identity (kind badge, seamless inline title, compact icon actions)
+ * - Center (`shrink-0`): True centered view-mode switcher (`Agentic 视图` | `IDE 视图`) with neutral elevated highlight
+ * - Right (`flex-1 justify-end`): Compact preview controls + single accent-filled primary CTA (`运行测试`)
  */
 export function StudioHeaderBar({
   activeWork,
@@ -78,7 +79,6 @@ export function StudioHeaderBar({
   onToggleDocProps,
   onSelectProjectRoot,
   onUpdateTitle,
-  onUpdateKind,
   onSelectOpeningId,
   onOpenCompilePreview,
   hasSandboxUi = false,
@@ -111,48 +111,57 @@ export function StudioHeaderBar({
   const activeRootMention = isTopLevelProject(draft)
     ? formatProjectMention(draft.id)
     : formatLayerMention(draft.id);
+  const docPropsLabel = formatFluentMessage(l10n, 'lanes-studio-doc-props-btn');
+  const compilePreviewLabel = formatFluentMessage(l10n, 'lanes-studio-compile-preview-btn');
 
   return (
     <header
       data-studio-header-bar="true"
-      className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border-subtle bg-surface-panel px-3"
+      className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-border-subtle bg-surface-panel px-3"
     >
-      {/* Left: Workspace Catalog Popup Trigger, Kind switcher or Local Layer breadcrumb, grounded Inline title, Properties button */}
-      <div className="flex min-w-0 flex-1 items-center gap-2">
+      {/* ① Left Zone: Projects & Modules Popup Trigger + Cohesive Document Identity */}
+      <div className="flex min-w-0 flex-1 items-center gap-1.5">
         {onToggleWorkspaceCatalog !== undefined && (
-          <Button
-            variant={catalogOpen ? 'secondary' : 'outline'}
-            size="sm"
-            className={cn(
-              'h-8 shrink-0 gap-1.5 border-border-subtle bg-surface-canvas px-2.5 text-xs font-medium text-fg-primary shadow-2xs hover:border-border-strong hover:bg-surface-elevated',
-              catalogOpen && 'border-border-strong bg-surface-elevated',
-            )}
-            data-open-workspace-catalog="true"
-            aria-haspopup="dialog"
-            aria-expanded={catalogOpen}
-            aria-label={formatFluentAttribute(l10n, 'lanes-catalog-popup-btn', 'aria-label')}
-            title={formatFluentAttribute(l10n, 'lanes-catalog-popup-btn', 'title')}
-            onClick={onToggleWorkspaceCatalog}
-          >
-            <FolderKanban className="h-3.5 w-3.5 shrink-0 text-accent-primary" aria-hidden="true" />
-            <span>{formatFluentMessage(l10n, 'lanes-catalog-popup-btn')}</span>
-            <ChevronDown
+          <>
+            <Button
+              variant={catalogOpen ? 'secondary' : 'outline'}
+              size="sm"
               className={cn(
-                'h-3 w-3 shrink-0 text-fg-muted transition-transform',
-                catalogOpen && 'rotate-180',
+                'h-8 shrink-0 gap-1.5 border-border-subtle bg-surface-canvas px-2.5 text-xs font-medium text-fg-primary shadow-2xs hover:border-border-strong hover:bg-surface-elevated',
+                catalogOpen && 'border-border-strong bg-surface-elevated',
               )}
-              aria-hidden="true"
-            />
-          </Button>
+              data-open-workspace-catalog="true"
+              aria-haspopup="dialog"
+              aria-expanded={catalogOpen}
+              aria-label={formatFluentAttribute(l10n, 'lanes-catalog-popup-btn', 'aria-label')}
+              title={formatFluentAttribute(l10n, 'lanes-catalog-popup-btn', 'title')}
+              onClick={onToggleWorkspaceCatalog}
+            >
+              <FolderKanban
+                className="h-3.5 w-3.5 shrink-0 text-accent-primary"
+                aria-hidden="true"
+              />
+              <span>{formatFluentMessage(l10n, 'lanes-catalog-popup-btn')}</span>
+              <ChevronDown
+                className={cn(
+                  'h-3 w-3 shrink-0 text-fg-muted transition-transform',
+                  catalogOpen && 'rotate-180',
+                )}
+                aria-hidden="true"
+              />
+            </Button>
+
+            <span aria-hidden="true" className="mx-0.5 h-4 w-px shrink-0 bg-border-subtle" />
+          </>
         )}
 
         {editingLocalLayer && focusedLocalLayer !== undefined ? (
-          <div className="flex min-w-0 items-center gap-1.5">
+          <div className="flex min-w-0 items-center gap-1">
             <button
               type="button"
               data-studio-breadcrumb-project="true"
               onClick={onSelectProjectRoot}
-              className="max-w-[160px] shrink-0 truncate rounded px-1.5 py-1 text-xs font-medium text-fg-secondary transition-colors hover:bg-surface-elevated hover:text-fg-primary cursor-pointer"
+              className="max-w-[140px] shrink-0 truncate rounded-md px-1.5 py-1 text-xs font-medium text-fg-secondary transition-colors hover:bg-surface-elevated hover:text-fg-primary cursor-pointer"
             >
               {projectDisplayTitle}
             </button>
@@ -166,47 +175,32 @@ export function StudioHeaderBar({
               onChange={(event) => onUpdateTitle(event.target.value)}
               placeholder={formatFluentAttribute(l10n, 'lanes-editor-title-input', 'placeholder')}
               aria-label={formatFluentAttribute(l10n, 'lanes-editor-title-input', 'aria-label')}
-              className="h-8 w-52 sm:w-72 rounded-md border border-border-subtle bg-surface-canvas px-2.5 text-sm font-semibold text-fg-primary shadow-2xs transition-colors placeholder:font-normal placeholder:text-fg-muted hover:border-border-strong focus-visible:border-accent-primary"
+              className="h-7 min-w-[110px] w-40 sm:w-52 rounded-md border border-transparent bg-transparent px-2 text-sm font-semibold text-fg-primary shadow-none transition-colors placeholder:font-normal placeholder:text-fg-muted hover:bg-surface-elevated/70 focus-visible:border-border-strong focus-visible:bg-surface-canvas"
             />
           </div>
         ) : (
-          <>
-            <fieldset
-              data-layer-kind-toggle="true"
-              aria-label={formatFluentMessage(l10n, 'lanes-editor-kind-label')}
-              className="m-0 inline-flex shrink-0 items-center rounded-lg border border-border-subtle bg-surface-canvas p-0.5"
+          <div className="flex min-w-0 items-center gap-1">
+            <button
+              type="button"
+              data-studio-kind-badge={kind}
+              title={docPropsLabel}
+              onClick={onToggleDocProps}
+              className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md border border-border-subtle/80 bg-surface-canvas/80 px-1.5 text-[11px] font-medium text-fg-secondary transition-colors hover:border-border-strong hover:bg-surface-elevated hover:text-fg-primary cursor-pointer"
             >
-              <button
-                type="button"
-                data-kind-option="vlayer"
-                aria-pressed={kind === 'vlayer'}
-                onClick={() => onUpdateKind('vlayer')}
-                className={cn(
-                  'flex h-6 items-center gap-1 rounded-md px-2 text-[11px] font-medium transition-colors cursor-pointer',
-                  kind === 'vlayer'
-                    ? 'bg-accent-primary text-accent-foreground shadow-xs'
-                    : 'text-fg-secondary hover:text-fg-primary',
-                )}
-              >
-                <Package className="h-3 w-3 shrink-0" aria-hidden="true" />
-                <span>{formatFluentMessage(l10n, 'lanes-studio-kind-short-vlayer')}</span>
-              </button>
-              <button
-                type="button"
-                data-kind-option="vrecipe"
-                aria-pressed={kind === 'vrecipe'}
-                onClick={() => onUpdateKind('vrecipe')}
-                className={cn(
-                  'flex h-6 items-center gap-1 rounded-md px-2 text-[11px] font-medium transition-colors cursor-pointer',
+              {kind === 'vrecipe' ? (
+                <Play className="h-2.5 w-2.5 shrink-0 text-status-success" aria-hidden="true" />
+              ) : (
+                <Package className="h-2.5 w-2.5 shrink-0 text-accent-primary" aria-hidden="true" />
+              )}
+              <span>
+                {formatFluentMessage(
+                  l10n,
                   kind === 'vrecipe'
-                    ? 'bg-status-success text-accent-foreground shadow-xs'
-                    : 'text-fg-secondary hover:text-fg-primary',
+                    ? 'lanes-studio-kind-short-vrecipe'
+                    : 'lanes-studio-kind-short-vlayer',
                 )}
-              >
-                <Play className="h-3 w-3 shrink-0" aria-hidden="true" />
-                <span>{formatFluentMessage(l10n, 'lanes-studio-kind-short-vrecipe')}</span>
-              </button>
-            </fieldset>
+              </span>
+            </button>
 
             <Input
               data-studio-inline-title="true"
@@ -214,46 +208,50 @@ export function StudioHeaderBar({
               onChange={(event) => onUpdateTitle(event.target.value)}
               placeholder={formatFluentAttribute(l10n, 'lanes-editor-title-input', 'placeholder')}
               aria-label={formatFluentAttribute(l10n, 'lanes-editor-title-input', 'aria-label')}
-              className="h-8 w-52 sm:w-72 rounded-md border border-border-subtle bg-surface-canvas px-2.5 text-sm font-semibold text-fg-primary shadow-2xs transition-colors placeholder:font-normal placeholder:text-fg-muted hover:border-border-strong focus-visible:border-accent-primary"
+              className="h-7 min-w-[120px] w-44 sm:w-56 rounded-md border border-transparent bg-transparent px-2 text-sm font-semibold text-fg-primary shadow-none transition-colors placeholder:font-normal placeholder:text-fg-muted hover:bg-surface-elevated/70 focus-visible:border-border-strong focus-visible:bg-surface-canvas"
             />
-          </>
+          </div>
         )}
 
-        <Button
-          variant={docPropsOpen ? 'secondary' : 'outline'}
-          size="sm"
-          className={cn(
-            'h-8 shrink-0 gap-1.5 border-border-subtle bg-surface-canvas px-2.5 text-xs font-medium text-fg-secondary shadow-2xs hover:border-border-strong hover:bg-surface-elevated hover:text-fg-primary',
-            docPropsOpen && 'border-border-strong bg-surface-elevated text-fg-primary',
-          )}
-          data-toggle-doc-properties="true"
-          aria-haspopup="dialog"
-          aria-expanded={docPropsOpen}
-          onClick={onToggleDocProps}
-        >
-          <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-          <span>{formatFluentMessage(l10n, 'lanes-studio-doc-props-btn')}</span>
-          {tagCount > 0 && (
-            <span
-              data-doc-props-tag-count={tagCount}
-              className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-surface-elevated px-1 font-mono text-[10px] leading-none text-fg-muted ring-1 ring-inset ring-border-subtle"
-            >
-              {tagCount}
-            </span>
-          )}
-        </Button>
+        <div className="flex shrink-0 items-center gap-0.5">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className={cn(
+              'h-7 shrink-0 gap-1 rounded-md px-1.5 text-xs text-fg-muted hover:bg-surface-elevated hover:text-fg-primary',
+              docPropsOpen && 'bg-surface-elevated text-fg-primary',
+            )}
+            data-toggle-doc-properties="true"
+            aria-haspopup="dialog"
+            aria-expanded={docPropsOpen}
+            aria-label={docPropsLabel}
+            title={docPropsLabel}
+            onClick={onToggleDocProps}
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            {tagCount > 0 && (
+              <span
+                data-doc-props-tag-count={tagCount}
+                className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-surface-canvas px-1 font-mono text-[10px] leading-none text-fg-secondary ring-1 ring-inset ring-border-subtle"
+              >
+                {tagCount}
+              </span>
+            )}
+          </Button>
 
-        {onReferenceInAiChat !== undefined && (
-          <AiReferenceButton
-            variant="labeled"
-            mention={activeRootMention}
-            onReference={onReferenceInAiChat}
-            className="h-8 px-2.5 shadow-2xs"
-          />
-        )}
+          {onReferenceInAiChat !== undefined && (
+            <AiReferenceButton
+              variant="compact"
+              mention={activeRootMention}
+              onReference={onReferenceInAiChat}
+              className="h-7 w-7 rounded-md"
+            />
+          )}
+        </div>
       </div>
 
-      {/* Center: Top-Level Dual-Mode Studio Switcher (Agentic View vs Engineering IDE) */}
+      {/* ② Center Zone: True Centered Dual-Mode Studio Switcher (`Agentic 视图` | `IDE 视图`) */}
       {onChangeStudioViewMode !== undefined && (
         <fieldset
           data-studio-view-mode-toggle="true"
@@ -268,11 +266,17 @@ export function StudioHeaderBar({
             className={cn(
               'flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors cursor-pointer',
               studioViewMode === 'agentic'
-                ? 'bg-accent-primary text-accent-foreground shadow-xs'
+                ? 'bg-surface-elevated text-fg-primary shadow-2xs ring-1 ring-inset ring-border-strong/70'
                 : 'text-fg-secondary hover:text-fg-primary',
             )}
           >
-            <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <Sparkles
+              className={cn(
+                'h-3.5 w-3.5 shrink-0',
+                studioViewMode === 'agentic' ? 'text-accent-primary' : 'text-fg-muted',
+              )}
+              aria-hidden="true"
+            />
             <span>{formatFluentMessage(l10n, 'lanes-studio-view-agentic')}</span>
           </button>
 
@@ -284,55 +288,48 @@ export function StudioHeaderBar({
             className={cn(
               'flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors cursor-pointer',
               studioViewMode === 'engineering'
-                ? 'bg-accent-primary text-accent-foreground shadow-xs'
+                ? 'bg-surface-elevated text-fg-primary shadow-2xs ring-1 ring-inset ring-border-strong/70'
                 : 'text-fg-secondary hover:text-fg-primary',
             )}
           >
-            <Code2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <Code2
+              className={cn(
+                'h-3.5 w-3.5 shrink-0',
+                studioViewMode === 'engineering' ? 'text-accent-primary' : 'text-fg-muted',
+              )}
+              aria-hidden="true"
+            />
             <span>{formatFluentMessage(l10n, 'lanes-studio-view-engineering')}</span>
           </button>
         </fieldset>
       )}
 
-      {/* Right: Focused 2-Button Hierarchy (Preview Companion + #1 Primary CTA Test Play) */}
-      <div className="flex shrink-0 items-center gap-1.5">
-        {showFrontendPreview ? (
-          <>
-            <Button
-              variant="ghost"
-              size="sm"
-              className="h-8 shrink-0 gap-1 px-2 text-xs text-fg-muted hover:bg-surface-elevated/60 hover:text-fg-primary"
-              data-open-compile-preview="true"
-              onClick={onOpenCompilePreview}
-            >
-              <FileCode2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span>{formatFluentMessage(l10n, 'lanes-studio-compile-preview-btn')}</span>
-            </Button>
+      {/* ③ Right Zone: Compact Preview Controls + #1 Primary CTA (`运行测试`) */}
+      <div className="flex min-w-0 flex-1 items-center justify-end gap-1.5">
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          className="h-8 w-8 shrink-0 text-fg-muted hover:bg-surface-elevated hover:text-fg-primary"
+          data-open-compile-preview="true"
+          aria-label={compilePreviewLabel}
+          title={compilePreviewLabel}
+          onClick={onOpenCompilePreview}
+        >
+          <FileCode2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+        </Button>
 
-            <Button
-              variant="outline"
-              size="sm"
-              className="h-8 shrink-0 gap-1.5 border-border-strong/75 bg-surface-canvas px-3 text-xs font-medium text-fg-primary shadow-2xs hover:bg-surface-elevated"
-              data-open-frontend-preview="true"
-              onClick={onOpenFrontendPreview}
-            >
-              <LayoutPanelTop
-                className="h-3.5 w-3.5 shrink-0 text-fg-secondary"
-                aria-hidden="true"
-              />
-              <span>{formatFluentMessage(l10n, 'lanes-studio-frontend-preview-btn')}</span>
-            </Button>
-          </>
-        ) : (
+        {showFrontendPreview && (
           <Button
+            type="button"
             variant="outline"
             size="sm"
-            className="h-8 shrink-0 gap-1.5 border-border-strong/75 bg-surface-canvas px-3 text-xs font-medium text-fg-primary shadow-2xs hover:bg-surface-elevated"
-            data-open-compile-preview="true"
-            onClick={onOpenCompilePreview}
+            className="h-8 shrink-0 gap-1.5 border-border-subtle bg-surface-canvas px-2.5 text-xs font-medium text-fg-primary shadow-2xs hover:border-border-strong hover:bg-surface-elevated"
+            data-open-frontend-preview="true"
+            onClick={onOpenFrontendPreview}
           >
-            <FileCode2 className="h-3.5 w-3.5 shrink-0 text-fg-secondary" aria-hidden="true" />
-            <span>{formatFluentMessage(l10n, 'lanes-studio-compile-preview-btn')}</span>
+            <LayoutPanelTop className="h-3.5 w-3.5 shrink-0 text-fg-secondary" aria-hidden="true" />
+            <span>{formatFluentMessage(l10n, 'lanes-studio-frontend-preview-btn')}</span>
           </Button>
         )}
 
@@ -359,9 +356,10 @@ export function StudioHeaderBar({
         )}
 
         <Button
+          type="button"
           variant="default"
           size="sm"
-          className="h-8 shrink-0 gap-1.5 px-4 text-xs font-semibold shadow-sm"
+          className="h-8 shrink-0 gap-1.5 px-3.5 text-xs font-semibold shadow-sm"
           disabled={launchingSession}
           data-studio-test-play="true"
           onClick={() => {
