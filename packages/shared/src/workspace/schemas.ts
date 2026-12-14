@@ -34,6 +34,9 @@ export const workspaceFileRoleSchema: z.ZodType<WorkspaceFileRole> = z.enum([
 export const workspaceUnitTemplateSchema: z.ZodType<WorkspaceUnitTemplate> = z.enum([
   'blank',
   'companion',
+  'scifi',
+  'ancient',
+  'dnd',
   'interactive-stage',
 ]);
 

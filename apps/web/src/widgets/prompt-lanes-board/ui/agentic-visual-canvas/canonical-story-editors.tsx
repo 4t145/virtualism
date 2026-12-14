@@ -44,7 +44,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { type ChangeEvent, useMemo, useRef, useState } from 'react';
+import { type ChangeEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { ImageGenDialog } from '../../../../entities/image-gen.ts';
 import {
   buildImageGenCapabilityConfig,
@@ -149,6 +149,7 @@ export interface VisualManifestEditorProps {
   readonly folded: FoldedLayerComposition;
   readonly layerTitles: ReadonlyMap<LayerId, string>;
   readonly algebraStore: LayerAlgebraWorkbenchStore;
+  readonly onOpenModuleLibrary?: () => void;
   readonly onSendAiInstruction: (instruction: string) => void;
 }
 
@@ -158,6 +159,7 @@ export function VisualManifestEditor({
   folded,
   layerTitles,
   algebraStore,
+  onOpenModuleLibrary,
   onSendAiInstruction,
 }: VisualManifestEditorProps) {
   const { l10n } = useLocalization();
@@ -362,18 +364,47 @@ export function VisualManifestEditor({
         </div>
       </section>
 
-      {includes.length > 0 && (
-        <section className="space-y-2 rounded-2xl border border-border-subtle bg-surface-panel p-4 shadow-2xs">
-          <h3 className="text-xs font-semibold text-fg-primary">
-            {formatFluentMessage(l10n, 'lanes-visual-includes-heading')}
-          </h3>
-          <div className="flex flex-wrap gap-1.5">
-            {includes.map((incId) => (
-              <Badge key={incId} variant="muted" className="px-2.5 py-1 text-xs">
-                {layerTitles.get(incId) ?? incId}
-              </Badge>
-            ))}
+      {(includes.length > 0 || onOpenModuleLibrary !== undefined) && (
+        <section className="space-y-2.5 rounded-2xl border border-border-subtle bg-surface-panel p-4 shadow-2xs">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-xs font-semibold text-fg-primary">
+              {formatFluentMessage(l10n, 'lanes-visual-includes-heading')}
+            </h3>
+            {onOpenModuleLibrary !== undefined && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                data-visual-open-module-library="true"
+                onClick={onOpenModuleLibrary}
+                className="h-7 gap-1 px-2 text-xs"
+              >
+                <Plus className="h-3 w-3" aria-hidden="true" />
+                <span>{formatFluentMessage(l10n, 'lanes-visual-includes-add-btn')}</span>
+              </Button>
+            )}
           </div>
+          {includes.length > 0 ? (
+            <div className="flex flex-wrap gap-1.5">
+              {includes.map((incId) => (
+                <Badge key={incId} variant="muted" className="gap-1 px-2.5 py-1 text-xs">
+                  <span>{layerTitles.get(incId) ?? incId}</span>
+                  <button
+                    type="button"
+                    aria-label={formatFluentMessage(l10n, 'common-action-close')}
+                    onClick={() => algebraStore.removeBaseLayer(incId)}
+                    className="rounded hover:text-status-danger cursor-pointer"
+                  >
+                    <X className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                </Badge>
+              ))}
+            </div>
+          ) : (
+            <p className="text-xs text-fg-muted">
+              {formatFluentMessage(l10n, 'lanes-visual-includes-empty')}
+            </p>
+          )}
         </section>
       )}
 
@@ -1152,11 +1183,52 @@ export function VisualOpeningEditor({
     () => Object.values(readCastCapability(folded.capabilities).actors),
     [folded.capabilities],
   );
+  const hasMultiSpeakerSegments =
+    opening.segments.length > 1 || opening.segments.some((seg) => seg.kind === 'speech');
+  const [segmentedMode, setSegmentedMode] = useState<boolean>(hasMultiSpeakerSegments);
+  const [previewProse, setPreviewProse] = useState<boolean>(false);
+
+  useEffect(() => {
+    setSegmentedMode(
+      opening.segments.length > 1 || opening.segments.some((seg) => seg.kind === 'speech'),
+    );
+    setPreviewProse(false);
+  }, [opening.id, opening.segments.length, opening.segments]);
 
   const commitOpening = (nextOpening: LayerOpeningDef): void => {
     const existingOpenings = draftLayer.capabilities?.[BUILTIN_CAPABILITY_IDS.openings];
     const nextConfig = upsertOpeningInConfig(existingOpenings, nextOpening);
     algebraStore.setDraftCapabilityConfig(BUILTIN_CAPABILITY_IDS.openings, nextConfig);
+  };
+
+  const singleProseValue = useMemo(() => {
+    if (opening.segments.length === 0) {
+      return '';
+    }
+    return opening.segments
+      .map((seg) => {
+        if (seg.kind === 'speech') {
+          const speaker = actors.find((a) => a.id === seg.characterId)?.name ?? seg.characterId;
+          return `${speaker}：${seg.markdown}`;
+        }
+        return seg.markdown;
+      })
+      .join('\n\n');
+  }, [opening.segments, actors]);
+
+  const commitSingleProse = (nextMarkdown: string): void => {
+    const segId = opening.segments[0]?.id ?? `${opening.id}-0`;
+    commitOpening({
+      ...opening,
+      segments: [
+        {
+          kind: 'narration',
+          id: segId,
+          markdown: nextMarkdown,
+          closed: true,
+        },
+      ],
+    });
   };
 
   const updateSegmentAt = (idx: number, nextSeg: NarrativeSegment): void => {
@@ -1220,15 +1292,70 @@ export function VisualOpeningEditor({
       data-visual-editor="opening-scene"
       className="mx-auto flex w-full max-w-3xl flex-col gap-4 py-2"
     >
-      <div className="flex items-center gap-2.5">
-        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-accent-primary/15 text-accent-primary">
-          <BookOpen className="h-4 w-4" aria-hidden="true" />
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2.5">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-accent-primary/15 text-accent-primary">
+            <BookOpen className="h-4 w-4" aria-hidden="true" />
+          </div>
+          <div>
+            <h2 className="text-sm font-semibold text-fg-primary">{opening.title}</h2>
+            <p className="text-xs text-fg-muted">
+              {formatFluentMessage(l10n, 'lanes-visual-opening-subtitle')}
+            </p>
+          </div>
         </div>
-        <div>
-          <h2 className="text-sm font-semibold text-fg-primary">{opening.title}</h2>
-          <p className="text-xs text-fg-muted">
-            {formatFluentMessage(l10n, 'lanes-visual-opening-subtitle')}
-          </p>
+
+        <div className="flex items-center gap-1.5">
+          {!segmentedMode && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setPreviewProse((prev) => !prev)}
+              className="h-8 gap-1.5 text-xs"
+            >
+              {previewProse ? (
+                <>
+                  <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{formatFluentMessage(l10n, 'lanes-edit-dialog-tab-write')}</span>
+                </>
+              ) : (
+                <>
+                  <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{formatFluentMessage(l10n, 'lanes-edit-dialog-tab-preview')}</span>
+                </>
+              )}
+            </Button>
+          )}
+
+          {segmentedMode ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              data-visual-opening-switch-prose="true"
+              onClick={() => {
+                commitSingleProse(singleProseValue);
+                setSegmentedMode(false);
+              }}
+              className="h-8 text-xs text-fg-secondary"
+            >
+              {formatFluentMessage(l10n, 'lanes-visual-opening-mode-prose-btn')}
+            </Button>
+          ) : (
+            actors.length > 0 && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                data-visual-opening-switch-segments="true"
+                onClick={() => setSegmentedMode(true)}
+                className="h-8 text-xs text-fg-secondary"
+              >
+                {formatFluentMessage(l10n, 'lanes-visual-opening-mode-segments-btn')}
+              </Button>
+            )
+          )}
         </div>
       </div>
 
@@ -1250,167 +1377,199 @@ export function VisualOpeningEditor({
           />
         </div>
 
-        <div className="space-y-3">
-          {opening.segments.map((seg, idx) => (
-            <div
-              key={seg.id}
-              className="space-y-2.5 rounded-xl border border-border-subtle bg-surface-canvas p-3.5"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <div className="inline-flex rounded-lg border border-border-subtle bg-surface-panel p-0.5">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        updateSegmentAt(idx, {
-                          kind: 'narration',
-                          id: seg.id,
-                          markdown: seg.markdown,
-                          closed: true,
-                        })
-                      }
-                      className={cn(
-                        'flex h-6 items-center gap-1 rounded-md px-2 text-[11px] font-medium cursor-pointer',
-                        seg.kind === 'narration'
-                          ? 'bg-accent-primary text-accent-foreground'
-                          : 'text-fg-secondary hover:text-fg-primary',
+        {!segmentedMode ? (
+          previewProse ? (
+            <div className="min-h-[240px] rounded-xl border border-border-subtle bg-surface-canvas p-4 text-xs leading-relaxed text-fg-primary">
+              {singleProseValue.trim().length > 0 ? (
+                <SafeMarkdown content={singleProseValue} />
+              ) : (
+                <p className="text-fg-muted">
+                  {formatFluentMessage(l10n, 'lanes-edit-dialog-preview-empty')}
+                </p>
+              )}
+            </div>
+          ) : (
+            <Textarea
+              data-visual-opening-prose="true"
+              value={singleProseValue}
+              onChange={(e) => commitSingleProse(e.target.value)}
+              aria-label={formatFluentMessage(l10n, 'lanes-visual-seg-text-aria')}
+              rows={12}
+              className="min-h-[240px] text-xs leading-relaxed"
+            />
+          )
+        ) : (
+          <>
+            <div className="space-y-3">
+              {opening.segments.map((seg, idx) => (
+                <div
+                  key={seg.id}
+                  className="space-y-2.5 rounded-xl border border-border-subtle bg-surface-canvas p-3.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <div className="inline-flex rounded-lg border border-border-subtle bg-surface-panel p-0.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateSegmentAt(idx, {
+                              kind: 'narration',
+                              id: seg.id,
+                              markdown: seg.markdown,
+                              closed: true,
+                            })
+                          }
+                          className={cn(
+                            'flex h-6 items-center gap-1 rounded-md px-2 text-[11px] font-medium cursor-pointer',
+                            seg.kind === 'narration'
+                              ? 'bg-accent-primary text-accent-foreground'
+                              : 'text-fg-secondary hover:text-fg-primary',
+                          )}
+                        >
+                          <BookOpen className="h-3 w-3" aria-hidden="true" />
+                          <span>{formatFluentMessage(l10n, 'lanes-visual-seg-narration')}</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={actors.length === 0}
+                          onClick={() => {
+                            const firstActor = actors[0]?.id;
+                            if (firstActor === undefined) return;
+                            updateSegmentAt(idx, {
+                              kind: 'speech',
+                              id: seg.id,
+                              characterId: seg.kind === 'speech' ? seg.characterId : firstActor,
+                              attributes: seg.kind === 'speech' ? seg.attributes : {},
+                              markdown: seg.markdown,
+                              closed: true,
+                            });
+                          }}
+                          className={cn(
+                            'flex h-6 items-center gap-1 rounded-md px-2 text-[11px] font-medium cursor-pointer disabled:opacity-40',
+                            seg.kind === 'speech'
+                              ? 'bg-accent-primary text-accent-foreground'
+                              : 'text-fg-secondary hover:text-fg-primary',
+                          )}
+                        >
+                          <MessageSquare className="h-3 w-3" aria-hidden="true" />
+                          <span>{formatFluentMessage(l10n, 'lanes-visual-seg-speech')}</span>
+                        </button>
+                      </div>
+
+                      {seg.kind === 'speech' && actors.length > 0 && (
+                        <div className="w-36">
+                          <Select
+                            value={seg.characterId}
+                            onValueChange={(nextChar) => {
+                              const parsed = characterIdSchema.safeParse(nextChar);
+                              if (parsed.success) {
+                                updateSegmentAt(idx, {
+                                  ...seg,
+                                  characterId: parsed.data,
+                                });
+                              }
+                            }}
+                          >
+                            <SelectTrigger
+                              aria-label={formatFluentMessage(
+                                l10n,
+                                'lanes-visual-seg-speaker-aria',
+                              )}
+                              className="h-7 text-xs"
+                            >
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {actors.map((a) => (
+                                <SelectItem key={a.id} value={a.id}>
+                                  {a.name}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        </div>
                       )}
-                    >
-                      <BookOpen className="h-3 w-3" aria-hidden="true" />
-                      <span>{formatFluentMessage(l10n, 'lanes-visual-seg-narration')}</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={actors.length === 0}
-                      onClick={() => {
-                        const firstActor = actors[0]?.id;
-                        if (firstActor === undefined) return;
-                        updateSegmentAt(idx, {
-                          kind: 'speech',
-                          id: seg.id,
-                          characterId: seg.kind === 'speech' ? seg.characterId : firstActor,
-                          attributes: seg.kind === 'speech' ? seg.attributes : {},
-                          markdown: seg.markdown,
-                          closed: true,
-                        });
-                      }}
-                      className={cn(
-                        'flex h-6 items-center gap-1 rounded-md px-2 text-[11px] font-medium cursor-pointer disabled:opacity-40',
-                        seg.kind === 'speech'
-                          ? 'bg-accent-primary text-accent-foreground'
-                          : 'text-fg-secondary hover:text-fg-primary',
+                    </div>
+
+                    <div className="flex items-center gap-0.5">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        disabled={idx === 0}
+                        aria-label={formatFluentAttribute(l10n, 'lanes-card-move-up', 'aria-label')}
+                        onClick={() => moveSegment(idx, -1)}
+                        className="h-6 w-6"
+                      >
+                        <ArrowUp className="h-3 w-3" aria-hidden="true" />
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        disabled={idx === opening.segments.length - 1}
+                        aria-label={formatFluentAttribute(
+                          l10n,
+                          'lanes-card-move-down',
+                          'aria-label',
+                        )}
+                        onClick={() => moveSegment(idx, 1)}
+                        className="h-6 w-6"
+                      >
+                        <ArrowDown className="h-3 w-3" aria-hidden="true" />
+                      </Button>
+                      {opening.segments.length > 1 && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          aria-label={formatFluentMessage(l10n, 'common-action-close')}
+                          onClick={() => removeSegment(idx)}
+                          className="h-6 w-6 text-fg-muted hover:text-status-danger"
+                        >
+                          <Trash2 className="h-3 w-3" aria-hidden="true" />
+                        </Button>
                       )}
-                    >
-                      <MessageSquare className="h-3 w-3" aria-hidden="true" />
-                      <span>{formatFluentMessage(l10n, 'lanes-visual-seg-speech')}</span>
-                    </button>
+                    </div>
                   </div>
 
-                  {seg.kind === 'speech' && actors.length > 0 && (
-                    <div className="w-36">
-                      <Select
-                        value={seg.characterId}
-                        onValueChange={(nextChar) => {
-                          const parsed = characterIdSchema.safeParse(nextChar);
-                          if (parsed.success) {
-                            updateSegmentAt(idx, {
-                              ...seg,
-                              characterId: parsed.data,
-                            });
-                          }
-                        }}
-                      >
-                        <SelectTrigger
-                          aria-label={formatFluentMessage(l10n, 'lanes-visual-seg-speaker-aria')}
-                          className="h-7 text-xs"
-                        >
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {actors.map((a) => (
-                            <SelectItem key={a.id} value={a.id}>
-                              {a.name}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    </div>
-                  )}
+                  <Textarea
+                    value={seg.markdown}
+                    onChange={(e) => updateSegmentAt(idx, { ...seg, markdown: e.target.value })}
+                    aria-label={formatFluentMessage(l10n, 'lanes-visual-seg-text-aria')}
+                    rows={4}
+                    className="text-xs leading-relaxed"
+                  />
                 </div>
-
-                <div className="flex items-center gap-0.5">
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    disabled={idx === 0}
-                    aria-label={formatFluentAttribute(l10n, 'lanes-card-move-up', 'aria-label')}
-                    onClick={() => moveSegment(idx, -1)}
-                    className="h-6 w-6"
-                  >
-                    <ArrowUp className="h-3 w-3" aria-hidden="true" />
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    disabled={idx === opening.segments.length - 1}
-                    aria-label={formatFluentAttribute(l10n, 'lanes-card-move-down', 'aria-label')}
-                    onClick={() => moveSegment(idx, 1)}
-                    className="h-6 w-6"
-                  >
-                    <ArrowDown className="h-3 w-3" aria-hidden="true" />
-                  </Button>
-                  {opening.segments.length > 1 && (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      aria-label={formatFluentMessage(l10n, 'common-action-close')}
-                      onClick={() => removeSegment(idx)}
-                      className="h-6 w-6 text-fg-muted hover:text-status-danger"
-                    >
-                      <Trash2 className="h-3 w-3" aria-hidden="true" />
-                    </Button>
-                  )}
-                </div>
-              </div>
-
-              <Textarea
-                value={seg.markdown}
-                onChange={(e) => updateSegmentAt(idx, { ...seg, markdown: e.target.value })}
-                aria-label={formatFluentMessage(l10n, 'lanes-visual-seg-text-aria')}
-                rows={4}
-                className="text-xs leading-relaxed"
-              />
+              ))}
             </div>
-          ))}
-        </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => addSegment('narration')}
-            className="h-7 gap-1 text-xs"
-          >
-            <Plus className="h-3 w-3" aria-hidden="true" />
-            <span>{formatFluentMessage(l10n, 'lanes-visual-add-narration-btn')}</span>
-          </Button>
-          {actors.length > 0 && (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => addSegment('speech')}
-              className="h-7 gap-1 text-xs"
-            >
-              <Plus className="h-3 w-3" aria-hidden="true" />
-              <span>{formatFluentMessage(l10n, 'lanes-visual-add-speech-btn')}</span>
-            </Button>
-          )}
-        </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => addSegment('narration')}
+                className="h-7 gap-1 text-xs"
+              >
+                <Plus className="h-3 w-3" aria-hidden="true" />
+                <span>{formatFluentMessage(l10n, 'lanes-visual-add-narration-btn')}</span>
+              </Button>
+              {actors.length > 0 && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => addSegment('speech')}
+                  className="h-7 gap-1 text-xs"
+                >
+                  <Plus className="h-3 w-3" aria-hidden="true" />
+                  <span>{formatFluentMessage(l10n, 'lanes-visual-add-speech-btn')}</span>
+                </Button>
+              )}
+            </div>
+          </>
+        )}
       </section>
 
       <AgenticAiPromptBar

@@ -19,6 +19,7 @@ import {
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import imageGenEnUs from '../../../entities/image-gen/i18n/en-US.ftl';
 import imageGenZhCn from '../../../entities/image-gen/i18n/zh-CN.ftl';
+import { ImageGenDialog } from '../../../entities/image-gen.ts';
 import sandboxHudEnUs from '../../../entities/sandbox-hud/i18n/en-US.ftl';
 import sandboxHudZhCn from '../../../entities/sandbox-hud/i18n/zh-CN.ftl';
 import bundleImportEnUs from '../../../features/bundle-import/i18n/en-US.ftl';
@@ -38,8 +39,11 @@ import { createLayerAlgebraStore } from '../model/layer-algebra-store.ts';
 import { createWorkspaceFilesStore } from '../model/workspace-files-store.ts';
 import { AgenticStudioView } from './agentic-studio-view.tsx';
 import { StudioBottomBar } from './studio-bottom-bar.tsx';
-import { StudioExplorerPane } from './studio-explorer-pane.tsx';
 import { StudioHeaderBar } from './studio-header-bar.tsx';
+import {
+  CreateProjectTemplateDialog,
+  WorkspaceCatalogPopover,
+} from './workspace-catalog-popover.tsx';
 import { WorkspaceFileEditorPane, WorkspaceFileTreePane } from './workspace-file-workbench.tsx';
 
 const REF_SHA = parseCasSha256('4'.repeat(64));
@@ -49,8 +53,8 @@ afterEach(() => {
   cleanup();
 });
 
-describe('widgets/prompt-lanes-board StudioExplorerPane AI Image Generation', () => {
-  it('opens ImageGenDialog with workspace media assets, invokes imageGen/generate, and refreshes media catalog', async () => {
+describe('widgets/prompt-lanes-board WorkspaceCatalogPopover, Templates & File-Tree Image Gen', () => {
+  it('triggers project-scoped ImageGenDialog from WorkspaceFileTreePane with workspace media assets and invokes imageGen/generate', async () => {
     const i18nCtrl = createTavernI18nService({ initialLocale: 'zh-CN' });
     const disposeLanes = i18nCtrl.service.registerResources({
       namespace: 'widgets.prompt-lanes-board',
@@ -60,13 +64,10 @@ describe('widgets/prompt-lanes-board StudioExplorerPane AI Image Generation', ()
       namespace: 'entities.image-gen',
       resources: { 'zh-CN': imageGenZhCn, 'en-US': imageGenEnUs },
     });
-    const disposeImport = i18nCtrl.service.registerResources({
-      namespace: 'features.bundle-import',
-      resources: { 'zh-CN': bundleImportZhCn, 'en-US': bundleImportEnUs },
-    });
 
     const generateRequests: unknown[] = [];
     const generatedUri = formatCasAssetUri(OUT_SHA);
+    const projectId = parseLayerId('demo-studio-project');
     const existingRef: MediaAssetSummary = {
       sha256: REF_SHA,
       uri: formatCasAssetUri(REF_SHA),
@@ -75,6 +76,7 @@ describe('widgets/prompt-lanes-board StudioExplorerPane AI Image Generation', ()
       label: 'Existing Bg',
       tags: ['studio'],
       createdAtMs: 1_700_000_000_000,
+      projectIds: [projectId],
     };
 
     const output: ImageGenGenerateOutput = {
@@ -86,6 +88,8 @@ describe('widgets/prompt-lanes-board StudioExplorerPane AI Image Generation', ()
         label: 'Generated Bg',
         tags: ['studio'],
         createdAtMs: 1_700_000_000_100,
+        projectIds: [projectId],
+        relPath: parseWorkspaceRelPath('assets/generated/bg.png'),
       },
       routeId: 'google-gemini',
       protocol: 'google-gemini',
@@ -96,6 +100,34 @@ describe('widgets/prompt-lanes-board StudioExplorerPane AI Image Generation', ()
 
     const rpc = createTavernRpcClient({
       call: async (_channel, endpoint, payload) => {
+        if (endpoint === 'workspace/getSnapshot') {
+          return {
+            ok: true,
+            value: {
+              snapshot: {
+                scope: 'project',
+                ownerId: projectId,
+                revision: 1,
+                tree: [],
+                compiledLayers: [],
+                sourceMap: {
+                  scope: 'project',
+                  ownerId: projectId,
+                  manifestPath: parseWorkspaceRelPath('project.yaml'),
+                  sections: {},
+                  triggers: {},
+                  actors: {},
+                  openings: {},
+                  tables: {},
+                  scripts: {},
+                  uiFiles: [],
+                },
+                diagnostics: [],
+              },
+              workspaceRevision: 1,
+            },
+          };
+        }
         if (endpoint === 'imageGen/getConfig') {
           return {
             ok: true,
@@ -130,60 +162,55 @@ describe('widgets/prompt-lanes-board StudioExplorerPane AI Image Generation', ()
       },
     });
 
-    const importStore = createBundleImportFlowStore({ api: createBundleImportApi(rpc) });
-    const onMediaAssetsChanged = vi.fn();
-    const onStatusNotice = vi.fn();
-    const projectId = parseLayerId('demo-studio-project');
+    const filesStore = createWorkspaceFilesStore({ rpc });
+    const onMediaSaved = vi.fn();
 
     try {
-      const { container } = render(
+      await filesStore.syncTargetUnit({ scope: 'project', ownerId: projectId });
+      let dialogOpen = false;
+      const { container, rerender } = render(
         <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
-          <StudioExplorerPane
-            catalog={[]}
-            activeWork={{
-              draft: {
-                id: projectId,
-                version: '1.0.0',
-                kind: 'vrecipe',
-                title: 'Studio Project',
-                includes: [],
-                sections: {},
-                triggers: {},
-              },
-              isNew: true,
-              hasCustomId: false,
-              isDirty: false,
-            }}
-            focus={{ kind: 'self' }}
-            baseEntryIds={[]}
-            pendingCodeTrust={[]}
-            loadingCatalog={false}
-            deletingLayerId={null}
-            rpc={rpc}
-            importStore={importStore}
-            mediaAssets={[existingRef]}
-            onMediaAssetsChanged={onMediaAssetsChanged}
-            onCreateProject={async () => undefined}
-            onCreateLibraryLayer={async () => undefined}
-            onCreateLocalLayerForProject={async () => undefined}
-            onOpenLayer={() => undefined}
-            onOpenProjectLocalLayer={() => undefined}
-            onAddBaseLayer={() => undefined}
-            onForkIntoCurrentProject={async () => undefined}
-            onPublishLocalToLibrary={async () => undefined}
-            onExportLayer={async () => undefined}
-            onDeleteLayer={async () => undefined}
-            onRefreshCatalog={() => undefined}
-            onStatusNotice={onStatusNotice}
-          />
+          <div>
+            <WorkspaceFileTreePane
+              filesStore={filesStore}
+              onOpenImageGen={() => {
+                dialogOpen = true;
+              }}
+            />
+            <ImageGenDialog
+              open={dialogOpen}
+              onOpenChange={() => undefined}
+              rpc={rpc}
+              projectId={projectId}
+              availableMediaAssets={[existingRef]}
+              onMediaSaved={onMediaSaved}
+            />
+          </div>
         </LocalizationProvider>,
       );
 
-      const aiImageBtn = container.querySelector('[data-explorer-ai-image-btn="true"]');
+      const aiImageBtn = container.querySelector('[data-workspace-ai-image-btn="true"]');
       expect(aiImageBtn instanceof HTMLButtonElement).toBe(true);
       if (aiImageBtn instanceof HTMLButtonElement) {
         fireEvent.click(aiImageBtn);
       }
+      expect(dialogOpen).toBe(true);
+
+      rerender(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <div>
+            <WorkspaceFileTreePane filesStore={filesStore} onOpenImageGen={() => undefined} />
+            <ImageGenDialog
+              open={true}
+              onOpenChange={() => undefined}
+              rpc={rpc}
+              projectId={projectId}
+              availableMediaAssets={[existingRef]}
+              onMediaSaved={onMediaSaved}
+            />
+          </div>
+        </LocalizationProvider>,
+      );
 
       await waitFor(() => {
         expect(document.querySelector('[data-image-gen-dialog="true"]')).not.toBeNull();
@@ -192,7 +219,6 @@ describe('widgets/prompt-lanes-board StudioExplorerPane AI Image Generation', ()
       const dialog = document.querySelector('[data-image-gen-dialog="true"]');
       expect(dialog instanceof HTMLElement).toBe(true);
       if (dialog instanceof HTMLElement) {
-        // Existing media asset appears as selectable reference chip
         const refChip = dialog.querySelector(`[data-image-gen-ref-chip="${REF_SHA}"]`);
         expect(refChip instanceof HTMLButtonElement).toBe(true);
         if (refChip instanceof HTMLButtonElement) {
@@ -215,7 +241,7 @@ describe('widgets/prompt-lanes-board StudioExplorerPane AI Image Generation', ()
         }
 
         await waitFor(() => {
-          expect(onMediaAssetsChanged).toHaveBeenCalledTimes(1);
+          expect(onMediaSaved).toHaveBeenCalledTimes(1);
         });
       }
 
@@ -223,13 +249,12 @@ describe('widgets/prompt-lanes-board StudioExplorerPane AI Image Generation', ()
         {
           prompt: 'Rainy cyber neon alley',
           aspectRatio: '16:9',
+          projectId,
           referenceAssets: [existingRef.uri],
-          tags: ['studio'],
         },
       ]);
-      expect(onStatusNotice).toHaveBeenCalledWith(expect.stringContaining(generatedUri));
     } finally {
-      disposeImport();
+      filesStore.dispose();
       disposeImg();
       disposeLanes();
       i18nCtrl.dispose();
@@ -298,15 +323,11 @@ describe('widgets/prompt-lanes-board StudioExplorerPane AI Image Generation', ()
     }
   });
 
-  it('always renders collapsible project-scoped media section with direct projectId upload, scope toggle auto-reset, and projectId AI generation', async () => {
+  it('renders WorkspaceCatalogPopover without legacy CAS media drawer and supports CreateProjectTemplateDialog across all 5 starter templates', async () => {
     const i18nCtrl = createTavernI18nService({ initialLocale: 'zh-CN' });
     const disposeLanes = i18nCtrl.service.registerResources({
       namespace: 'widgets.prompt-lanes-board',
       resources: { 'zh-CN': lanesZhCn, 'en-US': lanesEnUs },
-    });
-    const disposeImg = i18nCtrl.service.registerResources({
-      namespace: 'entities.image-gen',
-      resources: { 'zh-CN': imageGenZhCn, 'en-US': imageGenEnUs },
     });
     const disposeImport = i18nCtrl.service.registerResources({
       namespace: 'features.bundle-import',
@@ -314,216 +335,183 @@ describe('widgets/prompt-lanes-board StudioExplorerPane AI Image Generation', ()
     });
 
     const projA = parseLayerId('proj-explorer-a');
-    const projB = parseLayerId('proj-explorer-b');
-    const shaOther = parseCasSha256('7'.repeat(64));
-    const otherAsset: MediaAssetSummary = {
-      sha256: shaOther,
-      uri: formatCasAssetUri(shaOther),
-      mimeType: 'image/png',
-      sizeBytes: 256,
-      label: 'Other Project Art',
-      tags: [],
-      createdAtMs: 1_700_000_000_000,
-      projectIds: [projB],
+    const modShared = parseLayerId('mod-shared-dice');
+    const alphaProject: PromptLayerDef = {
+      id: projA,
+      version: '1.0.0',
+      kind: 'vrecipe',
+      title: 'Project Alpha',
+      includes: [],
+      sections: {},
+      triggers: {},
     };
-    const uploadedAsset: MediaAssetSummary = {
-      sha256: OUT_SHA,
-      uri: formatCasAssetUri(OUT_SHA),
-      mimeType: 'image/png',
-      sizeBytes: 64,
-      label: 'proj-a-map.png',
-      tags: [],
-      createdAtMs: 1_700_000_000_500,
-      projectIds: [projA],
-    };
-
-    const uploadCalls: Array<{ readonly label: string; readonly projectId?: string }> = [];
-    const generateCalls: Array<{ readonly prompt: string; readonly projectId?: string }> = [];
+    const catalog: readonly PromptLayerDef[] = [
+      alphaProject,
+      {
+        id: modShared,
+        version: '1.0.0',
+        kind: 'vlayer',
+        title: 'Shared Dice Rules',
+        includes: [],
+        sections: {},
+        triggers: {},
+      },
+    ];
 
     const rpc = createTavernRpcClient({
-      call: async (_channel, endpoint, payload) => {
-        if (endpoint === 'assets/uploadMedia') {
-          const parsed = VIRTUALISM_RPC_SCHEMAS['assets/uploadMedia'].request.parse(payload);
-          uploadCalls.push(parsed);
-          return { ok: true, value: { asset: uploadedAsset, deduplicated: false } };
-        }
-        if (endpoint === 'imageGen/getConfig') {
-          return {
-            ok: true,
-            value: {
-              defaultRouteId: 'auto',
-              effectiveRouteId: 'google-gemini',
-              routes: [
-                {
-                  route: {
-                    id: 'google-gemini',
-                    label: 'Google Gemini Image',
-                    protocol: 'google-gemini',
-                    enabled: true,
-                    baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
-                    model: 'gemini-2.5-flash-image',
-                    apiKeyEnv: 'GEMINI_API_KEY',
-                  },
-                  builtin: true,
-                  credentialConfigured: true,
-                  ready: true,
-                },
-              ],
-            },
-          };
-        }
-        if (endpoint === 'imageGen/generate') {
-          const parsed = VIRTUALISM_RPC_SCHEMAS['imageGen/generate'].request.parse(payload);
-          generateCalls.push(parsed);
-          return {
-            ok: true,
-            value: {
-              asset: uploadedAsset,
-              routeId: 'google-gemini',
-              protocol: 'google-gemini',
-              model: 'gemini-2.5-flash-image',
-              aspectRatio: '1:1',
-              elapsedMs: 500,
-            },
-          };
-        }
-        return { ok: false, error: { code: 'UNUSED', message: endpoint, details: {} } };
-      },
+      call: async (_channel, endpoint) => ({
+        ok: false,
+        error: { code: 'UNUSED', message: endpoint, details: {} },
+      }),
     });
 
     const importStore = createBundleImportFlowStore({ api: createBundleImportApi(rpc) });
-    const onMediaAssetsChanged = vi.fn();
-    const onStatusNotice = vi.fn();
-
-    const makeExplorerProps = (activeId: typeof projA, scoped: readonly MediaAssetSummary[]) => ({
-      catalog: [],
-      activeWork: {
-        draft: {
-          id: activeId,
-          version: '1.0.0',
-          kind: 'vrecipe' as const,
-          title: activeId,
-          includes: [],
-          sections: {},
-          triggers: {},
-        },
-        isNew: false,
-        hasCustomId: true,
-        isDirty: false,
-      },
-      focus: { kind: 'self' as const },
-      baseEntryIds: [],
-      pendingCodeTrust: [],
-      loadingCatalog: false,
-      deletingLayerId: null,
-      rpc,
-      importStore,
-      activeProjectId: activeId,
-      mediaAssets: scoped,
-      allMediaAssets: [...scoped, otherAsset],
-      onMediaAssetsChanged,
-      onCreateProject: async () => undefined,
-      onCreateLibraryLayer: async () => undefined,
-      onCreateLocalLayerForProject: async () => undefined,
-      onOpenLayer: () => undefined,
-      onOpenProjectLocalLayer: () => undefined,
-      onAddBaseLayer: () => undefined,
-      onForkIntoCurrentProject: async () => undefined,
-      onPublishLocalToLibrary: async () => undefined,
-      onExportLayer: async () => undefined,
-      onDeleteLayer: async () => undefined,
-      onRefreshCatalog: () => undefined,
-      onStatusNotice,
-    });
+    const onOpenChange = vi.fn();
+    const onOpenLayer = vi.fn();
+    const confirmedTemplates: Array<{
+      readonly title: string;
+      readonly template: string;
+      readonly folder?: string;
+    }> = [];
 
     try {
-      // 1. Project A starts with 0 project media assets -> footer still renders (collapsed by default with count 0)
       const { container, rerender } = render(
         <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
-          <StudioExplorerPane {...makeExplorerProps(projA, [])} />
+          <div>
+            <WorkspaceCatalogPopover
+              open={true}
+              section="projects"
+              sectionNonce={1}
+              onOpenChange={onOpenChange}
+              catalog={catalog}
+              activeWork={{
+                draft: alphaProject,
+                isNew: false,
+                hasCustomId: true,
+                isDirty: false,
+              }}
+              focus={{ kind: 'self' }}
+              baseEntryIds={[]}
+              pendingCodeTrust={[]}
+              loadingCatalog={false}
+              deletingLayerId={null}
+              rpc={rpc}
+              importStore={importStore}
+              onCreateProject={async () => undefined}
+              onCreateLibraryLayer={async () => undefined}
+              onCreateLocalLayerForProject={async () => undefined}
+              onOpenLayer={onOpenLayer}
+              onOpenProjectLocalLayer={() => undefined}
+              onAddBaseLayer={() => undefined}
+              onForkIntoCurrentProject={async () => undefined}
+              onPublishLocalToLibrary={async () => undefined}
+              onExportLayer={async () => undefined}
+              onDeleteLayer={async () => undefined}
+              onRefreshCatalog={() => undefined}
+              onStatusNotice={() => undefined}
+            />
+            <CreateProjectTemplateDialog
+              open={true}
+              targetFolder="campaigns"
+              creating={false}
+              onOpenChange={() => undefined}
+              onConfirmCreate={async (req) => {
+                confirmedTemplates.push(req);
+              }}
+            />
+          </div>
         </LocalizationProvider>,
       );
 
-      expect(container.querySelector('[data-explorer-media-section="true"]')).not.toBeNull();
-      expect(container.querySelector('[data-explorer-media-count="0"]')).not.toBeNull();
-      expect(container.querySelector('[data-explorer-media-list="true"]')).toBeNull();
+      // Legacy CAS media drawer and header AI image button are completely gone from StudioExplorerPane
+      expect(container.querySelector('[data-workspace-catalog-popover="true"]')).not.toBeNull();
+      expect(container.querySelector('[data-explorer-media-section="true"]')).toBeNull();
+      expect(container.querySelector('[data-explorer-ai-image-btn="true"]')).toBeNull();
 
-      // Expand media footer -> shows empty state + Project (0) / All (1) scope switcher
-      const toggleBtn = container.querySelector('[data-explorer-media-toggle="true"]');
-      expect(toggleBtn instanceof HTMLButtonElement).toBe(true);
-      if (toggleBtn instanceof HTMLButtonElement) {
-        fireEvent.click(toggleBtn);
-      }
-      expect(container.querySelector('[data-explorer-media-empty="true"]')).not.toBeNull();
-      expect(container.querySelector(`[data-explorer-media-item="${shaOther}"]`)).toBeNull();
-
-      // Toggle to "All" -> reveals cross-project asset
-      const allScopeBtn = container.querySelector('[data-explorer-media-scope="all"]');
-      expect(allScopeBtn instanceof HTMLButtonElement).toBe(true);
-      if (allScopeBtn instanceof HTMLButtonElement) {
-        fireEvent.click(allScopeBtn);
-      }
-      expect(container.querySelector(`[data-explorer-media-item="${shaOther}"]`)).not.toBeNull();
-
-      // Switching activeProjectId auto-resets scope back to 'project'
+      // Switching requestedSection to 'library' jumps directly to the Module Library tab
       rerender(
         <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
-          <StudioExplorerPane {...makeExplorerProps(projB, [])} />
+          <div>
+            <WorkspaceCatalogPopover
+              open={true}
+              section="library"
+              sectionNonce={2}
+              onOpenChange={onOpenChange}
+              catalog={catalog}
+              activeWork={{
+                draft: alphaProject,
+                isNew: false,
+                hasCustomId: true,
+                isDirty: false,
+              }}
+              focus={{ kind: 'self' }}
+              baseEntryIds={[]}
+              pendingCodeTrust={[]}
+              loadingCatalog={false}
+              deletingLayerId={null}
+              rpc={rpc}
+              importStore={importStore}
+              onCreateProject={async () => undefined}
+              onCreateLibraryLayer={async () => undefined}
+              onCreateLocalLayerForProject={async () => undefined}
+              onOpenLayer={onOpenLayer}
+              onOpenProjectLocalLayer={() => undefined}
+              onAddBaseLayer={() => undefined}
+              onForkIntoCurrentProject={async () => undefined}
+              onPublishLocalToLibrary={async () => undefined}
+              onExportLayer={async () => undefined}
+              onDeleteLayer={async () => undefined}
+              onRefreshCatalog={() => undefined}
+              onStatusNotice={() => undefined}
+            />
+            <CreateProjectTemplateDialog
+              open={true}
+              targetFolder="campaigns"
+              creating={false}
+              onOpenChange={() => undefined}
+              onConfirmCreate={async (req) => {
+                confirmedTemplates.push(req);
+              }}
+            />
+          </div>
         </LocalizationProvider>,
       );
+
       await waitFor(() => {
         expect(
-          container
-            .querySelector('[data-explorer-media-section="true"]')
-            ?.getAttribute('data-explorer-media-scope-active'),
-        ).toBe('project');
-        expect(container.querySelector(`[data-explorer-media-item="${shaOther}"]`)).toBeNull();
+          container.querySelector('[data-explorer-tab="library"]')?.getAttribute('aria-selected'),
+        ).toBe('true');
       });
 
-      // Switch back to projA and upload a media file directly from Explorer header -> passes projectId: projA
-      rerender(
-        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
-          <StudioExplorerPane {...makeExplorerProps(projA, [])} />
-        </LocalizationProvider>,
-      );
-      const uploadInput = container.querySelector(
-        '[data-explorer-media-upload-input="true"]',
-      ) as HTMLInputElement;
-      const pngFile = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'proj-a-map.png', {
-        type: 'image/png',
-      });
-      fireEvent.change(uploadInput, { target: { files: [pngFile] } });
+      // Template dialog exposes all 5 cross-genre starter cards: blank, companion, scifi, ancient, dnd
+      const tplDialog = document.querySelector('[data-create-project-template-dialog="true"]');
+      expect(tplDialog).not.toBeNull();
+      for (const tplId of ['blank', 'companion', 'scifi', 'ancient', 'dnd']) {
+        expect(
+          tplDialog?.querySelector(`[data-project-template-option="${tplId}"]`),
+        ).not.toBeNull();
+      }
+
+      const dndBtn = tplDialog?.querySelector('[data-project-template-option="dnd"]');
+      if (dndBtn instanceof HTMLButtonElement) {
+        fireEvent.click(dndBtn);
+      }
+      const confirmBtn = tplDialog?.querySelector('[data-project-template-confirm="true"]');
+      if (confirmBtn instanceof HTMLButtonElement) {
+        fireEvent.click(confirmBtn);
+      }
 
       await waitFor(() => {
-        expect(uploadCalls).toHaveLength(1);
-        expect(uploadCalls[0]?.projectId).toBe(projA);
-        expect(uploadCalls[0]?.label).toBe('proj-a-map.png');
-        expect(onMediaAssetsChanged).toHaveBeenCalledTimes(1);
-      });
-
-      // Explorer AI Image button passes activeProjectId to ImageGenDialog -> imageGen/generate
-      const aiImageBtn = container.querySelector('[data-explorer-ai-image-btn="true"]');
-      if (aiImageBtn instanceof HTMLButtonElement) {
-        fireEvent.click(aiImageBtn);
-      }
-      await waitFor(() => {
-        expect(document.querySelector('[data-image-gen-dialog="true"]')).not.toBeNull();
-      });
-      const promptInput = document.querySelector('[data-image-gen-prompt-input="true"]');
-      if (promptInput instanceof HTMLTextAreaElement) {
-        fireEvent.change(promptInput, { target: { value: 'Moonlit courtyard' } });
-      }
-      const submitBtn = document.querySelector('[data-image-gen-submit-btn="true"]');
-      if (submitBtn instanceof HTMLButtonElement) {
-        fireEvent.click(submitBtn);
-      }
-      await waitFor(() => {
-        expect(generateCalls).toHaveLength(1);
-        expect(generateCalls[0]?.projectId).toBe(projA);
+        expect(confirmedTemplates).toEqual([
+          {
+            title: '灰烬酒馆与龙骨地城',
+            template: 'dnd',
+            folder: 'campaigns',
+          },
+        ]);
       });
     } finally {
       disposeImport();
-      disposeImg();
       disposeLanes();
       i18nCtrl.dispose();
     }
@@ -781,7 +769,6 @@ describe('widgets/prompt-lanes-board StudioExplorerPane AI Image Generation', ()
         html: '<section>Agentic Stage</section>',
       },
     };
-    const folded = foldLayerStack([projectLayer]);
     const snapshot: WorkspaceUnitSnapshot = {
       scope: 'project',
       ownerId: projId,
@@ -869,10 +856,11 @@ describe('widgets/prompt-lanes-board StudioExplorerPane AI Image Generation', ()
       diagnostics: [],
     };
 
+    let currentSnapshot: WorkspaceUnitSnapshot = snapshot;
     const rpc = createTavernRpcClient({
       call: async (_channel, endpoint) => {
         if (endpoint === 'workspace/getSnapshot') {
-          return { ok: true, value: { snapshot, workspaceRevision: 1 } };
+          return { ok: true, value: { snapshot: currentSnapshot, workspaceRevision: 1 } };
         }
         if (endpoint === 'assets/listMedia') {
           return { ok: true, value: { assets: [] } };
@@ -934,12 +922,91 @@ describe('widgets/prompt-lanes-board StudioExplorerPane AI Image Generation', ()
         relPath: portraitRel,
       };
 
+      const openingRel = parseWorkspaceRelPath('openings/start.md');
+      const stageImgRel = parseWorkspaceRelPath('assets/stage/banner.svg');
+      const projectLayerWithOpening: PromptLayerDef = {
+        ...projectLayer,
+        capabilities: {
+          ...projectLayer.capabilities,
+          [BUILTIN_CAPABILITY_IDS.openings]: {
+            items: {
+              start: {
+                id: 'start',
+                title: '深夜来信',
+                segments: [
+                  {
+                    kind: 'narration',
+                    id: 'open-start-0',
+                    markdown: '雨点敲在窗台上，手机屏幕亮了起来。',
+                    closed: true,
+                  },
+                ],
+              },
+            },
+          },
+        },
+      };
+      const foldedWithOpening = foldLayerStack([projectLayerWithOpening]);
+      const snapshotWithAssets: WorkspaceUnitSnapshot = {
+        ...snapshot,
+        tree: [
+          ...snapshot.tree,
+          {
+            kind: 'directory',
+            name: 'openings',
+            relPath: parseWorkspaceRelPath('openings'),
+            children: [
+              {
+                kind: 'file',
+                name: 'start.md',
+                relPath: openingRel,
+                role: 'opening',
+                sizeBytes: 64,
+                updatedAtMs: 1_700_000_000_000,
+                isBinary: false,
+              },
+            ],
+          },
+          {
+            kind: 'directory',
+            name: 'assets',
+            relPath: parseWorkspaceRelPath('assets'),
+            children: [
+              {
+                kind: 'directory',
+                name: 'stage',
+                relPath: parseWorkspaceRelPath('assets/stage'),
+                children: [
+                  {
+                    kind: 'file',
+                    name: 'banner.svg',
+                    relPath: stageImgRel,
+                    role: 'asset',
+                    sizeBytes: 128,
+                    updatedAtMs: 1_700_000_000_000,
+                    isBinary: true,
+                    mimeType: 'image/svg+xml',
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+        compiledLayers: [projectLayerWithOpening],
+        sourceMap: {
+          ...snapshot.sourceMap,
+          openings: { start: openingRel },
+        },
+      };
+      currentSnapshot = snapshotWithAssets;
+      await filesStore.refreshTree();
+
       const { container } = render(
         <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
           <div>
             <StudioHeaderBar
               activeWork={{
-                draft: projectLayer,
+                draft: projectLayerWithOpening,
                 isNew: false,
                 hasCustomId: true,
                 isDirty: false,
@@ -951,6 +1018,7 @@ describe('widgets/prompt-lanes-board StudioExplorerPane AI Image Generation', ()
               selectedOpeningId=""
               studioViewMode="agentic"
               onChangeStudioViewMode={(mode) => viewModeChanges.push(mode)}
+              onToggleWorkspaceCatalog={() => undefined}
               onToggleDocProps={() => undefined}
               onSelectProjectRoot={() => undefined}
               onUpdateTitle={() => undefined}
@@ -964,14 +1032,12 @@ describe('widgets/prompt-lanes-board StudioExplorerPane AI Image Generation', ()
               algebraStore={algebraStore}
               filesStore={filesStore}
               rpc={rpc}
-              catalog={[projectLayer]}
-              activeRootDraft={projectLayer}
-              folded={folded}
+              catalog={[projectLayerWithOpening]}
+              activeRootDraft={projectLayerWithOpening}
+              folded={foldedWithOpening}
               projectMediaAssets={[mediaAsset]}
-              layerTitles={new Map([[projId, projectLayer.title]])}
-              creatingProject={false}
+              layerTitles={new Map([[projId, projectLayerWithOpening.title]])}
               onSelectProject={() => undefined}
-              onCreateProject={async () => undefined}
               onPreviewFrontend={() => undefined}
               onOpenFullFrontendPreview={() => undefined}
               onNavigateToMention={() => undefined}
@@ -982,9 +1048,10 @@ describe('widgets/prompt-lanes-board StudioExplorerPane AI Image Generation', ()
         </LocalizationProvider>,
       );
 
-      // Top header segmented toggle renders both modes and dispatches mode transitions
+      // Top header renders IDE View (not legacy "工程化 IDE") + Projects & Modules popup trigger
       const engBtn = container.querySelector('[data-studio-view-mode="engineering"]');
-      expect(engBtn instanceof HTMLButtonElement).toBe(true);
+      expect(engBtn?.textContent).toContain('IDE 视图');
+      expect(container.querySelector('[data-open-workspace-catalog="true"]')).not.toBeNull();
       if (engBtn instanceof HTMLButtonElement) {
         fireEvent.click(engBtn);
       }
@@ -995,6 +1062,30 @@ describe('widgets/prompt-lanes-board StudioExplorerPane AI Image Generation', ()
       expect(container.querySelector('[data-studio-agent-close="true"]')).toBeNull();
       expect(container.querySelector('[data-agentic-file-tree="expanded"]')).not.toBeNull();
       expect(container.querySelector('[data-visual-editor="ui-stage"]')).not.toBeNull();
+
+      // Nested assets/stage folder renders verbatim directory name ("stage"), never pre-baked "场景画卷"
+      const stageDirBtn = container.querySelector('[data-agentic-tree-dir="assets/stage"]');
+      expect(stageDirBtn?.querySelector('span')?.textContent).toBe('stage');
+      expect(container.textContent).not.toContain('场景画卷');
+
+      // Opening file defaults to universal prose Markdown editor (no forced Galgame speaker dropdown)
+      const openingBtn = container.querySelector('[data-agentic-select-file="openings/start.md"]');
+      expect(openingBtn?.textContent).toContain('深夜来信');
+      if (openingBtn instanceof HTMLButtonElement) {
+        fireEvent.click(openingBtn);
+      }
+      expect(container.querySelector('[data-visual-editor="opening-scene"]')).not.toBeNull();
+      expect(container.querySelector('[data-visual-opening-prose="true"]')).not.toBeNull();
+      expect(container.querySelector('[data-visual-opening-switch-prose="true"]')).toBeNull();
+
+      // Opting into multi-speaker segments reveals segment mode on demand
+      const toggleSegBtn = container.querySelector('[data-visual-opening-switch-segments="true"]');
+      expect(toggleSegBtn).toBeInstanceOf(HTMLButtonElement);
+      if (toggleSegBtn instanceof HTMLButtonElement) {
+        fireEvent.click(toggleSegBtn);
+      }
+      expect(container.querySelector('[data-visual-opening-prose="true"]')).toBeNull();
+      expect(container.querySelector('[data-visual-opening-switch-prose="true"]')).not.toBeNull();
 
       // Semantic tree translates cast/peizhao.yaml -> "裴昭" and preserves custom-tools/math-helper.ts 1:1
       const castFileBtn = container.querySelector('[data-agentic-select-file="cast/peizhao.yaml"]');

@@ -51,6 +51,7 @@ import { computeSha256, mimeTypeToExtension, sniffMediaMimeType } from './cas.ts
 import { sanitizeSvgBytes } from './classifier/svg-sanitizer.ts';
 import { compileWorkspaceUnitDirectory } from './workspace/compiler.ts';
 import { decompileLayerToDirectory } from './workspace/decompiler.ts';
+import { materializeProjectTemplateFiles } from './workspace/templates.ts';
 
 export interface DeleteLayerOptions {
   readonly cascadeProjectLocal?: boolean;
@@ -991,7 +992,6 @@ export class WorkspaceStore implements Disposable {
       const unitDir = this.unitBaseDir(input.scope, ownerId);
       mkdirSync(unitDir, { recursive: true });
       mkdirSync(join(unitDir, 'prompts'), { recursive: true });
-      mkdirSync(join(unitDir, 'assets'), { recursive: true });
 
       const folder = input.folder !== undefined ? normalizeFolderPath(input.folder) : undefined;
       const tags = normalizeLayerTags(input.tags);
@@ -1008,85 +1008,24 @@ export class WorkspaceStore implements Disposable {
           : {}),
       };
 
-      decompileLayerToDirectory(baseLayer, {
-        unitRootDir: unitDir,
-        layerDir: unitDir,
-        scope: input.scope,
-        assetOwnerId: ownerId,
-      });
-
-      if (input.template === 'interactive-stage' && input.scope === 'project') {
-        mkdirSync(join(unitDir, 'ui'), { recursive: true });
-        writeFileSync(
-          join(unitDir, 'ui', 'index.html'),
-          [
-            '<!doctype html>',
-            '<html lang="zh-CN">',
-            '  <head>',
-            '    <meta charset="utf-8" />',
-            '    <link rel="stylesheet" href="./style.css" />',
-            '  </head>',
-            '  <body>',
-            '    <main class="stage-root">',
-            '      <header class="stage-header"><h1 id="world-title"></h1></header>',
-            '      <section id="turns" class="turns-feed"></section>',
-            '      <form id="composer" class="composer-bar">',
-            '        <input id="prompt-input" type="text" autocomplete="off" />',
-            '        <button type="submit">Send</button>',
-            '      </form>',
-            '    </main>',
-            '    <script src="./stage.js"></script>',
-            '  </body>',
-            '</html>',
-            '',
-          ].join('\n'),
-          'utf8',
-        );
-        writeFileSync(
-          join(unitDir, 'ui', 'style.css'),
-          [
-            ':root { color-scheme: dark; font-family: system-ui, sans-serif; }',
-            'body { margin: 0; background: #141210; color: #f2ece1; height: 100vh; }',
-            '.stage-root { display: flex; flex-direction: column; height: 100vh; padding: 16px; box-sizing: border-box; gap: 12px; }',
-            '.turns-feed { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; }',
-            '.composer-bar { display: flex; gap: 8px; }',
-            '.composer-bar input { flex: 1; padding: 8px 12px; border-radius: 8px; border: 1px solid #3a342d; background: #1e1b18; color: inherit; }',
-            '.composer-bar button { padding: 8px 16px; border-radius: 8px; border: none; background: #c88a4b; color: #141210; font-weight: 600; cursor: pointer; }',
-            '',
-          ].join('\n'),
-          'utf8',
-        );
-        writeFileSync(
-          join(unitDir, 'ui', 'stage.js'),
-          [
-            'const titleEl = document.getElementById("world-title");',
-            'const turnsEl = document.getElementById("turns");',
-            'const formEl = document.getElementById("composer");',
-            'const inputEl = document.getElementById("prompt-input");',
-            '',
-            'window.Virtualism.subscribe((snap) => {',
-            '  if (titleEl) titleEl.textContent = snap.worldTitle || "";',
-            '  if (!turnsEl) return;',
-            '  turnsEl.replaceChildren();',
-            '  for (const t of snap.turns || []) {',
-            '    const row = document.createElement("div");',
-            '    row.textContent = (t.userPrompt ? "> " + t.userPrompt + "\\n" : "") + (t.prose || "");',
-            '    row.style.whiteSpace = "pre-wrap";',
-            '    turnsEl.appendChild(row);',
-            '  }',
-            '});',
-            '',
-            'formEl?.addEventListener("submit", (e) => {',
-            '  e.preventDefault();',
-            '  const text = inputEl?.value?.trim();',
-            '  if (!text) return;',
-            '  inputEl.value = "";',
-            '  window.Virtualism.sendPrompt(text);',
-            '});',
-            '',
-          ].join('\n'),
-          'utf8',
-        );
+      if (input.scope === 'project' && input.template !== undefined && input.template !== 'blank') {
+        materializeProjectTemplateFiles({
+          unitDir,
+          ownerId,
+          title: input.title.trim(),
+          ...(input.summary !== undefined ? { summary: input.summary } : {}),
+          ...(folder !== undefined ? { folder } : {}),
+          ...(tags !== undefined ? { tags } : {}),
+          ...(input.includes !== undefined ? { includes: input.includes } : {}),
+          template: input.template,
+        });
+      } else {
+        decompileLayerToDirectory(baseLayer, {
+          unitRootDir: unitDir,
+          layerDir: unitDir,
+          scope: input.scope,
+          assetOwnerId: ownerId,
+        });
       }
 
       const snapshot = this.syncUnitFromDisk(input.scope, ownerId);

@@ -100,7 +100,18 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
   function switchToEngineeringIde(container: HTMLElement): void {
     const btn = container.querySelector('[data-studio-view-mode="engineering"]');
     if (!(btn instanceof HTMLElement)) {
-      throw new Error('Expected Engineering IDE toggle button');
+      throw new Error('Expected IDE View toggle button');
+    }
+    fireEvent.click(btn);
+  }
+
+  function openWorkspaceCatalog(container: HTMLElement): void {
+    if (container.querySelector('[data-studio-explorer="true"]') !== null) {
+      return;
+    }
+    const btn = container.querySelector('[data-open-workspace-catalog="true"]');
+    if (!(btn instanceof HTMLElement)) {
+      throw new Error('Expected Projects & Modules catalog popup trigger');
     }
     fireEvent.click(btn);
   }
@@ -3324,7 +3335,8 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
       expect(saveBatchPayloads[0]?.[0]?.title).toBe('未命名图层');
       expect(titleInput.value).toBe('');
 
-      // Meanwhile Explorer tree row & Stack row display non-blank localized fallback titles
+      // Meanwhile Explorer popup tree row & Stack row display non-blank localized fallback titles
+      openWorkspaceCatalog(view.container);
       const explorerRow = view.container.querySelector(`[data-explorer-file="${projId}"]`);
       expect(explorerRow?.textContent?.trim()).toBe('未命名项目');
       const selfStackBtn = view.container.querySelector('[data-select-self-layer="true"]');
@@ -3459,7 +3471,9 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
       const bottomBar = view.container.querySelector('[data-studio-bottom-bar="true"]');
       expect(bottomBar).not.toBeNull();
 
-      // 1. Top bar contains ZERO sidebar toggles and ZERO auto-save badge
+      // 1. Top bar houses the Projects & Modules popup trigger (`[data-open-workspace-catalog="true"]`),
+      // while keeping left/right panel toggles exclusively in StudioBottomBar and zero auto-save badge
+      expect(headerBar.querySelector('[data-open-workspace-catalog="true"]')).not.toBeNull();
       expect(headerBar.querySelector('[data-toggle-studio-explorer]')).toBeNull();
       expect(headerBar.querySelector('[data-toggle-stack-workbench]')).toBeNull();
       expect(headerBar.querySelector('[data-toggle-studio-agent]')).toBeNull();
@@ -3470,7 +3484,7 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
       expect(docPropsBtn).not.toBeNull();
       expect(docPropsBtn?.querySelector('[data-doc-props-tag-count="2"]')).not.toBeNull();
 
-      // 2. Bottom function bar houses all 3 sidebar toggles + auto-save + compile summary
+      // 2. Bottom function bar houses popup & panel toggles + auto-save + compile summary
       const toggleExplorerBtn = bottomBar?.querySelector('[data-toggle-studio-explorer="true"]');
       const toggleStackBtn = bottomBar?.querySelector('[data-toggle-stack-workbench="true"]');
       const toggleAgentBtn = bottomBar?.querySelector('[data-toggle-studio-agent="true"]');
@@ -3482,24 +3496,27 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
       expect(autoSaveEl).not.toBeNull();
       expect(compileSummaryBtn).not.toBeNull();
 
-      // Default open states: Explorer=true, Stack=true, Agent=false
-      expect(toggleExplorerBtn?.getAttribute('aria-pressed')).toBe('true');
+      // Default open states in IDE View: Catalog Popup=false (on-demand), Stack=true, Agent=false
+      expect(toggleExplorerBtn?.getAttribute('aria-pressed')).toBe('false');
       expect(toggleStackBtn?.getAttribute('aria-pressed')).toBe('true');
       expect(toggleAgentBtn?.getAttribute('aria-pressed')).toBe('false');
-      expect(view.container.querySelector('[data-studio-explorer="true"]')).not.toBeNull();
+      expect(view.container.querySelector('[data-studio-explorer="true"]')).toBeNull();
       expect(view.container.querySelector('[data-stack-workbench-pane="true"]')).not.toBeNull();
 
-      // Toggle Left Explorer off & back on
+      // Toggle Projects & Modules popup on & back off via bottom bar
+      if (toggleExplorerBtn instanceof HTMLElement) {
+        fireEvent.click(toggleExplorerBtn);
+      }
+      expect(toggleExplorerBtn?.getAttribute('aria-pressed')).toBe('true');
+      expect(view.container.querySelector('[data-studio-explorer="true"]')).not.toBeNull();
+      expect(
+        view.container.querySelector('[data-workspace-catalog-popover="true"]'),
+      ).not.toBeNull();
       if (toggleExplorerBtn instanceof HTMLElement) {
         fireEvent.click(toggleExplorerBtn);
       }
       expect(toggleExplorerBtn?.getAttribute('aria-pressed')).toBe('false');
       expect(view.container.querySelector('[data-studio-explorer="true"]')).toBeNull();
-      if (toggleExplorerBtn instanceof HTMLElement) {
-        fireEvent.click(toggleExplorerBtn);
-      }
-      expect(toggleExplorerBtn?.getAttribute('aria-pressed')).toBe('true');
-      expect(view.container.querySelector('[data-studio-explorer="true"]')).not.toBeNull();
 
       // Toggle Left Layer Stack Workbench off & back on in-session without persisting closed flags
       if (toggleStackBtn instanceof HTMLElement) {
@@ -3527,10 +3544,19 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
       expect(toggleAgentBtn?.getAttribute('aria-pressed')).toBe('false');
       expect(view.container.querySelector('[data-studio-agent-pane="true"]')).toBeNull();
 
+      // Switching to Agentic View keeps StudioBottomBar active with Project Structure toggle and hides redundant AI dock toggle
+      const agenticBtn = headerBar.querySelector('[data-studio-view-mode="agentic"]');
+      if (agenticBtn instanceof HTMLElement) {
+        fireEvent.click(agenticBtn);
+      }
+      expect(bottomBar?.querySelector('[data-toggle-studio-explorer="true"]')).not.toBeNull();
+      expect(bottomBar?.querySelector('[data-toggle-agentic-tree="true"]')).not.toBeNull();
+      expect(bottomBar?.querySelector('[data-toggle-studio-agent="true"]')).toBeNull();
+
       view.unmount();
 
       // Re-mounting even when stale `explorerOpen: false` & `stackWorkbenchOpen: false` exist in storage
-      // MUST still open BOTH 资源目录 (`[data-studio-explorer="true"]`) and 叠加层栈 (`[data-stack-workbench-pane="true"]`) by default
+      // MUST still open 叠加层栈 (`[data-stack-workbench-pane="true"]`) by default while keeping the popup closed
       expect(WORKSPACE_STORAGE_KEY).toBe('virtualism.ide.workspace.v2');
       writePersistedWorkspace({
         activeRootId: projId,
@@ -3556,9 +3582,7 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
       switchToEngineeringIde(remountedView.container);
 
       await waitFor(() => {
-        expect(
-          remountedView.container.querySelector('[data-studio-explorer="true"]'),
-        ).not.toBeNull();
+        expect(remountedView.container.querySelector('[data-studio-explorer="true"]')).toBeNull();
         expect(
           remountedView.container.querySelector('[data-stack-workbench-pane="true"]'),
         ).not.toBeNull();
@@ -3570,7 +3594,7 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
         remountedBottomBar
           ?.querySelector('[data-toggle-studio-explorer="true"]')
           ?.getAttribute('aria-pressed'),
-      ).toBe('true');
+      ).toBe('false');
       expect(
         remountedBottomBar
           ?.querySelector('[data-toggle-stack-workbench="true"]')
@@ -4159,6 +4183,7 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
 
       const view1 = renderBoard();
       switchToEngineeringIde(view1.container);
+      openWorkspaceCatalog(view1.container);
 
       // 1. Click dedicated FolderPlus toolbar button in `My Projects`
       const quickFolderBtn = await waitFor(() => {
@@ -4218,6 +4243,7 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
       // 3. Unmount and remount -> empty custom folders survive reload
       view1.unmount();
       const view2 = renderBoard();
+      openWorkspaceCatalog(view2.container);
       await waitFor(() => {
         expect(
           view2.container.querySelector('[data-explorer-folder="campaigns/noir"]'),
@@ -4260,7 +4286,7 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
         expect(moveFolderCalls).toEqual([{ layerIds: [rootProjId], folder: 'campaigns/noir' }]);
       });
 
-      // 6. Quick-create a brand-new Project directly inside `campaigns/noir`
+      // 6. Quick-create a brand-new Project directly inside `campaigns/noir` via template picker dialog
       const quickCreateBtn = view2.container.querySelector(
         '[data-folder-quick-create="campaigns/noir"]',
       );
@@ -4268,6 +4294,12 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
       if (quickCreateBtn instanceof HTMLElement) {
         fireEvent.click(quickCreateBtn);
       }
+      const confirmTplBtn = await waitFor(() => {
+        const btn = document.querySelector('[data-project-template-confirm="true"]');
+        expect(btn).toBeInstanceOf(HTMLElement);
+        return btn as HTMLElement;
+      });
+      fireEvent.click(confirmTplBtn);
       await waitFor(() => {
         expect(savedLayers).toHaveLength(1);
         expect(savedLayers[0]?.kind).toBe('vrecipe');

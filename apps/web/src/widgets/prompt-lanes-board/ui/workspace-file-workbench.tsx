@@ -29,6 +29,7 @@ import {
   ImagePlus,
   Loader2,
   RefreshCw,
+  Sparkles,
   Trash2,
   User,
   Zap,
@@ -99,11 +100,13 @@ function renderRoleIcon(role: WorkspaceFileRole) {
 
 export interface WorkspaceFileTreePaneProps {
   readonly filesStore: WorkspaceFilesStore;
+  readonly onOpenImageGen?: () => void;
   readonly onReferenceInAiChat?: (mention: string) => void;
 }
 
 export function WorkspaceFileTreePane({
   filesStore,
+  onOpenImageGen,
   onReferenceInAiChat,
 }: WorkspaceFileTreePaneProps) {
   const { l10n } = useLocalization();
@@ -301,6 +304,20 @@ export function WorkspaceFileTreePane({
           >
             <ImagePlus className="h-3.5 w-3.5" aria-hidden="true" />
           </Button>
+          {onOpenImageGen !== undefined && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="h-6 w-6 text-accent-primary"
+              data-workspace-ai-image-btn="true"
+              aria-label={formatFluentAttribute(l10n, 'lanes-explorer-ai-image-btn', 'aria-label')}
+              title={formatFluentAttribute(l10n, 'lanes-explorer-ai-image-btn', 'title')}
+              onClick={onOpenImageGen}
+            >
+              <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+            </Button>
+          )}
           <Button
             type="button"
             variant="ghost"

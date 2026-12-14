@@ -226,4 +226,58 @@ describe('WorkspaceStore File-First Directory Engine & Multi-File UI Bundler', (
       store.close();
     }
   });
+
+  it('materializes all 4 cross-genre starter templates (companion, scifi, ancient, dnd) cleanly with zero diagnostics and full capability coverage', () => {
+    const root = createTempDir();
+    const store = new WorkspaceStore({ workspaceRoot: join(root, 'ws'), watchFs: false });
+    try {
+      const companion = store.createUnit({
+        scope: 'project',
+        id: parseLayerId('tpl-companion'),
+        title: '晚风与热可可',
+        template: 'companion',
+      });
+      expect(companion.snapshot.diagnostics).toEqual([]);
+      expect(companion.layer.sandboxUi?.mode).toBe('sidebar');
+      expect(Object.keys(companion.layer.state?.fieldsPatch ?? {})).toContain('affection');
+      expect(readOpeningsCapability(companion.layer.capabilities)).toHaveLength(1);
+
+      const scifi = store.createUnit({
+        scope: 'project',
+        id: parseLayerId('tpl-scifi'),
+        title: '深空信标 · 赫利俄斯号',
+        template: 'scifi',
+      });
+      expect(scifi.snapshot.diagnostics).toEqual([]);
+      expect(scifi.layer.sandboxUi?.mode).toBe('stage');
+      expect(scifi.layer.tables?.['anomalies']).toBeDefined();
+      expect(scifi.layer.scripts?.['reroute_power']?.description).toContain('能源拓扑');
+      expect(scifi.layer.triggers?.['rule:reactor-low']?.guard).toBe('reactorPct <= 25');
+
+      const ancient = store.createUnit({
+        scope: 'project',
+        id: parseLayerId('tpl-ancient'),
+        title: '烟雨夜航 · 漕运迷踪',
+        template: 'ancient',
+      });
+      expect(ancient.snapshot.diagnostics).toEqual([]);
+      expect(ancient.layer.sandboxUi?.mode).toBe('stage');
+      expect(ancient.layer.tables?.['evidence']).toBeDefined();
+      expect(ancient.layer.scripts?.['inspect_cabin']?.description).toContain('船舱搜证');
+
+      const dnd = store.createUnit({
+        scope: 'project',
+        id: parseLayerId('tpl-dnd'),
+        title: '灰烬酒馆与龙骨地城',
+        template: 'dnd',
+      });
+      expect(dnd.snapshot.diagnostics).toEqual([]);
+      expect(dnd.layer.sandboxUi?.mode).toBe('hud');
+      expect(dnd.layer.tables?.['encounters']).toBeDefined();
+      expect(dnd.layer.scripts?.['d20_skill_check']?.description).toContain('D20');
+      expect(store.listMediaAssets(parseLayerId('tpl-dnd'))).toHaveLength(1);
+    } finally {
+      store.close();
+    }
+  });
 });

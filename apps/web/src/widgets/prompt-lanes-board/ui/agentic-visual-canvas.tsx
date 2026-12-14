@@ -43,6 +43,7 @@ export interface AgenticVisualCanvasProps {
   readonly filesStore: WorkspaceFilesStore;
   readonly rpc?: Pick<TavernRpcClient, 'call'>;
   readonly onOpenFullFrontendPreview: (surface: SandboxUiSurfaceDef) => void;
+  readonly onOpenModuleLibrary?: () => void;
   readonly onOpenSettings: () => void;
   readonly onMediaChanged: () => void;
   readonly onSendAiInstruction: (instruction: string) => void;
@@ -59,6 +60,7 @@ export function AgenticVisualCanvas({
   filesStore,
   rpc,
   onOpenFullFrontendPreview,
+  onOpenModuleLibrary,
   onOpenSettings,
   onMediaChanged,
   onSendAiInstruction,
@@ -102,6 +104,7 @@ export function AgenticVisualCanvas({
             folded={folded}
             layerTitles={layerTitles}
             algebraStore={algebraStore}
+            {...(onOpenModuleLibrary !== undefined ? { onOpenModuleLibrary } : {})}
             onSendAiInstruction={onSendAiInstruction}
           />
         );

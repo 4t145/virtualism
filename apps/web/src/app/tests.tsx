@@ -95,11 +95,54 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
     const btn = await waitFor(() => {
       const el = container.querySelector('[data-studio-view-mode="engineering"]');
       if (!(el instanceof HTMLElement)) {
-        throw new Error('Expected Engineering IDE toggle button');
+        throw new Error('Expected IDE View toggle button');
       }
       return el;
     });
     fireEvent.click(btn);
+  }
+
+  async function openWorkspaceCatalogPopup(container: HTMLElement): Promise<void> {
+    if (container.querySelector('[data-studio-explorer="true"]') !== null) {
+      return;
+    }
+    const btn = await waitFor(() => {
+      const el = container.querySelector('[data-open-workspace-catalog="true"]');
+      if (!(el instanceof HTMLElement)) {
+        throw new Error('Expected Projects & Modules catalog popup trigger');
+      }
+      return el;
+    });
+    fireEvent.click(btn);
+  }
+
+  async function closeWorkspaceCatalogPopup(container: HTMLElement): Promise<void> {
+    if (container.querySelector('[data-studio-explorer="true"]') === null) {
+      return;
+    }
+    const btn = container.querySelector('[data-open-workspace-catalog="true"]');
+    if (btn instanceof HTMLElement) {
+      fireEvent.click(btn);
+    }
+  }
+
+  async function confirmProjectTemplateDialog(templateId = 'blank'): Promise<void> {
+    const dlg = await waitFor(() => {
+      const el = document.querySelector('[data-create-project-template-dialog="true"]');
+      if (!(el instanceof HTMLElement)) {
+        throw new Error('Expected CreateProjectTemplateDialog');
+      }
+      return el;
+    });
+    const tplOpt = dlg.querySelector(`[data-project-template-option="${templateId}"]`);
+    if (tplOpt instanceof HTMLElement) {
+      fireEvent.click(tplOpt);
+    }
+    const confirmBtn = dlg.querySelector('[data-project-template-confirm="true"]');
+    if (!(confirmBtn instanceof HTMLElement)) {
+      throw new Error('Expected confirm button in CreateProjectTemplateDialog');
+    }
+    fireEvent.click(confirmBtn);
   }
 
   it('bootstraps all built-in slice Fluent bundles in zh-CN and en-US and cleanly disposes', () => {
@@ -1752,8 +1795,9 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       await switchCanvasToEngineeringIde(container);
 
       // Wave 2 Project-Centric IDE auto-opens the first top-level Project (`Mistport Chronicle`)
+      // with the Projects & Modules catalog tucked into an on-demand popup
       await waitFor(() => {
-        expect(container.querySelector('[data-studio-explorer="true"]')).not.toBeNull();
+        expect(container.querySelector('[data-studio-explorer="true"]')).toBeNull();
         const titleEl = container.querySelector('[data-studio-inline-title="true"]');
         expect(titleEl instanceof HTMLInputElement ? titleEl.value : '').toBe('Mistport Chronicle');
         expect(container.querySelector('[data-stack-total-layers="2"]')).not.toBeNull();
@@ -2564,8 +2608,9 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         </LocalizationProvider>,
       );
       await switchCanvasToEngineeringIde(container);
+      await openWorkspaceCatalogPopup(container);
 
-      // Left Explorer opens by default on `My Projects` tab, and switching to `Modules` tab reveals shared library folders & layers
+      // Projects & Modules popup opens on `My Projects` tab, and switching to `Modules` tab reveals shared library folders & layers
       await waitFor(() => {
         expect(container.querySelector('[data-studio-explorer="true"]')).not.toBeNull();
         expect(container.querySelector('[data-explorer-file="lin-wan-companion"]')).not.toBeNull();
@@ -3030,7 +3075,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       // 1. Project-Centric IDE auto-opens the first top-level Project (`Lin Wan`) with 5 domain-agnostic tabs
       await waitFor(() => {
         expect(view.container.querySelector('[data-studio-header-bar="true"]')).not.toBeNull();
-        expect(view.container.querySelector('[data-studio-explorer="true"]')).not.toBeNull();
+        expect(view.container.querySelector('[data-studio-explorer="true"]')).toBeNull();
         expect(view.container.querySelector('[data-active-stack-section="true"]')).not.toBeNull();
         expect(view.container.querySelector('[data-stack-total-layers="1"]')).not.toBeNull();
         const titleEl = view.container.querySelector('[data-studio-inline-title="true"]');
@@ -3056,12 +3101,14 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       expect(view.container.querySelector('[data-primitive-tab="cast"]')).toBeNull();
       expect(view.container.querySelector('[data-includes-editor="true"]')).toBeNull();
 
-      // Create a fresh persisted Project via Explorer [+ New Project] so we can stack `saved-noir-mix` + `cozy-rain`
+      // Create a fresh persisted Project via Projects & Modules popup [+ New Project] -> Template Dialog (`blank`)
+      await openWorkspaceCatalogPopup(view.container);
       const createFirstProjBtn = view.container.querySelector('[data-explorer-new-project="true"]');
       expect(createFirstProjBtn).not.toBeNull();
       if (createFirstProjBtn instanceof HTMLElement) {
         fireEvent.click(createFirstProjBtn);
       }
+      await confirmProjectTemplateDialog('blank');
       await waitFor(() => {
         const titleEl = view.container.querySelector('[data-studio-inline-title="true"]');
         expect(titleEl instanceof HTMLInputElement ? titleEl.value : '').toBe('Untitled Project');
@@ -3254,7 +3301,8 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         }
       }
 
-      // 4. Opening standalone module `cozy-rain` auto-synced Explorer to `Modules`; switch back to `My Projects` and click [+ New Project]
+      // 4. Opening standalone module `cozy-rain` auto-synced Projects & Modules popup to `Modules`; switch back to `My Projects` and click [+ New Project]
+      await openWorkspaceCatalogPopup(view.container);
       expect(
         view.container
           .querySelector('[data-explorer-tab="library"]')
@@ -3270,6 +3318,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       if (newProjectBtn instanceof HTMLElement) {
         fireEvent.click(newProjectBtn);
       }
+      await confirmProjectTemplateDialog('blank');
       await waitFor(() => {
         const titleEl = view.container.querySelector('[data-studio-inline-title="true"]');
         expect(titleEl instanceof HTMLInputElement ? titleEl.value : '').toBe('Untitled Project');
@@ -3622,7 +3671,8 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         expect(launch.entryLayerIds).toEqual([copiedLayer?.id]);
       });
 
-      // Open `lin-wan-companion` from Left IDE Explorer, then verify cycle guard blocks `saved-noir-mix`
+      // Open `lin-wan-companion` from Projects & Modules popup (which auto-closes on selection), then verify cycle guard blocks `saved-noir-mix`
+      await openWorkspaceCatalogPopup(view.container);
       const openLinWanExplorer = view.container.querySelector(
         '[data-explorer-file="lin-wan-companion"]',
       );
@@ -3655,7 +3705,8 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         }
       }
 
-      // Delete `Saved Noir Mix` cleanly via Explorer per-file `⋯` menu
+      // Delete `Saved Noir Mix` cleanly via Projects & Modules popup per-file `⋯` menu
+      await openWorkspaceCatalogPopup(view.container);
       const noirMenuBtn = view.container.querySelector(
         '[data-explorer-file-menu="saved-noir-mix"]',
       );
@@ -4885,8 +4936,9 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         </LocalizationProvider>,
       );
       await switchCanvasToEngineeringIde(view1.container);
+      await openWorkspaceCatalogPopup(view1.container);
 
-      // 1. 2-Tab Explorer: `My Projects` vs `Modules`, auto-opening `Starter Story`
+      // 1. 2-Tab Projects & Modules popup: `My Projects` vs `Modules`, auto-opening `Starter Story`
       await waitFor(() => {
         const projectsSec = view1.container.querySelector(
           '[data-explorer-projects-section="true"]',
@@ -5063,6 +5115,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       if (v1ProjectsTab instanceof HTMLElement) {
         fireEvent.click(v1ProjectsTab);
       }
+      await closeWorkspaceCatalogPopup(view1.container);
 
       // 5. Switch to Triggers tab, make a rapid edit, and immediately click `Test Play` BEFORE 300ms timer fires!
       const triggersTab = view1.container.querySelector('[data-primitive-tab="triggers"]');
@@ -5133,7 +5186,8 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         expect(view2.container.querySelector('[data-draft-section="weather:fog"]')).not.toBeNull();
       });
 
-      // 7. Switch to Modules tab and create a new standalone Shared Library module via `+ New Module`
+      // 7. Open Projects & Modules popup on view2, switch to Modules tab, and create a new standalone Shared Library module via `+ New Module`
+      await openWorkspaceCatalogPopup(view2.container);
       const v2LibraryTab = view2.container.querySelector('[data-explorer-tab="library"]');
       expect(v2LibraryTab).not.toBeNull();
       if (v2LibraryTab instanceof HTMLElement) {
@@ -7246,6 +7300,52 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
             },
           };
         }
+        if (endpoint === 'workspace/getSnapshot') {
+          return {
+            ok: true,
+            value: {
+              snapshot: {
+                scope: 'project',
+                ownerId: projId,
+                revision: 1,
+                tree: [
+                  {
+                    kind: 'directory',
+                    name: 'assets',
+                    relPath: parseWorkspaceRelPath('assets'),
+                    children: [
+                      {
+                        kind: 'file',
+                        name: 'banner.png',
+                        relPath: parseWorkspaceRelPath('assets/banner.png'),
+                        role: 'asset',
+                        sizeBytes: 512,
+                        updatedAtMs: 1_700_000_000_000,
+                        isBinary: true,
+                        mimeType: 'image/png',
+                      },
+                    ],
+                  },
+                ],
+                compiledLayers: [rootProject],
+                sourceMap: {
+                  scope: 'project',
+                  ownerId: projId,
+                  manifestPath: parseWorkspaceRelPath('project.yaml'),
+                  sections: {},
+                  triggers: {},
+                  actors: {},
+                  openings: {},
+                  tables: {},
+                  scripts: {},
+                  uiFiles: [],
+                },
+                diagnostics: [],
+              },
+              workspaceRevision: 1,
+            },
+          };
+        }
         if (endpoint === 'studio/setWorkspaceContext') {
           return { ok: true, value: { updated: true } };
         }
@@ -7317,13 +7417,10 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       );
       await switchCanvasToEngineeringIde(view.container);
 
-      // Wait for Studio workspace and Explorer media section to hydrate
+      // Wait for Studio workspace to hydrate
       await waitFor(() => {
         expect(
           view.container.querySelector(`[data-reference-mention="@project:${projId}"]`),
-        ).not.toBeNull();
-        expect(
-          view.container.querySelector(`[data-reference-mention="@cas:${assetSha}"]`),
         ).not.toBeNull();
       });
 
@@ -7367,11 +7464,24 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         expect(getAgentInput()?.value).toBe(`请联合优化 @project:${projId} 和`);
       });
 
-      // 3. Click Explorer CAS media, stack layer, and all 5 primitive tab elements in Self view
-      clickRef(`@cas:${assetSha}`);
+      // 3. Click on-disk Project File asset (`@file:assets/banner.png`), stack layer, and all 5 primitive tab elements in Self view
+      const filesNavTab = view.container.querySelector('[data-engineering-nav-tab="files"]');
+      if (filesNavTab instanceof HTMLElement) {
+        fireEvent.click(filesNavTab);
+      }
       await waitFor(() => {
-        expect(getAgentInput()?.value).toContain(`@cas:${assetSha} `);
+        expect(
+          view.container.querySelector('[data-reference-mention="@file:assets/banner.png"]'),
+        ).not.toBeNull();
       });
+      clickRef('@file:assets/banner.png');
+      await waitFor(() => {
+        expect(getAgentInput()?.value).toContain('@file:assets/banner.png ');
+      });
+      const layersNavTab = view.container.querySelector('[data-engineering-nav-tab="layers"]');
+      if (layersNavTab instanceof HTMLElement) {
+        fireEvent.click(layersNavTab);
+      }
 
       clickRef(`@layer:${localId}`);
       await waitFor(() => {
@@ -7776,14 +7886,8 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       );
       await switchCanvasToEngineeringIde(view.container);
 
-      // 1. Default active project is `changan-lantern-case` -> Explorer shows ONLY changanPoster, hides moonMap
-      await waitFor(() => {
-        expect(
-          view.container.querySelector(`[data-explorer-media-item="${changanSha}"]`),
-        ).not.toBeNull();
-      });
-      expect(view.container.querySelector(`[data-explorer-media-item="${moonSha}"]`)).toBeNull();
-      expect(view.container.querySelector('[data-explorer-media-count="1"]')).not.toBeNull();
+      // 1. Default active project is `changan-lantern-case`; legacy CAS media drawer is gone from Explorer
+      expect(view.container.querySelector('[data-explorer-media-section="true"]')).toBeNull();
 
       // Open Studio AI Copilot -> follows `sessionChangan`, displays its Turn 1, and `@` mentions suggest ONLY changanPoster
       const toggleAgentBtn = view.container.querySelector(
@@ -7812,11 +7916,13 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         ).toBeNull();
       });
 
-      // 2. Switch to Project B (`proj-moon-b`) in Explorer
+      // 2. Switch to Project B (`proj-moon-b`) via Projects & Modules popup (auto-closes on project switch)
+      await openWorkspaceCatalogPopup(view.container);
       const projBBtn = view.container.querySelector(
         `[data-explorer-file="${projBId}"]`,
       ) as HTMLButtonElement;
       fireEvent.click(projBBtn);
+      expect(view.container.querySelector('[data-studio-explorer="true"]')).toBeNull();
 
       await waitFor(() => {
         // AI Copilot switches to sessionB with Project B's Turn 1
@@ -7825,13 +7931,6 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         expect(view.container.querySelector('[data-studio-turn-user="1"]')?.textContent).toContain(
           '请为月海迷踪设计航海日志。',
         );
-        // Explorer media switches to ONLY moonMap
-        expect(
-          view.container.querySelector(`[data-explorer-media-item="${moonSha}"]`),
-        ).not.toBeNull();
-        expect(
-          view.container.querySelector(`[data-explorer-media-item="${changanSha}"]`),
-        ).toBeNull();
       });
 
       // CRITICAL: switching away from changan NEVER called `studio/setWorkspaceContext` on `sessionChangan`!
@@ -7848,26 +7947,6 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         ).toBeNull();
       });
 
-      // Upload media in Explorer while on Project B -> passes `projectId: projBId` and surfaces in Project B's media list
-      const explorerUploadInput = view.container.querySelector(
-        '[data-explorer-media-upload-input="true"]',
-      ) as HTMLInputElement;
-      fireEvent.change(explorerUploadInput, {
-        target: {
-          files: [
-            new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'explorer-moon.png', {
-              type: 'image/png',
-            }),
-          ],
-        },
-      });
-      await waitFor(() => {
-        expect(
-          view.container.querySelector(`[data-explorer-media-item="${uploadedExplorerSha}"]`),
-        ).not.toBeNull();
-      });
-      expect(uploadCalls[0]?.['projectId']).toBe(projBId);
-
       // Upload media in AI Assistant while on Project B -> passes `projectId: projBId`
       const agentUploadInput = view.container.querySelector(
         '[data-studio-upload-media-input="true"]',
@@ -7882,11 +7961,12 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         },
       });
       await waitFor(() => {
-        expect(uploadCalls).toHaveLength(2);
-        expect(uploadCalls[1]?.['projectId']).toBe(projBId);
+        expect(uploadCalls).toHaveLength(1);
+        expect(uploadCalls[0]?.['projectId']).toBe(projBId);
       });
 
       // 3. Switch to brand-new Project C (`proj-blank-c`) -> clean empty AI conversation & 0 media assets!
+      await openWorkspaceCatalogPopup(view.container);
       const projCBtn = view.container.querySelector(
         `[data-explorer-file="${projCId}"]`,
       ) as HTMLButtonElement;
@@ -7898,12 +7978,17 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         expect(
           view.container.querySelector('[data-studio-agent-session-select="true"]'),
         ).toBeNull();
-        expect(view.container.querySelector('[data-explorer-media-count="0"]')).not.toBeNull();
       });
-      expect(view.container.querySelector(`[data-explorer-media-item="${changanSha}"]`)).toBeNull();
-      expect(view.container.querySelector(`[data-explorer-media-item="${moonSha}"]`)).toBeNull();
+      fireEvent.change(agentInput, { target: { value: '@cas:', selectionStart: 5 } });
+      expect(
+        view.container.querySelector(`[data-studio-mention-item="cas:${changanSha}"]`),
+      ).toBeNull();
+      expect(
+        view.container.querySelector(`[data-studio-mention-item="cas:${moonSha}"]`),
+      ).toBeNull();
 
       // 4. Switch back to `changan-lantern-case` -> immediately restores `sessionChangan` and ChangAn media!
+      await openWorkspaceCatalogPopup(view.container);
       const changanBtn = view.container.querySelector(
         `[data-explorer-file="${changanId}"]`,
       ) as HTMLButtonElement;
@@ -7915,10 +8000,15 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         expect(view.container.querySelector('[data-studio-turn-user="1"]')?.textContent).toContain(
           '请润色长安上元夜开场。',
         );
+      });
+      fireEvent.change(agentInput, { target: { value: '@cas:', selectionStart: 5 } });
+      await waitFor(() => {
         expect(
-          view.container.querySelector(`[data-explorer-media-item="${changanSha}"]`),
+          view.container.querySelector(`[data-studio-mention-item="cas:${changanSha}"]`),
         ).not.toBeNull();
-        expect(view.container.querySelector(`[data-explorer-media-item="${moonSha}"]`)).toBeNull();
+        expect(
+          view.container.querySelector(`[data-studio-mention-item="cas:${moonSha}"]`),
+        ).toBeNull();
       });
 
       // Verify per-project session map persisted into localStorage
@@ -8084,8 +8174,39 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       diagnostics: [],
     };
 
+    const createUnitCalls: Array<{
+      readonly scope: string;
+      readonly title: string;
+      readonly template?: string;
+    }> = [];
+    const scifiCreatedId = parseLayerId('helios-beacon-scifi');
+    const scifiCreatedLayer: PromptLayerDef = {
+      id: scifiCreatedId,
+      version: '0.1.0',
+      kind: 'vrecipe',
+      title: '深空信标 · 赫利俄斯号',
+      includes: [],
+      sections: {},
+      triggers: {},
+    };
+
     const rpc = createTavernRpcClient({
-      async call(_channel, endpoint) {
+      async call(_channel, endpoint, payload) {
+        if (endpoint === 'workspace/createUnit') {
+          const parsed = VIRTUALISM_RPC_SCHEMAS['workspace/createUnit'].request.parse(payload);
+          createUnitCalls.push(parsed);
+          return {
+            ok: true,
+            value: {
+              layer: scifiCreatedLayer,
+              snapshot: {
+                ...snapshot,
+                ownerId: scifiCreatedId,
+                compiledLayers: [scifiCreatedLayer],
+              },
+            },
+          };
+        }
         if (endpoint === 'layers/list') {
           return { ok: true, value: { layers: [projLayer] } };
         }
@@ -8203,13 +8324,15 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         </LocalizationProvider>,
       );
 
-      // 1. Fresh CanvasPage opens 3-Column Agentic Studio View by default (left AI + middle semantic file tree + right visual canvas)
+      // 1. Fresh CanvasPage opens 3-Column Agentic Studio View by default (full-height primary AI chat + middle semantic file tree + right visual canvas)
       await waitFor(() => {
         expect(view.container.querySelector('[data-agentic-studio-view="true"]')).not.toBeNull();
+        expect(view.container.querySelector('[data-agentic-project-select]')).toBeNull();
         expect(view.container.querySelector('[data-studio-agent-pane="true"]')).not.toBeNull();
         expect(view.container.querySelector('[data-studio-agent-close="true"]')).toBeNull();
         expect(view.container.querySelector('[data-agentic-file-tree="expanded"]')).not.toBeNull();
         expect(view.container.querySelector('[data-visual-editor="ui-stage"]')).not.toBeNull();
+        expect(view.container.querySelector('[data-studio-bottom-bar="true"]')).not.toBeNull();
       });
 
       // Semantic tree displays friendly localized story titles instead of intimidating raw extensions
@@ -8242,10 +8365,11 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         expect(card?.textContent).not.toContain('export const hook');
       });
 
-      // Middle semantic file tree collapses and expands cleanly
-      const collapseBtn = view.container.querySelector('[data-agentic-collapse-tree="true"]');
-      if (collapseBtn instanceof HTMLElement) {
-        fireEvent.click(collapseBtn);
+      // Middle semantic file tree collapses and expands cleanly (both inline and via StudioBottomBar)
+      const bottomToggleTreeBtn = view.container.querySelector('[data-toggle-agentic-tree="true"]');
+      expect(bottomToggleTreeBtn).toBeInstanceOf(HTMLElement);
+      if (bottomToggleTreeBtn instanceof HTMLElement) {
+        fireEvent.click(bottomToggleTreeBtn);
       }
       expect(view.container.querySelector('[data-agentic-file-tree="collapsed"]')).not.toBeNull();
       const expandBtn = view.container.querySelector('[data-agentic-expand-tree="true"]');
@@ -8254,7 +8378,28 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       }
       expect(view.container.querySelector('[data-agentic-file-tree="expanded"]')).not.toBeNull();
 
-      // Top-bar mode switcher switches seamlessly to Engineering IDE and back to Agentic View
+      // Popping open Projects & Modules from Agentic View allows creating a cross-genre starter template (`scifi`)
+      await openWorkspaceCatalogPopup(view.container);
+      const newProjInAgentic = view.container.querySelector('[data-explorer-new-project="true"]');
+      if (newProjInAgentic instanceof HTMLElement) {
+        fireEvent.click(newProjInAgentic);
+      }
+      await confirmProjectTemplateDialog('scifi');
+      await waitFor(() => {
+        expect(createUnitCalls).toEqual([
+          {
+            scope: 'project',
+            title: '深空信标 · 赫利俄斯号',
+            template: 'scifi',
+          },
+        ]);
+        const inlineTitle = view.container.querySelector('[data-studio-inline-title="true"]');
+        expect(inlineTitle instanceof HTMLInputElement ? inlineTitle.value : '').toBe(
+          '深空信标 · 赫利俄斯号',
+        );
+      });
+
+      // Top-bar mode switcher switches seamlessly to IDE View and back to Agentic View
       await switchCanvasToEngineeringIde(view.container);
       await waitFor(() => {
         expect(view.container.querySelector('[data-geometric-studio-grid="true"]')).not.toBeNull();

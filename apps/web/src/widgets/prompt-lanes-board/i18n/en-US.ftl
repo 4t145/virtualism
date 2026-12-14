@@ -1079,10 +1079,10 @@ lanes-explorer-media-empty = No media assets in this project yet. Upload an imag
 lanes-explorer-media-scope-project = Project ({ $count })
 lanes-explorer-media-scope-all = All ({ $total })
 
-# Dual-Mode Studio (Agentic View & File-First Engineering IDE)
+# Dual-Mode Studio (Agentic View & IDE View)
 lanes-studio-view-mode-aria = Switch Studio view mode
 lanes-studio-view-agentic = Agentic View
-lanes-studio-view-engineering = Engineering IDE
+lanes-studio-view-engineering = IDE View
 lanes-eng-nav-tabs-aria = Switch between Layer Stack and Project Files
 lanes-eng-nav-layers = Layer Stack
 lanes-eng-nav-files = Project Files
@@ -1154,71 +1154,69 @@ lanes-agentic-cast-empty = No characters defined yet (cast/*.yaml). Ask the AI A
 lanes-agentic-upload-asset-btn = Upload Asset
 lanes-agentic-recent-files-heading = Recently Modified Files
 lanes-agentic-open-in-ide-aria =
-    .aria-label = Open { $path } in Engineering IDE
+    .aria-label = Open { $path } in IDE View
 lanes-agentic-open-in-ide-btn = Open in IDE
 
 # 3-Column Zero-Scare Agentic Studio & Isomorphic Semantic File Tree
-lanes-agentic-tree-heading = Story Files
+lanes-agentic-tree-heading = Project Structure
 lanes-agentic-tree-collapse-btn =
     .aria-label = Collapse file tree
-    .title = Collapse story file tree
+    .title = Collapse project file tree
 lanes-agentic-tree-expand-btn =
     .aria-label = Expand file tree
-    .title = Expand story file tree
+    .title = Expand project file tree
 
-lanes-semantic-dir-prompts = Core Prompts
+lanes-semantic-dir-prompts = Prompts
 lanes-semantic-dir-cast = Characters
-lanes-semantic-dir-openings = Opening Scenes
-lanes-semantic-dir-lore = World Lore
-lanes-semantic-dir-triggers = Story Triggers
-lanes-semantic-dir-tables = Data Catalogs
-lanes-semantic-dir-scripts = Game Rules
+lanes-semantic-dir-openings = Openings
+lanes-semantic-dir-lore = Lore Entries
+lanes-semantic-dir-triggers = Triggers
+lanes-semantic-dir-tables = Data Tables
+lanes-semantic-dir-scripts = Rule Scripts
 lanes-semantic-dir-ui = Interactive UI
-lanes-semantic-dir-assets = Media Assets
-lanes-semantic-dir-portraits = Portraits
-lanes-semantic-dir-stage-assets = Stage Art
-lanes-semantic-dir-items-assets = Item Icons
-lanes-semantic-dir-uploads = Uploads
+lanes-semantic-dir-assets = Assets
 lanes-semantic-dir-sublayers = Sub-Modules
 
-lanes-semantic-file-manifest = Overview & Settings
-lanes-semantic-file-state = World Variables
-lanes-semantic-file-player = Player Identity
-lanes-semantic-file-ui-entry = Main Stage UI
-lanes-semantic-file-ui-style = Visual Styling
-lanes-semantic-file-ui-logic = Stage Interactions
+lanes-semantic-file-manifest = Project Overview
+lanes-semantic-file-state = State Variables
+lanes-semantic-file-player = Player Persona
+lanes-semantic-file-ui-entry = Main UI Entry
+lanes-semantic-file-ui-style = UI Stylesheet
+lanes-semantic-file-ui-logic = UI Logic
 
 lanes-visual-ask-ai-btn = Ask AI
-lanes-visual-manifest-subtitle = Configure your work title, pitch, tags, and global AI art direction
-lanes-visual-manifest-title-label = Work Title
-lanes-visual-manifest-summary-label = Story Pitch
+lanes-visual-manifest-subtitle = Configure project title, summary, tags, included modules, and AI art style
+lanes-visual-manifest-title-label = Project Title
+lanes-visual-manifest-summary-label = Project Summary
 lanes-visual-manifest-summary-input =
-    .placeholder = Summarize the world premise, tone, and core experience…
-    .aria-label = Work story pitch
+    .placeholder = Summarize the setting, tone, and core interaction…
+    .aria-label = Project summary
 lanes-visual-manifest-tags-label = Tags
 lanes-visual-manifest-tag-input =
     .placeholder = Add tag + Enter…
     .aria-label = Add tag
-lanes-visual-art-direction-heading = AI Art Direction & Default Aspect Ratio
-lanes-visual-art-direction-desc = Shared visual style prompt used across generated portraits and scenes
+lanes-visual-art-direction-heading = AI Art Style & Default Aspect Ratio
+lanes-visual-art-direction-desc = Shared visual style prompt used across generated avatars and scene illustrations
 lanes-visual-art-style-input =
-    .placeholder = e.g. Tang-dynasty ink wash & warm lantern glow, cinematic lighting…
+    .placeholder = e.g. Clean modern illustration, crisp sci-fi telemetry blueprint, painterly fantasy…
     .aria-label = Global visual art style prompt
-lanes-visual-includes-heading = Included Base Modules
+lanes-visual-includes-heading = Included Shared Modules
+lanes-visual-includes-add-btn = Add Module…
+lanes-visual-includes-empty = No shared modules mounted yet. Click "Add Module…" to pick from the Module Library.
 lanes-visual-ai-manifest-input =
-    .placeholder = Tell the AI what lore, characters, or features you want to add…
+    .placeholder = Tell the AI what prompts, characters, state variables, or UI features to add…
     .aria-label = Send project-level instruction to AI
 
-lanes-visual-prompt-subtitle = Always-on world rules and writing style (auto-saved)
+lanes-visual-prompt-subtitle = Always-on core instructions, world rules, and writing tone (auto-saved)
 lanes-visual-prompt-content-aria = Core prompt body
 lanes-visual-ai-prompt-input =
-    .placeholder = e.g. Make the narrative tone more suspenseful and sensory…
+    .placeholder = e.g. Tighten the narrative pacing or clarify interaction rules…
     .aria-label = Ask AI to refine this prompt section
 
-lanes-visual-lore-subtitle = World knowledge recalled automatically when keywords or topics match
-lanes-visual-trigger-rule-subtitle = Story directive triggered automatically when state conditions hold
-lanes-visual-channel-lore = World Knowledge
-lanes-visual-channel-rule = Story Trigger
+lanes-visual-lore-subtitle = Context entry recalled automatically when matching keywords appear
+lanes-visual-trigger-rule-subtitle = Directive activated dynamically when state conditions hold
+lanes-visual-channel-lore = Lore Entry
+lanes-visual-channel-rule = Conditional Trigger
 lanes-visual-anchor-input =
     .placeholder = Keyword + Enter…
     .aria-label = Add trigger keyword
@@ -1227,34 +1225,36 @@ lanes-visual-ai-lore-input =
     .placeholder = e.g. Expand with richer details and matching trigger keywords…
     .aria-label = Ask AI to expand this lore or trigger entry
 
-lanes-visual-cast-upload-avatar = Upload Portrait
-lanes-visual-cast-ai-avatar = AI Portrait
+lanes-visual-cast-upload-avatar = Upload Avatar
+lanes-visual-cast-ai-avatar = AI Avatar
 lanes-visual-cast-name-label = Character Name
 lanes-visual-cast-aliases-label = Titles & Aliases (comma-separated)
 lanes-visual-cast-aliases-input =
-    .placeholder = e.g. Deputy Pei, Judge of Dali Temple
-lanes-visual-cast-persona-label = Personality, Appearance & Voice
+    .placeholder = e.g. Ship AI, Guide, Shopkeeper
+lanes-visual-cast-persona-label = Background, Personality & Voice
 lanes-visual-cast-persona-input =
-    .placeholder = Describe background, personality traits, speaking style, and motives…
+    .placeholder = Describe role, personality traits, speaking habits, and motives…
 lanes-visual-ai-cast-input =
-    .placeholder = e.g. Enrich their backstory and generate a matching portrait…
+    .placeholder = e.g. Enrich their speaking habits and generate a matching avatar…
     .aria-label = Ask AI to update this character
 
-lanes-visual-player-subtitle = Default player name and role inside the story
+lanes-visual-player-subtitle = Default player name and identity in the experience
 lanes-visual-player-name-label = Player Name
-lanes-visual-player-desc-label = Role & Background
+lanes-visual-player-desc-label = Identity & Background
 
-lanes-visual-opening-subtitle = First-scene narration and character lines when starting a playthrough
+lanes-visual-opening-subtitle = Opening scene prose shown at the start of a session (Markdown supported)
 lanes-visual-opening-title-label = Opening Title
+lanes-visual-opening-mode-segments-btn = Switch to Multi-Speaker Segments
+lanes-visual-opening-mode-prose-btn = Merge into Plain Opening Text
 lanes-visual-seg-narration = Narration
 lanes-visual-seg-speech = Dialogue
 lanes-visual-seg-speaker-aria = Choose speaking character
-lanes-visual-seg-text-aria = Scene segment text
+lanes-visual-seg-text-aria = Opening prose content
 lanes-visual-add-narration-btn = Add Narration
 lanes-visual-add-speech-btn = Add Dialogue
 lanes-visual-ai-opening-input =
-    .placeholder = e.g. Heighten the opening tension and add an opening question…
-    .aria-label = Ask AI to rewrite or polish this opening scene
+    .placeholder = e.g. Refine the opening atmosphere and end on an inviting hook…
+    .aria-label = Ask AI to rewrite or polish this opening
 
 lanes-visual-state-subtitle = Variables, counters, and flags tracked automatically across turns
 lanes-visual-state-empty = No state variables defined yet. Add one below or ask the AI to design them.
@@ -1265,7 +1265,7 @@ lanes-visual-state-kind-boolean = Toggle
 lanes-visual-state-kind-collection = Collection
 lanes-visual-state-kind-object = Group
 lanes-visual-state-desc-input =
-    .placeholder = Meaning / usage (e.g. remaining hours, affection score)
+    .placeholder = Variable purpose (e.g. HP, rapport, reactor power)
     .aria-label = State variable description
 lanes-visual-state-complex-count =
     { $count ->
@@ -1278,7 +1278,7 @@ lanes-visual-state-new-key-input =
 lanes-visual-state-new-kind-aria = Choose variable type
 lanes-visual-state-add-btn = Add Variable
 lanes-visual-ai-state-input =
-    .placeholder = e.g. Add sanity, coins, and clue inventory tracking…
+    .placeholder = e.g. Design core stats and inventory tracking variables…
     .aria-label = Ask AI to design or update state variables
 
 lanes-visual-table-id-col = Entry
@@ -1287,14 +1287,14 @@ lanes-visual-table-new-row-input =
     .aria-label = New row key
 lanes-visual-table-add-row-btn = Add Row
 lanes-visual-table-empty = No entries in this table yet.
-lanes-visual-table-subtitle = Structured catalog available to game rules and custom UI
+lanes-visual-table-subtitle = Structured data table readable by rule scripts and custom UI
 lanes-visual-ai-table-input =
-    .placeholder = e.g. Populate 5 rare artifacts with prices and descriptions…
+    .placeholder = e.g. Populate 5 starter records in this data table…
     .aria-label = Ask AI to populate or edit this table
 
-lanes-visual-script-subtitle = Interactive game rule (simulate and test outcomes below)
+lanes-visual-script-subtitle = Deterministic calculation & check script (simulate outcomes below)
 lanes-visual-script-purpose-heading = What This Rule Does
-lanes-visual-script-no-desc = Adjudicates dice rolls or state calculations during play. Click "Test Rule" below to simulate an outcome.
+lanes-visual-script-no-desc = Runs dice rolls or state calculations during turns. Click "Test Rule" below to simulate an outcome.
 lanes-visual-script-params-heading = Test Inputs (Optional)
 lanes-visual-script-add-param-btn = Add Input
 lanes-visual-script-param-key-input =
@@ -1306,25 +1306,66 @@ lanes-visual-script-param-val-input =
 lanes-visual-script-run-btn = Test Rule
 lanes-visual-script-outcome-heading = Simulated Outcome
 lanes-visual-ai-script-input =
-    .placeholder = Tell the AI how to adjust this rule (e.g. lower difficulty or grant bonus clues on critical success)…
-    .aria-label = Ask AI to modify this game rule
+    .placeholder = Tell the AI how to adjust this rule (e.g. tune difficulty curve or add critical bonus)…
+    .aria-label = Ask AI to modify this rule script
 
 lanes-visual-ai-ui-input =
-    .placeholder = Tell the AI how to adjust this interface (e.g. larger text, add inventory drawer, warmer palette)…
+    .placeholder = Tell the AI how to adjust this interface (e.g. larger font, cleaner layout, new color palette)…
     .aria-label = Ask AI to refine this interactive interface
 
 lanes-visual-media-replace-btn = Replace File
 lanes-visual-media-regenerate-btn = Regenerate with AI
 lanes-visual-ai-media-input =
-    .placeholder = e.g. Generate a night-rain variant based on this image…
+    .placeholder = e.g. Generate a new variant based on this asset or apply it to the UI…
     .aria-label = Ask AI to edit or use this media asset
 
-lanes-visual-fallback-doc-subtitle = Project Notes & Documentation
-lanes-visual-fallback-data-subtitle = Custom Structured Data View
+lanes-visual-fallback-doc-subtitle = Project Document
+lanes-visual-fallback-data-subtitle = Structured Data View
 lanes-visual-fallback-data-ai-managed = This file uses custom multi-level structure. Describe any change below and the AI will update it safely.
-lanes-visual-fallback-module-desc = This is an advanced extension module. You never need to read or write code here—simply tell the AI on the left what behavior you want, or switch to Engineering IDE in the top bar for raw source access.
+lanes-visual-fallback-module-desc = This is a custom code module. You never need to read or write code here—simply tell the AI on the left what behavior you want, or switch to IDE View in the top bar for direct file editing.
 lanes-visual-fallback-module-explain-prompt = Explain in plain, non-technical language what this module does in my project.
 lanes-visual-fallback-module-explain-btn = Ask AI What This Does
 lanes-visual-ai-module-input =
     .placeholder = Tell the AI how you want to change this extension module…
     .aria-label = Ask AI to update this extension module
+
+# Workspace Projects & Modules Popover + Cross-Genre Project Templates
+lanes-catalog-popup-btn = Projects & Modules
+    .aria-label = Open Projects & Modules panel
+    .title = Switch project, start from template, or mount shared modules
+lanes-catalog-popup-title = Projects & Module Library
+lanes-catalog-popup-subtitle = Switch active project, start from a genre template, or mount reusable modules
+
+lanes-tpl-dialog-title = New Project · Choose Starter Template
+lanes-tpl-dialog-subtitle = Start from a clean blank project or a full-featured cross-genre starter template
+lanes-tpl-title-label = Project Title (optional, defaults to template title)
+lanes-tpl-title-input =
+    .placeholder = Enter custom project title…
+    .aria-label = New project title
+lanes-tpl-create-btn = Create & Open Project
+lanes-tpl-creating-btn = Creating…
+
+lanes-tpl-blank-title = Blank Project
+lanes-tpl-blank-genre = Minimal Start
+lanes-tpl-blank-desc = Initializes only a clean project manifest and prompts folder without extra files.
+lanes-tpl-blank-default-name = Untitled Project
+
+lanes-tpl-companion-title = Late-Night Breeze & Hot Cocoa
+lanes-tpl-companion-genre = Companion · Sidebar Note UI
+lanes-tpl-companion-desc = Modern slice-of-life 1v1 companion with character profile, prose opening, rapport & mood state, memory lore, and sidebar note card UI.
+lanes-tpl-companion-default-name = Late-Night Breeze & Hot Cocoa
+
+lanes-tpl-scifi-title = Deep-Space Beacon: USV Helios
+lanes-tpl-scifi-genre = Hard Sci-Fi · Full-Stage Bridge Terminal
+lanes-tpl-scifi-desc = Deep-space ship crisis terminal with hull/reactor/O2 telemetry, low-power trigger, signal data table, power-reroute script, and full-stage bridge UI.
+lanes-tpl-scifi-default-name = Deep-Space Beacon: USV Helios
+
+lanes-tpl-ancient-title = Misty Canal: Night Barge Mystery
+lanes-tpl-ancient-genre = Classical Mystery · Full-Stage Dossier UI
+lanes-tpl-ancient-desc = Rainy night canal investigation with multi-character questioning, watch countdown & clues, lore entries, evidence table, cabin inspection script, and scroll stage UI.
+lanes-tpl-ancient-default-name = Misty Canal: Night Barge Mystery
+
+lanes-tpl-dnd-title = Ember Tavern & Dragonbone Keep
+lanes-tpl-dnd-genre = Fantasy D&D · Top Character & D20 HUD
+lanes-tpl-dnd-desc = D&D 5e dungeon crawl with DM guide, rogue companion & player sheet, encounter table, D20 advantage/disadvantage skill check script, and top adventure HUD.
+lanes-tpl-dnd-default-name = Ember Tavern & Dragonbone Keep

@@ -15,7 +15,14 @@ export type WorkspaceFileRole =
   | 'asset'
   | 'other';
 
-export const WORKSPACE_Unit_TEMPLATES = ['blank', 'companion', 'interactive-stage'] as const;
+export const WORKSPACE_Unit_TEMPLATES = [
+  'blank',
+  'companion',
+  'scifi',
+  'ancient',
+  'dnd',
+  'interactive-stage',
+] as const;
 export type WorkspaceUnitTemplate = (typeof WORKSPACE_Unit_TEMPLATES)[number];
 
 const BINARY_RASTER_MIME_BY_EXT: Readonly<Record<string, string>> = {

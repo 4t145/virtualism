@@ -12,7 +12,6 @@ import {
   type WorkspaceEntryNode,
   type WorkspaceRelPath,
 } from '@virtualism/shared';
-import { FolderKanban, Plus } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import {
   type StudioAgentComposerInject,
@@ -21,14 +20,6 @@ import {
 } from '../../../features/studio-agent.ts';
 import { formatFluentMessage } from '../../../shared/i18n.ts';
 import type { TavernRpcClient } from '../../../shared/rpc-client.ts';
-import {
-  Button,
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '../../../shared/ui.ts';
 import type { LayerAlgebraWorkbenchStore } from '../model/layer-algebra-store.ts';
 import {
   buildSemanticWorkspaceIndex,
@@ -80,12 +71,12 @@ export interface AgenticStudioViewProps {
   readonly folded: FoldedLayerComposition;
   readonly projectMediaAssets: readonly MediaAssetSummary[];
   readonly layerTitles: ReadonlyMap<LayerId, string>;
-  readonly creatingProject: boolean;
   readonly treeCollapsed?: boolean;
   readonly pendingComposerInject?: StudioAgentComposerInject;
   readonly onToggleTreeCollapsed?: () => void;
   readonly onSelectProject: (layerId: LayerId) => void;
-  readonly onCreateProject: () => Promise<void>;
+  readonly onOpenModuleLibrary?: () => void;
+  readonly onOpenImageGen?: () => void;
   readonly onPreviewFrontend: (layerId: LayerId) => void;
   readonly onOpenFullFrontendPreview: (surface: SandboxUiSurfaceDef) => void;
   readonly onOpenFileInIde?: (filePath: string) => void;
@@ -96,7 +87,7 @@ export interface AgenticStudioViewProps {
 
 /**
  * Zero-Scare 3-Column Agentic Studio View:
- * - Leftmost: Project switcher + Studio AI Architect conversation
+ * - Leftmost: Full-height primary Studio AI Architect conversation
  * - Middle: Collapsible 1:1 Isomorphic Semantic File Tree (human titles, zero intimidating extensions)
  * - Rightmost: Dedicated zero-code visual editor / live interactive stage / 4-tier fallback card for every file
  */
@@ -111,12 +102,12 @@ export function AgenticStudioView({
   folded,
   projectMediaAssets,
   layerTitles,
-  creatingProject,
   treeCollapsed: controlledTreeCollapsed,
   pendingComposerInject,
   onToggleTreeCollapsed,
   onSelectProject,
-  onCreateProject,
+  onOpenModuleLibrary,
+  onOpenImageGen,
   onPreviewFrontend,
   onOpenFullFrontendPreview,
   onNavigateToMention,
@@ -140,8 +131,6 @@ export function AgenticStudioView({
       setUncontrolledCollapsed((prev) => !prev);
     }
   }, [onToggleTreeCollapsed]);
-
-  const projects = useMemo(() => catalog.filter((item) => isTopLevelProject(item)), [catalog]);
 
   const workspaceTree = filesSnap.unitSnapshot?.tree ?? [];
   const sourceMap = filesSnap.unitSnapshot?.sourceMap;
@@ -300,61 +289,8 @@ export function AgenticStudioView({
       data-agentic-studio-view="true"
       className="flex min-h-0 flex-1 overflow-hidden bg-surface-canvas"
     >
-      {/* ① Leftmost Column: Project Switcher + Primary AI Architect Conversation */}
+      {/* ① Leftmost Column: Full-Height Primary AI Architect Conversation */}
       <div className="flex h-full min-h-0 w-[380px] shrink-0 flex-col xl:w-[430px]">
-        <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-r border-b border-border-subtle bg-surface-elevated/60 px-3">
-          <div className="flex min-w-0 flex-1 items-center gap-1.5">
-            <FolderKanban className="h-3.5 w-3.5 shrink-0 text-accent-primary" aria-hidden="true" />
-            {projects.length > 0 ? (
-              <div className="min-w-0 flex-1">
-                <Select
-                  value={activeRootDraft.id}
-                  onValueChange={(val) => {
-                    const matched = projects.find((p) => p.id === val);
-                    if (matched !== undefined) {
-                      onSelectProject(matched.id);
-                    }
-                  }}
-                >
-                  <SelectTrigger
-                    data-agentic-project-select="true"
-                    aria-label={formatFluentMessage(l10n, 'lanes-agentic-project-select-aria')}
-                    className="h-7 min-w-0 border-border-subtle bg-surface-canvas px-2 text-xs font-semibold"
-                  >
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {projects.map((proj) => (
-                      <SelectItem key={proj.id} value={proj.id}>
-                        {proj.title.trim().length > 0 ? proj.title : proj.id}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-            ) : (
-              <span className="truncate text-xs font-semibold text-fg-primary">
-                {projectDisplayTitle}
-              </span>
-            )}
-          </div>
-
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={creatingProject}
-            data-agentic-new-project="true"
-            className="h-7 shrink-0 gap-1 px-2 text-xs"
-            onClick={() => {
-              void onCreateProject();
-            }}
-          >
-            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>{formatFluentMessage(l10n, 'lanes-agentic-new-project-btn')}</span>
-          </Button>
-        </div>
-
         <div className="flex min-h-0 flex-1 overflow-hidden">
           <StudioAgentPane
             controller={studioAgentController}
@@ -394,6 +330,7 @@ export function AgenticStudioView({
         onToggleCollapsed={handleToggleCollapsed}
         onSelectFile={setSelectedPath}
         onUploadAssetFile={handleUploadAssetFile}
+        {...(onOpenImageGen !== undefined ? { onOpenImageGen } : {})}
         onReferenceInAiChat={(mention) => onInjectPrompt(mention, 'append-mention')}
       />
 
@@ -409,6 +346,7 @@ export function AgenticStudioView({
         filesStore={filesStore}
         {...(rpc !== undefined ? { rpc } : {})}
         onOpenFullFrontendPreview={onOpenFullFrontendPreview}
+        {...(onOpenModuleLibrary !== undefined ? { onOpenModuleLibrary } : {})}
         onOpenSettings={onOpenSettings}
         onMediaChanged={() => {
           void filesStore.refreshTree();

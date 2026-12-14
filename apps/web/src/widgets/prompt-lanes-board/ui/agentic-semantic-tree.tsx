@@ -99,6 +99,7 @@ export interface AgenticSemanticTreePaneProps {
   readonly onToggleCollapsed: () => void;
   readonly onSelectFile: (relPath: WorkspaceRelPath) => void;
   readonly onUploadAssetFile: (file: File) => Promise<void>;
+  readonly onOpenImageGen?: () => void;
   readonly onReferenceInAiChat: (mention: string) => void;
 }
 
@@ -112,6 +113,7 @@ export function AgenticSemanticTreePane({
   onToggleCollapsed,
   onSelectFile,
   onUploadAssetFile,
+  onOpenImageGen,
   onReferenceInAiChat,
 }: AgenticSemanticTreePaneProps) {
   const { l10n } = useLocalization();
@@ -271,6 +273,20 @@ export function AgenticSemanticTreePane({
         </div>
 
         <div className="flex shrink-0 items-center gap-0.5">
+          {onOpenImageGen !== undefined && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              data-agentic-tree-ai-image-btn="true"
+              aria-label={formatFluentAttribute(l10n, 'lanes-explorer-ai-image-btn', 'aria-label')}
+              title={formatFluentAttribute(l10n, 'lanes-explorer-ai-image-btn', 'title')}
+              onClick={onOpenImageGen}
+              className="h-7 w-7 text-accent-primary"
+            >
+              <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+            </Button>
+          )}
           <Button
             type="button"
             variant="ghost"

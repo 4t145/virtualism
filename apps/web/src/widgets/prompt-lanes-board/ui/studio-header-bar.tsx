@@ -8,9 +8,11 @@ import {
   type PromptLayerDef,
 } from '@virtualism/shared';
 import {
+  ChevronDown,
   ChevronRight,
   Code2,
   FileCode2,
+  FolderKanban,
   LayoutPanelTop,
   Package,
   Play,
@@ -38,10 +40,12 @@ export interface StudioHeaderBarProps {
   readonly activeWork: ActiveLayerEditorState;
   readonly focus: StudioStackFocus;
   readonly focusedLocalLayer?: PromptLayerDef;
+  readonly catalogOpen?: boolean;
   readonly docPropsOpen: boolean;
   readonly launchingSession: boolean;
   readonly availableOpenings: readonly LayerOpeningDef[];
   readonly selectedOpeningId: string;
+  readonly onToggleWorkspaceCatalog?: () => void;
   readonly onToggleDocProps: () => void;
   readonly onSelectProjectRoot: () => void;
   readonly onUpdateTitle: (title: string) => void;
@@ -65,10 +69,12 @@ export function StudioHeaderBar({
   activeWork,
   focus,
   focusedLocalLayer,
+  catalogOpen = false,
   docPropsOpen,
   launchingSession,
   availableOpenings,
   selectedOpeningId,
+  onToggleWorkspaceCatalog,
   onToggleDocProps,
   onSelectProjectRoot,
   onUpdateTitle,
@@ -111,8 +117,35 @@ export function StudioHeaderBar({
       data-studio-header-bar="true"
       className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border-subtle bg-surface-panel px-3"
     >
-      {/* Left: Kind switcher or Local Layer breadcrumb, grounded Inline title, Properties button */}
+      {/* Left: Workspace Catalog Popup Trigger, Kind switcher or Local Layer breadcrumb, grounded Inline title, Properties button */}
       <div className="flex min-w-0 flex-1 items-center gap-2">
+        {onToggleWorkspaceCatalog !== undefined && (
+          <Button
+            variant={catalogOpen ? 'secondary' : 'outline'}
+            size="sm"
+            className={cn(
+              'h-8 shrink-0 gap-1.5 border-border-subtle bg-surface-canvas px-2.5 text-xs font-medium text-fg-primary shadow-2xs hover:border-border-strong hover:bg-surface-elevated',
+              catalogOpen && 'border-border-strong bg-surface-elevated',
+            )}
+            data-open-workspace-catalog="true"
+            aria-haspopup="dialog"
+            aria-expanded={catalogOpen}
+            aria-label={formatFluentAttribute(l10n, 'lanes-catalog-popup-btn', 'aria-label')}
+            title={formatFluentAttribute(l10n, 'lanes-catalog-popup-btn', 'title')}
+            onClick={onToggleWorkspaceCatalog}
+          >
+            <FolderKanban className="h-3.5 w-3.5 shrink-0 text-accent-primary" aria-hidden="true" />
+            <span>{formatFluentMessage(l10n, 'lanes-catalog-popup-btn')}</span>
+            <ChevronDown
+              className={cn(
+                'h-3 w-3 shrink-0 text-fg-muted transition-transform',
+                catalogOpen && 'rotate-180',
+              )}
+              aria-hidden="true"
+            />
+          </Button>
+        )}
+
         {editingLocalLayer && focusedLocalLayer !== undefined ? (
           <div className="flex min-w-0 items-center gap-1.5">
             <button

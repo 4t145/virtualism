@@ -133,10 +133,6 @@ export type SemanticDirectoryL10nKey =
   | 'lanes-semantic-dir-scripts'
   | 'lanes-semantic-dir-ui'
   | 'lanes-semantic-dir-assets'
-  | 'lanes-semantic-dir-portraits'
-  | 'lanes-semantic-dir-stage-assets'
-  | 'lanes-semantic-dir-items-assets'
-  | 'lanes-semantic-dir-uploads'
   | 'lanes-semantic-dir-sublayers';
 
 export type SemanticFileTitleSource =
@@ -160,11 +156,6 @@ const CANONICAL_DIR_L10N_BY_REL_PATH: Readonly<Record<string, SemanticDirectoryL
   scripts: 'lanes-semantic-dir-scripts',
   ui: 'lanes-semantic-dir-ui',
   assets: 'lanes-semantic-dir-assets',
-  'assets/portraits': 'lanes-semantic-dir-portraits',
-  'assets/stage': 'lanes-semantic-dir-stage-assets',
-  'assets/scenes': 'lanes-semantic-dir-stage-assets',
-  'assets/items': 'lanes-semantic-dir-items-assets',
-  'assets/uploads': 'lanes-semantic-dir-uploads',
   layers: 'lanes-semantic-dir-sublayers',
 };
 
