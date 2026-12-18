@@ -3,10 +3,6 @@ import {
   assertNever,
   detectActiveStudioAtQuery,
   type FoldedLayerComposition,
-  formatLayerMention,
-  formatProjectMention,
-  formatUiMention,
-  isTopLevelProject,
   type LayerId,
   type MediaAssetSummary,
   type ParsedStudioElementMention,
@@ -33,6 +29,7 @@ import {
   FileText,
   FolderKanban,
   FolderSearch,
+  History,
   Image as ImageIcon,
   ImagePlus,
   Layers,
@@ -40,12 +37,12 @@ import {
   Loader2,
   Plus,
   Search,
-  SendHorizontal,
   ShieldCheck,
   Sparkles,
   Square,
   Table2,
   Trash2,
+  Undo2,
   User,
   Wrench,
   X,
@@ -96,7 +93,9 @@ import {
   type StudioAgentTurn,
   type StudioToolCallView,
 } from '../model/studio-agent-store.ts';
+import { partitionStudioToolCalls } from '../model/tool-call-groups.ts';
 import { AssetMentionPopover } from './asset-mention-popover.tsx';
+import { StudioToolCallGroup } from './studio-tool-call-group.tsx';
 
 const SUPPORTED_IMAGE_MIME_TYPES: ReadonlySet<string> = new Set([
   'image/png',
@@ -113,6 +112,53 @@ const MODEL_VALUE_DELIMITER = '::';
 const NEW_DRAFT_SESSION_VALUE = '__new_draft__' as const;
 const LIVE_ACTIVITY_TICK_INTERVAL_MS = 1000;
 const AUTO_SCROLL_NEAR_BOTTOM_PX = 80;
+
+type StudioOnboardingCueId = 'world' | 'opening' | 'mechanics' | 'ui';
+
+interface StudioOnboardingCueItem {
+  readonly id: StudioOnboardingCueId;
+  readonly titleKey: string;
+  readonly descKey: string;
+}
+
+const STUDIO_ONBOARDING_CUES: readonly StudioOnboardingCueItem[] = [
+  {
+    id: 'world',
+    titleKey: 'studio-agent-guide-world-title',
+    descKey: 'studio-agent-guide-world-desc',
+  },
+  {
+    id: 'opening',
+    titleKey: 'studio-agent-guide-opening-title',
+    descKey: 'studio-agent-guide-opening-desc',
+  },
+  {
+    id: 'mechanics',
+    titleKey: 'studio-agent-guide-mechanics-title',
+    descKey: 'studio-agent-guide-mechanics-desc',
+  },
+  {
+    id: 'ui',
+    titleKey: 'studio-agent-guide-ui-title',
+    descKey: 'studio-agent-guide-ui-desc',
+  },
+];
+
+function renderOnboardingCueIcon(id: StudioOnboardingCueId) {
+  const iconClass = 'h-3 w-3 shrink-0';
+  switch (id) {
+    case 'world':
+      return <User className={iconClass} aria-hidden="true" />;
+    case 'opening':
+      return <BookOpen className={iconClass} aria-hidden="true" />;
+    case 'mechanics':
+      return <Zap className={iconClass} aria-hidden="true" />;
+    case 'ui':
+      return <LayoutPanelTop className={iconClass} aria-hidden="true" />;
+    default:
+      return assertNever(id);
+  }
+}
 
 function formatCompactCharCount(chars: number): string {
   if (chars >= 1000) {
@@ -339,6 +385,12 @@ export interface StudioAgentComposerInject {
   readonly mode?: 'replace' | 'append-mention';
 }
 
+export interface StudioTurnGitCheckpoint {
+  readonly commitSha: string;
+  readonly shortSha: string;
+  readonly preTurnBaseSha?: string;
+}
+
 function escapeRegExpLiteral(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
@@ -367,6 +419,45 @@ export function appendMentionTokenToComposer(currentText: string, rawToken: stri
   return `${currentText} ${token} `;
 }
 
+export interface ComposerInsertion {
+  readonly text: string;
+  readonly caretOffset: number;
+}
+
+/**
+ * Splices uploaded `@cas:` / `@file:` mention tokens into composer text at `caretOffset`, padding
+ * with single spaces so neither the tokens nor the surrounding draft words fuse together. The
+ * returned caret sits right after the inserted block so typing can continue seamlessly.
+ */
+export function insertMentionTokensAtCaret(
+  currentText: string,
+  caretOffset: number,
+  tokens: readonly string[],
+): ComposerInsertion {
+  const block = tokens
+    .map((token) => token.trim())
+    .filter((token) => token.length > 0)
+    .join(' ');
+  const caret = Math.max(0, Math.min(caretOffset, currentText.length));
+  if (block.length === 0) {
+    return { text: currentText, caretOffset: caret };
+  }
+  const before = currentText.slice(0, caret);
+  const after = currentText.slice(caret);
+  const leading = before.length > 0 && !/\s$/.test(before) ? ' ' : '';
+  const trailing = /^\s/.test(after) ? '' : ' ';
+  const inserted = `${leading}${block}${trailing}`;
+  return {
+    text: `${before}${inserted}${after}`,
+    caretOffset: before.length + inserted.length + (trailing.length === 0 ? 1 : 0),
+  };
+}
+
+interface UploadProgress {
+  readonly completed: number;
+  readonly total: number;
+}
+
 export interface StudioAgentPaneProps {
   readonly controller: StudioAgentStore;
   readonly catalog: readonly PromptLayerDef[];
@@ -377,9 +468,13 @@ export interface StudioAgentPaneProps {
   readonly activeRootDraft?: PromptLayerDef;
   readonly focusedLayer?: PromptLayerDef;
   readonly layerTitles?: ReadonlyMap<LayerId, string>;
+  readonly focusNonce?: number;
   readonly pendingComposerInject?: StudioAgentComposerInject;
   readonly layoutVariant?: 'drawer' | 'primary';
   readonly hideCloseButton?: boolean;
+  readonly turnGitCheckpoints?: ReadonlyMap<number, StudioTurnGitCheckpoint>;
+  readonly onUndoTurnGitCheckpoint?: (turn: number, preTurnBaseSha: string) => void;
+  readonly onOpenGitHistory?: () => void;
   readonly onFocusLayer: (layerId: LayerId) => void;
   readonly onPreviewFrontend: (layerId: LayerId) => void;
   readonly onOpenFileInVisualCanvas?: (filePath: string) => void;
@@ -397,9 +492,13 @@ export function StudioAgentPane({
   activeRootDraft,
   focusedLayer: focusedLayerProp,
   layerTitles,
+  focusNonce,
   pendingComposerInject,
   layoutVariant = 'drawer',
   hideCloseButton = false,
+  turnGitCheckpoints,
+  onUndoTurnGitCheckpoint,
+  onOpenGitHistory,
   onFocusLayer,
   onPreviewFrontend,
   onOpenFileInVisualCanvas,
@@ -422,7 +521,11 @@ export function StudioAgentPane({
   const [mentionActiveIndex, setMentionActiveIndex] = useState(0);
   const [draggingFiles, setDraggingFiles] = useState(false);
   const [localUploadNotice, setLocalUploadNotice] = useState<string | null>(null);
+  const [uploadProgress, setUploadProgress] = useState<UploadProgress | null>(null);
   const [expandedDiffCallIds, setExpandedDiffCallIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const [expandedToolGroupIds, setExpandedToolGroupIds] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
 
@@ -438,16 +541,42 @@ export function StudioAgentPane({
     });
   }, []);
 
+  const toggleToolGroupExpanded = useCallback((groupId: string): void => {
+    setExpandedToolGroupIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(groupId)) {
+        next.delete(groupId);
+      } else {
+        next.add(groupId);
+      }
+      return next;
+    });
+  }, []);
+
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const isNearBottomRef = useRef(true);
   const lastPendingPromptRef = useRef<string | null>(null);
   const lastAppliedInjectNonceRef = useRef<number | null>(null);
+  const lastAppliedFocusNonceRef = useRef<number | null>(null);
+  const didInitialPrimaryFocusRef = useRef(false);
   const composerTextRef = useRef(composerText);
   composerTextRef.current = composerText;
+  const caretOffsetRef = useRef(caretOffset);
+  caretOffsetRef.current = caretOffset;
 
   const isBusy = isStudioAgentBusy(snapshot);
+  const isUploadingMedia = snapshot.uploadingMedia || uploadProgress !== null;
+  const uploadingLabel =
+    uploadProgress !== null
+      ? formatFluentMessage(l10n, 'studio-agent-uploading-media-progress', {
+          current: Math.min(uploadProgress.completed + 1, uploadProgress.total),
+          total: uploadProgress.total,
+        })
+      : snapshot.uploadingMedia
+        ? formatFluentMessage(l10n, 'studio-agent-uploading-media')
+        : undefined;
   const activeActivityStartedAtMs =
     snapshot.liveActivity.kind !== 'idle' ? snapshot.liveActivity.startedAtMs : null;
   const [clockNowMs, setClockNowMs] = useState<number>(() => Date.now());
@@ -493,6 +622,31 @@ export function StudioAgentPane({
         : pendingComposerInject.text;
     populateComposerAndFocus(nextText);
   }, [pendingComposerInject, populateComposerAndFocus]);
+
+  useEffect(() => {
+    if (focusNonce === undefined || focusNonce <= 0) {
+      return;
+    }
+    if (lastAppliedFocusNonceRef.current === focusNonce) {
+      return;
+    }
+    lastAppliedFocusNonceRef.current = focusNonce;
+    textareaRef.current?.focus();
+  }, [focusNonce]);
+
+  useEffect(() => {
+    if (didInitialPrimaryFocusRef.current) {
+      return;
+    }
+    if (
+      layoutVariant === 'primary' &&
+      snapshot.turns.length === 0 &&
+      composerTextRef.current.length === 0
+    ) {
+      didInitialPrimaryFocusRef.current = true;
+      textareaRef.current?.focus();
+    }
+  }, [layoutVariant, snapshot.turns.length]);
 
   const layerById = useMemo(() => {
     const map = new Map<LayerId, PromptLayerDef>();
@@ -805,35 +959,54 @@ export function StudioAgentPane({
   const uploadFilesAndInsertMentions = useCallback(
     async (files: readonly File[]): Promise<void> => {
       setLocalUploadNotice(null);
-      const mentionsToInsert: string[] = [];
-      for (const file of files) {
-        if (!isSupportedMediaFile(file)) {
-          setLocalUploadNotice(formatFluentMessage(l10n, 'studio-agent-unsupported-file'));
-          continue;
-        }
-        const bytesBase64 = await encodeFileToBase64(file);
-        const res = await controller.uploadMediaFile({
-          fileName: file.name || 'media',
-          ...(file.type.length > 0 ? { mimeType: file.type } : {}),
-          bytesBase64,
-        });
-        if (res.ok) {
-          mentionsToInsert.push(res.mention);
-        }
+      const supportedFiles = files.filter((file) => isSupportedMediaFile(file));
+      if (supportedFiles.length < files.length) {
+        setLocalUploadNotice(formatFluentMessage(l10n, 'studio-agent-unsupported-file'));
+      }
+      if (supportedFiles.length === 0) {
+        return;
       }
 
-      if (mentionsToInsert.length > 0) {
-        const tokenBlock = `${mentionsToInsert.join(' ')} `;
-        setComposerText((prev) => {
-          const needsSpace = prev.length > 0 && !/\s$/.test(prev);
-          const next = `${prev}${needsSpace ? ' ' : ''}${tokenBlock}`;
-          setCaretOffset(next.length);
-          return next;
-        });
-        requestAnimationFrame(() => {
-          textareaRef.current?.focus();
-        });
+      const mentionsToInsert: string[] = [];
+      setUploadProgress({ completed: 0, total: supportedFiles.length });
+      try {
+        for (const [index, file] of supportedFiles.entries()) {
+          const bytesBase64 = await encodeFileToBase64(file);
+          const res = await controller.uploadMediaFile({
+            fileName: file.name || 'media',
+            ...(file.type.length > 0 ? { mimeType: file.type } : {}),
+            bytesBase64,
+          });
+          if (res.ok) {
+            mentionsToInsert.push(res.mention);
+          }
+          setUploadProgress({ completed: index + 1, total: supportedFiles.length });
+        }
+      } finally {
+        setUploadProgress(null);
       }
+
+      if (mentionsToInsert.length === 0) {
+        return;
+      }
+      // Read the live draft/caret only after every upload settles so text typed meanwhile survives.
+      const insertion = insertMentionTokensAtCaret(
+        composerTextRef.current,
+        caretOffsetRef.current,
+        mentionsToInsert,
+      );
+      composerTextRef.current = insertion.text;
+      caretOffsetRef.current = insertion.caretOffset;
+      setComposerText(insertion.text);
+      setCaretOffset(insertion.caretOffset);
+      setDismissedAtOffset(null);
+      requestAnimationFrame(() => {
+        const input = textareaRef.current;
+        if (input !== null) {
+          input.focus();
+          input.setSelectionRange(insertion.caretOffset, insertion.caretOffset);
+        }
+      });
     },
     [controller, l10n],
   );
@@ -952,90 +1125,6 @@ export function StudioAgentPane({
       void handleSendText(composerText);
     }
   };
-
-  const starterTargetMention =
-    activeProject !== undefined
-      ? isTopLevelProject(activeProject)
-        ? formatProjectMention(activeProject.id)
-        : formatLayerMention(activeProject.id)
-      : focusedLayer !== undefined
-        ? isTopLevelProject(focusedLayer)
-          ? formatProjectMention(focusedLayer.id)
-          : formatLayerMention(focusedLayer.id)
-        : undefined;
-
-  const activeSandboxUiLayerId = useMemo<LayerId | undefined>(() => {
-    if (activeFolded !== undefined && activeFolded.sandboxUi !== undefined) {
-      for (let i = activeFolded.layerOrder.length - 1; i >= 0; i -= 1) {
-        const candidateId = activeFolded.layerOrder[i];
-        if (candidateId === undefined) {
-          continue;
-        }
-        const candidate = layerById.get(candidateId);
-        if (candidate?.sandboxUi !== undefined) {
-          return candidate.sandboxUi === null ? undefined : candidate.id;
-        }
-      }
-    }
-    if (focusedLayer?.sandboxUi !== undefined && focusedLayer.sandboxUi !== null) {
-      return focusedLayer.id;
-    }
-    if (activeProject?.sandboxUi !== undefined && activeProject.sandboxUi !== null) {
-      return activeProject.id;
-    }
-    return undefined;
-  }, [activeFolded, layerById, focusedLayer, activeProject]);
-
-  const quickFullStagePrompt = useMemo(() => {
-    if (activeSandboxUiLayerId !== undefined && starterTargetMention !== undefined) {
-      return formatFluentMessage(l10n, 'studio-agent-quick-full-stage-prompt-upgrade', {
-        project: starterTargetMention,
-        ui: formatUiMention(activeSandboxUiLayerId),
-      });
-    }
-    if (starterTargetMention !== undefined) {
-      return formatFluentMessage(l10n, 'studio-agent-quick-full-stage-prompt', {
-        target: starterTargetMention,
-      });
-    }
-    return formatFluentMessage(l10n, 'studio-agent-quick-full-stage-prompt-generic');
-  }, [activeSandboxUiLayerId, starterTargetMention, l10n]);
-
-  const starterPrompts = useMemo(
-    () => [
-      {
-        id: 'design-stage',
-        label: formatFluentMessage(l10n, 'studio-agent-starter-stage-label'),
-        prompt:
-          starterTargetMention !== undefined
-            ? formatFluentMessage(l10n, 'studio-agent-starter-stage-prompt', {
-                target: starterTargetMention,
-              })
-            : formatFluentMessage(l10n, 'studio-agent-starter-stage-prompt-generic'),
-      },
-      {
-        id: 'expand-project',
-        label: formatFluentMessage(l10n, 'studio-agent-starter-expand-label'),
-        prompt:
-          starterTargetMention !== undefined
-            ? formatFluentMessage(l10n, 'studio-agent-starter-expand-prompt', {
-                target: starterTargetMention,
-              })
-            : formatFluentMessage(l10n, 'studio-agent-starter-expand-prompt-generic'),
-      },
-      {
-        id: 'sandbox-mechanic',
-        label: formatFluentMessage(l10n, 'studio-agent-starter-mechanic-label'),
-        prompt:
-          starterTargetMention !== undefined
-            ? formatFluentMessage(l10n, 'studio-agent-starter-mechanic-prompt', {
-                target: starterTargetMention,
-              })
-            : formatFluentMessage(l10n, 'studio-agent-starter-mechanic-prompt-generic'),
-      },
-    ],
-    [l10n, starterTargetMention],
-  );
 
   const renderUserPromptSegments = (text: string, keyPrefix: string) => {
     const segments = tokenizeStudioMentions(text);
@@ -1186,14 +1275,14 @@ export function StudioAgentPane({
         data-studio-tool-card={call.name}
         data-studio-tool-status={call.status}
         className={cn(
-          'rounded-xl border p-2.5 text-xs shadow-xs transition-colors',
+          'rounded-xl border px-2.5 py-1.5 text-xs shadow-xs transition-colors',
           call.status === 'running'
             ? 'border-accent-primary/45 bg-accent-primary/5'
             : 'border-border-subtle bg-surface-canvas',
         )}
       >
         <div className="flex items-center justify-between gap-2">
-          <div className="flex min-w-0 items-center gap-1.5">
+          <div className="flex min-w-0 flex-1 items-center gap-1.5">
             {toolIcon}
             <span className="truncate font-medium text-fg-primary">{toolLabel}</span>
             {call.filePath !== undefined && (
@@ -1218,6 +1307,56 @@ export function StudioAgentPane({
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
+            {call.name === 'studio_validate_project' &&
+              call.status === 'success' &&
+              call.validationValid !== undefined && (
+                <Badge
+                  variant={call.validationValid ? 'success' : 'warning'}
+                  className="px-1.5 py-0.5 text-[10px] leading-none"
+                >
+                  {formatFluentMessage(
+                    l10n,
+                    call.validationValid
+                      ? 'studio-agent-tool-validate-ok'
+                      : 'studio-agent-tool-validate-issues',
+                    { count: call.validationErrorCount ?? 0 },
+                  )}
+                </Badge>
+              )}
+            {canOpenInVisualCanvas &&
+              call.status === 'success' &&
+              call.filePath !== undefined &&
+              onOpenFileInVisualCanvas !== undefined && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  data-studio-open-file-visual={call.filePath}
+                  title={formatFluentMessage(l10n, 'studio-agent-tool-open-file-visual')}
+                  className="h-5 gap-1 px-1.5 text-[10px] text-fg-secondary hover:text-fg-primary"
+                  onClick={() => onOpenFileInVisualCanvas(call.filePath ?? '')}
+                >
+                  <Eye className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  <span>{formatFluentMessage(l10n, 'studio-agent-tool-open-file-visual')}</span>
+                </Button>
+              )}
+            {canOpenInIde &&
+              call.status === 'success' &&
+              call.filePath !== undefined &&
+              onOpenFileInIde !== undefined && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  data-studio-open-file-ide={call.filePath}
+                  title={formatFluentMessage(l10n, 'studio-agent-tool-open-file-ide')}
+                  className="h-5 gap-1 px-1.5 text-[10px] text-fg-secondary hover:text-fg-primary"
+                  onClick={() => onOpenFileInIde(call.filePath ?? '')}
+                >
+                  <FileCode2 className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  <span>{formatFluentMessage(l10n, 'studio-agent-tool-open-file-ide')}</span>
+                </Button>
+              )}
             {call.status === 'success' &&
               (call.addedLines !== undefined || call.removedLines !== undefined) && (
                 <span className="flex items-center gap-1 font-mono text-[10px] tabular-nums">
@@ -1229,6 +1368,35 @@ export function StudioAgentPane({
                   )}
                 </span>
               )}
+            {hasDiffs && (
+              <button
+                type="button"
+                data-studio-toggle-tool-diff={call.callId}
+                aria-expanded={diffExpanded}
+                title={formatFluentMessage(
+                  l10n,
+                  diffExpanded
+                    ? 'studio-agent-tool-hide-diff-btn'
+                    : 'studio-agent-tool-show-diff-btn',
+                )}
+                onClick={() => toggleDiffExpanded(call.callId)}
+                className="inline-flex h-5 items-center gap-0.5 rounded-md px-1.5 text-[10px] font-medium text-fg-muted transition-colors hover:bg-surface-elevated hover:text-fg-primary cursor-pointer"
+              >
+                {diffExpanded ? (
+                  <ChevronDown className="h-3 w-3 shrink-0" aria-hidden="true" />
+                ) : (
+                  <ChevronRight className="h-3 w-3 shrink-0" aria-hidden="true" />
+                )}
+                <span>
+                  {formatFluentMessage(
+                    l10n,
+                    diffExpanded
+                      ? 'studio-agent-tool-hide-diff-btn'
+                      : 'studio-agent-tool-show-diff-btn',
+                  )}
+                </span>
+              </button>
+            )}
             {call.status === 'running' && call.argumentsRaw.length > 0 && (
               <Badge
                 variant="accent"
@@ -1320,93 +1488,14 @@ export function StudioAgentPane({
             </div>
           )}
 
-        {hasDiffs && call.diffs !== undefined && (
-          <div className="mt-2">
-            <button
-              type="button"
-              data-studio-toggle-tool-diff={call.callId}
-              aria-expanded={diffExpanded}
-              onClick={() => toggleDiffExpanded(call.callId)}
-              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-fg-muted transition-colors hover:bg-surface-elevated hover:text-fg-primary cursor-pointer"
-            >
-              {diffExpanded ? (
-                <ChevronDown className="h-3 w-3 shrink-0" aria-hidden="true" />
-              ) : (
-                <ChevronRight className="h-3 w-3 shrink-0" aria-hidden="true" />
-              )}
-              <span>
-                {formatFluentMessage(
-                  l10n,
-                  diffExpanded
-                    ? 'studio-agent-tool-hide-diff-btn'
-                    : 'studio-agent-tool-show-diff-btn',
-                )}
-              </span>
-            </button>
-            {diffExpanded && (
-              <div data-studio-tool-diff={call.filePath ?? call.callId} className="mt-1.5">
-                <TavernDiffBlock diffs={call.diffs} maxLines={12} />
-              </div>
-            )}
+        {hasDiffs && diffExpanded && call.diffs !== undefined && (
+          <div
+            data-studio-tool-diff={call.filePath ?? call.callId}
+            className="mt-1.5 border-t border-border-subtle pt-1.5"
+          >
+            <TavernDiffBlock diffs={call.diffs} maxLines={12} />
           </div>
         )}
-
-        {call.name === 'studio_validate_project' &&
-          call.status === 'success' &&
-          call.validationValid !== undefined && (
-            <div className="mt-1.5 flex items-center gap-1.5 text-[11px]">
-              <Badge
-                variant={call.validationValid ? 'success' : 'warning'}
-                className="px-1.5 py-0.5 text-[10px] leading-none"
-              >
-                {formatFluentMessage(
-                  l10n,
-                  call.validationValid
-                    ? 'studio-agent-tool-validate-ok'
-                    : 'studio-agent-tool-validate-issues',
-                  { count: call.validationErrorCount ?? 0 },
-                )}
-              </Badge>
-            </div>
-          )}
-
-        {canOpenInVisualCanvas &&
-          call.status === 'success' &&
-          call.filePath !== undefined &&
-          onOpenFileInVisualCanvas !== undefined && (
-            <div className="mt-2 flex items-center justify-end border-t border-border-subtle pt-1.5">
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                data-studio-open-file-visual={call.filePath}
-                className="h-6 px-2 text-[11px]"
-                onClick={() => onOpenFileInVisualCanvas(call.filePath ?? '')}
-              >
-                <Eye className="h-3 w-3" aria-hidden="true" />
-                <span>{formatFluentMessage(l10n, 'studio-agent-tool-open-file-visual')}</span>
-              </Button>
-            </div>
-          )}
-
-        {canOpenInIde &&
-          call.status === 'success' &&
-          call.filePath !== undefined &&
-          onOpenFileInIde !== undefined && (
-            <div className="mt-2 flex items-center justify-end border-t border-border-subtle pt-1.5">
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                data-studio-open-file-ide={call.filePath}
-                className="h-6 px-2 text-[11px]"
-                onClick={() => onOpenFileInIde(call.filePath ?? '')}
-              >
-                <FileCode2 className="h-3 w-3" aria-hidden="true" />
-                <span>{formatFluentMessage(l10n, 'studio-agent-tool-open-file-ide')}</span>
-              </Button>
-            </div>
-          )}
 
         {call.deletedLayerIds.length > 0 && (
           <div className="mt-1.5 flex flex-wrap items-center gap-1 text-[11px] text-fg-muted">
@@ -1665,7 +1754,7 @@ export function StudioAgentPane({
           >
             <div className="space-y-1">
               <div className="flex items-center gap-1.5 text-xs font-semibold text-fg-primary">
-                <Sparkles className="h-3.5 w-3.5 text-accent-primary" aria-hidden="true" />
+                <Sparkles className="h-3.5 w-3.5 shrink-0 text-accent-primary" aria-hidden="true" />
                 <span>{formatFluentMessage(l10n, 'studio-agent-empty-title')}</span>
               </div>
               <p className="text-xs leading-relaxed text-fg-secondary">
@@ -1673,43 +1762,30 @@ export function StudioAgentPane({
               </p>
             </div>
 
-            <div className="space-y-1.5">
-              <button
-                type="button"
-                data-copilot-quick-full-stage="true"
-                disabled={isBusy}
-                onClick={() => populateComposerAndFocus(quickFullStagePrompt)}
-                className="flex w-full items-center justify-between gap-2 rounded-lg border border-accent-primary/45 bg-accent-primary/10 px-2.5 py-2 text-left text-xs font-medium text-fg-primary transition-colors hover:border-accent-primary hover:bg-accent-primary/15 disabled:opacity-50 cursor-pointer"
-              >
-                <span className="flex min-w-0 items-center gap-1.5 leading-snug">
-                  <Sparkles
-                    className="h-3.5 w-3.5 shrink-0 text-accent-primary"
-                    aria-hidden="true"
-                  />
-                  <span>{formatFluentMessage(l10n, 'studio-agent-quick-full-stage-chip')}</span>
-                </span>
-                <ArrowUp className="h-3.5 w-3.5 shrink-0 text-accent-primary" aria-hidden="true" />
-              </button>
-
-              {starterPrompts.map((starter) => (
-                <button
-                  key={starter.id}
-                  type="button"
-                  data-studio-starter-prompt={starter.id}
-                  disabled={isBusy}
-                  onClick={() => {
-                    void handleSendText(starter.prompt);
-                  }}
-                  className="flex w-full items-center justify-between gap-2 rounded-lg border border-border-subtle bg-surface-panel px-2.5 py-2 text-left text-xs text-fg-primary transition-colors hover:border-accent-primary/50 hover:bg-surface-elevated disabled:opacity-50 cursor-pointer"
+            <ul data-studio-onboarding-guide="true" className="space-y-2">
+              {STUDIO_ONBOARDING_CUES.map((cue) => (
+                <li
+                  key={cue.id}
+                  data-studio-onboarding-cue={cue.id}
+                  className="flex items-start gap-2 rounded-lg border border-border-subtle/80 bg-surface-panel/70 px-2.5 py-2 text-xs leading-relaxed"
                 >
-                  <span className="leading-snug">{starter.label}</span>
-                  <SendHorizontal
-                    className="h-3.5 w-3.5 shrink-0 text-fg-muted"
+                  <span
+                    className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accent-primary/10 text-accent-primary"
                     aria-hidden="true"
-                  />
-                </button>
+                  >
+                    {renderOnboardingCueIcon(cue.id)}
+                  </span>
+                  <div className="min-w-0 space-y-0.5">
+                    <p className="font-medium text-fg-primary">
+                      {formatFluentMessage(l10n, cue.titleKey)}
+                    </p>
+                    <p className="text-[11px] leading-relaxed text-fg-secondary">
+                      {formatFluentMessage(l10n, cue.descKey)}
+                    </p>
+                  </div>
+                </li>
               ))}
-            </div>
+            </ul>
           </div>
         ) : (
           <>
@@ -1726,7 +1802,21 @@ export function StudioAgentPane({
                 ))}
 
                 {turn.toolCalls.length > 0 && (
-                  <div className="space-y-1.5">{turn.toolCalls.map(renderToolCallCard)}</div>
+                  <div className="space-y-1.5">
+                    {partitionStudioToolCalls(turn.turn, turn.toolCalls).map((segment) =>
+                      segment.kind === 'standalone' ? (
+                        renderToolCallCard(segment.call)
+                      ) : (
+                        <StudioToolCallGroup
+                          key={segment.groupId}
+                          group={segment}
+                          expanded={expandedToolGroupIds.has(segment.groupId)}
+                          onToggle={toggleToolGroupExpanded}
+                          renderToolCallCard={renderToolCallCard}
+                        />
+                      ),
+                    )}
+                  </div>
                 )}
 
                 {turn.markdownText.trim().length > 0 && (
@@ -1762,6 +1852,72 @@ export function StudioAgentPane({
                     {turn.errorMessage}
                   </div>
                 )}
+
+                {turn.status !== 'streaming' &&
+                  (() => {
+                    const checkpoint = turnGitCheckpoints?.get(turn.turn);
+                    if (checkpoint === undefined) {
+                      return null;
+                    }
+                    return (
+                      <div
+                        data-studio-turn-git-checkpoint={turn.turn}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border-subtle bg-surface-canvas/80 px-2.5 py-1.5 text-[11px] text-fg-secondary"
+                      >
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <ShieldCheck
+                            className="h-3.5 w-3.5 shrink-0 text-status-success"
+                            aria-hidden="true"
+                          />
+                          <span className="truncate">
+                            {formatFluentMessage(l10n, 'studio-agent-turn-git-checkpoint', {
+                              sha: checkpoint.shortSha,
+                            })}
+                          </span>
+                        </div>
+
+                        <div className="flex shrink-0 items-center gap-1">
+                          {checkpoint.preTurnBaseSha !== undefined &&
+                            onUndoTurnGitCheckpoint !== undefined && (
+                              <Button
+                                type="button"
+                                variant="secondary"
+                                size="sm"
+                                className="h-6 gap-1 px-2 text-[11px]"
+                                data-studio-undo-turn-git={turn.turn}
+                                onClick={() => {
+                                  const baseSha = checkpoint.preTurnBaseSha;
+                                  if (baseSha !== undefined) {
+                                    onUndoTurnGitCheckpoint(turn.turn, baseSha);
+                                  }
+                                }}
+                              >
+                                <Undo2 className="h-3 w-3 text-accent-primary" aria-hidden="true" />
+                                <span>
+                                  {formatFluentMessage(l10n, 'studio-agent-turn-git-undo-btn')}
+                                </span>
+                              </Button>
+                            )}
+
+                          {onOpenGitHistory !== undefined && (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              className="h-6 gap-1 px-2 text-[11px]"
+                              data-studio-open-git-history={turn.turn}
+                              onClick={onOpenGitHistory}
+                            >
+                              <History className="h-3 w-3" aria-hidden="true" />
+                              <span>
+                                {formatFluentMessage(l10n, 'studio-agent-turn-git-history-btn')}
+                              </span>
+                            </Button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })()}
               </div>
             ))}
 
@@ -1895,96 +2051,111 @@ export function StudioAgentPane({
             className="min-h-[60px] w-full resize-none border-0 bg-transparent px-1 py-0.5 text-xs leading-relaxed shadow-none focus-visible:ring-0"
           />
 
-          <div className="mt-1.5 flex items-center justify-between gap-1.5 pt-1">
-            <div className="flex min-w-0 flex-1 items-center gap-1">
-              <Button
-                type="button"
-                variant={mentionMenuOpen ? 'secondary' : 'ghost'}
-                size="icon"
-                className="h-7 w-7 shrink-0 rounded-md text-fg-secondary hover:text-fg-primary"
-                data-studio-mention-btn="true"
-                aria-label={formatFluentAttribute(l10n, 'studio-agent-mention-btn', 'aria-label')}
-                title={formatFluentAttribute(l10n, 'studio-agent-mention-btn', 'title')}
-                onClick={handleToggleMentionTrigger}
-              >
-                <AtSign className="h-3.5 w-3.5" aria-hidden="true" />
-              </Button>
+          <div className="mt-1.5 flex items-center justify-between gap-2 pt-1">
+            <div className="flex min-w-0 flex-1 items-center gap-1.5">
+              <div className="flex shrink-0 items-center gap-0.5">
+                <Button
+                  type="button"
+                  variant={mentionMenuOpen ? 'secondary' : 'ghost'}
+                  size="icon"
+                  className="h-7 w-7 shrink-0 rounded-md text-fg-secondary hover:text-fg-primary"
+                  data-studio-mention-btn="true"
+                  aria-label={formatFluentAttribute(l10n, 'studio-agent-mention-btn', 'aria-label')}
+                  title={formatFluentAttribute(l10n, 'studio-agent-mention-btn', 'title')}
+                  onClick={handleToggleMentionTrigger}
+                >
+                  <AtSign className="h-3.5 w-3.5" aria-hidden="true" />
+                </Button>
 
-              <input
-                ref={fileInputRef}
-                type="file"
-                data-studio-upload-media-input="true"
-                accept={ACCEPTED_MEDIA_FILE_ATTR}
-                className="hidden"
-                onChange={handleFileInputChange}
-              />
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                disabled={snapshot.uploadingMedia}
-                className="h-7 w-7 shrink-0 rounded-md text-fg-secondary hover:text-fg-primary"
-                data-studio-upload-media-btn="true"
-                aria-label={
-                  snapshot.uploadingMedia
-                    ? formatFluentMessage(l10n, 'studio-agent-uploading-media')
-                    : formatFluentAttribute(l10n, 'studio-agent-upload-media-btn', 'aria-label')
-                }
-                title={
-                  snapshot.uploadingMedia
-                    ? formatFluentMessage(l10n, 'studio-agent-uploading-media')
-                    : formatFluentAttribute(l10n, 'studio-agent-upload-media-btn', 'title')
-                }
-                onClick={() => fileInputRef.current?.click()}
-              >
-                {snapshot.uploadingMedia ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                ) : (
-                  <ImagePlus className="h-3.5 w-3.5" aria-hidden="true" />
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  multiple
+                  data-studio-upload-media-input="true"
+                  accept={ACCEPTED_MEDIA_FILE_ATTR}
+                  className="hidden"
+                  onChange={handleFileInputChange}
+                />
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  disabled={isUploadingMedia}
+                  className="h-7 w-7 shrink-0 rounded-md text-fg-secondary hover:text-fg-primary"
+                  data-studio-upload-media-btn="true"
+                  aria-label={
+                    uploadingLabel ??
+                    formatFluentAttribute(l10n, 'studio-agent-upload-media-btn', 'aria-label')
+                  }
+                  title={
+                    uploadingLabel ??
+                    formatFluentAttribute(l10n, 'studio-agent-upload-media-btn', 'title')
+                  }
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  {isUploadingMedia ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <ImagePlus className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                </Button>
+                {uploadProgress !== null && (
+                  <span
+                    role="status"
+                    aria-live="polite"
+                    data-studio-upload-progress={`${uploadProgress.completed}/${uploadProgress.total}`}
+                    className="ml-0.5 min-w-0 max-w-[120px] truncate rounded-full bg-accent-primary/10 px-2 py-0.5 text-[10px] font-medium text-accent-primary ring-1 ring-inset ring-accent-primary/25"
+                  >
+                    {uploadingLabel}
+                  </span>
                 )}
-              </Button>
+              </div>
 
               {hasModelSelect && snapshot.modelCatalog !== undefined && (
-                <Select
-                  value={modelValue}
-                  onValueChange={(val) => {
-                    const splitIdx = val.indexOf(MODEL_VALUE_DELIMITER);
-                    if (splitIdx <= 0) {
-                      return;
-                    }
-                    const provider = val.slice(0, splitIdx);
-                    const model = val.slice(splitIdx + MODEL_VALUE_DELIMITER.length);
-                    if (provider.length > 0 && model.length > 0) {
-                      void controller.selectModel({ provider, model });
-                    }
-                  }}
-                >
-                  <SelectTrigger
-                    data-studio-agent-model-select="true"
-                    title={activeModelLabel}
-                    aria-label={formatFluentMessage(l10n, 'studio-agent-model-select-aria')}
-                    className="h-7 w-auto max-w-[176px] min-w-0 gap-1 rounded-md border-transparent bg-surface-panel px-2 py-0.5 text-[11px] text-fg-secondary shadow-none hover:bg-surface-elevated hover:text-fg-primary"
+                <>
+                  <span aria-hidden="true" className="h-3.5 w-px shrink-0 bg-border-subtle" />
+
+                  <Select
+                    value={modelValue}
+                    onValueChange={(val) => {
+                      const splitIdx = val.indexOf(MODEL_VALUE_DELIMITER);
+                      if (splitIdx <= 0) {
+                        return;
+                      }
+                      const provider = val.slice(0, splitIdx);
+                      const model = val.slice(splitIdx + MODEL_VALUE_DELIMITER.length);
+                      if (provider.length > 0 && model.length > 0) {
+                        void controller.selectModel({ provider, model });
+                      }
+                    }}
                   >
-                    <SelectValue
-                      placeholder={formatFluentMessage(l10n, 'studio-agent-model-default')}
-                    />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {snapshot.modelCatalog.groups.map((group) => (
-                      <SelectGroup key={group.id}>
-                        <SelectLabel>{group.name}</SelectLabel>
-                        {group.models.map((model) => (
-                          <SelectItem
-                            key={`${group.id}${MODEL_VALUE_DELIMITER}${model.id}`}
-                            value={`${group.id}${MODEL_VALUE_DELIMITER}${model.id}`}
-                          >
-                            {model.name}
-                          </SelectItem>
-                        ))}
-                      </SelectGroup>
-                    ))}
-                  </SelectContent>
-                </Select>
+                    <SelectTrigger
+                      data-studio-agent-model-select="true"
+                      title={activeModelLabel}
+                      aria-label={formatFluentMessage(l10n, 'studio-agent-model-select-aria')}
+                      className="h-7 w-auto max-w-[176px] min-w-0 gap-1 rounded-md border-transparent bg-surface-panel px-2 py-0.5 text-[11px] text-fg-secondary shadow-none hover:bg-surface-elevated hover:text-fg-primary"
+                    >
+                      <SelectValue
+                        placeholder={formatFluentMessage(l10n, 'studio-agent-model-default')}
+                      />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {snapshot.modelCatalog.groups.map((group) => (
+                        <SelectGroup key={group.id}>
+                          <SelectLabel>{group.name}</SelectLabel>
+                          {group.models.map((model) => (
+                            <SelectItem
+                              key={`${group.id}${MODEL_VALUE_DELIMITER}${model.id}`}
+                              value={`${group.id}${MODEL_VALUE_DELIMITER}${model.id}`}
+                            >
+                              {model.name}
+                            </SelectItem>
+                          ))}
+                        </SelectGroup>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </>
               )}
             </div>
 

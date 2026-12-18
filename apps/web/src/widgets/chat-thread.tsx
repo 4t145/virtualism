@@ -5,8 +5,15 @@ import type { ReactNode } from 'react';
 import type { NarrativeTimelineSnapshot } from '../entities/narrative-turn.ts';
 import type { BranchNavigationStore } from '../features/branch-navigation.ts';
 import { formatFluentMessage } from '../shared/i18n.ts';
+import type { RegenerateStoryImageInput, StoryGeneratedImageEntry } from '../shared/story-ui.ts';
 import { Badge, cn, useTavernShell } from '../shared/ui.ts';
 
+export {
+  StoryGeneratedImageCard,
+  type StoryGeneratedImageCardProps,
+  StorySegmentMarkdown,
+  type StorySegmentMarkdownProps,
+} from './chat-thread/ui/story-generated-image-controls.tsx';
 export { TurnRow, type TurnRowProps } from './chat-thread/ui/turn-row.tsx';
 
 import { VirtualTurnList } from './chat-thread/ui/virtual-list.tsx';
@@ -16,6 +23,9 @@ export interface ChatConversationStreamProps {
   readonly timeline: NarrativeTimelineSnapshot;
   readonly branchStore?: BranchNavigationStore;
   readonly isStreaming?: boolean;
+  readonly onRegenerateImage?: (
+    input: Readonly<RegenerateStoryImageInput>,
+  ) => Promise<StoryGeneratedImageEntry | undefined>;
 }
 
 export function ChatConversationStream({
@@ -23,6 +33,7 @@ export function ChatConversationStream({
   timeline,
   branchStore,
   isStreaming = false,
+  onRegenerateImage,
 }: ChatConversationStreamProps) {
   const { l10n } = useLocalization();
 
@@ -50,6 +61,8 @@ export function ChatConversationStream({
       dramaXmlEnabled={timeline.dramaXmlEnabled}
       {...(branchStore !== undefined ? { branchStore } : {})}
       isStreaming={isStreaming}
+      generatedImages={timeline.generatedImages}
+      {...(onRegenerateImage !== undefined ? { onRegenerateImage } : {})}
     />
   );
 }
@@ -59,6 +72,9 @@ export interface ChatThreadWidgetProps {
   readonly timeline: NarrativeTimelineSnapshot;
   readonly branchStore?: BranchNavigationStore;
   readonly isStreaming?: boolean;
+  readonly onRegenerateImage?: (
+    input: Readonly<RegenerateStoryImageInput>,
+  ) => Promise<StoryGeneratedImageEntry | undefined>;
   readonly headerActions?: ReactNode;
   readonly className?: string;
 }
@@ -68,6 +84,7 @@ export function ChatThreadWidget({
   timeline,
   branchStore,
   isStreaming = false,
+  onRegenerateImage,
   headerActions,
   className,
 }: ChatThreadWidgetProps) {
@@ -110,6 +127,7 @@ export function ChatThreadWidget({
         timeline={timeline}
         {...(branchStore !== undefined ? { branchStore } : {})}
         isStreaming={isStreaming}
+        {...(onRegenerateImage !== undefined ? { onRegenerateImage } : {})}
       />
     </section>
   );

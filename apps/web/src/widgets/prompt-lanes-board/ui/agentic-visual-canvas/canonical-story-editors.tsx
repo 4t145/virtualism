@@ -9,6 +9,7 @@ import {
   IMAGE_ASPECT_RATIOS,
   type ImageAspectRatio,
   isPlainObject,
+  isTopLevelProject,
   type JsonObject,
   type LayerId,
   type LayerOpeningDef,
@@ -22,6 +23,7 @@ import {
   parseWorkspaceRelPath,
   readCastCapability,
   readImageGenCapability,
+  readOpeningsCapability,
   type StateFieldSchema,
   type WorkspaceRelPath,
 } from '@virtualism/shared';
@@ -153,6 +155,27 @@ export interface VisualManifestEditorProps {
   readonly onSendAiInstruction: (instruction: string) => void;
 }
 
+function isBlankStoryCardOverview(
+  draftLayer: PromptLayerDef,
+  folded: FoldedLayerComposition,
+): boolean {
+  if (!isTopLevelProject(draftLayer)) {
+    return false;
+  }
+  const actorCount = Object.keys(readCastCapability(folded.capabilities).actors).length;
+  const openingCount = readOpeningsCapability(folded.capabilities).length;
+  return (
+    actorCount === 0 &&
+    folded.sections.length === 0 &&
+    folded.triggers.length === 0 &&
+    openingCount === 0 &&
+    folded.sandboxUi === undefined &&
+    Object.keys(folded.stateContract?.fields ?? {}).length === 0 &&
+    Object.keys(folded.scripts).length === 0 &&
+    Object.keys(folded.tables).length === 0
+  );
+}
+
 export function VisualManifestEditor({
   relPath,
   draftLayer,
@@ -164,6 +187,11 @@ export function VisualManifestEditor({
 }: VisualManifestEditorProps) {
   const { l10n } = useLocalization();
   const [tagInput, setTagInput] = useState('');
+
+  const showBlankCardCallout = useMemo(
+    () => isBlankStoryCardOverview(draftLayer, folded),
+    [draftLayer, folded],
+  );
 
   const imageGenCap = useMemo(
     () => readImageGenCapability(folded.capabilities),
@@ -202,6 +230,25 @@ export function VisualManifestEditor({
       data-visual-editor="manifest"
       className="mx-auto flex w-full max-w-3xl flex-col gap-5 py-2"
     >
+      {showBlankCardCallout && (
+        <aside
+          data-agentic-blank-card-callout="true"
+          className="flex items-start gap-3 rounded-2xl border border-accent-primary/35 bg-accent-primary/5 p-4 shadow-2xs"
+        >
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-accent-primary/15 text-accent-primary">
+            <Sparkles className="h-4 w-4" aria-hidden="true" />
+          </div>
+          <div className="min-w-0 space-y-1">
+            <h3 className="text-sm font-semibold text-fg-primary">
+              {formatFluentMessage(l10n, 'lanes-agentic-blank-card-callout-title')}
+            </h3>
+            <p className="text-xs leading-relaxed text-fg-secondary">
+              {formatFluentMessage(l10n, 'lanes-agentic-blank-card-callout-desc')}
+            </p>
+          </div>
+        </aside>
+      )}
+
       <div className="flex items-center gap-2.5">
         <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-accent-primary/15 text-accent-primary">
           <SlidersHorizontal className="h-4 w-4" aria-hidden="true" />

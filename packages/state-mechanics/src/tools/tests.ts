@@ -11,12 +11,13 @@ import {
 } from '@deepseek-ai/dsh-session';
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection';
 import SessionStore, { appendPluginRecord, Session } from '@deepseek-ai/dsh-session-store';
-import type { ToolRunContext } from '@deepseek-ai/dsh-tools';
+import { projectToolSchema, ToolArgsError, type ToolRunContext } from '@deepseek-ai/dsh-tools';
 import VirtualismPromptsService, { createEphemeralTailMessage } from '@virtualism/prompt-composer';
 import {
   BUILTIN_CAPABILITY_IDS,
   DomainError,
   formatCasAssetUri,
+  formatWorkspaceAssetUri,
   type ImageGenGenerateInput,
   isPlainObject,
   PLUGIN_RECORD_TYPES,
@@ -25,6 +26,7 @@ import {
   parseCharacterId,
   parseLayerId,
   parseScenarioId,
+  parseWorkspaceRelPath,
   type StateContractDef,
   type VirtualismImageGenFace,
 } from '@virtualism/shared';
@@ -34,6 +36,7 @@ import { createCastVisualHydrator } from '../cast-visual-hydrator.ts';
 import { VirtualismMechanicsRegistry } from '../mechanics.ts';
 import { createVirtualismWorldStateProjection } from '../projection.ts';
 import {
+  buildStateMergeParameterSpec,
   COMMIT_TURN_EFFECTS_TOOL_NAME,
   createVirtualismTools,
   GENERATE_IMAGE_TOOL_NAME,
@@ -1484,17 +1487,30 @@ describe('commit_turn_effects and resolve_mechanic tools', () => {
       ]);
 
       // 1st call succeeds with prepended stylePrompt, capability defaultAspectRatio, and routeId
+      // while omitting projectId so live story-turn CGs persist strictly to runtime CAS.
       const out1 = await tools.generateImageTool.execute(
         { prompt: 'A lone lantern in snow', label: 'Snow Lantern' },
         run1.exec,
       );
-      expect(capturedInputs[0]).toMatchObject({
+      expect(capturedInputs[0]).toEqual({
         prompt: 'sumi-e ink wash, A lone lantern in snow',
         aspectRatio: '3:4',
         routeId: 'google-gemini',
         label: 'Snow Lantern',
-        projectId: parseLayerId('illustrated-tale'),
+        tags: ['story-cg'],
       });
+      expect(Object.hasOwn(capturedInputs[0] ?? {}, 'projectId')).toBe(false);
+      const projected = projectToolSchema(tools.generateImageTool, true);
+      const projectedProps = projected.parameters['properties'];
+      const refParam = isPlainObject(projectedProps)
+        ? projectedProps['referenceAssets']
+        : undefined;
+      const refDescription =
+        isPlainObject(refParam) && typeof refParam['description'] === 'string'
+          ? refParam['description']
+          : '';
+      expect(refDescription).toContain('vt-asset://');
+      expect(refDescription).toContain('cas://sha256/');
       expect(out1).toMatchObject({
         ok: true,
         status: 'ok',
@@ -1683,6 +1699,63 @@ describe('commit_turn_effects and resolve_mechanic tools', () => {
       );
       expect(isPlainObject(res) && res['ok']).toBe(true);
       expect(capturedInputs[0]?.referenceAssets).toEqual([peiCombat, xieAvatar, extraProp]);
+      expect(Object.hasOwn(capturedInputs[0] ?? {}, 'projectId')).toBe(false);
+
+      // Workspace vt-asset:// cast portraits and explicit vt-asset:// refs also resolve cleanly
+      // while still omitting projectId from runtime story-turn imageGen.generate calls.
+      const workspaceProjectId = parseLayerId('changan-scene');
+      const workspaceActorPortrait = formatWorkspaceAssetUri(
+        'project',
+        workspaceProjectId,
+        parseWorkspaceRelPath('assets/portraits/lin.png'),
+      );
+      const workspaceBgRef = formatWorkspaceAssetUri(
+        'project',
+        workspaceProjectId,
+        parseWorkspaceRelPath('assets/stage/courtyard.webp'),
+      );
+      const wsSession = makeInMemorySession(SessionId('sess-actor-refs-ws-1'));
+      const detachWs = ctx.sessions.enter(wsSession);
+      ctx.sessions.announce(wsSession);
+      try {
+        appendPluginRecord(wsSession, PLUGIN_RECORD_TYPES.scenarioLock, {
+          ...lockPayload,
+          characterSnapshots: {
+            [parseCharacterId('lin-mo')]: {
+              id: parseCharacterId('lin-mo'),
+              version: '1.0.0',
+              name: '林墨',
+              persona: { coreIdentity: 'Lin Mo' },
+              presentation: { avatar: workspaceActorPortrait },
+            },
+          },
+        });
+        const wsRun = makeFakeToolRunContext(
+          ctx,
+          wsSession,
+          'tc-actors-ws-1',
+          GENERATE_IMAGE_TOOL_NAME,
+          { prompt: 'Lin Mo under moonlight' },
+        );
+        const wsRes = await tools.generateImageTool.execute(
+          {
+            prompt: 'Lin Mo under moonlight',
+            actors: ['lin-mo'],
+            referenceAssets: [workspaceBgRef, extraProp],
+          },
+          wsRun.exec,
+        );
+        expect(isPlainObject(wsRes) && wsRes['ok']).toBe(true);
+        expect(capturedInputs[1]?.referenceAssets).toEqual([
+          workspaceActorPortrait,
+          workspaceBgRef,
+          extraProp,
+        ]);
+        expect(capturedInputs[1]?.tags).toEqual(['story-cg']);
+        expect(Object.hasOwn(capturedInputs[1] ?? {}, 'projectId')).toBe(false);
+      } finally {
+        detachWs();
+      }
 
       // Verify narrative vision multimodal hydrator behavior across text-only vs vision-capable models
       const pngHeader = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
@@ -1759,6 +1832,607 @@ describe('commit_turn_effects and resolve_mechanic tools', () => {
         signal,
       });
       expect(turn2Msg).toBeUndefined();
+    } finally {
+      detach();
+      await ctx.fiber.dispose();
+    }
+  });
+
+  it('allows multiple parallel same-step empty-prose commit_turn_effects calls without prematurely concluding the turn, then force-concludes on Step 2 empty prose', async () => {
+    const ctx = new Context();
+    await ctx.plugin(SessionStore).await();
+    await ctx.plugin(SessionProjectionRegistry).await();
+    await ctx.plugin(VirtualismPromptsService).await();
+    await ctx.plugin(VirtualismMechanicsRegistry).await();
+
+    const worldStateHandle = await ctx.sessionProjections.register(
+      createVirtualismWorldStateProjection(),
+    );
+    const tools = createVirtualismTools({
+      sessions: ctx.sessions,
+      prompts: ctx.virtualismPrompts,
+      mechanics: ctx.virtualismMechanics,
+      worldStateHandle,
+    });
+
+    const session = makeInMemorySession(SessionId('sess-parallel-step-commits'));
+    const detach = ctx.sessions.enter(session);
+    ctx.sessions.announce(session);
+
+    try {
+      session.append('turn/start', { turn: 1 });
+      session.append('step/start', { turn: 1, step: 1 });
+      session.append(
+        'user/message',
+        createUserMessage({ content: [{ type: 'text', text: 'Act' }], source: { kind: 'user' } }),
+        { surfaceOp: 'append' },
+      );
+      session.append(
+        'user/message',
+        createEphemeralTailMessage(
+          1,
+          '<ephemeral_context turn="1"><current_state>{}</current_state></ephemeral_context>',
+        ),
+        { surfaceOp: 'append' },
+      );
+      // Turn 1 Step 1 emits 2 parallel commit_turn_effects calls with empty prose (reasoning only).
+      session.append(
+        'assistant/message',
+        {
+          turn: 1,
+          step: 1,
+          message: createAssistantMessage({
+            content: [
+              { type: 'reasoning', text: 'Updating stats and dossier in parallel...' },
+              {
+                type: 'tool-call',
+                id: 'tc-par-1' as ToolCallId,
+                name: COMMIT_TURN_EFFECTS_TOOL_NAME,
+                arguments: '{}',
+              },
+              {
+                type: 'tool-call',
+                id: 'tc-par-2' as ToolCallId,
+                name: COMMIT_TURN_EFFECTS_TOOL_NAME,
+                arguments: '{}',
+              },
+            ],
+            source: { provider: 'mock', model: 'mock' },
+          }),
+          stream: [],
+        },
+        { surfaceOp: 'append' },
+      );
+
+      const args1 = { stateMerge: { gold: 10, hp: 18 } };
+      const run1 = makeFakeToolRunContext(
+        ctx,
+        session,
+        'tc-par-1',
+        COMMIT_TURN_EFFECTS_TOOL_NAME,
+        args1,
+      );
+      const res1 = await tools.commitTurnEffectsTool.execute(args1, run1.exec);
+      expect(run1.wasConcluded()).toBe(false);
+      expect(res1).toMatchObject({
+        ok: true,
+        updatedKeys: ['gold', 'hp'],
+        awaitingNarrative: true,
+      });
+
+      // Second parallel commit in the EXACT same (turn=1, step=1) must NOT exhaust continuation budget.
+      const args2 = { stateMerge: { gold: { $delta: 5 }, flags: { metAlice: true } } };
+      const run2 = makeFakeToolRunContext(
+        ctx,
+        session,
+        'tc-par-2',
+        COMMIT_TURN_EFFECTS_TOOL_NAME,
+        args2,
+      );
+      const res2 = await tools.commitTurnEffectsTool.execute(args2, run2.exec);
+      expect(run2.wasConcluded()).toBe(false);
+      expect(res2).toMatchObject({
+        ok: true,
+        updatedKeys: ['gold', 'flags'],
+        awaitingNarrative: true,
+      });
+
+      // Both state merges applied cumulatively and ephemeral tail remains open for Step 2.
+      expect(worldStateHandle.stateOf(session).worldState).toEqual({
+        gold: 15,
+        hp: 18,
+        flags: { metAlice: true },
+      });
+      expect(ctx.virtualismPrompts.tailTrackerStateOf(session).activeTails).toHaveLength(1);
+
+      // Step 2 arrives still with empty prose -> distinct step exhausts budget and concludes turn!
+      session.append('step/end', { turn: 1, step: 1 });
+      session.append('step/start', { turn: 1, step: 2 });
+      session.append(
+        'assistant/message',
+        {
+          turn: 1,
+          step: 2,
+          message: createAssistantMessage({
+            content: [
+              {
+                type: 'tool-call',
+                id: 'tc-step2-a' as ToolCallId,
+                name: COMMIT_TURN_EFFECTS_TOOL_NAME,
+                arguments: '{}',
+              },
+              {
+                type: 'tool-call',
+                id: 'tc-step2-b' as ToolCallId,
+                name: COMMIT_TURN_EFFECTS_TOOL_NAME,
+                arguments: '{}',
+              },
+            ],
+            source: { provider: 'mock', model: 'mock' },
+          }),
+          stream: [],
+        },
+        { surfaceOp: 'append' },
+      );
+
+      const args3 = { stateMerge: { gold: { $delta: 2 } } };
+      const run3 = makeFakeToolRunContext(
+        ctx,
+        session,
+        'tc-step2-a',
+        COMMIT_TURN_EFFECTS_TOOL_NAME,
+        args3,
+      );
+      const res3 = await tools.commitTurnEffectsTool.execute(args3, run3.exec);
+      expect(run3.wasConcluded()).toBe(true);
+      expect(res3).toEqual({ ok: true });
+      expect(ctx.virtualismPrompts.tailTrackerStateOf(session).activeTails).toEqual([]);
+
+      // A parallel sibling in already-exhausted Step 2 also concludes cleanly (never flips back to awaitingNarrative).
+      const args4 = { stateMerge: { hp: { $delta: -1 } } };
+      const run4 = makeFakeToolRunContext(
+        ctx,
+        session,
+        'tc-step2-b',
+        COMMIT_TURN_EFFECTS_TOOL_NAME,
+        args4,
+      );
+      const res4 = await tools.commitTurnEffectsTool.execute(args4, run4.exec);
+      expect(run4.wasConcluded()).toBe(true);
+      expect(res4).toEqual({ ok: true });
+      expect(worldStateHandle.stateOf(session).worldState).toEqual({
+        gold: 17,
+        hp: 17,
+        flags: { metAlice: true },
+      });
+
+      // Turn 2 starts fresh with its own continuation budget on Step 1.
+      session.append('step/end', { turn: 1, step: 2 });
+      session.append('turn/end', { turn: 1, reason: { kind: 'completed' } });
+      session.append('turn/start', { turn: 2 });
+      session.append('step/start', { turn: 2, step: 1 });
+      session.append(
+        'assistant/message',
+        {
+          turn: 2,
+          step: 1,
+          message: createAssistantMessage({
+            content: [
+              {
+                type: 'tool-call',
+                id: 'tc-t2-1' as ToolCallId,
+                name: COMMIT_TURN_EFFECTS_TOOL_NAME,
+                arguments: '{}',
+              },
+            ],
+            source: { provider: 'mock', model: 'mock' },
+          }),
+          stream: [],
+        },
+        { surfaceOp: 'append' },
+      );
+      const args5 = { stateMerge: { gold: { $delta: 3 } } };
+      const run5 = makeFakeToolRunContext(
+        ctx,
+        session,
+        'tc-t2-1',
+        COMMIT_TURN_EFFECTS_TOOL_NAME,
+        args5,
+      );
+      const res5 = await tools.commitTurnEffectsTool.execute(args5, run5.exec);
+      expect(run5.wasConcluded()).toBe(false);
+      expect(res5).toMatchObject({ ok: true, updatedKeys: ['gold'], awaitingNarrative: true });
+    } finally {
+      detach();
+      await ctx.fiber.dispose();
+    }
+  });
+
+  it('compiles StateContractDef and initialWorldState into structured stateMerge JSON Schema with nested objects, keyed collections, numeric $delta unions, and zero secret leakage', async () => {
+    // 1. Empty / secret-only inputs produce open object without properties or secret leakage.
+    expect(buildStateMergeParameterSpec(undefined, {})).toEqual({
+      type: 'object',
+      additionalProperties: true,
+    });
+
+    const secretOnlyContract: StateContractDef = {
+      fields: {
+        hiddenPlot: { kind: 'string', visibility: 'secret', description: 'SECRET_PLOT' },
+        secretVault: {
+          kind: 'object',
+          properties: { pin: { kind: 'integer', visibility: 'secret' } },
+        },
+        secretRoster: {
+          kind: 'collection',
+          itemFields: { motive: { kind: 'string', visibility: 'secret' } },
+        },
+      },
+      initialState: {
+        hiddenPlot: 'classified',
+        secretVault: { pin: 1234 },
+        secretRoster: {},
+      },
+    };
+    const secretOnlySpec = buildStateMergeParameterSpec(
+      secretOnlyContract,
+      secretOnlyContract.initialState,
+      'Base desc',
+    );
+    expect(secretOnlySpec).toEqual({
+      type: 'object',
+      additionalProperties: true,
+      description: 'Base desc',
+    });
+    expect(JSON.stringify(secretOnlySpec)).not.toContain('hiddenPlot');
+    expect(JSON.stringify(secretOnlySpec)).not.toContain('secretVault');
+    expect(JSON.stringify(secretOnlySpec)).not.toContain('secretRoster');
+
+    // 2. Rich contract with nested objects, collections, numeric bounds + $delta, arrays, and secrets.
+    const richContract: StateContractDef = {
+      fields: {
+        phase: {
+          kind: 'string',
+          enumValues: ['intro', 'active', 'intro'],
+          description: 'Current UI phase',
+        },
+        activeFlag: { kind: 'boolean', description: 'Whether combat is live' },
+        tension: { kind: 'number', min: 0, max: 1, description: 'Normalized tension' },
+        player: {
+          kind: 'object',
+          description: 'Core player sheet',
+          properties: {
+            hp: { kind: 'integer', min: 0, max: 100, description: 'Health points' },
+            secretCurse: { kind: 'boolean', visibility: 'secret', description: 'HIDDEN_CURSE' },
+          },
+        },
+        hypnosisTargets: {
+          kind: 'collection',
+          description: 'Active hypnosis targets keyed by character id',
+          itemFields: {
+            name: { kind: 'string', description: 'Target display name' },
+            depth: { kind: 'integer', min: 0, max: 100, description: 'Trance depth' },
+            profile: {
+              kind: 'object',
+              description: 'Nested traits',
+              properties: {
+                trust: { kind: 'number', min: -10, max: 10 },
+                hiddenFear: { kind: 'string', visibility: 'secret', description: 'HIDDEN_FEAR' },
+              },
+            },
+            secretTrigger: { kind: 'string', visibility: 'secret', description: 'HIDDEN_TRIGGER' },
+          },
+        },
+        secretMastermind: { kind: 'string', visibility: 'secret', description: 'HIDDEN_BOSS' },
+      },
+      initialState: {
+        phase: 'intro',
+        activeFlag: false,
+        tension: 0.2,
+        player: { hp: 80, secretCurse: true, stance: 'calm' },
+        hypnosisTargets: {},
+        secretMastermind: 'vault-keeper',
+        tags: ['prologue', 'academy'],
+        milestones: [{ id: 'm1', score: 10 }],
+        emptyList: [],
+        pendingTarget: null,
+      },
+    };
+
+    const spec = buildStateMergeParameterSpec(richContract, richContract.initialState, 'Top desc');
+    expect(spec).toEqual({
+      type: 'object',
+      additionalProperties: true,
+      description: 'Top desc',
+      properties: {
+        activeFlag: {
+          type: 'boolean',
+          description: 'Whether combat is live',
+        },
+        emptyList: {
+          type: 'array',
+        },
+        hypnosisTargets: {
+          type: 'object',
+          description: 'Active hypnosis targets keyed by character id',
+          additionalProperties: {
+            anyOf: [
+              {
+                type: 'object',
+                properties: {
+                  depth: {
+                    anyOf: [
+                      { type: 'integer', minimum: 0, maximum: 100 },
+                      {
+                        type: 'object',
+                        properties: { $delta: { type: 'number' } },
+                        required: ['$delta'],
+                        additionalProperties: false,
+                      },
+                    ],
+                    description: 'Trance depth',
+                  },
+                  name: {
+                    type: 'string',
+                    description: 'Target display name',
+                  },
+                  profile: {
+                    type: 'object',
+                    description: 'Nested traits',
+                    properties: {
+                      trust: {
+                        anyOf: [
+                          { type: 'number', minimum: -10, maximum: 10 },
+                          {
+                            type: 'object',
+                            properties: { $delta: { type: 'number' } },
+                            required: ['$delta'],
+                            additionalProperties: false,
+                          },
+                        ],
+                      },
+                    },
+                    additionalProperties: true,
+                  },
+                },
+                additionalProperties: true,
+              },
+              { type: 'null' },
+            ],
+          },
+        },
+        milestones: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              id: { type: 'string' },
+              score: { type: 'number' },
+            },
+            additionalProperties: true,
+          },
+        },
+        phase: {
+          type: 'string',
+          enum: ['intro', 'active'],
+          description: 'Current UI phase',
+        },
+        player: {
+          type: 'object',
+          description: 'Core player sheet',
+          properties: {
+            hp: {
+              anyOf: [
+                { type: 'integer', minimum: 0, maximum: 100 },
+                {
+                  type: 'object',
+                  properties: { $delta: { type: 'number' } },
+                  required: ['$delta'],
+                  additionalProperties: false,
+                },
+              ],
+              description: 'Health points',
+            },
+            stance: { type: 'string' },
+          },
+          additionalProperties: true,
+        },
+        tags: {
+          type: 'array',
+          items: { type: 'string' },
+        },
+        tension: {
+          anyOf: [
+            { type: 'number', minimum: 0, maximum: 1 },
+            {
+              type: 'object',
+              properties: { $delta: { type: 'number' } },
+              required: ['$delta'],
+              additionalProperties: false,
+            },
+          ],
+          description: 'Normalized tension',
+        },
+      },
+    });
+    // Zero inner `required` on stateMerge or any object container, and zero secret fields anywhere.
+    expect(Object.hasOwn(spec, 'required')).toBe(false);
+    const serialized = JSON.stringify(spec);
+    expect(serialized).not.toContain('secretCurse');
+    expect(serialized).not.toContain('HIDDEN_CURSE');
+    expect(serialized).not.toContain('secretTrigger');
+    expect(serialized).not.toContain('HIDDEN_TRIGGER');
+    expect(serialized).not.toContain('hiddenFear');
+    expect(serialized).not.toContain('HIDDEN_FEAR');
+    expect(serialized).not.toContain('secretMastermind');
+    expect(serialized).not.toContain('HIDDEN_BOSS');
+    expect(serialized).not.toContain('pendingTarget');
+
+    // 3. Deterministic UTF-16 key ordering produces byte-identical JSON regardless of insertion order.
+    const reorderedContract: StateContractDef = {
+      fields: {
+        zeta: { kind: 'integer', min: 0 },
+        Alpha: { kind: 'boolean' },
+      },
+      initialState: { zExtra: 'x', aExtra: 1 },
+    };
+    const sameOrderContract: StateContractDef = {
+      fields: {
+        Alpha: { kind: 'boolean' },
+        zeta: { kind: 'integer', min: 0 },
+      },
+      initialState: { aExtra: 1, zExtra: 'x' },
+    };
+    expect(JSON.stringify(buildStateMergeParameterSpec(reorderedContract))).toBe(
+      JSON.stringify(buildStateMergeParameterSpec(sameOrderContract)),
+    );
+
+    // 4. Wire integration via resolveCommitToolForScope + projectToolSchema + execute validation.
+    const ctx = new Context();
+    await ctx.plugin(SessionStore).await();
+    await ctx.plugin(SessionProjectionRegistry).await();
+    await ctx.plugin(VirtualismPromptsService).await();
+    await ctx.plugin(VirtualismMechanicsRegistry).await();
+
+    const worldStateHandle = await ctx.sessionProjections.register(
+      createVirtualismWorldStateProjection(),
+    );
+    const tools = createVirtualismTools({
+      sessions: ctx.sessions,
+      prompts: ctx.virtualismPrompts,
+      mechanics: ctx.virtualismMechanics,
+      worldStateHandle,
+    });
+
+    const session = makeInMemorySession(SessionId('sess-structured-commit-schema'));
+    const detach = ctx.sessions.enter(session);
+    ctx.sessions.announce(session);
+
+    try {
+      appendPluginRecord(session, PLUGIN_RECORD_TYPES.scenarioLock, {
+        schemaVersion: 1,
+        scenarioId: parseScenarioId('structured-schema-case'),
+        compiledTier0: 'Tier 0',
+        characterSnapshots: {},
+        mergedStateContract: richContract,
+        initialWorldState: richContract.initialState,
+        hasStateTracking: true,
+        activeToolNames: [COMMIT_TURN_EFFECTS_TOOL_NAME],
+        mode: 'dm',
+        tailPlacement: 'after-user',
+      });
+
+      session.append('turn/start', { turn: 1 });
+      session.append('step/start', { turn: 1, step: 1 });
+      session.append(
+        'assistant/message',
+        {
+          turn: 1,
+          step: 1,
+          message: createAssistantMessage({
+            content: [
+              { type: 'text', text: '<narration>The pendulum swings.</narration>' },
+              {
+                type: 'tool-call',
+                id: 'tc-wire-1' as ToolCallId,
+                name: COMMIT_TURN_EFFECTS_TOOL_NAME,
+                arguments: '{}',
+              },
+            ],
+            source: { provider: 'mock', model: 'mock' },
+          }),
+          stream: [],
+        },
+        { surfaceOp: 'append' },
+      );
+
+      const run = makeFakeToolRunContext(
+        ctx,
+        session,
+        'tc-wire-1',
+        COMMIT_TURN_EFFECTS_TOOL_NAME,
+        {},
+      );
+      const resolved = tools.toolRegistry.get(COMMIT_TURN_EFFECTS_TOOL_NAME, run.exec.agent);
+      expect(resolved).toBeDefined();
+      if (resolved === undefined) {
+        return;
+      }
+
+      // Lossless JSON projection via dsh-tools projectToolSchema succeeds and keeps nested schema.
+      const projected = projectToolSchema(resolved, true);
+      const projectedProps = projected.parameters['properties'];
+      const projectedStateMerge = isPlainObject(projectedProps)
+        ? projectedProps['stateMerge']
+        : undefined;
+      expect(isPlainObject(projectedStateMerge)).toBe(true);
+      if (isPlainObject(projectedStateMerge)) {
+        expect(projectedStateMerge['additionalProperties']).toBe(true);
+        const stateMergeProps = projectedStateMerge['properties'];
+        expect(isPlainObject(stateMergeProps)).toBe(true);
+        if (isPlainObject(stateMergeProps)) {
+          expect(Object.keys(stateMergeProps)).toEqual([
+            'activeFlag',
+            'emptyList',
+            'hypnosisTargets',
+            'milestones',
+            'phase',
+            'player',
+            'tags',
+            'tension',
+          ]);
+          expect(stateMergeProps['hypnosisTargets']).toMatchObject({
+            type: 'object',
+            additionalProperties: {
+              anyOf: [
+                {
+                  type: 'object',
+                  additionalProperties: true,
+                  properties: {
+                    name: { type: 'string' },
+                  },
+                },
+                { type: 'null' },
+              ],
+            },
+          });
+        }
+      }
+      expect(JSON.stringify(projected)).not.toContain('secretMastermind');
+      expect(JSON.stringify(projected)).not.toContain('secretTrigger');
+      expect(JSON.stringify(projected)).not.toContain('secretCurse');
+
+      // Executing the scoped tool supports nested collection inserts, $delta, and null deletions,
+      // while still rejecting non-object stateMerge arguments via ToolArgsError.
+      await expect(resolved.execute({ stateMerge: 'not-an-object' }, run.exec)).rejects.toThrow(
+        ToolArgsError,
+      );
+
+      const validArgs = {
+        stateMerge: {
+          phase: 'active',
+          player: { hp: { $delta: -15 } },
+          hypnosisTargets: {
+            elena: { name: 'Elena', resolve: 35, profile: { trust: { $delta: 2.5 } } },
+          },
+        },
+      };
+      const execRun = makeFakeToolRunContext(
+        ctx,
+        session,
+        'tc-wire-1',
+        COMMIT_TURN_EFFECTS_TOOL_NAME,
+        validArgs,
+      );
+      const execResult = await resolved.execute(validArgs, execRun.exec);
+      expect(execResult).toEqual({ ok: true });
+      expect(execRun.wasConcluded()).toBe(true);
+      expect(worldStateHandle.stateOf(session).worldState).toMatchObject({
+        phase: 'active',
+        player: { hp: 65, secretCurse: true, stance: 'calm' },
+        hypnosisTargets: {
+          elena: { name: 'Elena', resolve: 35, profile: { trust: 2.5 } },
+        },
+      });
     } finally {
       detach();
       await ctx.fiber.dispose();

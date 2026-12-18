@@ -4,6 +4,7 @@ import {
   parseWorkspaceRelPath,
   tryParseWorkspaceRelPath,
   type WorkspaceAssetUri,
+  type WorkspaceEntryNode,
   type WorkspaceFileRole,
   type WorkspaceRelPath,
   type WorkspaceScope,
@@ -15,6 +16,19 @@ import { createObservableStore, type ObservableSnapshot } from '../../../shared/
 
 export type StudioViewMode = 'agentic' | 'engineering';
 export type EngineeringWorkbenchNavMode = 'layers' | 'files';
+
+export function isProtectedManifestPath(relPath: string): boolean {
+  return (
+    relPath === 'project.yaml' ||
+    relPath === 'project.yml' ||
+    relPath === 'layer.yaml' ||
+    relPath === 'layer.yml'
+  );
+}
+
+export function isProtectedWorkspaceEntryPath(relPath: string): boolean {
+  return isProtectedManifestPath(relPath) || relPath === '.git' || relPath.startsWith('.git/');
+}
 
 export type OpenWorkspaceFileState =
   | { readonly kind: 'idle' }
@@ -62,6 +76,7 @@ export interface WorkspaceFilesStoreDeps {
   readonly autoSaveDebounceMs?: number;
   readonly onCompiledLayersChanged?: (layers: readonly PromptLayerDef[]) => void;
   readonly onMediaChanged?: () => void;
+  readonly onDiskMutated?: () => void;
 }
 
 export interface WorkspaceFilesStore extends ObservableSnapshot<WorkspaceFilesSnapshot> {
@@ -70,6 +85,10 @@ export interface WorkspaceFilesStore extends ObservableSnapshot<WorkspaceFilesSn
     signal?: AbortSignal,
   ): Promise<void>;
   refreshTree(signal?: AbortSignal): Promise<void>;
+  reconcileRestoredSnapshot(
+    snapshot: Readonly<WorkspaceUnitSnapshot>,
+    signal?: AbortSignal,
+  ): Promise<void>;
   pollRevisionOnce(signal?: AbortSignal): Promise<void>;
   openFile(rawPath: string, signal?: AbortSignal): Promise<boolean>;
   closeFile(): Promise<void>;
@@ -93,6 +112,22 @@ export interface WorkspaceFilesStore extends ObservableSnapshot<WorkspaceFilesSn
 
 const DEFAULT_FILE_AUTOSAVE_MS = 350;
 const MAX_RECENT_TOUCHED_FILES = 16;
+
+function hasFilePathInTree(
+  nodes: readonly WorkspaceEntryNode[],
+  targetPath: WorkspaceRelPath,
+): boolean {
+  for (const node of nodes) {
+    if (node.kind === 'file') {
+      if (node.relPath === targetPath) {
+        return true;
+      }
+    } else if (hasFilePathInTree(node.children, targetPath)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 function normalizeToolOrUserPath(
   rawPath: string,
@@ -142,6 +177,7 @@ export function createWorkspaceFilesStore(
   let saveTimer: ReturnType<typeof setTimeout> | null = null;
   let lastKnownWorkspaceRevision: number | null = null;
   let openFileSeq = 0;
+  let snapshotSeq = 0;
 
   const clearSaveTimer = (): void => {
     if (saveTimer !== null) {
@@ -232,6 +268,7 @@ export function createWorkspaceFilesStore(
       return false;
     }
 
+    snapshotSeq += 1;
     observable.update((prev) => {
       const nextTouched = pushTouchedFile(prev.recentTouchedFiles, savingPath);
       if (prev.openFile.kind !== 'text' || prev.openFile.relPath !== savingPath) {
@@ -263,6 +300,7 @@ export function createWorkspaceFilesStore(
     if (res.value.snapshot.compiledLayers.length > 0) {
       deps.onCompiledLayersChanged?.(res.value.snapshot.compiledLayers);
     }
+    deps.onDiskMutated?.();
     return true;
   };
 
@@ -354,6 +392,8 @@ export function createWorkspaceFilesStore(
     }
     const targetScope = snap.scope;
     const targetOwnerId = snap.ownerId;
+    snapshotSeq += 1;
+    const mySnapshotSeq = snapshotSeq;
 
     const res = await deps.rpc.call(
       'workspace/getSnapshot',
@@ -364,7 +404,7 @@ export function createWorkspaceFilesStore(
       signal,
     );
 
-    if (disposed || signal?.aborted === true) {
+    if (disposed || signal?.aborted === true || mySnapshotSeq !== snapshotSeq) {
       return;
     }
 
@@ -382,6 +422,7 @@ export function createWorkspaceFilesStore(
       return;
     }
 
+    lastKnownWorkspaceRevision = res.value.workspaceRevision;
     applyNewUnitSnapshot(res.value.snapshot, notifyCompiled);
 
     if (
@@ -389,7 +430,16 @@ export function createWorkspaceFilesStore(
       current.selectedFilePath !== null &&
       !(current.openFile.kind === 'text' && current.openFile.dirty)
     ) {
-      await loadOpenFileFromDisk(targetScope, targetOwnerId, current.selectedFilePath, signal);
+      if (hasFilePathInTree(res.value.snapshot.tree, current.selectedFilePath)) {
+        await loadOpenFileFromDisk(targetScope, targetOwnerId, current.selectedFilePath, signal);
+      } else {
+        openFileSeq += 1;
+        observable.update((prev) => ({
+          ...prev,
+          selectedFilePath: null,
+          openFile: { kind: 'idle' },
+        }));
+      }
     }
   };
 
@@ -411,6 +461,7 @@ export function createWorkspaceFilesStore(
       }
 
       openFileSeq += 1;
+      snapshotSeq += 1;
       if (target === null) {
         observable.set({
           scope: null,
@@ -446,6 +497,43 @@ export function createWorkspaceFilesStore(
       await refreshTreeInternal(true, true, signal);
     },
 
+    async reconcileRestoredSnapshot(restoredSnapshot, signal): Promise<void> {
+      clearSaveTimer();
+      snapshotSeq += 1;
+      invalidateWorkspaceAssetDataUriCache();
+      const current = observable.getSnapshot();
+      if (
+        current.scope !== restoredSnapshot.scope ||
+        current.ownerId !== restoredSnapshot.ownerId
+      ) {
+        return;
+      }
+
+      const openPath = current.selectedFilePath;
+      const openFileStillExists =
+        openPath !== null && hasFilePathInTree(restoredSnapshot.tree, openPath);
+
+      observable.update((prev) => ({
+        ...prev,
+        unitSnapshot: restoredSnapshot,
+        loadingTree: false,
+        ...(openPath !== null && !openFileStillExists
+          ? { selectedFilePath: null, openFile: { kind: 'idle' as const } }
+          : {}),
+      }));
+
+      if (openPath !== null && !openFileStillExists) {
+        openFileSeq += 1;
+      } else if (openPath !== null && openFileStillExists) {
+        await loadOpenFileFromDisk(
+          restoredSnapshot.scope,
+          restoredSnapshot.ownerId,
+          openPath,
+          signal,
+        );
+      }
+    },
+
     async pollRevisionOnce(signal): Promise<void> {
       const res = await deps.rpc.call('workspace/getRevision', {}, signal);
       if (disposed || signal?.aborted === true || !res.ok) {
@@ -460,6 +548,7 @@ export function createWorkspaceFilesStore(
         lastKnownWorkspaceRevision = nextRev;
         invalidateWorkspaceAssetDataUriCache();
         await refreshTreeInternal(true, true, signal);
+        deps.onDiskMutated?.();
       }
     },
 
@@ -555,7 +644,9 @@ export function createWorkspaceFilesStore(
         return false;
       }
 
+      snapshotSeq += 1;
       applyNewUnitSnapshot(res.value.snapshot, true);
+      deps.onDiskMutated?.();
       observable.update((prev) => ({
         ...prev,
         recentTouchedFiles: pushTouchedFile(prev.recentTouchedFiles, relPath),
@@ -599,7 +690,9 @@ export function createWorkspaceFilesStore(
         }));
         return false;
       }
+      snapshotSeq += 1;
       applyNewUnitSnapshot(res.value.snapshot, false);
+      deps.onDiskMutated?.();
       observable.update((prev) => ({ ...prev, lastActionError: null }));
       return true;
     },
@@ -645,9 +738,11 @@ export function createWorkspaceFilesStore(
         return false;
       }
 
+      snapshotSeq += 1;
       invalidateWorkspaceAssetDataUriCache();
       applyNewUnitSnapshot(res.value.snapshot, true);
       deps.onMediaChanged?.();
+      deps.onDiskMutated?.();
       observable.update((prev) => ({
         ...prev,
         recentTouchedFiles: pushTouchedFile(prev.recentTouchedFiles, relPath),
@@ -697,9 +792,11 @@ export function createWorkspaceFilesStore(
         return false;
       }
 
+      snapshotSeq += 1;
       invalidateWorkspaceAssetDataUriCache();
       applyNewUnitSnapshot(res.value.snapshot, true);
       deps.onMediaChanged?.();
+      deps.onDiskMutated?.();
       const wasSelected = current.selectedFilePath === fromPath;
       if (wasSelected) {
         await loadOpenFileFromDisk(current.scope, current.ownerId, toPath, signal);
@@ -708,8 +805,8 @@ export function createWorkspaceFilesStore(
     },
 
     async deleteEntry(rawPath, signal): Promise<boolean> {
-      const current = observable.getSnapshot();
-      if (current.scope === null || current.ownerId === null) {
+      const initial = observable.getSnapshot();
+      if (initial.scope === null || initial.ownerId === null) {
         return false;
       }
       let relPath: WorkspaceRelPath;
@@ -723,24 +820,30 @@ export function createWorkspaceFilesStore(
         return false;
       }
 
-      if (
-        current.selectedFilePath === relPath ||
-        current.selectedFilePath?.startsWith(`${relPath}/`)
-      ) {
+      const matchesDeletedPath = (candidate: string | null): boolean =>
+        candidate === relPath || candidate?.startsWith(`${relPath}/`) === true;
+
+      if (matchesDeletedPath(initial.selectedFilePath)) {
         clearSaveTimer();
-        openFileSeq += 1;
-        observable.update((prev) => ({
-          ...prev,
-          selectedFilePath: null,
-          openFile: { kind: 'idle' },
-        }));
+      } else {
+        await flushOpenFileSave(signal);
+        if (disposed || signal?.aborted === true) {
+          return false;
+        }
       }
+
+      const current = observable.getSnapshot();
+      if (current.scope === null || current.ownerId === null) {
+        return false;
+      }
+      const targetScope = current.scope;
+      const targetOwnerId = current.ownerId;
 
       const res = await deps.rpc.call(
         'workspace/deleteEntry',
         {
-          scope: current.scope,
-          ownerId: current.ownerId,
+          scope: targetScope,
+          ownerId: targetOwnerId,
           relPath,
         },
         signal,
@@ -756,9 +859,34 @@ export function createWorkspaceFilesStore(
         return false;
       }
 
+      snapshotSeq += 1;
+      const latest = observable.getSnapshot();
+      if (latest.scope !== targetScope || latest.ownerId !== targetOwnerId) {
+        return true;
+      }
+
+      const deletedActiveFile = matchesDeletedPath(latest.selectedFilePath);
+      if (deletedActiveFile) {
+        clearSaveTimer();
+        openFileSeq += 1;
+      }
+
       invalidateWorkspaceAssetDataUriCache();
-      applyNewUnitSnapshot(res.value.snapshot, true);
+      observable.update((prev) => ({
+        ...prev,
+        unitSnapshot: res.value.snapshot,
+        loadingTree: false,
+        lastActionError: null,
+        recentTouchedFiles: prev.recentTouchedFiles.filter((item) => !matchesDeletedPath(item)),
+        ...(deletedActiveFile
+          ? { selectedFilePath: null, openFile: { kind: 'idle' as const } }
+          : {}),
+      }));
+      if (res.value.snapshot.compiledLayers.length > 0) {
+        deps.onCompiledLayersChanged?.(res.value.snapshot.compiledLayers);
+      }
       deps.onMediaChanged?.();
+      deps.onDiskMutated?.();
       return true;
     },
 

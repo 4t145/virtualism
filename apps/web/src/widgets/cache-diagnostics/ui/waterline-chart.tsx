@@ -1,6 +1,13 @@
 import { useLocalization } from '@fluent/react';
-import { assertNever, type CacheMissAttribution } from '@virtualism/shared';
-import { ChevronDown, ChevronRight, Info, Sparkles } from 'lucide-react';
+import { assertNever, type CacheMissAttribution, type TurnOutcomeKind } from '@virtualism/shared';
+import {
+  AlertTriangle,
+  ChevronDown,
+  ChevronRight,
+  Info,
+  SlidersHorizontal,
+  Sparkles,
+} from 'lucide-react';
 import { useState } from 'react';
 import { formatFluentMessage } from '../../../shared/i18n.ts';
 import {
@@ -62,6 +69,27 @@ function hitRateToneClass(pct: number): string {
     return 'text-accent-primary';
   }
   return 'text-fg-muted';
+}
+
+function outcomeBadgeSpec(
+  outcome: TurnOutcomeKind | undefined,
+): { readonly messageId: string; readonly variant: 'warning' | 'danger' } | null {
+  if (outcome === undefined || outcome === 'completed' || outcome === 'forked') {
+    return null;
+  }
+  switch (outcome) {
+    case 'max-tokens':
+      return { messageId: 'cache-diag-outcome-max-tokens', variant: 'warning' };
+    case 'error':
+      return { messageId: 'cache-diag-outcome-error', variant: 'danger' };
+    case 'aborted':
+    case 'blocked':
+      return { messageId: 'cache-diag-outcome-aborted', variant: 'warning' };
+    case 'interrupted':
+      return { messageId: 'cache-diag-outcome-interrupted', variant: 'warning' };
+    default:
+      return assertNever(outcome);
+  }
 }
 
 export function CacheWaterlineChart({ summary, compact = false }: CacheWaterlineChartProps) {
@@ -226,6 +254,19 @@ export function CacheWaterlineChart({ summary, compact = false }: CacheWaterline
           const triggerCount = hasStructuredHits
             ? triggerHits.length
             : diagnostic.activatedLoreIds.length + diagnostic.activatedRuleIds.length;
+          const outcomeBadge = outcomeBadgeSpec(diagnostic.turnOutcome);
+          const hasEmptyOutputBadge = diagnostic.emptyVisibleOutput === true;
+          const hasRequestParams =
+            diagnostic.temperature !== undefined ||
+            diagnostic.maxTokens !== undefined ||
+            diagnostic.reasoningEffort !== undefined;
+          const hasStepMetrics =
+            diagnostic.reasoningTokens > 0 ||
+            (diagnostic.toolCallCount !== undefined && diagnostic.toolCallCount > 0);
+          const hasOutcomeDetail =
+            outcomeBadge !== null ||
+            (diagnostic.errorMessage !== undefined && diagnostic.errorMessage.trim().length > 0) ||
+            hasEmptyOutputBadge;
 
           return (
             <div
@@ -239,7 +280,7 @@ export function CacheWaterlineChart({ summary, compact = false }: CacheWaterline
                 data-cache-turn-toggle={`${diagnostic.turn}-${diagnostic.step}`}
                 aria-expanded={isExpanded}
                 onClick={() => toggleRow(rowKey)}
-                className="flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left text-xs transition-colors hover:bg-surface-elevated/60 cursor-pointer"
+                className="flex w-full flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 text-left text-xs transition-colors hover:bg-surface-elevated/60 cursor-pointer"
               >
                 <div className="flex shrink-0 items-center gap-1">
                   {isExpanded ? (
@@ -259,6 +300,24 @@ export function CacheWaterlineChart({ summary, compact = false }: CacheWaterline
                       step: diagnostic.step,
                     })}
                   </span>
+                  {outcomeBadge !== null && (
+                    <Badge
+                      variant={outcomeBadge.variant}
+                      data-cache-turn-outcome={diagnostic.turnOutcome}
+                      className="px-1.5 py-0 text-[10px]"
+                    >
+                      {formatFluentMessage(l10n, outcomeBadge.messageId)}
+                    </Badge>
+                  )}
+                  {hasEmptyOutputBadge && (
+                    <Badge
+                      variant="danger"
+                      data-cache-turn-empty-output="true"
+                      className="px-1.5 py-0 text-[10px]"
+                    >
+                      {formatFluentMessage(l10n, 'cache-diag-outcome-empty-output')}
+                    </Badge>
+                  )}
                 </div>
 
                 {/* Mini Inline Waterline Bar scaled to session peak */}
@@ -378,6 +437,94 @@ export function CacheWaterlineChart({ summary, compact = false }: CacheWaterline
                           output: diagnostic.outputTokens,
                         })}
                   </div>
+
+                  {hasStepMetrics && (
+                    <div
+                      data-cache-turn-step-metrics="true"
+                      className="flex flex-wrap items-center gap-1.5"
+                    >
+                      {diagnostic.reasoningTokens > 0 && (
+                        <Badge variant="muted" className="font-mono text-[10px]">
+                          {formatFluentMessage(l10n, 'cache-diag-reasoning-tokens', {
+                            tokens: diagnostic.reasoningTokens,
+                          })}
+                        </Badge>
+                      )}
+                      {diagnostic.toolCallCount !== undefined && diagnostic.toolCallCount > 0 && (
+                        <Badge variant="accent" className="font-mono text-[10px]">
+                          {formatFluentMessage(l10n, 'cache-diag-tool-calls', {
+                            count: diagnostic.toolCallCount,
+                          })}
+                        </Badge>
+                      )}
+                    </div>
+                  )}
+
+                  {hasRequestParams && (
+                    <div
+                      data-cache-turn-request-params="true"
+                      className="flex flex-wrap items-center gap-1.5 border-t border-border-subtle pt-1.5"
+                    >
+                      <span className="inline-flex items-center gap-1 text-fg-muted">
+                        <SlidersHorizontal className="h-3 w-3 shrink-0" aria-hidden="true" />
+                        <span>{formatFluentMessage(l10n, 'cache-diag-params-heading')}</span>
+                      </span>
+                      {diagnostic.temperature !== undefined && (
+                        <Badge variant="muted" className="font-mono text-[10px]">
+                          {formatFluentMessage(l10n, 'cache-diag-param-temperature', {
+                            value: diagnostic.temperature.toFixed(2),
+                          })}
+                        </Badge>
+                      )}
+                      {diagnostic.maxTokens !== undefined && (
+                        <Badge variant="muted" className="font-mono text-[10px]">
+                          {formatFluentMessage(l10n, 'cache-diag-param-max-tokens', {
+                            value: diagnostic.maxTokens,
+                          })}
+                        </Badge>
+                      )}
+                      {diagnostic.reasoningEffort !== undefined && (
+                        <Badge variant="muted" className="font-mono text-[10px]">
+                          {formatFluentMessage(l10n, 'cache-diag-param-effort', {
+                            value: diagnostic.reasoningEffort,
+                          })}
+                        </Badge>
+                      )}
+                    </div>
+                  )}
+
+                  {hasOutcomeDetail && (
+                    <div
+                      role="alert"
+                      data-cache-turn-outcome-detail="true"
+                      className={cn(
+                        'flex items-start gap-1.5 rounded-md border px-2 py-1.5 leading-relaxed',
+                        outcomeBadge?.variant === 'danger' || hasEmptyOutputBadge
+                          ? 'border-status-danger/40 bg-status-danger/10 text-status-danger'
+                          : 'border-status-warning/40 bg-status-warning/10 text-status-warning',
+                      )}
+                    >
+                      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      <div className="min-w-0 space-y-0.5">
+                        {outcomeBadge !== null && (
+                          <div className="font-medium">
+                            {formatFluentMessage(l10n, outcomeBadge.messageId)}
+                          </div>
+                        )}
+                        {hasEmptyOutputBadge && (
+                          <div className="text-fg-secondary">
+                            {formatFluentMessage(l10n, 'cache-diag-outcome-empty-output-desc')}
+                          </div>
+                        )}
+                        {diagnostic.errorMessage !== undefined &&
+                          diagnostic.errorMessage.trim().length > 0 && (
+                            <div className="break-words font-mono text-[10px] text-fg-primary">
+                              {diagnostic.errorMessage}
+                            </div>
+                          )}
+                      </div>
+                    </div>
+                  )}
 
                   {(showTriggerSection || hasLegacyTriggers) && (
                     <div

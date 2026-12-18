@@ -98,5 +98,12 @@ describe('features/branch-navigation', () => {
     const editedBranch = await store.editAndForkTurn(rootId, 2, 'I quietly inspect the lock.');
     expect(editedBranch).toBe(branch2Id);
     expect(editPrompts).toEqual(['I quietly inspect the lock.']);
+
+    // Downstream turns (> switched turn) are pruned while ancestor & switched turns stay cached
+    await store.loadSiblings(branch2Id, 3);
+    expect(store.getSnapshot().byTurn[3]?.siblings).toHaveLength(3);
+    expect(store.switchSibling(2, -1)).toBe(rootId);
+    expect(store.getSnapshot().byTurn[2]).toBeDefined();
+    expect(store.getSnapshot().byTurn[3]).toBeUndefined();
   });
 });

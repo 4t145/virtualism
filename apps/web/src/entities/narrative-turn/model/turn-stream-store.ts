@@ -1,13 +1,24 @@
 import {
+  type AssetUri,
   BUILTIN_CAPABILITY_IDS,
+  CAS_ASSET_URI_PREFIX,
+  type CasAssetUri,
   type CharacterDef,
   createNarrativeStreamParser,
+  type ImageAspectRatio,
+  imageAspectRatioSchema,
+  isAssetUri,
+  isCasAssetUri,
   isPlainObject,
   type JsonObject,
   type LayerId,
+  MAX_IMAGE_GEN_ACTORS,
+  MAX_IMAGE_GEN_REFERENCE_ASSETS,
   type NarrativeSegment,
   type NarrativeStreamParser,
   PLUGIN_RECORD_TYPES,
+  parseAssetUri,
+  parseCasAssetUri,
   type RoomTranscriptEntry,
   type RoomTurnPayload,
   type SandboxUiSurfaceDef,
@@ -15,6 +26,7 @@ import {
   type ScenarioLockPayload,
   type SessionId,
   sandboxUiSurfaceDefSchema,
+  storyImageRegenPayloadSchema,
   type VirtualismCoreToolName,
 } from '@virtualism/shared';
 import { createObservableStore, type ObservableSnapshot } from '../../../shared/store.ts';
@@ -22,7 +34,10 @@ import type {
   NarrativeTimelineSnapshot,
   NarrativeTurn,
   NarrativeTurnStatus,
+  NarrativeTurnStopReason,
+  NarrativeTurnTruncationNotice,
   SelectedModelRoute,
+  StoryGeneratedImageEntry,
   TurnReasoningEntry,
   TurnToolInvocation,
 } from '../../../shared/story-ui.ts';
@@ -31,7 +46,10 @@ export type {
   NarrativeTimelineSnapshot,
   NarrativeTurn,
   NarrativeTurnStatus,
+  NarrativeTurnStopReason,
+  NarrativeTurnTruncationNotice,
   SelectedModelRoute,
+  StoryGeneratedImageEntry,
   TurnReasoningEntry,
   TurnToolInvocation,
 };
@@ -51,11 +69,18 @@ export interface TurnStreamStore extends ObservableSnapshot<NarrativeTimelineSna
   reset(): void;
   applyEvent(event: Readonly<TimelineEventLike>): void;
   applyEvents(events: readonly TimelineEventLike[]): void;
+  /**
+   * Atomically replaces all folded timeline state with `events` in a single store
+   * publication so subscribers never observe an intermediate empty snapshot.
+   */
+  replaceEvents(events: readonly TimelineEventLike[]): void;
 }
 
 interface MutableTurnState {
   readonly turn: number;
   status: NarrativeTurnStatus;
+  stopReason?: NarrativeTurnStopReason;
+  truncationNotice?: NarrativeTurnTruncationNotice;
   openingTitle?: string;
   userText?: string;
   userTimeMs?: number;
@@ -72,6 +97,17 @@ interface MutableTurnState {
   /** Multi-agent room transcript entries for this turn keyed by roomSeq. */
   roomEntriesMap: Map<number, RoomTranscriptEntry>;
   errorMessage?: string;
+}
+
+function hasVisibleNarrativeSegments(turnState: MutableTurnState): boolean {
+  for (const stepSegments of turnState.committedStepSegments.values()) {
+    for (const seg of stepSegments) {
+      if (seg.markdown.trim().length > 0) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 function extractTextFromContentBlocks(content: unknown): string {
@@ -138,7 +174,222 @@ function isRoomTurnPayload(value: unknown): value is RoomTurnPayload {
   );
 }
 
-function buildCombinedSegments(turnState: MutableTurnState): readonly NarrativeSegment[] {
+const CANONICAL_CAS_URI_REPLACE_PATTERN = /cas:\/\/sha256\/[0-9a-f]{64}(?![0-9a-fA-F])/g;
+const IMAGE_GENERATED_XML_TAG_PATTERN = /<image_generated\b([^>]*?)\/?>/i;
+const XML_STATUS_ATTR_PATTERN = /\bstatus="([^"]+)"/i;
+const XML_URI_ATTR_PATTERN = /\buri="(cas:\/\/sha256\/[0-9a-f]{64})"/i;
+const XML_ASPECT_RATIO_ATTR_PATTERN = /\baspect_ratio="([^"]+)"/i;
+
+function rewriteReplacedCasUris(
+  markdown: string,
+  uriAliasMap: ReadonlyMap<string, CasAssetUri>,
+): string {
+  if (uriAliasMap.size === 0 || !markdown.includes(CAS_ASSET_URI_PREFIX)) {
+    return markdown;
+  }
+  return markdown.replace(CANONICAL_CAS_URI_REPLACE_PATTERN, (match) => {
+    const mapped = uriAliasMap.get(match);
+    return mapped ?? match;
+  });
+}
+
+function areOptionalStringListsEqual(
+  left: readonly string[] | undefined,
+  right: readonly string[] | undefined,
+): boolean {
+  if (left === right) {
+    return true;
+  }
+  if (left === undefined || right === undefined || left.length !== right.length) {
+    return false;
+  }
+  for (let idx = 0; idx < left.length; idx += 1) {
+    if (left[idx] !== right[idx]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function extractActorsFromToolArgs(raw: unknown): readonly string[] | undefined {
+  if (!Array.isArray(raw)) {
+    return undefined;
+  }
+  const seen = new Set<string>();
+  const actors: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') {
+      continue;
+    }
+    const trimmed = item.trim();
+    if (trimmed.length === 0 || seen.has(trimmed)) {
+      continue;
+    }
+    seen.add(trimmed);
+    actors.push(trimmed);
+    if (actors.length >= MAX_IMAGE_GEN_ACTORS) {
+      break;
+    }
+  }
+  return actors.length > 0 ? actors : undefined;
+}
+
+function extractReferenceAssetsFromToolArgs(raw: unknown): readonly AssetUri[] | undefined {
+  if (!Array.isArray(raw)) {
+    return undefined;
+  }
+  const seen = new Set<AssetUri>();
+  const uris: AssetUri[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string' || !isAssetUri(item)) {
+      continue;
+    }
+    const parsed = parseAssetUri(item);
+    if (seen.has(parsed)) {
+      continue;
+    }
+    seen.add(parsed);
+    uris.push(parsed);
+    if (uris.length >= MAX_IMAGE_GEN_REFERENCE_ASSETS) {
+      break;
+    }
+  }
+  return uris.length > 0 ? uris : undefined;
+}
+
+function extractGeneratedImageFromToolCall(
+  turn: number,
+  call: Readonly<TurnToolInvocation>,
+): StoryGeneratedImageEntry | undefined {
+  if (call.name !== 'generate_image' || call.status !== 'success') {
+    return undefined;
+  }
+
+  let uri: CasAssetUri | undefined;
+  let outputAspectRatio: ImageAspectRatio | undefined;
+  let outputLabel: string | undefined;
+  let routeId: string | undefined;
+  let model: string | undefined;
+
+  if (isPlainObject(call.resultJson)) {
+    const status = call.resultJson['status'];
+    if (call.resultJson['ok'] === false || status === 'error' || status === 'quota_exceeded') {
+      return undefined;
+    }
+    const rawUri = call.resultJson['uri'];
+    if (typeof rawUri === 'string' && isCasAssetUri(rawUri)) {
+      uri = parseCasAssetUri(rawUri);
+    }
+    const parsedRatio = imageAspectRatioSchema.safeParse(call.resultJson['aspectRatio']);
+    if (parsedRatio.success) {
+      outputAspectRatio = parsedRatio.data;
+    }
+    if (
+      typeof call.resultJson['label'] === 'string' &&
+      call.resultJson['label'].trim().length > 0
+    ) {
+      outputLabel = call.resultJson['label'].trim();
+    }
+    if (typeof call.resultJson['routeId'] === 'string' && call.resultJson['routeId'].length > 0) {
+      routeId = call.resultJson['routeId'];
+    }
+    if (typeof call.resultJson['model'] === 'string') {
+      model = call.resultJson['model'];
+    }
+  }
+
+  if (uri === undefined && typeof call.resultText === 'string') {
+    const tagMatch = IMAGE_GENERATED_XML_TAG_PATTERN.exec(call.resultText);
+    const attrs = tagMatch?.[1];
+    if (attrs !== undefined) {
+      const statusMatch = XML_STATUS_ATTR_PATTERN.exec(attrs);
+      if (statusMatch?.[1] === 'error' || statusMatch?.[1] === 'quota_exceeded') {
+        return undefined;
+      }
+      const uriMatch = XML_URI_ATTR_PATTERN.exec(attrs);
+      if (uriMatch?.[1] !== undefined && isCasAssetUri(uriMatch[1])) {
+        uri = parseCasAssetUri(uriMatch[1]);
+      }
+      if (outputAspectRatio === undefined) {
+        const ratioMatch = XML_ASPECT_RATIO_ATTR_PATTERN.exec(attrs);
+        const parsedRatio = imageAspectRatioSchema.safeParse(ratioMatch?.[1]);
+        if (parsedRatio.success) {
+          outputAspectRatio = parsedRatio.data;
+        }
+      }
+    }
+  }
+
+  if (uri === undefined) {
+    return undefined;
+  }
+
+  const parsedArgs = tryParseJson(call.argumentsRaw);
+  const argsObj = isPlainObject(parsedArgs) ? parsedArgs : undefined;
+  const prompt = typeof argsObj?.['prompt'] === 'string' ? argsObj['prompt'].trim() : '';
+  const negativePrompt =
+    typeof argsObj?.['negativePrompt'] === 'string' && argsObj['negativePrompt'].trim().length > 0
+      ? argsObj['negativePrompt'].trim()
+      : undefined;
+  const argRatioRes = imageAspectRatioSchema.safeParse(argsObj?.['aspectRatio']);
+  const aspectRatio = outputAspectRatio ?? (argRatioRes.success ? argRatioRes.data : undefined);
+  const argLabel =
+    typeof argsObj?.['label'] === 'string' && argsObj['label'].trim().length > 0
+      ? argsObj['label'].trim()
+      : undefined;
+  const label = argLabel ?? outputLabel;
+  const actors = extractActorsFromToolArgs(argsObj?.['actors']);
+  const referenceAssets = extractReferenceAssetsFromToolArgs(argsObj?.['referenceAssets']);
+
+  return {
+    rootUri: uri,
+    uri,
+    turn,
+    prompt,
+    ...(negativePrompt !== undefined ? { negativePrompt } : {}),
+    ...(aspectRatio !== undefined ? { aspectRatio } : {}),
+    ...(label !== undefined ? { label } : {}),
+    ...(actors !== undefined ? { actors } : {}),
+    ...(referenceAssets !== undefined ? { referenceAssets } : {}),
+    ...(routeId !== undefined ? { routeId } : {}),
+    ...(model !== undefined ? { model } : {}),
+    regenCount: 0,
+  };
+}
+
+function findTurnReferencingCasUri(
+  turnsByNumber: ReadonlyMap<number, MutableTurnState>,
+  rootUri: CasAssetUri,
+  previousUri: CasAssetUri,
+): number | undefined {
+  for (const [turnNumber, turnState] of turnsByNumber.entries()) {
+    for (const segs of turnState.committedStepSegments.values()) {
+      if (
+        segs.some((seg) => seg.markdown.includes(rootUri) || seg.markdown.includes(previousUri))
+      ) {
+        return turnNumber;
+      }
+    }
+    for (const segs of turnState.liveStepSegments.values()) {
+      if (
+        segs.some((seg) => seg.markdown.includes(rootUri) || seg.markdown.includes(previousUri))
+      ) {
+        return turnNumber;
+      }
+    }
+    for (const entry of turnState.roomEntriesMap.values()) {
+      if (entry.markdown.includes(rootUri) || entry.markdown.includes(previousUri)) {
+        return turnNumber;
+      }
+    }
+  }
+  return undefined;
+}
+
+function buildCombinedSegments(
+  turnState: MutableTurnState,
+  uriAliasMap: ReadonlyMap<string, CasAssetUri>,
+): readonly NarrativeSegment[] {
   const stepNumbers = new Set<number>([
     ...turnState.committedStepSegments.keys(),
     ...turnState.liveStepSegments.keys(),
@@ -155,11 +406,12 @@ function buildCombinedSegments(turnState: MutableTurnState): readonly NarrativeS
       const uniqueId =
         sortedSteps.length <= 1 && step === 0 ? seg.id : `t${turnState.turn}-s${step}-${seqIdx}`;
       seqIdx += 1;
+      const rewrittenMarkdown = rewriteReplacedCasUris(seg.markdown, uriAliasMap);
       if (seg.kind === 'narration') {
         combined.push({
           kind: 'narration',
           id: uniqueId,
-          markdown: seg.markdown,
+          markdown: rewrittenMarkdown,
           closed: seg.closed,
         });
       } else {
@@ -168,7 +420,7 @@ function buildCombinedSegments(turnState: MutableTurnState): readonly NarrativeS
           id: uniqueId,
           characterId: seg.characterId,
           attributes: seg.attributes,
-          markdown: seg.markdown,
+          markdown: rewrittenMarkdown,
           closed: seg.closed,
         });
       }
@@ -178,7 +430,11 @@ function buildCombinedSegments(turnState: MutableTurnState): readonly NarrativeS
   return combined;
 }
 
-function materializeTurn(state: MutableTurnState): NarrativeTurn {
+function materializeTurn(
+  state: MutableTurnState,
+  uriAliasMap: ReadonlyMap<string, CasAssetUri>,
+  turnGeneratedImages: readonly StoryGeneratedImageEntry[],
+): NarrativeTurn {
   const toolCalls: TurnToolInvocation[] = [];
   for (const callId of state.toolCallOrder) {
     const entry = state.toolCallsMap.get(callId);
@@ -187,18 +443,28 @@ function materializeTurn(state: MutableTurnState): NarrativeTurn {
     }
   }
 
-  const roomEntries = [...state.roomEntriesMap.values()].sort((a, b) => a.roomSeq - b.roomSeq);
+  const roomEntries = [...state.roomEntriesMap.values()]
+    .sort((a, b) => a.roomSeq - b.roomSeq)
+    .map((entry) => {
+      const rewrittenMarkdown = rewriteReplacedCasUris(entry.markdown, uriAliasMap);
+      return rewrittenMarkdown === entry.markdown
+        ? entry
+        : { ...entry, markdown: rewrittenMarkdown };
+    });
 
   return {
     turn: state.turn,
     status: state.status,
+    ...(state.stopReason !== undefined ? { stopReason: state.stopReason } : {}),
+    ...(state.truncationNotice !== undefined ? { truncationNotice: state.truncationNotice } : {}),
     ...(state.openingTitle !== undefined ? { openingTitle: state.openingTitle } : {}),
     ...(state.userText !== undefined ? { userText: state.userText } : {}),
     ...(state.userTimeMs !== undefined ? { userTimeMs: state.userTimeMs } : {}),
     reasoning: [...state.reasoningMap.values()],
-    segments: buildCombinedSegments(state),
+    segments: buildCombinedSegments(state, uriAliasMap),
     roomEntries,
     toolCalls,
+    ...(turnGeneratedImages.length > 0 ? { generatedImages: turnGeneratedImages } : {}),
     ...(state.errorMessage !== undefined ? { errorMessage: state.errorMessage } : {}),
   };
 }
@@ -213,6 +479,7 @@ export function createTurnStreamStore(): TurnStreamStore {
     turns: [],
     characters: {},
     actorChildSessions: {},
+    generatedImages: {},
     mode: 'dm',
     dramaXmlEnabled: true,
     revision: 0,
@@ -224,6 +491,9 @@ export function createTurnStreamStore(): TurnStreamStore {
   let currentTurnNumber = 0;
   let characters: Record<string, CharacterDef> = {};
   let actorChildSessions: Record<string, SessionId> = {};
+  let generatedImagesByRoot = new Map<CasAssetUri, StoryGeneratedImageEntry>();
+  let uriToRootMap = new Map<string, CasAssetUri>();
+  let uriAliasMap = new Map<string, CasAssetUri>();
   let scenarioId: ScenarioId | undefined;
   let worldTitle: string | undefined;
   let selectedModel: SelectedModelRoute | undefined;
@@ -235,6 +505,27 @@ export function createTurnStreamStore(): TurnStreamStore {
   let layerOrder: readonly LayerId[] | undefined;
   let sandboxUi: SandboxUiSurfaceDef | undefined;
   let revision = 0;
+
+  const registerGeneratedImageFromToolCall = (
+    turn: number,
+    call: Readonly<TurnToolInvocation>,
+  ): void => {
+    const extracted = extractGeneratedImageFromToolCall(turn, call);
+    if (extracted === undefined) {
+      return;
+    }
+    const rootUri = uriToRootMap.get(extracted.rootUri) ?? extracted.rootUri;
+    const existing = generatedImagesByRoot.get(rootUri);
+    if (existing !== undefined && existing.regenCount > 0) {
+      return;
+    }
+    generatedImagesByRoot.set(rootUri, {
+      ...extracted,
+      rootUri,
+    });
+    uriToRootMap.set(rootUri, rootUri);
+    uriToRootMap.set(extracted.uri, rootUri);
+  };
 
   const ensureTurn = (turn: number): MutableTurnState => {
     const existing = turnsByNumber.get(turn);
@@ -258,11 +549,26 @@ export function createTurnStreamStore(): TurnStreamStore {
 
   const publish = (): void => {
     revision += 1;
+    const generatedImagesIndex: Record<string, StoryGeneratedImageEntry> = {};
+    const generatedImagesByTurn = new Map<number, StoryGeneratedImageEntry[]>();
+    for (const entry of generatedImagesByRoot.values()) {
+      generatedImagesIndex[entry.rootUri] = entry;
+      generatedImagesIndex[entry.uri] = entry;
+      const list = generatedImagesByTurn.get(entry.turn);
+      if (list !== undefined) {
+        list.push(entry);
+      } else {
+        generatedImagesByTurn.set(entry.turn, [entry]);
+      }
+    }
+
     const orderedTurns = [...turnsByNumber.keys()]
       .sort((a, b) => a - b)
       .map((turnNum) => {
         const state = turnsByNumber.get(turnNum);
-        return state !== undefined ? materializeTurn(state) : null;
+        return state !== undefined
+          ? materializeTurn(state, uriAliasMap, generatedImagesByTurn.get(turnNum) ?? [])
+          : null;
       })
       .filter((item): item is NarrativeTurn => item !== null);
 
@@ -270,6 +576,7 @@ export function createTurnStreamStore(): TurnStreamStore {
       turns: orderedTurns,
       characters: { ...characters },
       actorChildSessions: { ...actorChildSessions },
+      generatedImages: generatedImagesIndex,
       ...(scenarioId !== undefined ? { scenarioId } : {}),
       ...(worldTitle !== undefined ? { worldTitle } : {}),
       ...(selectedModel !== undefined ? { selectedModel } : {}),
@@ -313,7 +620,9 @@ export function createTurnStreamStore(): TurnStreamStore {
           : undefined;
       sandboxUi = parsedSandboxUi?.success ? parsedSandboxUi.data : undefined;
 
-      if (event.data.selectedOpening !== undefined) {
+      const preserveExistingTimeline =
+        event.data.preserveWorldState === true || (turnsByNumber.has(0) && currentTurnNumber > 0);
+      if (!preserveExistingTimeline && event.data.selectedOpening !== undefined) {
         const turn0 = ensureTurn(0);
         turn0.status = 'completed';
         turn0.openingTitle = event.data.selectedOpening.title;
@@ -333,6 +642,85 @@ export function createTurnStreamStore(): TurnStreamStore {
       currentTurnNumber = Math.max(currentTurnNumber, event.data.roomTurn);
       for (const entry of event.data.entriesAdded) {
         turnState.roomEntriesMap.set(entry.roomSeq, entry);
+      }
+      return true;
+    }
+
+    if (event.type === PLUGIN_RECORD_TYPES.imageRegen) {
+      const parsed = storyImageRegenPayloadSchema.safeParse(event.data);
+      if (!parsed.success) {
+        return false;
+      }
+      const payload = parsed.data;
+      const rootUri =
+        uriToRootMap.get(payload.rootUri) ??
+        uriToRootMap.get(payload.previousUri) ??
+        payload.rootUri;
+      const prev = generatedImagesByRoot.get(rootUri);
+      const resolvedActors: readonly string[] | undefined =
+        payload.actors !== undefined
+          ? payload.actors.length > 0
+            ? payload.actors
+            : undefined
+          : prev?.actors;
+      const resolvedReferenceAssets: readonly AssetUri[] | undefined =
+        payload.referenceAssets !== undefined
+          ? payload.referenceAssets.length > 0
+            ? payload.referenceAssets
+            : undefined
+          : prev?.referenceAssets;
+      // Idempotently ignore an identical live follow echo of an already-applied regeneration.
+      if (
+        prev !== undefined &&
+        prev.uri === payload.uri &&
+        payload.previousUri !== payload.uri &&
+        prev.prompt === payload.prompt &&
+        prev.negativePrompt === payload.negativePrompt &&
+        prev.aspectRatio === payload.aspectRatio &&
+        (payload.label === undefined || prev.label === payload.label) &&
+        areOptionalStringListsEqual(prev.actors, resolvedActors) &&
+        areOptionalStringListsEqual(prev.referenceAssets, resolvedReferenceAssets)
+      ) {
+        return false;
+      }
+      const resolvedTurn =
+        payload.turn ??
+        prev?.turn ??
+        findTurnReferencingCasUri(turnsByNumber, rootUri, payload.previousUri) ??
+        currentTurnNumber;
+      const resolvedLabel = payload.label ?? prev?.label;
+
+      const updatedEntry: StoryGeneratedImageEntry = {
+        rootUri,
+        uri: payload.uri,
+        turn: resolvedTurn,
+        prompt: payload.prompt,
+        ...(payload.negativePrompt !== undefined ? { negativePrompt: payload.negativePrompt } : {}),
+        aspectRatio: payload.aspectRatio,
+        ...(resolvedLabel !== undefined ? { label: resolvedLabel } : {}),
+        ...(resolvedActors !== undefined ? { actors: resolvedActors } : {}),
+        ...(resolvedReferenceAssets !== undefined
+          ? { referenceAssets: resolvedReferenceAssets }
+          : {}),
+        routeId: payload.routeId,
+        model: payload.model,
+        regenCount: (prev?.regenCount ?? 0) + 1,
+      };
+
+      generatedImagesByRoot.set(rootUri, updatedEntry);
+      uriToRootMap.set(rootUri, rootUri);
+      uriToRootMap.set(payload.previousUri, rootUri);
+      uriToRootMap.set(payload.uri, rootUri);
+
+      for (const [knownUri, mappedRoot] of uriToRootMap.entries()) {
+        if (mappedRoot !== rootUri) {
+          continue;
+        }
+        if (knownUri === payload.uri) {
+          uriAliasMap.delete(knownUri);
+        } else {
+          uriAliasMap.set(knownUri, payload.uri);
+        }
       }
       return true;
     }
@@ -394,6 +782,9 @@ export function createTurnStreamStore(): TurnStreamStore {
         currentTurnNumber = turn;
         const turnState = ensureTurn(turn);
         turnState.status = 'streaming';
+        delete turnState.stopReason;
+        delete turnState.truncationNotice;
+        delete turnState.errorMessage;
         return true;
       }
 
@@ -536,7 +927,7 @@ export function createTurnStreamStore(): TurnStreamStore {
               if (prev === undefined) {
                 turnState.toolCallOrder.push(callId);
               }
-              turnState.toolCallsMap.set(callId, {
+              const updatedCall: TurnToolInvocation = {
                 callId,
                 step,
                 name: block['name'],
@@ -548,7 +939,9 @@ export function createTurnStreamStore(): TurnStreamStore {
                 ...(prev?.resultText !== undefined ? { resultText: prev.resultText } : {}),
                 ...(prev?.resultJson !== undefined ? { resultJson: prev.resultJson } : {}),
                 ...(prev?.errorReason !== undefined ? { errorReason: prev.errorReason } : {}),
-              });
+              };
+              turnState.toolCallsMap.set(callId, updatedCall);
+              registerGeneratedImageFromToolCall(turn, updatedCall);
             }
           }
         }
@@ -578,7 +971,7 @@ export function createTurnStreamStore(): TurnStreamStore {
         if (prev === undefined) {
           turnState.toolCallOrder.push(callId);
         }
-        turnState.toolCallsMap.set(callId, {
+        const updatedCall: TurnToolInvocation = {
           callId,
           step,
           name,
@@ -587,7 +980,9 @@ export function createTurnStreamStore(): TurnStreamStore {
           ...(prev?.resultText !== undefined ? { resultText: prev.resultText } : {}),
           ...(prev?.resultJson !== undefined ? { resultJson: prev.resultJson } : {}),
           ...(prev?.errorReason !== undefined ? { errorReason: prev.errorReason } : {}),
-        });
+        };
+        turnState.toolCallsMap.set(callId, updatedCall);
+        registerGeneratedImageFromToolCall(turn, updatedCall);
         return true;
       }
 
@@ -625,7 +1020,7 @@ export function createTurnStreamStore(): TurnStreamStore {
               ? errObj['code']
               : undefined;
 
-        turnState.toolCallsMap.set(callId, {
+        const updatedCall: TurnToolInvocation = {
           callId,
           step,
           name: prev?.name ?? 'tool',
@@ -634,7 +1029,9 @@ export function createTurnStreamStore(): TurnStreamStore {
           resultText,
           ...(resultJson !== undefined ? { resultJson } : {}),
           ...(errorReason !== undefined ? { errorReason } : {}),
-        });
+        };
+        turnState.toolCallsMap.set(callId, updatedCall);
+        registerGeneratedImageFromToolCall(turn, updatedCall);
         return true;
       }
 
@@ -664,13 +1061,26 @@ export function createTurnStreamStore(): TurnStreamStore {
         }
 
         const kind = reason['kind'];
-        if (kind === 'completed' || kind === 'max-tokens' || kind === 'forked') {
+        if (kind === 'max-tokens') {
+          turnState.stopReason = 'max-tokens';
+          if (hasVisibleNarrativeSegments(turnState)) {
+            turnState.status = 'completed';
+            turnState.truncationNotice = 'max-tokens-partial';
+          } else {
+            turnState.status = 'error';
+            turnState.truncationNotice = 'max-tokens-empty';
+          }
+        } else if (kind === 'completed' || kind === 'forked') {
+          turnState.stopReason = kind;
           turnState.status = 'completed';
         } else if (kind === 'aborted' || kind === 'blocked') {
+          turnState.stopReason = kind;
           turnState.status = 'aborted';
         } else if (kind === 'interrupted') {
+          turnState.stopReason = 'interrupted';
           turnState.status = 'interrupted';
         } else if (kind === 'error') {
+          turnState.stopReason = 'error';
           turnState.status = 'error';
           const errPayload = isPlainObject(reason['error']) ? reason['error'] : undefined;
           if (typeof errPayload?.['message'] === 'string') {
@@ -685,6 +1095,27 @@ export function createTurnStreamStore(): TurnStreamStore {
     }
   };
 
+  const clearInternalState = (): void => {
+    turnsByNumber = new Map();
+    currentTurnNumber = 0;
+    characters = {};
+    actorChildSessions = {};
+    generatedImagesByRoot = new Map();
+    uriToRootMap = new Map();
+    uriAliasMap = new Map();
+    scenarioId = undefined;
+    worldTitle = undefined;
+    selectedModel = undefined;
+    mode = 'dm';
+    dramaXmlEnabled = true;
+    hasStateTracking = undefined;
+    activeToolNames = undefined;
+    capabilities = undefined;
+    layerOrder = undefined;
+    sandboxUi = undefined;
+    revision = 0;
+  };
+
   return {
     getSnapshot(): NarrativeTimelineSnapshot {
       return store.getSnapshot();
@@ -695,21 +1126,7 @@ export function createTurnStreamStore(): TurnStreamStore {
     },
 
     reset(): void {
-      turnsByNumber = new Map();
-      currentTurnNumber = 0;
-      characters = {};
-      actorChildSessions = {};
-      scenarioId = undefined;
-      worldTitle = undefined;
-      selectedModel = undefined;
-      mode = 'dm';
-      dramaXmlEnabled = true;
-      hasStateTracking = undefined;
-      activeToolNames = undefined;
-      capabilities = undefined;
-      layerOrder = undefined;
-      sandboxUi = undefined;
-      revision = 0;
+      clearInternalState();
       store.set(initialSnapshot);
     },
 
@@ -728,6 +1145,21 @@ export function createTurnStreamStore(): TurnStreamStore {
       }
       if (mutated) {
         publish();
+      }
+    },
+
+    replaceEvents(events: readonly TimelineEventLike[]): void {
+      clearInternalState();
+      let mutated = false;
+      for (const event of events) {
+        if (foldSingleEvent(event)) {
+          mutated = true;
+        }
+      }
+      if (mutated) {
+        publish();
+      } else {
+        store.set(initialSnapshot);
       }
     },
   };

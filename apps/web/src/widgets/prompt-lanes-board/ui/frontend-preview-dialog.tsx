@@ -2,7 +2,6 @@ import { useLocalization } from '@fluent/react';
 import {
   assertNever,
   type FoldedLayerComposition,
-  type LayerId,
   type SandboxUiLayoutMode,
   type SandboxUiSurfaceDef,
 } from '@virtualism/shared';
@@ -25,7 +24,6 @@ export interface FrontendPreviewDialogProps {
   readonly onOpenChange: (open: boolean) => void;
   readonly surface?: SandboxUiSurfaceDef;
   readonly folded: FoldedLayerComposition;
-  readonly projectId?: LayerId;
   readonly targetLabel: string;
   readonly onJumpToEditor?: () => void;
 }
@@ -53,7 +51,6 @@ export function FrontendPreviewDialog({
   onOpenChange,
   surface,
   folded,
-  projectId,
   targetLabel,
   onJumpToEditor,
 }: FrontendPreviewDialogProps) {
@@ -109,7 +106,6 @@ export function FrontendPreviewDialog({
             <SandboxPreviewWorkbench
               surface={surface}
               folded={folded}
-              {...(projectId !== undefined ? { projectId } : {})}
               worldTitle={targetLabel}
               fullModal={true}
             />

@@ -21,6 +21,7 @@ import type { ToolRegistry } from '@deepseek-ai/dsh-tools';
 import type {
   StudioAgentLifecycleHooks,
   StudioAgentPreStepInput,
+  StudioAgentTurnFinishedInput,
   VirtualismPromptsService,
 } from '@virtualism/prompt-composer';
 import {
@@ -68,6 +69,7 @@ import type { SandboxScriptRunner } from './sandbox.ts';
 import { buildStudioArchitectSystemPrompt } from './studio-agent/prompt.ts';
 import {
   createStudioTools,
+  type StudioBeforeWorkspaceMutationInput,
   type StudioToolsBundle,
   summarizeFoldedComposition,
 } from './studio-agent/tools.ts';
@@ -88,6 +90,7 @@ export {
   STUDIO_TOOL_NAMES,
   STUDIO_VALIDATE_PROJECT_TOOL_NAME,
   STUDIO_WRITE_FILE_TOOL_NAME,
+  type StudioBeforeWorkspaceMutationInput,
   type StudioFileDiffHunk,
   type StudioToolName,
   type StudioToolsBundle,
@@ -97,6 +100,32 @@ export {
 
 const MAX_HYDRATED_FILE_CHARS = 32_768;
 const MAX_WORKSPACE_FOCUS_FILES = 64;
+const MAX_STUDIO_GIT_COMMIT_SUMMARY_CHARS = 72;
+const STUDIO_GIT_FINALIZE_TIMEOUT_MS = 10_000;
+
+interface StudioTurnTouchedUnit {
+  readonly scope: WorkspaceScope;
+  readonly ownerId: LayerId;
+  readonly preTurnBaseSha: string | null;
+}
+
+interface StudioActiveTurnGitState {
+  readonly turn: number;
+  promptSummary?: string;
+  readonly units: Map<string, StudioTurnTouchedUnit>;
+  readonly pendingGuards: Map<string, Promise<void>>;
+}
+
+function summarizeUserPromptForCommit(textChunks: readonly string[]): string | undefined {
+  const collapsed = textChunks.join(' ').replace(/\s+/g, ' ').trim();
+  if (collapsed.length === 0) {
+    return undefined;
+  }
+  if (collapsed.length <= MAX_STUDIO_GIT_COMMIT_SUMMARY_CHARS) {
+    return collapsed;
+  }
+  return collapsed.slice(0, MAX_STUDIO_GIT_COMMIT_SUMMARY_CHARS).trimEnd();
+}
 
 function collectFlatFilePaths(nodes: readonly WorkspaceEntryNode[]): readonly string[] {
   const out: string[] = [];
@@ -117,6 +146,7 @@ export const MAX_HYDRATED_LAYERS_PER_TURN = 8;
 export const MAX_HYDRATED_ELEMENTS_PER_TURN = 16;
 export const MAX_HYDRATED_CAS_ASSETS_PER_TURN = 6;
 export const MAX_INLINE_SVG_BYTES = 8192;
+export const MAX_HYDRATED_PROMPT_GUIDE_CHARS = 160_000 as const;
 
 type StudioImageMediaType = 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif';
 
@@ -972,6 +1002,23 @@ function hydrateLayerOrProjectMention(
   return `  <referenced_layer id="${escapeXmlAttr(layer.id)}" kind="${escapeXmlAttr(kind)}">${escapeXmlText(JSON.stringify(layer))}</referenced_layer>`;
 }
 
+function formatReferencedImageModelXml(
+  attrs: readonly string[],
+  promptGuide: string | undefined,
+): string {
+  const guide = promptGuide?.trim();
+  if (guide === undefined || guide.length === 0) {
+    return `  <referenced_image_model ${attrs.join(' ')} />`;
+  }
+  const truncated = guide.length > MAX_HYDRATED_PROMPT_GUIDE_CHARS;
+  const slice = truncated ? guide.slice(0, MAX_HYDRATED_PROMPT_GUIDE_CHARS) : guide;
+  return [
+    `  <referenced_image_model ${attrs.join(' ')}>`,
+    `    <prompt_guide charCount="${guide.length}" truncated="${String(truncated)}">${escapeXmlText(slice)}</prompt_guide>`,
+    '  </referenced_image_model>',
+  ].join('\n');
+}
+
 function hydrateImageModelMention(
   imageGenConfig: Readonly<ImageGenConfigSnapshot> | undefined,
   mention: Extract<ParsedStudioElementMention, { readonly kind: 'image-model' }>,
@@ -980,6 +1027,10 @@ function hydrateImageModelMention(
     if (imageGenConfig === undefined) {
       return `  <missing_image_model id="${AUTO_IMAGE_ROUTE_ID}" reason="service_unavailable" />`;
     }
+    const effectiveRoute =
+      imageGenConfig.effectiveRouteId !== undefined
+        ? imageGenConfig.routes.find((r) => r.route.id === imageGenConfig.effectiveRouteId)
+        : undefined;
     const attrs = [
       `id="${AUTO_IMAGE_ROUTE_ID}"`,
       `defaultRouteId="${escapeXmlAttr(imageGenConfig.defaultRouteId)}"`,
@@ -988,7 +1039,7 @@ function hydrateImageModelMention(
         : []),
       `ready="${String(imageGenConfig.effectiveRouteId !== undefined)}"`,
     ];
-    return `  <referenced_image_model ${attrs.join(' ')} />`;
+    return formatReferencedImageModelXml(attrs, effectiveRoute?.route.promptGuide);
   }
 
   const status = imageGenConfig?.routes.find((r) => r.route.id === mention.routeId);
@@ -996,7 +1047,17 @@ function hydrateImageModelMention(
     return `  <missing_image_model id="${escapeXmlAttr(mention.routeId)}" />`;
   }
 
-  return `  <referenced_image_model id="${escapeXmlAttr(status.route.id)}" label="${escapeXmlAttr(status.route.label)}" protocol="${escapeXmlAttr(status.route.protocol)}" model="${escapeXmlAttr(status.route.model)}" enabled="${String(status.route.enabled)}" credentialConfigured="${String(status.credentialConfigured)}" ready="${String(status.ready)}" isDefault="${String(imageGenConfig?.defaultRouteId === status.route.id)}" />`;
+  const attrs = [
+    `id="${escapeXmlAttr(status.route.id)}"`,
+    `label="${escapeXmlAttr(status.route.label)}"`,
+    `protocol="${escapeXmlAttr(status.route.protocol)}"`,
+    `model="${escapeXmlAttr(status.route.model)}"`,
+    `enabled="${String(status.route.enabled)}"`,
+    `credentialConfigured="${String(status.credentialConfigured)}"`,
+    `ready="${String(status.ready)}"`,
+    `isDefault="${String(imageGenConfig?.defaultRouteId === status.route.id)}"`,
+  ];
+  return formatReferencedImageModelXml(attrs, status.route.promptGuide);
 }
 
 /**
@@ -1006,6 +1067,7 @@ function hydrateImageModelMention(
  */
 export class VirtualismStudioAgent {
   private readonly deps: Readonly<StudioAgentDeps>;
+  private readonly activeTurnGitBySession = new Map<SessionId, StudioActiveTurnGitState>();
   readonly tools: StudioToolsBundle;
   readonly toolRegistry: Pick<ToolRegistry, 'get' | 'getAll'>;
   readonly lifecycleHooks: StudioAgentLifecycleHooks;
@@ -1019,12 +1081,144 @@ export class VirtualismStudioAgent {
       ...(deps.imageGen !== undefined ? { imageGen: deps.imageGen } : {}),
       ...(deps.getImageGen !== undefined ? { getImageGen: deps.getImageGen } : {}),
       ...(deps.getAttachments !== undefined ? { getAttachments: deps.getAttachments } : {}),
+      onBeforeWorkspaceMutation: (input) => this.handleBeforeWorkspaceMutation(input),
     });
     this.toolRegistry = this.tools.toolRegistry;
     this.lifecycleHooks = {
       buildSystemPrompt: () => buildStudioArchitectSystemPrompt(),
       augmentPreStepMessages: (input) => this.augmentPreStepMessages(input),
+      onTurnFinished: (input) => this.onTurnFinished(input),
     };
+  }
+
+  private recordActiveTurnStart(
+    sessionId: SessionId,
+    turn: number,
+    promptSummary: string | undefined,
+  ): void {
+    const existing = this.activeTurnGitBySession.get(sessionId);
+    if (existing !== undefined && existing.turn === turn) {
+      if (promptSummary !== undefined) {
+        existing.promptSummary = promptSummary;
+      }
+      return;
+    }
+    this.activeTurnGitBySession.set(sessionId, {
+      turn,
+      ...(promptSummary !== undefined ? { promptSummary } : {}),
+      units: new Map(),
+      pendingGuards: new Map(),
+    });
+  }
+
+  private async handleBeforeWorkspaceMutation(
+    input: Readonly<StudioBeforeWorkspaceMutationInput>,
+  ): Promise<void> {
+    if (input.agent === undefined || this.deps.assets.prepareStudioTurnGitGuard === undefined) {
+      return;
+    }
+
+    const sessionId = input.agent.session.id;
+    let turnState = this.activeTurnGitBySession.get(sessionId);
+    if (turnState === undefined) {
+      turnState = {
+        turn: 1,
+        units: new Map(),
+        pendingGuards: new Map(),
+      };
+      this.activeTurnGitBySession.set(sessionId, turnState);
+    }
+
+    const key = `${input.scope}:${input.ownerId}`;
+    if (turnState.units.has(key)) {
+      return;
+    }
+
+    const inFlight = turnState.pendingGuards.get(key);
+    if (inFlight !== undefined) {
+      await inFlight;
+      return;
+    }
+
+    const prepareGuard = this.deps.assets.prepareStudioTurnGitGuard.bind(this.deps.assets);
+    const activeTurnState = turnState;
+    const guardPromise = (async () => {
+      try {
+        const res = await prepareGuard(
+          {
+            scope: input.scope,
+            ownerId: input.ownerId,
+            sessionId,
+            turn: activeTurnState.turn,
+          },
+          input.signal,
+        );
+        if (res.tracked) {
+          activeTurnState.units.set(key, {
+            scope: input.scope,
+            ownerId: input.ownerId,
+            preTurnBaseSha: res.preTurnBaseSha,
+          });
+        }
+      } catch (err: unknown) {
+        if (input.signal.aborted) {
+          throw err;
+        }
+        // Git unavailability or transient guard errors must never block Studio authoring tools.
+      } finally {
+        activeTurnState.pendingGuards.delete(key);
+      }
+    })();
+
+    activeTurnState.pendingGuards.set(key, guardPromise);
+    await guardPromise;
+  }
+
+  /**
+   * Post-turn snapshot sealer invoked idempotently on `agent/turn-stopping`, `agent/status: idle`,
+   * or `agent/disposed`. Seals all workspace units touched during the turn with an independent
+   * timeout signal so LLM cancellation never aborts committing partial disk mutations.
+   */
+  async onTurnFinished(input: Readonly<StudioAgentTurnFinishedInput>): Promise<void> {
+    const turnState = this.activeTurnGitBySession.get(input.session.id);
+    if (turnState === undefined) {
+      return;
+    }
+    // Atomically pop before awaiting so duplicate lifecycle callbacks are strict no-ops.
+    this.activeTurnGitBySession.delete(input.session.id);
+
+    if (turnState.pendingGuards.size > 0) {
+      await Promise.allSettled([...turnState.pendingGuards.values()]);
+    }
+
+    const finalizeSnapshot = this.deps.assets.finalizeStudioTurnGitSnapshot;
+    if (finalizeSnapshot === undefined || turnState.units.size === 0) {
+      return;
+    }
+
+    const cleanupSignal = AbortSignal.timeout(STUDIO_GIT_FINALIZE_TIMEOUT_MS);
+    const effectiveTurn = turnState.turn;
+
+    for (const unit of turnState.units.values()) {
+      try {
+        await finalizeSnapshot.call(
+          this.deps.assets,
+          {
+            scope: unit.scope,
+            ownerId: unit.ownerId,
+            sessionId: input.session.id,
+            turn: effectiveTurn,
+            ...(turnState.promptSummary !== undefined
+              ? { promptSummary: turnState.promptSummary }
+              : {}),
+            preTurnBaseSha: unit.preTurnBaseSha,
+          },
+          cleanupSignal,
+        );
+      } catch {
+        // Post-turn Git snapshot failures must never abort turn settlement.
+      }
+    }
   }
 
   private currentModelSelection():
@@ -1342,6 +1536,12 @@ export class VirtualismStudioAgent {
         textChunks.push(chunk);
       }
     }
+
+    this.recordActiveTurnStart(
+      input.session.id,
+      input.turn,
+      summarizeUserPromptForCommit(textChunks),
+    );
 
     const mentions = extractStudioAssetMentions(textChunks.join('\n'));
     const assetLines: string[] = [];

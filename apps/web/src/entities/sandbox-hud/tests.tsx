@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import {
   type CharacterDef,
   formatCasAssetUri,
+  parseAssetUri,
   parseCasSha256,
   parseCharacterId,
 } from '@virtualism/shared';
@@ -13,6 +14,7 @@ import {
   clearCasDataUriCache,
   composeSandboxSrcDoc,
   extractCasSha256SetFromSurface,
+  fetchAssetAsDataUri,
   fetchCasAsDataUri,
   parseSandboxInboundMessage,
   SANDBOX_HUD_SURFACE_ID,
@@ -1366,6 +1368,479 @@ describe('entities/sandbox-hud', () => {
           error: 'NO_IMAGE_ROUTE_READY',
         });
       });
+    } finally {
+      disposeSlices();
+      i18nCtrl.dispose();
+    }
+  });
+
+  it('embeds window.Virtualism.regenerateImage (without IMAGE_GEN_TIMEOUT timers), propagates snap.generatedImages, and bridges virtualism:regenerate-image with hydrated data URIs', async () => {
+    const srcDoc = composeSandboxSrcDoc('<main>Stage</main>');
+    expect(srcDoc).toContain('generateImage:function(input)');
+    expect(srcDoc).toContain('regenerateImage:function(input)');
+    expect(srcDoc).toContain("data.type==='virtualism:image-generated'");
+    expect(srcDoc).toContain("data.type==='virtualism:image-regenerated'");
+    expect(srcDoc).not.toContain('IMAGE_GEN_TIMEOUT');
+    expect(srcDoc).not.toContain(',120000);');
+    expect(srcDoc).not.toContain(',300000);');
+    // Only passive resolveAsset retains a 10s fallback timer; generateImage & regenerateImage wait on deterministic parent replies
+    expect(srcDoc.match(/setTimeout\(/g)?.length).toBe(1);
+    expect(srcDoc).toContain(',10000);');
+
+    const rootUri = formatCasAssetUri(parseCasSha256(SHA_A));
+    const nextUri = formatCasAssetUri(parseCasSha256(SHA_B));
+
+    expect(
+      parseSandboxInboundMessage({
+        type: 'virtualism:regenerate-image',
+        requestId: 'regen-1',
+        targetUri: rootUri,
+        turn: 2,
+        prompt: 'Stormy lantern pier',
+        negativePrompt: 'blurry',
+        aspectRatio: '16:9',
+        label: 'Harbor CG',
+        actors: ['  elena  ', 'marcus'],
+        referenceAssets: [parseAssetUri('vt-asset://project/harbor/assets/ref.png')],
+      }),
+    ).toEqual({
+      type: 'virtualism:regenerate-image',
+      requestId: 'regen-1',
+      targetUri: rootUri,
+      turn: 2,
+      prompt: 'Stormy lantern pier',
+      negativePrompt: 'blurry',
+      aspectRatio: '16:9',
+      label: 'Harbor CG',
+      actors: ['elena', 'marcus'],
+      referenceAssets: [parseAssetUri('vt-asset://project/harbor/assets/ref.png')],
+    });
+    expect(
+      parseSandboxInboundMessage({
+        type: 'virtualism:regenerate-image',
+        requestId: 'regen-clear-refs',
+        targetUri: rootUri,
+        prompt: 'Empty pier',
+        actors: [],
+        referenceAssets: [],
+      }),
+    ).toEqual({
+      type: 'virtualism:regenerate-image',
+      requestId: 'regen-clear-refs',
+      targetUri: rootUri,
+      prompt: 'Empty pier',
+      actors: [],
+      referenceAssets: [],
+    });
+    expect(
+      parseSandboxInboundMessage({
+        type: 'virtualism:regenerate-image',
+        requestId: 'regen-bad-uri',
+        targetUri: 'https://example.com/nope.png',
+        prompt: 'Stormy pier',
+      }),
+    ).toBeUndefined();
+    expect(
+      parseSandboxInboundMessage({
+        type: 'virtualism:regenerate-image',
+        requestId: 'regen-empty',
+        targetUri: rootUri,
+        prompt: '   ',
+      }),
+    ).toBeUndefined();
+
+    // Execute inline bridge script to verify snap.generatedImages & window.Virtualism.regenerateImage promise round-trip
+    const scriptMatch = /<script>([\s\S]*?)<\/script>/.exec(srcDoc);
+    const bridgeCode = scriptMatch?.[1] ?? '';
+    const postedToParent: unknown[] = [];
+    const messageListeners: Array<(event: { data: unknown }) => void> = [];
+    const sandboxDoc = document.implementation.createHTMLDocument('regen-sandbox');
+    const fakeWin: {
+      Virtualism?: {
+        onState: (cb: (s: Record<string, unknown>) => void) => () => void;
+        assetUrl: (uri: string) => string;
+        generateImage: (input: Record<string, unknown>) => Promise<Record<string, unknown>>;
+        regenerateImage: (input: Record<string, unknown>) => Promise<Record<string, unknown>>;
+      };
+      addEventListener: (name: string, fn: (event: Record<string, unknown>) => void) => void;
+      parent: { postMessage: (payload: unknown, targetOrigin: string) => void };
+    } = {
+      addEventListener(name, fn) {
+        if (name === 'message') {
+          messageListeners.push(fn as (event: { data: unknown }) => void);
+        }
+      },
+      parent: {
+        postMessage(payload) {
+          postedToParent.push(payload);
+        },
+      },
+    };
+    new Function('window', 'document', bridgeCode)(fakeWin, sandboxDoc);
+
+    const receivedStates: Array<Record<string, unknown>> = [];
+    fakeWin.Virtualism?.onState((state) => receivedStates.push(state));
+    const sampleGeneratedImages = {
+      [rootUri]: {
+        rootUri,
+        uri: rootUri,
+        turn: 1,
+        prompt: 'Calm harbor pier',
+        aspectRatio: '16:9' as const,
+        label: 'Harbor CG',
+        regenCount: 0,
+      },
+    };
+    for (const listener of messageListeners) {
+      listener({
+        data: {
+          type: 'virtualism:state',
+          publicWorldState: {},
+          turn: 1,
+          actors: {},
+          turns: [],
+          generatedImages: sampleGeneratedImages,
+        },
+      });
+    }
+    expect(receivedStates[0]?.['generatedImages']).toEqual(sampleGeneratedImages);
+
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    try {
+      const genPromise = fakeWin.Virtualism?.generateImage({
+        prompt: 'Calm harbor pier',
+        aspectRatio: '16:9',
+      });
+      expect(setTimeoutSpy).not.toHaveBeenCalled();
+      expect(postedToParent).toHaveLength(1);
+      const genReqMsg = postedToParent[0] as {
+        type: string;
+        requestId: string;
+        prompt: string;
+      };
+      expect(genReqMsg.type).toBe('virtualism:generate-image');
+      expect(genReqMsg.prompt).toBe('Calm harbor pier');
+      for (const listener of messageListeners) {
+        listener({
+          data: {
+            type: 'virtualism:image-generated',
+            requestId: genReqMsg.requestId,
+            ok: true,
+            uri: rootUri,
+            resolvedUrl: 'data:image/png;base64,R0VO',
+          },
+        });
+      }
+      expect(await genPromise).toEqual({
+        uri: rootUri,
+        resolvedUrl: 'data:image/png;base64,R0VO',
+      });
+      expect(fakeWin.Virtualism?.assetUrl(rootUri)).toBe('data:image/png;base64,R0VO');
+
+      const refUri = parseAssetUri('vt-asset://project/harbor/assets/ref.png');
+      const regenPromise = fakeWin.Virtualism?.regenerateImage({
+        targetUri: rootUri,
+        turn: 1,
+        prompt: 'Stormy harbor pier',
+        negativePrompt: 'blurry',
+        aspectRatio: '4:3',
+        actors: [' elena ', 'marcus'],
+        referenceAssets: [refUri],
+      });
+      expect(setTimeoutSpy).not.toHaveBeenCalled();
+      expect(postedToParent).toHaveLength(2);
+      const reqMsg = postedToParent[1] as {
+        type: string;
+        requestId: string;
+        targetUri: string;
+        prompt: string;
+        actors?: string[];
+        referenceAssets?: string[];
+      };
+      expect(reqMsg.type).toBe('virtualism:regenerate-image');
+      expect(reqMsg.targetUri).toBe(rootUri);
+      expect(reqMsg.prompt).toBe('Stormy harbor pier');
+      expect(reqMsg.actors).toEqual(['elena', 'marcus']);
+      expect(reqMsg.referenceAssets).toEqual([refUri]);
+
+      for (const listener of messageListeners) {
+        listener({
+          data: {
+            type: 'virtualism:image-regenerated',
+            requestId: reqMsg.requestId,
+            ok: true,
+            rootUri,
+            previousUri: rootUri,
+            uri: nextUri,
+            resolvedUrl: 'data:image/png;base64,UkVHRU4=',
+            prompt: 'Stormy harbor pier',
+            negativePrompt: 'blurry',
+            aspectRatio: '4:3',
+            actors: ['elena', 'marcus'],
+            referenceAssets: [refUri],
+          },
+        });
+      }
+      expect(await regenPromise).toEqual({
+        rootUri,
+        previousUri: rootUri,
+        uri: nextUri,
+        resolvedUrl: 'data:image/png;base64,UkVHRU4=',
+        prompt: 'Stormy harbor pier',
+        negativePrompt: 'blurry',
+        aspectRatio: '4:3',
+        actors: ['elena', 'marcus'],
+        referenceAssets: [refUri],
+      });
+      expect(fakeWin.Virtualism?.assetUrl(nextUri)).toBe('data:image/png;base64,UkVHRU4=');
+
+      // Explicit empty actors/referenceAssets arrays are preserved on postMessage so callers can clear inherited refs
+      const clearPromise = fakeWin.Virtualism?.regenerateImage({
+        targetUri: nextUri,
+        prompt: 'Empty pier',
+        actors: [],
+        referenceAssets: [],
+      });
+      const clearMsg = postedToParent[2] as {
+        requestId: string;
+        actors?: string[];
+        referenceAssets?: string[];
+      };
+      expect(clearMsg.actors).toEqual([]);
+      expect(clearMsg.referenceAssets).toEqual([]);
+      for (const listener of messageListeners) {
+        listener({
+          data: {
+            type: 'virtualism:image-regenerated',
+            requestId: clearMsg.requestId,
+            ok: true,
+            rootUri,
+            previousUri: nextUri,
+            uri: nextUri,
+            resolvedUrl: 'data:image/png;base64,UkVHRU4=',
+            prompt: 'Empty pier',
+          },
+        });
+      }
+      await clearPromise;
+    } finally {
+      setTimeoutSpy.mockRestore();
+    }
+
+    // Host SandboxUiFrame round-trip: generatedImages forwarded + virtualism:regenerate-image hydrated & replied
+    const i18nCtrl = createTavernI18nService({ initialLocale: 'en-US' });
+    const disposeSlices = i18nCtrl.service.registerResources({
+      namespace: 'entities.sandbox-hud',
+      resources: { 'en-US': sandboxHudEnUs, 'zh-CN': sandboxHudZhCn },
+    });
+    try {
+      const hostRefUri = parseAssetUri('vt-asset://project/harbor/assets/ref.png');
+      const fetchStub = vi.fn(async () => makeTextResponse('REGENBYTES', 'image/png', 200));
+      const onRegenerateImage = vi.fn(async () => ({
+        rootUri,
+        uri: nextUri,
+        turn: 1,
+        prompt: 'Stormy harbor pier',
+        negativePrompt: 'blurry',
+        aspectRatio: '4:3' as const,
+        label: 'Harbor CG',
+        actors: ['elena'],
+        referenceAssets: [hostRefUri],
+        regenCount: 1,
+      }));
+
+      const view = render(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <SandboxUiFrame
+            surface={{ title: 'Stage', mode: 'stage', html: '<main>Stage</main>' }}
+            publicWorldState={{}}
+            turn={1}
+            actors={{}}
+            generatedImages={sampleGeneratedImages}
+            fetchImpl={fetchStub as unknown as typeof fetch}
+            onLocalAction={vi.fn()}
+            onSendPrompt={vi.fn()}
+            onRegenerateImage={onRegenerateImage}
+          />
+        </LocalizationProvider>,
+      );
+
+      const iframe = view.container.querySelector('iframe');
+      const posted: unknown[] = [];
+      const fakeIframeWin = { postMessage: (msg: unknown) => posted.push(msg) };
+      if (iframe !== null) {
+        Object.defineProperty(iframe, 'contentWindow', {
+          configurable: true,
+          value: fakeIframeWin,
+        });
+        fireEvent.load(iframe);
+      }
+      expect(posted).toContainEqual(
+        expect.objectContaining({
+          type: 'virtualism:state',
+          generatedImages: sampleGeneratedImages,
+        }),
+      );
+
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          source: fakeIframeWin as unknown as MessageEventSource,
+          data: {
+            type: 'virtualism:regenerate-image',
+            requestId: 'host-regen-1',
+            targetUri: rootUri,
+            turn: 1,
+            prompt: 'Stormy harbor pier',
+            negativePrompt: 'blurry',
+            aspectRatio: '4:3',
+            actors: ['elena'],
+            referenceAssets: [hostRefUri],
+          },
+        }),
+      );
+
+      await waitFor(() => {
+        expect(onRegenerateImage).toHaveBeenCalledWith({
+          targetUri: rootUri,
+          turn: 1,
+          prompt: 'Stormy harbor pier',
+          negativePrompt: 'blurry',
+          aspectRatio: '4:3',
+          actors: ['elena'],
+          referenceAssets: [hostRefUri],
+        });
+        expect(posted).toContainEqual({
+          type: 'virtualism:image-regenerated',
+          requestId: 'host-regen-1',
+          ok: true,
+          rootUri,
+          previousUri: rootUri,
+          uri: nextUri,
+          resolvedUrl: `data:image/png;base64,${btoa('REGENBYTES')}`,
+          prompt: 'Stormy harbor pier',
+          negativePrompt: 'blurry',
+          aspectRatio: '4:3',
+          label: 'Harbor CG',
+          actors: ['elena'],
+          referenceAssets: [hostRefUri],
+        });
+      });
+      view.unmount();
+
+      // When onRegenerateImage rejects -> replies ok: false with error message
+      const errView = render(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <SandboxUiFrame
+            surface={{ title: 'Stage', mode: 'stage', html: '<main>Stage</main>' }}
+            publicWorldState={{}}
+            turn={1}
+            actors={{}}
+            onLocalAction={vi.fn()}
+            onSendPrompt={vi.fn()}
+            onRegenerateImage={async () => {
+              throw new Error('IMAGE_GEN_UNAVAILABLE');
+            }}
+          />
+        </LocalizationProvider>,
+      );
+      const errIframe = errView.container.querySelector('iframe');
+      const errPosted: unknown[] = [];
+      const errFakeWin = { postMessage: (msg: unknown) => errPosted.push(msg) };
+      if (errIframe !== null) {
+        Object.defineProperty(errIframe, 'contentWindow', {
+          configurable: true,
+          value: errFakeWin,
+        });
+      }
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          source: errFakeWin as unknown as MessageEventSource,
+          data: {
+            type: 'virtualism:regenerate-image',
+            requestId: 'host-regen-fail',
+            targetUri: rootUri,
+            prompt: 'Stormy harbor pier',
+          },
+        }),
+      );
+      await waitFor(() => {
+        expect(errPosted).toContainEqual({
+          type: 'virtualism:image-regenerated',
+          requestId: 'host-regen-fail',
+          ok: false,
+          error: 'IMAGE_GEN_UNAVAILABLE',
+        });
+      });
+      errView.unmount();
+    } finally {
+      disposeSlices();
+      i18nCtrl.dispose();
+    }
+  });
+
+  it('encodes fetched binary assets asynchronously into exact data:<mime>;base64 URIs', async () => {
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0xff]);
+    const mockFetch = vi.fn<typeof fetch>(
+      async () =>
+        new Response(pngBytes, { status: 200, headers: { 'Content-Type': 'IMAGE/PNG; q=1' } }),
+    );
+    const pending = fetchAssetAsDataUri(`cas://sha256/${SHA_B}`, { fetchImpl: mockFetch });
+    expect(pending).toBeInstanceOf(Promise);
+    const expectedBase64 = btoa(String.fromCharCode(...pngBytes));
+    expect(await pending).toBe(`data:image/png;base64,${expectedBase64}`);
+
+    const emptyFetch = vi.fn<typeof fetch>(
+      async () =>
+        new Response(new Uint8Array(0), { status: 200, headers: { 'Content-Type': 'image/gif' } }),
+    );
+    expect(await fetchAssetAsDataUri(SHA_A, { fetchImpl: emptyFetch })).toBe(
+      'data:image/gif;base64,',
+    );
+  });
+
+  it('shows a non-blocking loading overlay over the mounted iframe until the srcDoc document loads', () => {
+    const i18nCtrl = createTavernI18nService({ initialLocale: 'zh-CN' });
+    const disposeSlices = i18nCtrl.service.registerResources({
+      namespace: 'entities.sandbox-hud',
+      resources: { 'en-US': sandboxHudEnUs, 'zh-CN': sandboxHudZhCn },
+    });
+
+    const renderFrame = (html: string) => (
+      <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+        <SandboxUiFrame
+          surface={{ mode: 'stage', html }}
+          publicWorldState={{}}
+          turn={0}
+          actors={{}}
+          onLocalAction={vi.fn()}
+          onSendPrompt={vi.fn()}
+        />
+      </LocalizationProvider>
+    );
+
+    try {
+      const { container, rerender } = render(renderFrame('<main>Heavy Stage</main>'));
+      const iframe = container.querySelector('iframe');
+      expect(iframe).not.toBeNull();
+      const overlay = container.querySelector('[data-sandbox-loading-overlay="true"]');
+      expect(overlay).not.toBeNull();
+      expect(overlay?.className).toContain('pointer-events-none');
+      expect(overlay?.getAttribute('aria-live')).toBe('polite');
+      expect(overlay?.textContent).toContain('正在加载交互界面');
+
+      if (iframe !== null) {
+        fireEvent.load(iframe);
+      }
+      expect(container.querySelector('[data-sandbox-loading-overlay="true"]')).toBeNull();
+
+      // A new srcDoc revision reloads the document, so the overlay returns until it loads again.
+      rerender(renderFrame('<main>Heavy Stage v2</main>'));
+      expect(container.querySelector('iframe')).toBe(iframe);
+      expect(container.querySelector('[data-sandbox-loading-overlay="true"]')).not.toBeNull();
+      if (iframe !== null) {
+        fireEvent.load(iframe);
+      }
+      expect(container.querySelector('[data-sandbox-loading-overlay="true"]')).toBeNull();
     } finally {
       disposeSlices();
       i18nCtrl.dispose();

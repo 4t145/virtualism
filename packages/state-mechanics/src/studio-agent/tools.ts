@@ -92,6 +92,14 @@ const HARD_READ_MAX_LINES = 800;
 const MAX_DIFF_PREVIEW_CHARS = 4_000;
 const MAX_GREP_MATCHES = 100;
 
+export interface StudioBeforeWorkspaceMutationInput {
+  readonly agent?: Agent;
+  readonly scope: WorkspaceScope;
+  readonly ownerId: LayerId;
+  readonly toolName: StudioToolName;
+  readonly signal: AbortSignal;
+}
+
 export interface StudioToolsDeps {
   readonly assets: VirtualismAssetsServiceFace;
   readonly prompts: VirtualismPromptsService;
@@ -99,6 +107,9 @@ export interface StudioToolsDeps {
   readonly imageGen?: VirtualismImageGenFace;
   readonly getImageGen?: () => VirtualismImageGenFace | undefined;
   readonly getAttachments?: () => unknown;
+  readonly onBeforeWorkspaceMutation?: (
+    input: Readonly<StudioBeforeWorkspaceMutationInput>,
+  ) => Promise<void>;
 }
 
 export interface StudioToolsBundle {
@@ -541,6 +552,25 @@ function assertWritableWorkspaceUnit(target: ResolvedWorkspaceUnitTarget): void 
       `Built-in standard library module "${target.ownerId}" is read-only. Override its sections or triggers inside your project instead.`,
     );
   }
+}
+
+async function notifyBeforeWorkspaceMutation(
+  deps: Readonly<StudioToolsDeps>,
+  exec: Readonly<{ readonly agent?: Agent; readonly signal: AbortSignal }>,
+  target: Readonly<ResolvedWorkspaceUnitTarget>,
+  toolName: StudioToolName,
+): Promise<void> {
+  if (deps.onBeforeWorkspaceMutation === undefined) {
+    return;
+  }
+  await deps.onBeforeWorkspaceMutation({
+    ...(exec.agent !== undefined ? { agent: exec.agent } : {}),
+    scope: target.scope,
+    ownerId: target.ownerId,
+    toolName,
+    signal: exec.signal,
+  });
+  exec.signal.throwIfAborted();
 }
 
 function assertWorkspaceApiSupported(
@@ -1111,6 +1141,8 @@ export function createStudioTools(deps: Readonly<StudioToolsDeps>): StudioToolsB
           );
         }
 
+        await notifyBeforeWorkspaceMutation(deps, exec, target, STUDIO_WRITE_FILE_TOOL_NAME);
+
         const writeRes = await deps.assets.writeWorkspaceTextFile(
           {
             scope: target.scope,
@@ -1325,6 +1357,8 @@ export function createStudioTools(deps: Readonly<StudioToolsDeps>): StudioToolsB
           }
         }
 
+        await notifyBeforeWorkspaceMutation(deps, exec, target, STUDIO_EDIT_FILE_TOOL_NAME);
+
         const writeRes = await deps.assets.writeWorkspaceTextFile(
           {
             scope: target.scope,
@@ -1412,6 +1446,8 @@ export function createStudioTools(deps: Readonly<StudioToolsDeps>): StudioToolsB
         }
         assertWritableWorkspaceUnit(src);
 
+        await notifyBeforeWorkspaceMutation(deps, exec, src, STUDIO_MOVE_FILE_TOOL_NAME);
+
         const res = await deps.assets.moveWorkspaceEntry(
           {
             scope: src.scope,
@@ -1459,6 +1495,8 @@ export function createStudioTools(deps: Readonly<StudioToolsDeps>): StudioToolsB
           return formatErrorResponse('MISSING_FILE_PATH', 'File path is required');
         }
         assertWritableWorkspaceUnit(target);
+
+        await notifyBeforeWorkspaceMutation(deps, exec, target, STUDIO_DELETE_FILE_TOOL_NAME);
 
         const res = await deps.assets.deleteWorkspaceEntry(
           target.scope,
@@ -2228,6 +2266,15 @@ export function createStudioTools(deps: Readonly<StudioToolsDeps>): StudioToolsB
           args.routeId !== undefined && args.routeId.trim().length > 0
             ? args.routeId.trim()
             : undefined;
+
+        if (targetUnit !== undefined) {
+          await notifyBeforeWorkspaceMutation(
+            deps,
+            exec,
+            targetUnit,
+            STUDIO_GENERATE_IMAGE_TOOL_NAME,
+          );
+        }
 
         const result = await imageGen.generate(
           {

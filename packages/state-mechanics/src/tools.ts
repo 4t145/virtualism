@@ -14,7 +14,6 @@ import type { VirtualismPromptsService } from '@virtualism/prompt-composer';
 import {
   type A2UIProtocolMessage,
   type A2UISurfaceSnapshot,
-  type AssetUri,
   a2uiProtocolMessageSchema,
   applyA2UIMessages,
   BUILTIN_CAPABILITY_IDS,
@@ -27,11 +26,8 @@ import {
   type JsonObject,
   type JsonValue,
   jsonObjectSchema,
-  layerIdSchema,
-  MAX_IMAGE_GEN_REFERENCE_ASSETS,
   mergeWorldState,
   PLUGIN_RECORD_TYPES,
-  parseAssetUri,
   parseLayerId,
   readImageGenCapability,
   type SandboxMechanicScriptDef,
@@ -47,6 +43,8 @@ import {
   type SandboxPermissionsReader,
   SandboxScriptRunner,
 } from './sandbox.ts';
+import { resolveImageReferenceAssets } from './tools/image-refs.ts';
+import { buildStateMergeParameterSpec } from './tools/state-merge-schema.ts';
 import {
   type CommitToolOutputValue,
   type GenerateImageToolOutputValue,
@@ -55,6 +53,8 @@ import {
   renderGenerateImageToolXml,
   renderResolveMechanicXml,
 } from './tools/xml-output.ts';
+
+export { buildStateMergeParameterSpec } from './tools/state-merge-schema.ts';
 
 export const MAX_EMPTY_PROSE_CONTINUATIONS = 1;
 
@@ -413,7 +413,10 @@ const RENDER_A2UI_OUTPUT_SPEC = {
  * - Scenarios without `enableGenerativeA2UI` receive the pure `stateMerge`-only schema with zero A2UI exposure.
  */
 export function createVirtualismTools(deps: Readonly<VirtualismToolsDeps>): VirtualismToolsBundle {
-  const emptyProseContinuations = new WeakMap<Session, { turn: number; count: number }>();
+  const emptyProseContinuations = new WeakMap<
+    Session,
+    { readonly turn: number; readonly continuedSteps: ReadonlySet<number> }
+  >();
   const turnImageCounts = new WeakMap<Session, { turn: number; count: number }>();
   const scopedCommitToolCache = new WeakMap<object, ToolDefinition>();
   const sandboxRunner = deps.sandboxRunner ?? new SandboxScriptRunner();
@@ -518,18 +521,25 @@ export function createVirtualismTools(deps: Readonly<VirtualismToolsDeps>): Virt
     }
 
     const prevCont = emptyProseContinuations.get(session);
-    const continuationCount = prevCont?.turn === openTurn ? prevCont.count : 0;
+    const continuedSteps =
+      prevCont?.turn === openTurn ? prevCont.continuedSteps : new Set<number>();
+    const alreadyContinuedThisStep = continuedSteps.has(openStep);
+    const budgetExhausted =
+      !alreadyContinuedThisStep && continuedSteps.size >= MAX_EMPTY_PROSE_CONTINUATIONS;
 
     // 2. Visible narrative prose present OR empty-prose continuation budget exhausted -> Yield!
-    if (inspection.hasVisibleProse || continuationCount >= MAX_EMPTY_PROSE_CONTINUATIONS) {
-      if (hasOpenStep && tracker.activeTails.length > 0) {
+    if (inspection.hasVisibleProse || budgetExhausted) {
+      const latestTracker = deps.prompts.tailTrackerStateOf(session);
+      if (hasOpenStep && latestTracker.activeTails.length > 0) {
         deps.prompts.elideEphemeralTailsInOpenStep(session, {
           beforeTurnExclusive: openTurn + 1,
           openTurn,
           openStep,
         });
       }
-      emptyProseContinuations.delete(session);
+      if (inspection.hasVisibleProse) {
+        emptyProseContinuations.delete(session);
+      }
       exec.concludeTurn();
       return {
         ok: true,
@@ -537,11 +547,16 @@ export function createVirtualismTools(deps: Readonly<VirtualismToolsDeps>): Virt
       };
     }
 
-    // 3. First empty-prose commit in this turn: keep merged state and wake model to write prose.
-    emptyProseContinuations.set(session, {
-      turn: openTurn,
-      count: continuationCount + 1,
-    });
+    // 3. First empty-prose continuation step in this turn (or parallel commit in the same step):
+    // keep merged state and wake model to write narrative prose.
+    if (!alreadyContinuedThisStep) {
+      const nextContinuedSteps = new Set(continuedSteps);
+      nextContinuedSteps.add(openStep);
+      emptyProseContinuations.set(session, {
+        turn: openTurn,
+        continuedSteps: nextContinuedSteps,
+      });
+    }
     return {
       ok: true,
       ...(deltaApplied !== undefined ? { updatedKeys: Object.keys(deltaApplied) } : {}),
@@ -551,27 +566,45 @@ export function createVirtualismTools(deps: Readonly<VirtualismToolsDeps>): Virt
     };
   }
 
-  function buildCommitTurnEffectsTool(stateMergeDescription: string): ToolDefinition {
-    return defineTool({
-      name: COMMIT_TURN_EFFECTS_TOOL_NAME,
-      description: COMMIT_TURN_EFFECTS_DESCRIPTION,
-      parameters: {
-        stateMerge: {
-          ...STATE_MERGE_PARAMETER_SPEC,
-          description: stateMergeDescription,
-          required: true,
-        },
+  const commitTurnEffectsTool = defineTool({
+    name: COMMIT_TURN_EFFECTS_TOOL_NAME,
+    description: COMMIT_TURN_EFFECTS_DESCRIPTION,
+    parameters: {
+      stateMerge: {
+        ...STATE_MERGE_PARAMETER_SPEC,
+        required: true,
       },
-      output: COMMIT_STATE_OUTPUT_SPEC,
-      execute(args, exec) {
-        return executeCommitTurnEffects({ stateMerge: args.stateMerge }, exec, {
-          allowA2UI: false,
-        });
-      },
-    });
-  }
+    },
+    output: COMMIT_STATE_OUTPUT_SPEC,
+    execute(args, exec) {
+      return executeCommitTurnEffects({ stateMerge: args.stateMerge }, exec, {
+        allowA2UI: false,
+      });
+    },
+  });
 
-  const commitTurnEffectsTool = buildCommitTurnEffectsTool(STATE_MERGE_PARAMETER_SPEC.description);
+  function buildScopedCommitTurnEffectsTool(
+    stateMergeSpec: Record<string, unknown>,
+  ): ToolDefinition {
+    // Emit full JSON Schema (including `anyOf` for `$delta`/deletions and schema-valued
+    // `additionalProperties` for keyed collections) directly on the wire schema while reusing
+    // `commitTurnEffectsTool`'s validated output contract and top-level `stateMerge` validation.
+    return {
+      name: commitTurnEffectsTool.name,
+      description: commitTurnEffectsTool.description,
+      parameters: {
+        type: 'object',
+        properties: {
+          stateMerge: stateMergeSpec,
+        },
+        required: ['stateMerge'],
+      },
+      output: commitTurnEffectsTool.output,
+      execute(args, exec) {
+        return commitTurnEffectsTool.execute(args, exec);
+      },
+    };
+  }
 
   function resolveCommitToolForScope(scope: ToolViewerScope): ToolDefinition {
     if (!isAgentScope(scope)) {
@@ -590,12 +623,20 @@ export function createVirtualismTools(deps: Readonly<VirtualismToolsDeps>): Virt
       lock.mergedStateContract,
       lock.initialWorldState,
     );
+    const stateMergeDescription =
+      schemaSummary.length > 0
+        ? `${STATE_MERGE_PARAMETER_SPEC.description}\nActive public state schema for this session: ${schemaSummary}`
+        : STATE_MERGE_PARAMETER_SPEC.description;
+    const stateMergeSpec = buildStateMergeParameterSpec(
+      lock.mergedStateContract,
+      lock.initialWorldState,
+      stateMergeDescription,
+    );
+    const hasStructuredProperties = Object.hasOwn(stateMergeSpec, 'properties');
     const scopedTool =
-      schemaSummary.length === 0
+      schemaSummary.length === 0 && !hasStructuredProperties
         ? commitTurnEffectsTool
-        : buildCommitTurnEffectsTool(
-            `${STATE_MERGE_PARAMETER_SPEC.description}\nActive public state schema for this session: ${schemaSummary}`,
-          );
+        : buildScopedCommitTurnEffectsTool(stateMergeSpec);
     scopedCommitToolCache.set(lock, scopedTool);
     return scopedTool;
   }
@@ -832,7 +873,7 @@ export function createVirtualismTools(deps: Readonly<VirtualismToolsDeps>): Virt
         type: 'array',
         items: { type: 'string' },
         description:
-          'Optional list of up to 4 existing cas://sha256/<64-hex> URIs to keep character or style visual consistency.',
+          'Optional list of up to 4 existing asset URIs (vt-asset://... project assets or cas://sha256/<64-hex> runtime assets) to keep character or style visual consistency.',
       },
       label: {
         type: 'string',
@@ -941,75 +982,20 @@ export function createVirtualismTools(deps: Readonly<VirtualismToolsDeps>): Virt
         aspectRatio = parsedRatio.data;
       }
 
-      const explicitRefs: AssetUri[] = [];
-      if (args.referenceAssets !== undefined && args.referenceAssets.length > 0) {
-        if (args.referenceAssets.length > MAX_IMAGE_GEN_REFERENCE_ASSETS) {
-          return {
-            ok: false,
-            status: 'error',
-            code: 'TOO_MANY_REFERENCE_ASSETS',
-            message: `At most ${MAX_IMAGE_GEN_REFERENCE_ASSETS} reference assets may be supplied.`,
-          };
-        }
-        for (const rawRef of args.referenceAssets) {
-          try {
-            explicitRefs.push(parseAssetUri(rawRef));
-          } catch (err: unknown) {
-            return {
-              ok: false,
-              status: 'error',
-              code: 'INVALID_REFERENCE_ASSET',
-              message: err instanceof Error ? err.message : String(err),
-            };
-          }
-        }
+      const resolvedRefs = resolveImageReferenceAssets({
+        ...(args.actors !== undefined ? { actors: args.actors } : {}),
+        ...(args.referenceAssets !== undefined ? { referenceAssets: args.referenceAssets } : {}),
+        ...(scenarioLock !== null ? { characterSnapshots: scenarioLock.characterSnapshots } : {}),
+      });
+      if (!resolvedRefs.ok) {
+        return {
+          ok: false,
+          status: 'error',
+          code: resolvedRefs.code,
+          message: resolvedRefs.message,
+        };
       }
-
-      const actorRefs: AssetUri[] = [];
-      if (args.actors !== undefined && args.actors.length > 0 && scenarioLock !== null) {
-        const rosterEntries = Object.values(scenarioLock.characterSnapshots);
-        for (const rawActorQuery of args.actors) {
-          const trimmed = rawActorQuery.trim();
-          if (trimmed.length === 0) {
-            continue;
-          }
-          const colonIdx = trimmed.indexOf(':');
-          const actorNeedle = (colonIdx >= 0 ? trimmed.slice(0, colonIdx) : trimmed).trim();
-          const spriteKey = colonIdx >= 0 ? trimmed.slice(colonIdx + 1).trim() : '';
-          const lowerNeedle = actorNeedle.toLowerCase();
-
-          const matched =
-            rosterEntries.find((entry) => entry.id === actorNeedle) ??
-            rosterEntries.find(
-              (entry) =>
-                entry.name.trim().toLowerCase() === lowerNeedle ||
-                entry.aliases?.some((alias) => alias.trim().toLowerCase() === lowerNeedle) === true,
-            );
-          if (matched === undefined) {
-            continue;
-          }
-
-          let candidateUri: AssetUri | undefined =
-            spriteKey.length > 0 ? matched.presentation.sprites?.[spriteKey] : undefined;
-          if (candidateUri === undefined) {
-            candidateUri = matched.presentation.avatar;
-          }
-          if (candidateUri === undefined && matched.presentation.sprites !== undefined) {
-            const firstSpriteKey = Object.keys(matched.presentation.sprites).sort()[0];
-            if (firstSpriteKey !== undefined) {
-              candidateUri = matched.presentation.sprites[firstSpriteKey];
-            }
-          }
-          if (candidateUri !== undefined) {
-            actorRefs.push(candidateUri);
-          }
-        }
-      }
-
-      const mergedRefSet = new Set<AssetUri>([...actorRefs, ...explicitRefs]);
-      const combinedRefs = [...mergedRefSet].slice(0, MAX_IMAGE_GEN_REFERENCE_ASSETS);
-      const parsedRefs: readonly AssetUri[] | undefined =
-        combinedRefs.length > 0 ? combinedRefs : undefined;
+      const parsedRefs = resolvedRefs.referenceAssets;
 
       const finalPrompt =
         imageGenCap.stylePrompt !== undefined
@@ -1022,9 +1008,8 @@ export function createVirtualismTools(deps: Readonly<VirtualismToolsDeps>): Virt
       const cleanLabel =
         args.label !== undefined && args.label.trim().length > 0 ? args.label.trim() : undefined;
 
-      const parsedProjectId =
-        scenarioLock !== null ? layerIdSchema.safeParse(scenarioLock.scenarioId) : undefined;
-
+      // Intentionally omit `projectId`: live story-turn CGs are runtime session artifacts that
+      // persist to durable CAS (`cas://sha256/...`) rather than mutating authored project `assets/`.
       try {
         const output = await imageGen.generate(
           {
@@ -1035,7 +1020,6 @@ export function createVirtualismTools(deps: Readonly<VirtualismToolsDeps>): Virt
             ...(imageGenCap.routeId !== undefined ? { routeId: imageGenCap.routeId } : {}),
             ...(cleanLabel !== undefined ? { label: cleanLabel } : {}),
             tags: ['story-cg'],
-            ...(parsedProjectId?.success === true ? { projectId: parsedProjectId.data } : {}),
           },
           exec.signal,
         );

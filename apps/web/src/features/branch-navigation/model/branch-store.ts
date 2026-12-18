@@ -35,7 +35,7 @@ export interface BranchNavigationStore extends ObservableSnapshot<BranchNavigati
 
 export interface CreateBranchNavigationStoreOptions {
   readonly api: BranchRpcAdapter;
-  readonly onSwitchSession?: (sessionId: SessionId) => void;
+  readonly onSwitchSession?: (sessionId: SessionId, sourceSessionId?: SessionId) => void;
 }
 
 /**
@@ -51,9 +51,28 @@ export function createBranchNavigationStore(
   };
   const store = createObservableStore<BranchNavigationSnapshot>(initialSnapshot);
 
-  const patchTurn = (turn: number, updater: (prev: TurnBranchEntry) => TurnBranchEntry): void => {
+  const pruneAfterTurn = (
+    byTurn: Readonly<Record<number, TurnBranchEntry>>,
+    maxTurn: number,
+  ): Record<number, TurnBranchEntry> => {
+    const next: Record<number, TurnBranchEntry> = {};
+    for (const [key, value] of Object.entries(byTurn)) {
+      const turnNumber = Number(key);
+      if (turnNumber <= maxTurn) {
+        next[turnNumber] = value;
+      }
+    }
+    return next;
+  };
+
+  const patchTurn = (
+    turn: number,
+    updater: (prev: TurnBranchEntry) => TurnBranchEntry,
+    pruneLaterTurns = false,
+  ): void => {
     const snap = store.getSnapshot();
-    const existing: TurnBranchEntry = snap.byTurn[turn] ?? {
+    const baseByTurn = pruneLaterTurns ? pruneAfterTurn(snap.byTurn, turn) : snap.byTurn;
+    const existing: TurnBranchEntry = baseByTurn[turn] ?? {
       turn,
       activeIndex: 0,
       siblings: [],
@@ -62,7 +81,7 @@ export function createBranchNavigationStore(
     const nextEntry = updater(existing);
     store.set({
       byTurn: {
-        ...snap.byTurn,
+        ...baseByTurn,
         [turn]: nextEntry,
       },
       revision: snap.revision + 1,
@@ -119,15 +138,20 @@ export function createBranchNavigationStore(
       if (nextIndex < 0 || nextIndex >= entry.siblings.length) {
         return undefined;
       }
+      const source = entry.siblings[entry.activeIndex];
       const target = entry.siblings[nextIndex];
       if (target === undefined) {
         return undefined;
       }
-      patchTurn(turn, (prev) => ({
-        ...prev,
-        activeIndex: nextIndex,
-      }));
-      options.onSwitchSession?.(target.sessionId);
+      patchTurn(
+        turn,
+        (prev) => ({
+          ...prev,
+          activeIndex: nextIndex,
+        }),
+        true,
+      );
+      options.onSwitchSession?.(target.sessionId, source?.sessionId);
       return target.sessionId;
     },
 
@@ -153,7 +177,8 @@ export function createBranchNavigationStore(
 
       const childSessionId = res.value.sessionId;
       await loadSiblings(childSessionId, turn, signal);
-      options.onSwitchSession?.(childSessionId);
+      patchTurn(turn, (prev) => prev, true);
+      options.onSwitchSession?.(childSessionId, sessionId);
       return childSessionId;
     },
 
@@ -184,7 +209,8 @@ export function createBranchNavigationStore(
 
       const childSessionId = res.value.sessionId;
       await loadSiblings(childSessionId, turn, signal);
-      options.onSwitchSession?.(childSessionId);
+      patchTurn(turn, (prev) => prev, true);
+      options.onSwitchSession?.(childSessionId, sessionId);
       return childSessionId;
     },
 

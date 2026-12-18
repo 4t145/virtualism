@@ -2,11 +2,11 @@ import { useLocalization } from '@fluent/react';
 import {
   type FoldedLayerComposition,
   formatFileMention,
-  type LayerId,
   type SandboxUiSurfaceDef,
   type WorkspaceDiagnostic,
   type WorkspaceEntryNode,
   type WorkspaceFileRole,
+  type WorkspaceRelPath,
 } from '@virtualism/shared';
 import {
   AlertTriangle,
@@ -28,16 +28,19 @@ import {
   Image as ImageIcon,
   ImagePlus,
   Loader2,
+  Pencil,
   RefreshCw,
   Sparkles,
   Trash2,
   User,
+  X,
   Zap,
 } from 'lucide-react';
 import {
   type ChangeEvent,
   type KeyboardEvent,
   useCallback,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -46,7 +49,12 @@ import {
 import { formatFluentAttribute, formatFluentMessage } from '../../../shared/i18n.ts';
 import { resolveCasAssetUrl } from '../../../shared/rpc-client.ts';
 import { Badge, Button, cn, Input } from '../../../shared/ui.ts';
-import type { WorkspaceFilesStore } from '../model/workspace-files-store.ts';
+import { planAssetUploadPaths } from '../model/asset-uploads.ts';
+import { resolveTreeEntryShortcut } from '../model/tree-shortcuts.ts';
+import {
+  isProtectedWorkspaceEntryPath,
+  type WorkspaceFilesStore,
+} from '../model/workspace-files-store.ts';
 import { AiReferenceButton } from './ai-reference-button.tsx';
 import { SandboxPreviewWorkbench } from './sandbox-preview-workbench.tsx';
 
@@ -98,14 +106,31 @@ function renderRoleIcon(role: WorkspaceFileRole) {
   }
 }
 
+interface RenameTarget {
+  readonly relPath: WorkspaceRelPath;
+  readonly draft: string;
+}
+
+/** Focuses an inline rename input once, pre-selecting the file stem (extension excluded). */
+function focusRenameInputStem(input: HTMLInputElement | null): void {
+  if (input === null || input.ownerDocument.activeElement === input) {
+    return;
+  }
+  input.focus();
+  const dotIndex = input.value.lastIndexOf('.');
+  input.setSelectionRange(0, dotIndex > 0 ? dotIndex : input.value.length);
+}
+
 export interface WorkspaceFileTreePaneProps {
   readonly filesStore: WorkspaceFilesStore;
+  readonly onBeforeDeleteEntry?: () => Promise<void>;
   readonly onOpenImageGen?: () => void;
   readonly onReferenceInAiChat?: (mention: string) => void;
 }
 
 export function WorkspaceFileTreePane({
   filesStore,
+  onBeforeDeleteEntry,
   onOpenImageGen,
   onReferenceInAiChat,
 }: WorkspaceFileTreePaneProps) {
@@ -119,7 +144,47 @@ export function WorkspaceFileTreePane({
   const [collapsedDirs, setCollapsedDirs] = useState<ReadonlySet<string>>(() => new Set());
   const [createMode, setCreateMode] = useState<'file' | 'folder' | null>(null);
   const [newPathInput, setNewPathInput] = useState('');
+  const [pendingDeletePath, setPendingDeletePath] = useState<WorkspaceRelPath | null>(null);
+  const [deletingPath, setDeletingPath] = useState<WorkspaceRelPath | null>(null);
+  const [renameTarget, setRenameTarget] = useState<RenameTarget | null>(null);
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    setPendingDeletePath(null);
+    setRenameTarget(null);
+  }, [snap.scope, snap.ownerId]);
+
+  useEffect(() => {
+    if (pendingDeletePath === null || deletingPath !== null) {
+      return undefined;
+    }
+    const handleKeyDown = (event: globalThis.KeyboardEvent): void => {
+      if (event.key === 'Escape') {
+        setPendingDeletePath(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [pendingDeletePath, deletingPath]);
+
+  const handleConfirmDelete = useCallback(
+    async (relPath: WorkspaceRelPath): Promise<void> => {
+      if (deletingPath !== null) {
+        return;
+      }
+      setDeletingPath(relPath);
+      try {
+        await onBeforeDeleteEntry?.();
+        await filesStore.deleteEntry(relPath);
+      } finally {
+        setDeletingPath((prev) => (prev === relPath ? null : prev));
+        setPendingDeletePath((prev) => (prev === relPath ? null : prev));
+      }
+    },
+    [deletingPath, onBeforeDeleteEntry, filesStore],
+  );
 
   const toggleDir = useCallback((relPath: string): void => {
     setCollapsedDirs((prev) => {
@@ -149,102 +214,381 @@ export function WorkspaceFileTreePane({
   };
 
   const handleUploadChange = async (event: ChangeEvent<HTMLInputElement>): Promise<void> => {
-    const file = event.target.files?.[0];
+    const files = event.target.files !== null ? Array.from(event.target.files) : [];
     event.target.value = '';
-    if (file === undefined) {
+    const targetPaths = planAssetUploadPaths(files.map((file) => file.name));
+    for (const [index, file] of files.entries()) {
+      const targetPath = targetPaths[index];
+      if (targetPath === undefined) {
+        continue;
+      }
+      const base64 = await encodeBrowserFileToBase64(file);
+      await filesStore.uploadBinaryFile(targetPath, base64, file.type);
+    }
+  };
+
+  const startRename = (node: WorkspaceEntryNode): void => {
+    setPendingDeletePath(null);
+    setRenameTarget({ relPath: node.relPath, draft: node.name });
+  };
+
+  const handleSubmitRename = async (): Promise<void> => {
+    if (renameTarget === null) {
       return;
     }
-    const cleanName =
-      file.name.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'asset.png';
-    const base64 = await encodeBrowserFileToBase64(file);
-    await filesStore.uploadBinaryFile(`assets/uploads/${cleanName}`, base64, file.type);
+    const nextName = renameTarget.draft.trim();
+    const slashIndex = renameTarget.relPath.lastIndexOf('/');
+    const parentPrefix = slashIndex >= 0 ? renameTarget.relPath.slice(0, slashIndex + 1) : '';
+    const nextPath = `${parentPrefix}${nextName}`;
+    if (nextName.length === 0 || nextPath === renameTarget.relPath) {
+      setRenameTarget(null);
+      return;
+    }
+    const fromPath = renameTarget.relPath;
+    if (await filesStore.renameEntry(fromPath, nextPath)) {
+      setRenameTarget((prev) => (prev?.relPath === fromPath ? null : prev));
+    }
   };
+
+  const handleRowKeyDown = (event: KeyboardEvent<HTMLElement>, node: WorkspaceEntryNode): void => {
+    if (isProtectedWorkspaceEntryPath(node.relPath) || deletingPath !== null) {
+      return;
+    }
+    const shortcut = resolveTreeEntryShortcut(event);
+    if (shortcut === null) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    if (shortcut === 'delete') {
+      setRenameTarget(null);
+      setPendingDeletePath(node.relPath);
+    } else {
+      startRename(node);
+    }
+  };
+
+  const renderRenameInput = (node: WorkspaceEntryNode) => (
+    <Input
+      ref={focusRenameInputStem}
+      data-workspace-rename-input={node.relPath}
+      value={renameTarget?.draft ?? node.name}
+      onChange={(e) => {
+        const draft = e.target.value;
+        setRenameTarget((prev) => (prev?.relPath === node.relPath ? { ...prev, draft } : prev));
+      }}
+      onKeyDown={(e) => {
+        e.stopPropagation();
+        if (e.nativeEvent.isComposing) {
+          return;
+        }
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          void handleSubmitRename();
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          setRenameTarget(null);
+        }
+      }}
+      onBlur={() => {
+        setRenameTarget((prev) => (prev?.relPath === node.relPath ? null : prev));
+      }}
+      aria-label={formatFluentAttribute(l10n, 'lanes-ws-rename-input', 'aria-label', {
+        path: node.relPath,
+      })}
+      className="h-6 min-w-0 flex-1 px-1.5 font-mono text-[11px]"
+    />
+  );
+
+  const renderRenameButton = (node: WorkspaceEntryNode) => (
+    <button
+      type="button"
+      data-workspace-rename-entry={node.relPath}
+      aria-label={formatFluentAttribute(l10n, 'lanes-ws-rename-entry-aria', 'aria-label', {
+        path: node.relPath,
+      })}
+      title={formatFluentAttribute(l10n, 'lanes-ws-rename-entry-aria', 'title', {
+        path: node.relPath,
+      })}
+      onClick={(e) => {
+        e.stopPropagation();
+        startRename(node);
+      }}
+      className="inline-flex h-5 w-5 items-center justify-center rounded text-fg-muted transition-colors hover:bg-surface-canvas hover:text-fg-primary cursor-pointer"
+    >
+      <Pencil className="h-3 w-3" aria-hidden="true" />
+    </button>
+  );
 
   const renderNode = (node: WorkspaceEntryNode, depth: number) => {
     const indentPx = 8 + depth * 12;
+    const canDelete = !isProtectedWorkspaceEntryPath(node.relPath);
+    const isArmed = pendingDeletePath === node.relPath;
+    const isDeleting = deletingPath === node.relPath;
+    const isRenaming = renameTarget?.relPath === node.relPath;
+
     if (node.kind === 'directory') {
       const collapsed = collapsedDirs.has(node.relPath);
       return (
         <div key={node.relPath}>
-          <button
-            type="button"
-            data-workspace-dir-row={node.relPath}
-            onClick={() => toggleDir(node.relPath)}
+          <section
+            aria-label={node.relPath}
+            data-workspace-dir-entry={node.relPath}
             style={{ paddingLeft: `${indentPx}px` }}
-            className="flex w-full items-center gap-1.5 rounded-md py-1 pr-2 text-left text-xs font-medium text-fg-secondary transition-colors hover:bg-surface-elevated hover:text-fg-primary cursor-pointer"
+            onKeyDown={(e) => handleRowKeyDown(e, node)}
+            className={cn(
+              'group flex items-center justify-between gap-1 rounded-md py-1 pr-1.5 text-xs font-medium transition-colors',
+              isArmed
+                ? 'bg-status-danger/10 text-fg-primary ring-1 ring-inset ring-status-danger/30'
+                : 'text-fg-secondary hover:bg-surface-elevated hover:text-fg-primary',
+            )}
           >
-            {collapsed ? (
-              <ChevronRight className="h-3 w-3 shrink-0 text-fg-muted" aria-hidden="true" />
+            {isRenaming ? (
+              renderRenameInput(node)
             ) : (
-              <ChevronDown className="h-3 w-3 shrink-0 text-fg-muted" aria-hidden="true" />
+              <button
+                type="button"
+                data-workspace-dir-row={node.relPath}
+                onClick={() => toggleDir(node.relPath)}
+                className="flex min-w-0 flex-1 items-center gap-1.5 text-left cursor-pointer"
+              >
+                {collapsed ? (
+                  <ChevronRight className="h-3 w-3 shrink-0 text-fg-muted" aria-hidden="true" />
+                ) : (
+                  <ChevronDown className="h-3 w-3 shrink-0 text-fg-muted" aria-hidden="true" />
+                )}
+                {collapsed ? (
+                  <Folder className="h-3.5 w-3.5 shrink-0 text-accent-primary" aria-hidden="true" />
+                ) : (
+                  <FolderOpen
+                    className="h-3.5 w-3.5 shrink-0 text-accent-primary"
+                    aria-hidden="true"
+                  />
+                )}
+                <span className="min-w-0 flex-1 truncate">{node.name}</span>
+              </button>
             )}
-            {collapsed ? (
-              <Folder className="h-3.5 w-3.5 shrink-0 text-accent-primary" aria-hidden="true" />
-            ) : (
-              <FolderOpen className="h-3.5 w-3.5 shrink-0 text-accent-primary" aria-hidden="true" />
+
+            {canDelete && !isRenaming && (
+              <div
+                className={cn(
+                  'flex shrink-0 items-center gap-0.5 transition-opacity',
+                  isArmed
+                    ? 'opacity-100'
+                    : 'opacity-0 group-hover:opacity-100 focus-within:opacity-100',
+                )}
+              >
+                {isArmed ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={isDeleting}
+                      data-workspace-confirm-delete={node.relPath}
+                      aria-label={formatFluentAttribute(
+                        l10n,
+                        'lanes-ws-confirm-delete-dir-aria',
+                        'aria-label',
+                        { path: node.relPath },
+                      )}
+                      title={formatFluentAttribute(
+                        l10n,
+                        'lanes-ws-confirm-delete-dir-aria',
+                        'title',
+                        { path: node.relPath },
+                      )}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void handleConfirmDelete(node.relPath);
+                      }}
+                      className="inline-flex h-5 w-5 items-center justify-center rounded bg-status-danger/15 text-status-danger transition-colors hover:bg-status-danger/25 disabled:opacity-60 cursor-pointer"
+                    >
+                      {isDeleting ? (
+                        <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                      ) : (
+                        <Check className="h-3 w-3" aria-hidden="true" />
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isDeleting}
+                      data-workspace-cancel-delete={node.relPath}
+                      aria-label={formatFluentAttribute(
+                        l10n,
+                        'lanes-ws-cancel-delete-aria',
+                        'aria-label',
+                      )}
+                      title={formatFluentAttribute(l10n, 'lanes-ws-cancel-delete-aria', 'title')}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setPendingDeletePath(null);
+                      }}
+                      className="inline-flex h-5 w-5 items-center justify-center rounded text-fg-muted transition-colors hover:bg-surface-canvas hover:text-fg-primary disabled:opacity-60 cursor-pointer"
+                    >
+                      <X className="h-3 w-3" aria-hidden="true" />
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    {renderRenameButton(node)}
+                    <button
+                      type="button"
+                      data-workspace-delete-dir={node.relPath}
+                      aria-label={formatFluentAttribute(
+                        l10n,
+                        'lanes-ws-delete-dir-aria',
+                        'aria-label',
+                        { path: node.relPath },
+                      )}
+                      title={formatFluentAttribute(l10n, 'lanes-ws-delete-dir-aria', 'title', {
+                        path: node.relPath,
+                      })}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setPendingDeletePath(node.relPath);
+                      }}
+                      className="inline-flex h-5 w-5 items-center justify-center rounded text-fg-muted transition-colors hover:bg-status-danger/15 hover:text-status-danger cursor-pointer"
+                    >
+                      <Trash2 className="h-3 w-3" aria-hidden="true" />
+                    </button>
+                  </>
+                )}
+              </div>
             )}
-            <span className="min-w-0 flex-1 truncate">{node.name}</span>
-          </button>
+          </section>
           {!collapsed && node.children.map((child) => renderNode(child, depth + 1))}
         </div>
       );
     }
 
     const selected = snap.selectedFilePath === node.relPath;
-    const isRootManifest = node.relPath === 'project.yaml' || node.relPath === 'layer.yaml';
 
     return (
-      <div
+      <section
         key={node.relPath}
+        aria-label={node.relPath}
         data-workspace-file-row={node.relPath}
         style={{ paddingLeft: `${indentPx + 14}px` }}
+        onKeyDown={(e) => handleRowKeyDown(e, node)}
         className={cn(
           'group flex items-center justify-between gap-1 rounded-md py-1 pr-1.5 text-xs transition-colors',
-          selected
-            ? 'bg-accent-primary/15 font-medium text-fg-primary'
-            : 'text-fg-secondary hover:bg-surface-elevated hover:text-fg-primary',
+          isArmed
+            ? 'bg-status-danger/10 font-medium text-fg-primary ring-1 ring-inset ring-status-danger/30'
+            : selected
+              ? 'bg-accent-primary/15 font-medium text-fg-primary'
+              : 'text-fg-secondary hover:bg-surface-elevated hover:text-fg-primary',
         )}
       >
-        <button
-          type="button"
-          data-workspace-open-file={node.relPath}
-          onClick={() => {
-            void filesStore.openFile(node.relPath);
-          }}
-          className="flex min-w-0 flex-1 items-center gap-1.5 text-left cursor-pointer"
-        >
-          {renderRoleIcon(node.role)}
-          <span className="min-w-0 flex-1 truncate font-mono text-[11px]">{node.name}</span>
-        </button>
+        {isRenaming ? (
+          <span className="flex min-w-0 flex-1 items-center gap-1.5">
+            {renderRoleIcon(node.role)}
+            {renderRenameInput(node)}
+          </span>
+        ) : (
+          <button
+            type="button"
+            data-workspace-open-file={node.relPath}
+            onClick={() => {
+              void filesStore.openFile(node.relPath);
+            }}
+            className="flex min-w-0 flex-1 items-center gap-1.5 text-left cursor-pointer"
+          >
+            {renderRoleIcon(node.role)}
+            <span className="min-w-0 flex-1 truncate font-mono text-[11px]">{node.name}</span>
+          </button>
+        )}
 
-        <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
-          {onReferenceInAiChat !== undefined && (
-            <AiReferenceButton
-              mention={formatFileMention(node.relPath)}
-              onReference={onReferenceInAiChat}
-              className="h-5 w-5"
-            />
-          )}
-          {!isRootManifest && (
-            <button
-              type="button"
-              data-workspace-delete-file={node.relPath}
-              aria-label={formatFluentAttribute(l10n, 'lanes-ws-delete-file-aria', 'aria-label', {
-                path: node.relPath,
-              })}
-              title={formatFluentAttribute(l10n, 'lanes-ws-delete-file-aria', 'title', {
-                path: node.relPath,
-              })}
-              onClick={() => {
-                void filesStore.deleteEntry(node.relPath);
-              }}
-              className="inline-flex h-5 w-5 items-center justify-center rounded text-fg-muted hover:bg-status-danger/15 hover:text-status-danger cursor-pointer"
-            >
-              <Trash2 className="h-3 w-3" aria-hidden="true" />
-            </button>
-          )}
-        </div>
-      </div>
+        {!isRenaming && (
+          <div
+            className={cn(
+              'flex shrink-0 items-center gap-0.5 transition-opacity',
+              selected || isArmed
+                ? 'opacity-100'
+                : 'opacity-0 group-hover:opacity-100 focus-within:opacity-100',
+            )}
+          >
+            {isArmed && canDelete ? (
+              <>
+                <button
+                  type="button"
+                  disabled={isDeleting}
+                  data-workspace-confirm-delete={node.relPath}
+                  aria-label={formatFluentAttribute(
+                    l10n,
+                    'lanes-ws-confirm-delete-file-aria',
+                    'aria-label',
+                    { path: node.relPath },
+                  )}
+                  title={formatFluentAttribute(l10n, 'lanes-ws-confirm-delete-file-aria', 'title', {
+                    path: node.relPath,
+                  })}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void handleConfirmDelete(node.relPath);
+                  }}
+                  className="inline-flex h-5 w-5 items-center justify-center rounded bg-status-danger/15 text-status-danger transition-colors hover:bg-status-danger/25 disabled:opacity-60 cursor-pointer"
+                >
+                  {isDeleting ? (
+                    <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Check className="h-3 w-3" aria-hidden="true" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  disabled={isDeleting}
+                  data-workspace-cancel-delete={node.relPath}
+                  aria-label={formatFluentAttribute(
+                    l10n,
+                    'lanes-ws-cancel-delete-aria',
+                    'aria-label',
+                  )}
+                  title={formatFluentAttribute(l10n, 'lanes-ws-cancel-delete-aria', 'title')}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setPendingDeletePath(null);
+                  }}
+                  className="inline-flex h-5 w-5 items-center justify-center rounded text-fg-muted transition-colors hover:bg-surface-canvas hover:text-fg-primary disabled:opacity-60 cursor-pointer"
+                >
+                  <X className="h-3 w-3" aria-hidden="true" />
+                </button>
+              </>
+            ) : (
+              <>
+                {onReferenceInAiChat !== undefined && (
+                  <AiReferenceButton
+                    mention={formatFileMention(node.relPath)}
+                    onReference={onReferenceInAiChat}
+                    className="h-5 w-5"
+                  />
+                )}
+                {canDelete && renderRenameButton(node)}
+                {canDelete && (
+                  <button
+                    type="button"
+                    data-workspace-delete-file={node.relPath}
+                    aria-label={formatFluentAttribute(
+                      l10n,
+                      'lanes-ws-delete-file-aria',
+                      'aria-label',
+                      { path: node.relPath },
+                    )}
+                    title={formatFluentAttribute(l10n, 'lanes-ws-delete-file-aria', 'title', {
+                      path: node.relPath,
+                    })}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setPendingDeletePath(node.relPath);
+                    }}
+                    className="inline-flex h-5 w-5 items-center justify-center rounded text-fg-muted transition-colors hover:bg-status-danger/15 hover:text-status-danger cursor-pointer"
+                  >
+                    <Trash2 className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                )}
+              </>
+            )}
+          </div>
+        )}
+      </section>
     );
   };
 
@@ -335,6 +679,8 @@ export function WorkspaceFileTreePane({
           <input
             ref={uploadInputRef}
             type="file"
+            multiple
+            data-workspace-upload-asset-input="true"
             accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml"
             className="hidden"
             onChange={(e) => {
@@ -384,10 +730,17 @@ export function WorkspaceFileTreePane({
       )}
 
       {snap.lastActionError !== null && (
-        <div className="flex shrink-0 items-center justify-between gap-1 border-b border-status-danger/30 bg-status-danger/10 px-2.5 py-1 text-[11px] text-status-danger">
-          <span className="truncate">{snap.lastActionError}</span>
+        <div
+          role="alert"
+          data-workspace-tree-action-error="true"
+          className="flex shrink-0 items-center justify-between gap-1.5 border-b border-status-danger/30 bg-status-danger/10 px-2.5 py-1.5 text-[11px] text-status-danger"
+        >
+          <span className="min-w-0 flex-1 truncate" title={snap.lastActionError}>
+            {snap.lastActionError}
+          </span>
           <button
             type="button"
+            data-workspace-tree-clear-error="true"
             onClick={() => filesStore.clearActionError()}
             className="shrink-0 underline cursor-pointer"
           >
@@ -428,7 +781,6 @@ export function WorkspaceFileTreePane({
 export interface WorkspaceFileEditorPaneProps {
   readonly filesStore: WorkspaceFilesStore;
   readonly folded: FoldedLayerComposition;
-  readonly projectId?: LayerId;
   readonly projectTitle: string;
   readonly onOpenFullFrontendPreview?: (surface: SandboxUiSurfaceDef) => void;
   readonly onReferenceInAiChat?: (mention: string) => void;
@@ -437,7 +789,6 @@ export interface WorkspaceFileEditorPaneProps {
 export function WorkspaceFileEditorPane({
   filesStore,
   folded,
-  projectId,
   projectTitle,
   onOpenFullFrontendPreview,
   onReferenceInAiChat,
@@ -712,7 +1063,6 @@ export function WorkspaceFileEditorPane({
               <SandboxPreviewWorkbench
                 surface={folded.sandboxUi}
                 folded={folded}
-                {...(projectId !== undefined ? { projectId } : {})}
                 worldTitle={projectTitle}
                 fullModal={true}
                 {...(onOpenFullFrontendPreview !== undefined

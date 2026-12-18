@@ -713,7 +713,6 @@ export function VisualMechanicRuleCard({
 
 export interface VisualUiStageCanvasProps {
   readonly relPath: WorkspaceRelPath;
-  readonly projectId: LayerId;
   readonly projectTitle: string;
   readonly folded: FoldedLayerComposition;
   readonly onOpenFullFrontendPreview: (surface: SandboxUiSurfaceDef) => void;
@@ -722,7 +721,6 @@ export interface VisualUiStageCanvasProps {
 
 export function VisualUiStageCanvas({
   relPath,
-  projectId,
   projectTitle,
   folded,
   onOpenFullFrontendPreview,
@@ -766,7 +764,6 @@ export function VisualUiStageCanvas({
         <SandboxPreviewWorkbench
           surface={folded.sandboxUi}
           folded={folded}
-          projectId={projectId}
           worldTitle={projectTitle}
           fullModal={true}
           onExpandFullPreview={onOpenFullFrontendPreview}

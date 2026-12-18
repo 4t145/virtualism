@@ -16,10 +16,14 @@ import pluginMarketEnUs from '../features/plugin-market/i18n/en-US.ftl';
 import pluginMarketZhCn from '../features/plugin-market/i18n/zh-CN.ftl';
 import prefsSwitchEnUs from '../features/preferences-switch/i18n/en-US.ftl';
 import prefsSwitchZhCn from '../features/preferences-switch/i18n/zh-CN.ftl';
+import requestParamsEnUs from '../features/request-params/i18n/en-US.ftl';
+import requestParamsZhCn from '../features/request-params/i18n/zh-CN.ftl';
 import rpCapabilitiesEnUs from '../features/rp-capabilities/i18n/en-US.ftl';
 import rpCapabilitiesZhCn from '../features/rp-capabilities/i18n/zh-CN.ftl';
 import studioAgentEnUs from '../features/studio-agent/i18n/en-US.ftl';
 import studioAgentZhCn from '../features/studio-agent/i18n/zh-CN.ftl';
+import workspaceGitEnUs from '../features/workspace-git/i18n/en-US.ftl';
+import workspaceGitZhCn from '../features/workspace-git/i18n/zh-CN.ftl';
 import canvasPageEnUs from '../pages/canvas/i18n/en-US.ftl';
 import canvasPageZhCn from '../pages/canvas/i18n/zh-CN.ftl';
 import chatPageEnUs from '../pages/chat/i18n/en-US.ftl';
@@ -80,12 +84,20 @@ export const BUILT_IN_SLICE_I18N_CONTRIBUTIONS: readonly FluentResourceContribut
     resources: { 'zh-CN': prefsSwitchZhCn, 'en-US': prefsSwitchEnUs },
   },
   {
+    namespace: 'features.request-params',
+    resources: { 'zh-CN': requestParamsZhCn, 'en-US': requestParamsEnUs },
+  },
+  {
     namespace: 'features.rp-capabilities',
     resources: { 'zh-CN': rpCapabilitiesZhCn, 'en-US': rpCapabilitiesEnUs },
   },
   {
     namespace: 'features.studio-agent',
     resources: { 'zh-CN': studioAgentZhCn, 'en-US': studioAgentEnUs },
+  },
+  {
+    namespace: 'features.workspace-git',
+    resources: { 'zh-CN': workspaceGitZhCn, 'en-US': workspaceGitEnUs },
   },
   {
     namespace: 'widgets.nav-rail',

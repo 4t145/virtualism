@@ -35,8 +35,11 @@ export const imageProviderProtocolSchema: z.ZodType<ImageProviderProtocol> =
 
 export const AUTO_IMAGE_ROUTE_ID = 'auto' as const;
 export const MAX_IMAGE_GEN_REFERENCE_ASSETS = 4 as const;
+export const MAX_IMAGE_GEN_ACTORS = 8 as const;
+export const MAX_IMAGE_GEN_ACTOR_QUERY_LENGTH = 120 as const;
 export const MAX_IMAGE_GEN_PROMPT_LENGTH = 8000 as const;
 export const MAX_IMAGE_GEN_NEGATIVE_PROMPT_LENGTH = 4000 as const;
+export const MAX_IMAGE_GEN_PROMPT_GUIDE_LENGTH = 262_144 as const;
 
 const POSIX_ENV_VAR_PATTERN = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 
@@ -142,6 +145,7 @@ export interface ImageGenRouteConfig {
   readonly extraParams?: JsonObject;
   readonly workflowTemplateJson?: string;
   readonly referenceWorkflowTemplateJson?: string;
+  readonly promptGuide?: string;
 }
 
 export interface ImageGenRouteStatus {
@@ -246,6 +250,7 @@ export const imageGenRouteConfigSchema: z.ZodType<ImageGenRouteConfig> = z
         'referenceWorkflowTemplateJson must be a valid JSON object',
       )
       .optional(),
+    promptGuide: z.string().max(MAX_IMAGE_GEN_PROMPT_GUIDE_LENGTH).optional(),
   })
   .strict()
   .transform((raw): ImageGenRouteConfig => {
@@ -259,6 +264,11 @@ export const imageGenRouteConfigSchema: z.ZodType<ImageGenRouteConfig> = z
       raw.referenceWorkflowTemplateJson !== undefined &&
       raw.referenceWorkflowTemplateJson.trim().length > 0
         ? raw.referenceWorkflowTemplateJson
+        : undefined;
+    const trimmedPromptGuide = raw.promptGuide?.trim();
+    const promptGuide =
+      trimmedPromptGuide !== undefined && trimmedPromptGuide.length > 0
+        ? trimmedPromptGuide
         : undefined;
     return {
       id: raw.id,
@@ -274,6 +284,7 @@ export const imageGenRouteConfigSchema: z.ZodType<ImageGenRouteConfig> = z
       ...(raw.extraParams !== undefined ? { extraParams: raw.extraParams } : {}),
       ...(workflowTemplateJson !== undefined ? { workflowTemplateJson } : {}),
       ...(referenceWorkflowTemplateJson !== undefined ? { referenceWorkflowTemplateJson } : {}),
+      ...(promptGuide !== undefined ? { promptGuide } : {}),
     };
   });
 

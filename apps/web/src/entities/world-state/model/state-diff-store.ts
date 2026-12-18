@@ -4,6 +4,7 @@ import {
   type JsonValue,
   type LocalActionPayload,
   projectPublicStateView,
+  reconcileWorldStateForScenarioUpdate,
   type StateContractDef,
   type TurnEffectsPayload,
 } from '@virtualism/shared';
@@ -18,6 +19,10 @@ export type { StateChangeEntry, StateChangeKind, WorldStateSnapshot };
 
 export interface WorldStateDiffStore extends ObservableSnapshot<WorldStateSnapshot> {
   initialize(initialState: Readonly<JsonObject>, contract?: Readonly<StateContractDef>): void;
+  reconcileScenarioUpdate(
+    initialState: Readonly<JsonObject>,
+    contract?: Readonly<StateContractDef>,
+  ): void;
   applyTurnEffects(payload: Readonly<TurnEffectsPayload>): void;
   applyLocalAction(payload: Readonly<LocalActionPayload>, turn?: number): void;
   applyPublicState(nextState: Readonly<JsonObject>, turn: number): void;
@@ -177,6 +182,40 @@ export function createWorldStateDiffStore(): WorldStateDiffStore {
 
     initialize(initialState: Readonly<JsonObject>, contract?: Readonly<StateContractDef>): void {
       commitState(initialState, 0, [], contract, true);
+    },
+
+    reconcileScenarioUpdate(
+      initialState: Readonly<JsonObject>,
+      contract?: Readonly<StateContractDef>,
+    ): void {
+      const prev = store.getSnapshot();
+      const initialPublic = projectPublicStateView(initialState, contract);
+      const reconciled = reconcileWorldStateForScenarioUpdate(
+        prev.publicState,
+        initialPublic,
+        contract,
+      );
+      const nextPublic = projectPublicStateView(reconciled, contract);
+      const nextCanonical = canonicalJsonStringify(nextPublic);
+      const contractUnchanged =
+        prev.contract === contract ||
+        (prev.contract !== undefined &&
+          contract !== undefined &&
+          JSON.stringify(prev.contract) === JSON.stringify(contract));
+
+      if (nextCanonical === lastCanonical && contractUnchanged) {
+        return;
+      }
+
+      lastCanonical = nextCanonical;
+      store.set({
+        publicState: nextPublic,
+        ...(contract !== undefined ? { contract } : {}),
+        recentChanges: {},
+        latestTurn: prev.latestTurn,
+        pendingSummaries: prev.pendingSummaries,
+        revision: prev.revision + 1,
+      });
     },
 
     applyTurnEffects(payload: Readonly<TurnEffectsPayload>): void {

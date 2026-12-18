@@ -30,10 +30,17 @@ export type TavernSessionScopeTarget = SessionAreaProps['session'];
 
 export type CanvasNavigationIntent =
   | { readonly kind: 'create-layer'; readonly seq: number }
+  | { readonly kind: 'create-blank-card'; readonly seq: number }
+  | { readonly kind: 'open-template-picker'; readonly seq: number }
   | { readonly kind: 'edit-layer'; readonly layerId: LayerId; readonly seq: number }
   | { readonly kind: 'push-to-stack'; readonly layerId: LayerId; readonly seq: number }
   | { readonly kind: 'set-stack'; readonly layerIds: readonly LayerId[]; readonly seq: number }
   | { readonly kind: 'edit-recipe'; readonly recipeId: LayerId; readonly seq: number };
+
+export interface SetActiveSessionOptions {
+  /** Preserve shell-level immersive fullscreen across in-tree branch transitions. */
+  readonly preserveImmersive?: boolean;
+}
 
 export interface TavernShellContextValue {
   readonly theme: TavernThemeService;
@@ -54,13 +61,18 @@ export interface TavernShellContextValue {
   readonly exitSettings: () => void;
   readonly activeSessionId: SessionId | undefined;
   readonly activeSessionScopeTarget?: TavernSessionScopeTarget;
-  readonly setActiveSessionId: (sessionId: SessionId | undefined) => void;
+  readonly setActiveSessionId: (
+    sessionId: SessionId | undefined,
+    options?: Readonly<SetActiveSessionOptions>,
+  ) => void;
   readonly immersiveFullscreen?: boolean;
   readonly setImmersiveFullscreen?: (active: boolean) => void;
   readonly canvasIntent?: CanvasNavigationIntent;
   readonly canvasLayerStack?: readonly LayerId[];
   readonly canvasRecipeId?: LayerId;
   readonly openCanvasNewLayer?: () => void;
+  readonly openCanvasNewBlankCard?: () => void;
+  readonly openCanvasTemplatePicker?: () => void;
   readonly openCanvasEditLayer?: (layerId: LayerId) => void;
   readonly openCanvasPushLayer?: (layerId: LayerId) => void;
   readonly openCanvasWithStack?: (layerIds: readonly LayerId[]) => void;

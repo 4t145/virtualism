@@ -5,6 +5,10 @@ import { useEffect, useMemo, useRef } from 'react';
 import type { NarrativeTurn } from '../../../entities/narrative-turn.ts';
 import type { BranchNavigationStore } from '../../../features/branch-navigation.ts';
 import { formatFluentAttribute } from '../../../shared/i18n.ts';
+import type {
+  RegenerateStoryImageInput,
+  StoryGeneratedImageEntry,
+} from '../../../shared/story-ui.ts';
 import { buildVirtualTurnItems } from '../model/virtual-items.ts';
 import { TurnRow } from './turn-row.tsx';
 
@@ -17,6 +21,10 @@ export interface VirtualTurnListProps {
   readonly dramaXmlEnabled?: boolean;
   readonly branchStore?: BranchNavigationStore;
   readonly isStreaming?: boolean;
+  readonly generatedImages?: Readonly<Record<string, StoryGeneratedImageEntry>>;
+  readonly onRegenerateImage?: (
+    input: Readonly<RegenerateStoryImageInput>,
+  ) => Promise<StoryGeneratedImageEntry | undefined>;
 }
 
 export function VirtualTurnList({
@@ -26,6 +34,8 @@ export function VirtualTurnList({
   dramaXmlEnabled = true,
   branchStore,
   isStreaming = false,
+  generatedImages,
+  onRegenerateImage,
 }: VirtualTurnListProps) {
   const { l10n } = useLocalization();
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
@@ -90,6 +100,8 @@ export function VirtualTurnList({
                   dramaXmlEnabled={dramaXmlEnabled}
                   {...(branchStore !== undefined ? { branchStore } : {})}
                   isStreamingSession={isStreaming}
+                  {...(generatedImages !== undefined ? { generatedImages } : {})}
+                  {...(onRegenerateImage !== undefined ? { onRegenerateImage } : {})}
                 />
               </div>
             );
@@ -106,6 +118,8 @@ export function VirtualTurnList({
                 dramaXmlEnabled={dramaXmlEnabled}
                 {...(branchStore !== undefined ? { branchStore } : {})}
                 isStreamingSession={isStreaming}
+                {...(generatedImages !== undefined ? { generatedImages } : {})}
+                {...(onRegenerateImage !== undefined ? { onRegenerateImage } : {})}
               />
             </div>
           ))}

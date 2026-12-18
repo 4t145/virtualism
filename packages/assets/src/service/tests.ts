@@ -163,6 +163,16 @@ describe('VirtualismAssetsService & Cordis Plugin Integration', () => {
       'workspace/readFile',
       'workspace/uploadBinary',
       'workspace/writeFile',
+      'workspaceGit/checkoutBranch',
+      'workspaceGit/commit',
+      'workspaceGit/discardChanges',
+      'workspaceGit/getDiff',
+      'workspaceGit/getStatus',
+      'workspaceGit/init',
+      'workspaceGit/pull',
+      'workspaceGit/push',
+      'workspaceGit/restore',
+      'workspaceGit/setRemote',
     ]);
 
     if (!(assets instanceof VirtualismAssetsService) || rpc === undefined) {

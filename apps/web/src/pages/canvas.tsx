@@ -1,5 +1,5 @@
 import type { LayerId, PendingCodeTrustSummary, PromptLayerDef } from '@virtualism/shared';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTavernShell } from '../shared/ui.ts';
 import { PromptLanesBoardWidget } from '../widgets/prompt-lanes-board.tsx';
 
@@ -20,10 +20,14 @@ export function CanvasPage() {
   const [pendingCodeTrust, setPendingCodeTrust] = useState<readonly PendingCodeTrustSummary[]>([]);
   const [loading, setLoading] = useState(false);
   const [catalogLoaded, setCatalogLoaded] = useState(false);
+  // Preserves layers created/persisted while an initial `loadLayers` RPC is still in flight
+  // (e.g. 1-click blank card creation triggered immediately on Studio mount).
+  const persistedDuringLoadRef = useRef<Map<LayerId, PromptLayerDef>>(new Map());
 
   const loadLayers = useCallback(
     async (signal?: AbortSignal): Promise<void> => {
       setLoading(true);
+      persistedDuringLoadRef.current.clear();
       try {
         const [layersRes, assetsRes] = await Promise.all([
           rpc.call('layers/list', {}, signal),
@@ -38,13 +42,29 @@ export function CanvasPage() {
           setPendingCodeTrust(assetsRes.value.pendingCodeTrust);
         }
 
+        const mergeInFlightPersisted = (
+          loaded: readonly PromptLayerDef[],
+        ): readonly PromptLayerDef[] => {
+          if (persistedDuringLoadRef.current.size === 0) {
+            return loaded;
+          }
+          const nextMap = new Map<LayerId, PromptLayerDef>();
+          for (const layer of loaded) {
+            nextMap.set(layer.id, layer);
+          }
+          for (const persisted of persistedDuringLoadRef.current.values()) {
+            nextMap.set(persisted.id, persisted);
+          }
+          return [...nextMap.values()];
+        };
+
         if (layersRes.ok && layersRes.value.layers.length > 0) {
-          setLayers(layersRes.value.layers);
+          setLayers(mergeInFlightPersisted(layersRes.value.layers));
           return;
         }
 
         if (assetsRes.ok) {
-          setLayers(assetsRes.value.layers);
+          setLayers(mergeInFlightPersisted(assetsRes.value.layers));
         }
       } finally {
         if (!signal?.aborted) {
@@ -65,6 +85,9 @@ export function CanvasPage() {
   }, [loadLayers]);
 
   const handleLayersPersisted = useCallback((persisted: readonly PromptLayerDef[]): void => {
+    for (const saved of persisted) {
+      persistedDuringLoadRef.current.set(saved.id, saved);
+    }
     setLayers((prev) => {
       const nextMap = new Map<LayerId, PromptLayerDef>();
       for (const layer of prev) {
@@ -79,6 +102,9 @@ export function CanvasPage() {
 
   const handleDeletedLayers = useCallback((deletedIds: readonly LayerId[]): void => {
     const removed = new Set<LayerId>(deletedIds);
+    for (const id of deletedIds) {
+      persistedDuringLoadRef.current.delete(id);
+    }
     setLayers((prev) => prev.filter((layer) => !removed.has(layer.id)));
   }, []);
 

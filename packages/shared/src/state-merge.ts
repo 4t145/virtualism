@@ -292,6 +292,107 @@ export function mergeWorldState(
   };
 }
 
+function backfillMissingDefaultsObject(
+  existingObj: Readonly<JsonObject>,
+  defaultsObj: Readonly<JsonObject>,
+  schemaContainer: SchemaContainer,
+  depth: number,
+): Record<string, JsonValue> {
+  const result = cloneJsonObjectSafe(existingObj, depth);
+  if (depth > MAX_STATE_MERGE_DEPTH) {
+    return result;
+  }
+
+  for (const key of Object.keys(defaultsObj)) {
+    if (FORBIDDEN_OBJECT_KEYS.has(key) || !Object.hasOwn(defaultsObj, key)) {
+      continue;
+    }
+    const defaultVal = defaultsObj[key];
+    if (defaultVal === undefined) {
+      continue;
+    }
+
+    const fieldSchema = lookupFieldSchema(schemaContainer, key);
+
+    if (!Object.hasOwn(result, key)) {
+      result[key] = cloneJsonSafe(defaultVal, depth + 1);
+      continue;
+    }
+
+    const existingVal = result[key];
+    if (
+      isPlainObject(existingVal) &&
+      isPlainObject(defaultVal) &&
+      depth + 1 <= MAX_STATE_MERGE_DEPTH
+    ) {
+      const existingRecord = existingVal as Readonly<JsonObject>;
+      const defaultRecord = defaultVal as Readonly<JsonObject>;
+      if (fieldSchema?.kind === 'collection') {
+        // Never resurrect collection entries that the player removed during play; only backfill
+        // newly introduced properties on entries that still exist in `existingRecord`.
+        const nextCollection = cloneJsonObjectSafe(existingRecord, depth + 1);
+        const itemContainer: SchemaContainer = { kind: 'fields', fields: fieldSchema.itemFields };
+        for (const itemId of Object.keys(nextCollection)) {
+          if (
+            FORBIDDEN_OBJECT_KEYS.has(itemId) ||
+            !Object.hasOwn(nextCollection, itemId) ||
+            !Object.hasOwn(defaultRecord, itemId)
+          ) {
+            continue;
+          }
+          const existingItem = nextCollection[itemId];
+          const defaultItem = defaultRecord[itemId];
+          if (
+            isPlainObject(existingItem) &&
+            isPlainObject(defaultItem) &&
+            depth + 2 <= MAX_STATE_MERGE_DEPTH
+          ) {
+            nextCollection[itemId] = backfillMissingDefaultsObject(
+              existingItem as Readonly<JsonObject>,
+              defaultItem as Readonly<JsonObject>,
+              itemContainer,
+              depth + 2,
+            );
+          }
+        }
+        result[key] = nextCollection;
+      } else {
+        result[key] = backfillMissingDefaultsObject(
+          existingRecord,
+          defaultRecord,
+          childSchemaContainer(fieldSchema),
+          depth + 1,
+        );
+      }
+    }
+  }
+
+  return result;
+}
+
+/**
+ * Reconciles an existing playthrough's `worldState` against an updated scenario's
+ * `initialWorldState` and optional `StateContractDef` during an in-place prompt sync:
+ * - Preserves 100% of existing player-mutated values (including explicit `null`, arrays,
+ *   secrets, and collection entries — never resurrecting deleted items from a `collection`);
+ * - Backfills newly introduced top-level keys and nested object properties from `initialWorldState`;
+ * - Applies Phase B `clampMergedState` against the updated contract when provided.
+ */
+export function reconcileWorldStateForScenarioUpdate(
+  existingState: Readonly<JsonObject>,
+  initialWorldState: Readonly<JsonObject>,
+  contract?: Readonly<StateContractDef>,
+): JsonObject {
+  const rootSchema: SchemaContainer =
+    contract !== undefined ? { kind: 'fields', fields: contract.fields } : undefined;
+  const reconciled = backfillMissingDefaultsObject(existingState, initialWorldState, rootSchema, 0);
+  if (contract === undefined) {
+    return reconciled;
+  }
+  const notes: string[] = [];
+  return clampMergedState(reconciled, contract, notes);
+}
+
 function composeDeltasRecursive(
   firstDelta: Readonly<JsonObject>,
   secondDelta: Readonly<JsonObject>,

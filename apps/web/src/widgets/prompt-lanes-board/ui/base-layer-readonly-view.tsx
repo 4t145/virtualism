@@ -670,7 +670,6 @@ export function BaseLayerReadonlyView({
                     <SandboxPreviewWorkbench
                       surface={layer.sandboxUi}
                       folded={singleFolded}
-                      {...(projectId !== undefined ? { projectId } : { projectId: layer.id })}
                       worldTitle={layer.title}
                       {...(onOpenFullFrontendPreview !== undefined
                         ? { onExpandFullPreview: onOpenFullFrontendPreview }

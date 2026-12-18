@@ -22,6 +22,7 @@ import {
 } from '@virtualism/shared';
 import { describe, expect, it } from 'vitest';
 import VirtualismPromptsService, {
+  parseScenarioLockPayload,
   parseStudioSessionLockPayload,
   virtualismStudioSessionProjection,
 } from '../index.ts';
@@ -401,6 +402,75 @@ describe('virtualismStudioSessionProjection & Studio lifecycle routing', () => {
       await agentEvents(storyCtx, storyAgent).serial('agent/created', { source: 'startup' });
 
       expect(await readAssembledSystemText(storyCtx, storyAgent)).toBe('STORY_TIER0_PREFIX');
+
+      // Mid-session in-place prompt sync: commit Turn 1 system message, then append v2 scenarioLock
+      // with preserveWorldState: true and verify dsh-system-prompt automatically emits replaceSystemPrompt!
+      const signal = new AbortController().signal;
+      const turn1Assembly = await storyCtx.systemPrompt.assemble(
+        assembleContextFor(storyAgent, signal),
+      );
+      for (const update of turn1Assembly.systemUpdates(false)) {
+        storySession.append(
+          'system/message',
+          { turn: 1, step: 1, message: update.message },
+          update.intent,
+        );
+      }
+
+      // Unchanged Turn 2 produces zero system prompt updates (Prefix KV Cache preserved)
+      const turn2Assembly = await storyCtx.systemPrompt.assemble(
+        assembleContextFor(storyAgent, signal),
+      );
+      expect(turn2Assembly.systemUpdates(false)).toHaveLength(0);
+
+      // Append updated v2 scenario-lock with preserveWorldState: true
+      const storyLockV2: ScenarioLockPayload = {
+        ...storyLock,
+        compiledTier0: 'STORY_TIER0_V2_PREFIX',
+        preserveWorldState: true,
+      };
+      expect(parseScenarioLockPayload(storyLockV2)?.preserveWorldState).toBe(true);
+      expect(
+        parseScenarioLockPayload({ ...storyLock, preserveWorldState: 'invalid' }),
+      ).toBeUndefined();
+
+      appendPluginRecord(storySession, PLUGIN_RECORD_TYPES.scenarioLock, storyLockV2);
+      expect(storyCtx.virtualismPrompts.scenarioStateOf(storySession)?.compiledTier0).toBe(
+        'STORY_TIER0_V2_PREFIX',
+      );
+      expect(storyCtx.virtualismPrompts.scenarioStateOf(storySession)?.preserveWorldState).toBe(
+        true,
+      );
+
+      // Next turn assembly automatically emits replaceSystemPrompt (reset: true, complete: true)
+      // with the updated v2 Tier 0 and supersession notice!
+      const turn3Assembly = await storyCtx.systemPrompt.assemble(
+        assembleContextFor(storyAgent, signal),
+      );
+      const v2Updates = turn3Assembly.systemUpdates(false);
+      expect(v2Updates).toHaveLength(1);
+      const v2Update = v2Updates[0];
+      expect(v2Update?.message.source).toMatchObject({
+        kind: 'system-prompt',
+        reset: true,
+        complete: true,
+      });
+      const v2Text = extractTextContent(v2Update?.message.content ?? []);
+      expect(v2Text).toContain('STORY_TIER0_V2_PREFIX');
+      expect(v2Text).not.toContain('STORY_TIER0_PREFIX');
+
+      // Once committed, subsequent turns settle back to 0 system updates (KV cache stabilized on v2).
+      if (v2Update !== undefined) {
+        storySession.append(
+          'system/message',
+          { turn: 3, step: 1, message: v2Update.message },
+          v2Update.intent,
+        );
+      }
+      const turn4Assembly = await storyCtx.systemPrompt.assemble(
+        assembleContextFor(storyAgent, signal),
+      );
+      expect(turn4Assembly.systemUpdates(false)).toHaveLength(0);
     } finally {
       detachStory();
       await storyCtx.fiber.dispose();

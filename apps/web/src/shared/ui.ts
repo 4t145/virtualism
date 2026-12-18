@@ -79,6 +79,14 @@ export {
   Textarea,
   type TextareaProps,
 } from './ui/input.tsx';
+export {
+  Popover,
+  PopoverContent,
+  type PopoverContentProps,
+  type PopoverProps,
+  PopoverTrigger,
+  type PopoverTriggerProps,
+} from './ui/popover.tsx';
 export { Progress, type ProgressProps } from './ui/progress.tsx';
 export { SafeMarkdown, type SafeMarkdownProps } from './ui/safe-markdown.tsx';
 export {
@@ -96,6 +104,7 @@ export { Switch } from './ui/switch.tsx';
 export { Tabs, TabsContent, TabsList, TabsTrigger } from './ui/tabs.tsx';
 export {
   type CanvasNavigationIntent,
+  type SetActiveSessionOptions,
   type TavernRenderSlotFn,
   type TavernSessionScopeTarget,
   type TavernShellContextValue,

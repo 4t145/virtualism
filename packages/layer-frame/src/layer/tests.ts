@@ -92,7 +92,7 @@ describe('narrative-immunity frame (definition)', () => {
 
   it('binds before the cast, because a character sheet otherwise wins', () => {
     // A pack's own section lands at the default 500. A live run with the frame
-    // in the 900 band let "you are Xiaoyu" land first, and the model treated the
+    // in the 900 band let "you are Elena" land first, and the model treated the
     // contract as dismissible commentary. Every frame section must precede 500.
     const sections = buildNarrativeImmunityLayer().sections ?? {};
     for (const [id, patch] of Object.entries(sections)) {

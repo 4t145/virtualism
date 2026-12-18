@@ -738,7 +738,6 @@ export function FoldedPrimitivesView({
               <SandboxPreviewWorkbench
                 surface={folded.sandboxUi}
                 folded={folded}
-                {...(projectId !== undefined ? { projectId } : { projectId: selfDraft.id })}
                 worldTitle={selfDraft.title}
                 {...(onOpenFullFrontendPreview !== undefined
                   ? { onExpandFullPreview: onOpenFullFrontendPreview }

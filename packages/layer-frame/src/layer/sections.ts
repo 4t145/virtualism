@@ -6,7 +6,7 @@ import type { LayerSectionPatch } from '@virtualism/shared';
  * Order is load-bearing and deliberately tiny. An earlier revision put the
  * frame in the 900 band on the theory that a meta-rule should be read last; a
  * live run disproved it. A pack's own character sheet lands at the default 500,
- * so the model met "you are Xiaoyu, a Chongqing girl" first, took it as an
+ * so the model met "you are Elena, a harbor detective" first, took it as an
  * identity, and read the contract afterwards as a contradiction it could
  * dismiss. The frame only binds if it is read before the cast: it must arrive as
  * the frame of the scene, with the characters inside it.

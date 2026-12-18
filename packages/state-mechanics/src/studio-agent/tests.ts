@@ -57,6 +57,10 @@ import {
   type VirtualismRpcHandler,
   type VirtualismRpcRegistryFace,
   type WorkspaceEntryNode,
+  type WorkspaceGitCommitSummary,
+  type WorkspaceGitFileChange,
+  type WorkspaceGitSnapshotKind,
+  type WorkspaceGitStatusSnapshot,
   type WorkspaceRelPath,
   type WorkspaceScope,
   type WorkspaceUnitSnapshot,
@@ -69,6 +73,7 @@ import { registerStudioRpcHandlers } from '../rpc-handlers.ts';
 import { SandboxScriptRunner } from '../sandbox.ts';
 import {
   buildStudioArchitectSystemPrompt,
+  MAX_HYDRATED_PROMPT_GUIDE_CHARS,
   STUDIO_CREATE_PROJECT_TOOL_NAME,
   STUDIO_DELETE_FILE_TOOL_NAME,
   STUDIO_EDIT_FILE_TOOL_NAME,
@@ -203,9 +208,129 @@ function createInMemoryAssets(): InMemoryAssetsHarness {
   const casBlobs = new Map<CasSha256, { readonly bytes: Uint8Array; readonly mimeType: string }>();
   const mediaIndex = new Map<CasSha256, MediaAssetSummary>();
   const unitFiles = new Map<string, Map<WorkspaceRelPath, string | Uint8Array>>();
+  interface InMemoryGitCommit {
+    readonly sha: string;
+    readonly summary: WorkspaceGitCommitSummary;
+    readonly tree: ReadonlyMap<WorkspaceRelPath, string | Uint8Array>;
+  }
+  const gitRepos = new Map<string, InMemoryGitCommit[]>();
   let workspaceRevision = 1;
+  let gitCommitSeq = 0;
 
   const unitKey = (scope: WorkspaceScope, ownerId: LayerId): string => `${scope}:${ownerId}`;
+
+  const cloneFileTree = (
+    files: ReadonlyMap<WorkspaceRelPath, string | Uint8Array>,
+  ): Map<WorkspaceRelPath, string | Uint8Array> => {
+    const copy = new Map<WorkspaceRelPath, string | Uint8Array>();
+    for (const [k, v] of files.entries()) {
+      copy.set(k, typeof v === 'string' ? v : new Uint8Array(v));
+    }
+    return copy;
+  };
+
+  const diffInMemoryTrees = (
+    base: ReadonlyMap<WorkspaceRelPath, string | Uint8Array>,
+    current: ReadonlyMap<WorkspaceRelPath, string | Uint8Array>,
+  ): readonly WorkspaceGitFileChange[] => {
+    const changes: WorkspaceGitFileChange[] = [];
+    for (const [path, curVal] of current.entries()) {
+      const prevVal = base.get(path);
+      if (prevVal === undefined) {
+        changes.push({ path, status: 'untracked' });
+      } else if (
+        typeof curVal === 'string' && typeof prevVal === 'string'
+          ? curVal !== prevVal
+          : Buffer.compare(Buffer.from(curVal), Buffer.from(prevVal)) !== 0
+      ) {
+        changes.push({ path, status: 'modified' });
+      }
+    }
+    for (const path of base.keys()) {
+      if (!current.has(path)) {
+        changes.push({ path, status: 'deleted' });
+      }
+    }
+    return changes;
+  };
+
+  const buildInMemoryGitStatus = (
+    scope: WorkspaceScope,
+    ownerId: LayerId,
+  ): WorkspaceGitStatusSnapshot => {
+    const key = unitKey(scope, ownerId);
+    const commits = gitRepos.get(key);
+    const unitDir = `/memory/workspace/${scope}s/${ownerId}`;
+    if (commits === undefined) {
+      return {
+        kind: 'uninitialized',
+        scope,
+        ownerId,
+        unitDir,
+        gitVersion: 'git version 2.45.0 (in-memory)',
+      };
+    }
+    const head = commits[0];
+    const files = ensureUnitMap(scope, ownerId);
+    const changes = diffInMemoryTrees(head?.tree ?? new Map(), files);
+    return {
+      kind: 'ready',
+      scope,
+      ownerId,
+      unitDir,
+      gitVersion: 'git version 2.45.0 (in-memory)',
+      headSha: head?.sha ?? null,
+      currentBranch: 'main',
+      detached: false,
+      aheadCount: 0,
+      behindCount: 0,
+      dirty: changes.length > 0,
+      changes,
+      branches: [{ name: 'main', current: true }],
+      remotes: [],
+      recentCommits: commits.map((c) => c.summary),
+    };
+  };
+
+  const pushInMemoryCommit = (
+    scope: WorkspaceScope,
+    ownerId: LayerId,
+    subject: string,
+    snapshotKind: WorkspaceGitSnapshotKind,
+    extra?: Readonly<{
+      readonly studioSessionId?: SessionId;
+      readonly studioTurn?: number;
+      readonly preTurnBaseSha?: string;
+      readonly restoredFromSha?: string;
+    }>,
+  ): string | undefined => {
+    const key = unitKey(scope, ownerId);
+    const commits = gitRepos.get(key);
+    if (commits === undefined) {
+      return undefined;
+    }
+    const files = ensureUnitMap(scope, ownerId);
+    const head = commits[0];
+    if (head !== undefined && diffInMemoryTrees(head.tree, files).length === 0) {
+      return undefined;
+    }
+    gitCommitSeq += 1;
+    const sha = createHash('sha1').update(`${key}:${gitCommitSeq}:${subject}`).digest('hex');
+    const summary: WorkspaceGitCommitSummary = {
+      sha,
+      shortSha: sha.slice(0, 7),
+      subject,
+      authorName: 'Virtualism Studio',
+      committedAtMs: 1700000000000 + gitCommitSeq * 1000,
+      snapshotKind,
+      ...(extra?.studioSessionId !== undefined ? { studioSessionId: extra.studioSessionId } : {}),
+      ...(extra?.studioTurn !== undefined ? { studioTurn: extra.studioTurn } : {}),
+      ...(extra?.preTurnBaseSha !== undefined ? { preTurnBaseSha: extra.preTurnBaseSha } : {}),
+      ...(extra?.restoredFromSha !== undefined ? { restoredFromSha: extra.restoredFromSha } : {}),
+    };
+    commits.unshift({ sha, summary, tree: cloneFileTree(files) });
+    return sha;
+  };
 
   const ensureUnitMap = (
     scope: WorkspaceScope,
@@ -567,6 +692,101 @@ function createInMemoryAssets(): InMemoryAssetsHarness {
         throw new Error('Expected snapshot');
       }
       return { layer, snapshot };
+    },
+    async getWorkspaceGitStatus(input) {
+      return buildInMemoryGitStatus(input.scope, input.ownerId);
+    },
+    async initWorkspaceGit(input) {
+      const key = unitKey(input.scope, input.ownerId);
+      if (!gitRepos.has(key)) {
+        gitRepos.set(key, []);
+        pushInMemoryCommit(
+          input.scope,
+          input.ownerId,
+          input.message ?? '[Init] Enable version control',
+          'init',
+        );
+      }
+      return { status: buildInMemoryGitStatus(input.scope, input.ownerId) };
+    },
+    async restoreWorkspaceGit(input) {
+      const key = unitKey(input.scope, input.ownerId);
+      const commits = gitRepos.get(key);
+      if (commits === undefined) {
+        throw new DomainError('GIT_NOT_INITIALIZED', 'Git not initialized');
+      }
+      const target = commits.find(
+        (c) => c.sha === input.targetSha || c.sha.startsWith(input.targetSha),
+      );
+      if (target === undefined) {
+        throw new DomainError('GIT_COMMIT_NOT_FOUND', `Commit "${input.targetSha}" not found`);
+      }
+      const preRestoreCommitSha = pushInMemoryCommit(
+        input.scope,
+        input.ownerId,
+        '[Auto-Guard] Unsaved edits before restore',
+        'pre-restore',
+      );
+      unitFiles.set(key, cloneFileTree(target.tree));
+      recompileUnit(input.scope, input.ownerId);
+      const restoreCommitSha = pushInMemoryCommit(
+        input.scope,
+        input.ownerId,
+        input.message ?? `[Restore] Restore version ${target.summary.shortSha}`,
+        'restore',
+        { restoredFromSha: target.sha },
+      );
+      const workspaceSnapshot = buildUnitSnapshot(input.scope, input.ownerId);
+      if (workspaceSnapshot === undefined) {
+        throw new Error('Expected snapshot after restore');
+      }
+      return {
+        restored: restoreCommitSha !== undefined,
+        ...(preRestoreCommitSha !== undefined ? { preRestoreCommitSha } : {}),
+        ...(restoreCommitSha !== undefined ? { restoreCommitSha } : {}),
+        status: buildInMemoryGitStatus(input.scope, input.ownerId),
+        workspaceSnapshot,
+        workspaceRevision,
+      };
+    },
+    async prepareStudioTurnGitGuard(input) {
+      const key = unitKey(input.scope, input.ownerId);
+      const commits = gitRepos.get(key);
+      if (commits === undefined) {
+        return { tracked: false, preTurnBaseSha: null };
+      }
+      const guardCommitSha = pushInMemoryCommit(
+        input.scope,
+        input.ownerId,
+        '[Auto-Guard] Before AI edit',
+        'pre-ai',
+        { studioSessionId: input.sessionId, studioTurn: input.turn },
+      );
+      const headSha = commits[0]?.sha ?? null;
+      return {
+        tracked: true,
+        preTurnBaseSha: guardCommitSha ?? headSha,
+        ...(guardCommitSha !== undefined ? { guardCommitSha } : {}),
+      };
+    },
+    async finalizeStudioTurnGitSnapshot(input) {
+      const key = unitKey(input.scope, input.ownerId);
+      if (!gitRepos.has(key)) {
+        return { committed: false };
+      }
+      const subject =
+        input.promptSummary !== undefined && input.promptSummary.trim().length > 0
+          ? `[AI] ${input.promptSummary.trim()}`
+          : '[AI] Studio workspace update';
+      const commitSha = pushInMemoryCommit(input.scope, input.ownerId, subject, 'ai-turn', {
+        studioSessionId: input.sessionId,
+        studioTurn: input.turn,
+        ...(input.preTurnBaseSha !== null ? { preTurnBaseSha: input.preTurnBaseSha } : {}),
+      });
+      return {
+        committed: commitSha !== undefined,
+        ...(commitSha !== undefined ? { commitSha } : {}),
+      };
     },
     async approveCodeTrust() {
       throw new Error('not implemented');
@@ -1849,6 +2069,12 @@ describe('VirtualismStudioAgent, scoped Studio tools, and multimodal hydration',
     expect(prompt).toContain('outputPath');
     expect(prompt).toContain('@file:<path>');
     expect(prompt).toContain('@image-model:<routeId>');
+    expect(prompt).toContain('<prompt_guide>');
+    expect(prompt).toContain('<blank_card_onboarding>');
+    expect(prompt).toContain('未命名故事卡');
+    expect(prompt).toContain('Untitled Story Card');
+    expect(prompt).toContain('空白企划');
+    expect(prompt).toContain('project.yaml');
   });
 
   it('hydrates @image-model:<routeId> mentions lazily with route metadata, auto routing, and missing fallbacks', async () => {
@@ -2082,6 +2308,176 @@ describe('VirtualismStudioAgent, scoped Studio tools, and multimodal hydration',
     }
   });
 
+  it('hydrates <prompt_guide> inside <referenced_image_model> for explicit and auto mentions, including truncation', async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), 'vt-studio-img-guide-test-'));
+    const { ctx } = await bootBaseContext();
+    const fakeAgents = createFakeAgentRegistry(ctx);
+
+    try {
+      const assets = createInMemoryAssets();
+      const shortGuide = '# Prompt Guide\n- Begin with <style> & framing.\n- Avoid watermark tags.';
+      const oversizedGuide = `${'A'.repeat(MAX_HYDRATED_PROMPT_GUIDE_CHARS)}TAIL_TRUNCATED`;
+
+      let currentSnapshot: ImageGenConfigSnapshot = {
+        defaultRouteId: 'auto',
+        effectiveRouteId: 'guided-route',
+        routes: [
+          {
+            route: {
+              id: 'guided-route',
+              label: 'Guided Route',
+              protocol: 'comfyui',
+              enabled: true,
+              baseUrl: 'http://127.0.0.1:8188',
+              model: 'guided-v1.safetensors',
+              promptGuide: shortGuide,
+            },
+            builtin: false,
+            credentialConfigured: true,
+            ready: true,
+          },
+          {
+            route: {
+              id: 'plain-route',
+              label: 'Plain Route',
+              protocol: 'openai-images',
+              enabled: true,
+              baseUrl: 'https://api.example.com/v1',
+              model: 'plain-v1',
+              apiKeyEnv: 'OPENAI_API_KEY',
+            },
+            builtin: false,
+            credentialConfigured: true,
+            ready: true,
+          },
+          {
+            route: {
+              id: 'huge-guide-route',
+              label: 'Huge Guide Route',
+              protocol: 'sd-webui',
+              enabled: true,
+              baseUrl: 'http://127.0.0.1:7860',
+              model: 'huge-v1',
+              promptGuide: oversizedGuide,
+            },
+            builtin: false,
+            credentialConfigured: true,
+            ready: true,
+          },
+        ],
+      };
+
+      const mockImageGen: VirtualismImageGenFace = {
+        async getConfig() {
+          return currentSnapshot;
+        },
+        async saveRoute() {
+          return currentSnapshot;
+        },
+        async deleteRoute() {
+          return currentSnapshot;
+        },
+        async setDefaultRoute() {
+          return currentSnapshot;
+        },
+        async generate() {
+          throw new Error('not called in prompt guide hydration test');
+        },
+      };
+
+      const studioAgent = new VirtualismStudioAgent({
+        assets: assets.service,
+        prompts: ctx.virtualismPrompts,
+        sessions: ctx.sessions,
+        agents: fakeAgents.registry,
+        sandboxRunner: new SandboxScriptRunner(),
+        imageGen: mockImageGen,
+        sessionCwd: join(tempDir, 'studio-cwd'),
+      });
+
+      const created = await studioAgent.createSession({}, new AbortController().signal);
+      const studioSession = ctx.sessions.get(created.sessionId);
+      if (studioSession === undefined) {
+        throw new Error('Expected studio session');
+      }
+
+      // 1. Explicit guided route, plain route, oversized route, and auto pointing to guided route
+      const aug1 = await studioAgent.augmentPreStepMessages({
+        session: studioSession,
+        turn: 1,
+        step: 1,
+        messages: [
+          createUserMessage({
+            content: [
+              {
+                type: 'text',
+                text: 'Compare @image-model:guided-route, @image-model:plain-route, @image-model:huge-guide-route, and @image-model:auto.',
+              },
+            ],
+            source: { kind: 'user' },
+          }),
+        ],
+        signal: new AbortController().signal,
+      });
+
+      const text1 = extractTextContent(aug1[1]?.content ?? []);
+      const escapedShortGuide =
+        '# Prompt Guide\n- Begin with &lt;style&gt; &amp; framing.\n- Avoid watermark tags.';
+
+      expect(text1).toContain(
+        [
+          '  <referenced_image_model id="guided-route" label="Guided Route" protocol="comfyui" model="guided-v1.safetensors" enabled="true" credentialConfigured="true" ready="true" isDefault="false">',
+          `    <prompt_guide charCount="${shortGuide.length}" truncated="false">${escapedShortGuide}</prompt_guide>`,
+          '  </referenced_image_model>',
+        ].join('\n'),
+      );
+
+      expect(text1).toContain(
+        '  <referenced_image_model id="plain-route" label="Plain Route" protocol="openai-images" model="plain-v1" enabled="true" credentialConfigured="true" ready="true" isDefault="false" />',
+      );
+
+      expect(text1).toContain(
+        [
+          '  <referenced_image_model id="auto" defaultRouteId="auto" effectiveRouteId="guided-route" ready="true">',
+          `    <prompt_guide charCount="${shortGuide.length}" truncated="false">${escapedShortGuide}</prompt_guide>`,
+          '  </referenced_image_model>',
+        ].join('\n'),
+      );
+
+      expect(text1).toContain(
+        `<prompt_guide charCount="${oversizedGuide.length}" truncated="true">${'A'.repeat(MAX_HYDRATED_PROMPT_GUIDE_CHARS)}</prompt_guide>`,
+      );
+      expect(text1).not.toContain('TAIL_TRUNCATED');
+
+      // 2. When @image-model:auto resolves to a route without promptGuide, keep self-closing tag
+      currentSnapshot = {
+        ...currentSnapshot,
+        effectiveRouteId: 'plain-route',
+      };
+      const aug2 = await studioAgent.augmentPreStepMessages({
+        session: studioSession,
+        turn: 2,
+        step: 1,
+        messages: [
+          createUserMessage({
+            content: [{ type: 'text', text: 'Use @image-model:auto.' }],
+            source: { kind: 'user' },
+          }),
+        ],
+        signal: new AbortController().signal,
+      });
+      const text2 = extractTextContent(aug2[1]?.content ?? []);
+      expect(text2).toContain(
+        '  <referenced_image_model id="auto" defaultRouteId="auto" effectiveRouteId="plain-route" ready="true" />',
+      );
+      expect(text2).not.toContain('<prompt_guide');
+    } finally {
+      fakeAgents.detachAll();
+      await ctx.fiber.dispose();
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
   it('executes studio_generate_image cleanly for configured and unconfigured imageGen services', async () => {
     const tempDir = mkdtempSync(join(tmpdir(), 'vt-studio-img-test-'));
     const { ctx } = await bootBaseContext();
@@ -2276,6 +2672,175 @@ describe('VirtualismStudioAgent, scoped Studio tools, and multimodal hydration',
         ok: false,
         code: 'IMAGE_GEN_UNAVAILABLE',
       });
+    } finally {
+      fakeAgents.detachAll();
+      await ctx.fiber.dispose();
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('auto-guards dirty user edits as pre-ai before Studio tool mutations, seals ai-turn on turn end, and restores pre-AI state in 1 call', async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), 'virtualism-studio-git-auto-'));
+    const { ctx } = await bootBaseContext();
+    const assets = createInMemoryAssets();
+    const fakeAgents = createFakeAgentRegistry(ctx);
+
+    try {
+      const projectId = parseLayerId('git-auto-project');
+      await assets.service.createWorkspaceUnit?.({
+        scope: 'project',
+        id: projectId,
+        title: 'Git Auto Snapshot Project',
+      });
+      await assets.service.writeWorkspaceTextFile?.({
+        scope: 'project',
+        ownerId: projectId,
+        relPath: parseWorkspaceRelPath('prompts/lore.md'),
+        content: 'Initial committed lore text.\n',
+      });
+
+      // Initialize Git baseline (`init` commit)
+      const initRes = await assets.service.initWorkspaceGit?.({
+        scope: 'project',
+        ownerId: projectId,
+      });
+      expect(initRes?.status.kind).toBe('ready');
+
+      // User makes a manual uncommitted edit to prompts/lore.md before invoking Studio Agent
+      await assets.service.writeWorkspaceTextFile?.({
+        scope: 'project',
+        ownerId: projectId,
+        relPath: parseWorkspaceRelPath('prompts/lore.md'),
+        content: 'User manual uncommitted lore draft.\n',
+      });
+
+      const studio = new VirtualismStudioAgent({
+        assets: assets.service,
+        prompts: ctx.virtualismPrompts,
+        sessions: ctx.sessions,
+        agents: fakeAgents.registry,
+        sandboxRunner: new SandboxScriptRunner(),
+        sessionCwd: tempDir,
+      });
+      ctx.virtualismPrompts.registerStudioAgentHooks(studio.lifecycleHooks);
+
+      const created = await studio.createSession(
+        { activeProjectId: projectId },
+        new AbortController().signal,
+      );
+      const agent = fakeAgents.agents.get(created.sessionId);
+      expect(agent).toBeDefined();
+      if (agent === undefined) {
+        throw new Error('Expected Studio agent');
+      }
+
+      // Step 1: pre-step records user prompt summary & turn number
+      const userPrompt = createUserMessage({
+        content: [{ type: 'text', text: '  Expand lore   and add epilogue section\nwith twist  ' }],
+        source: { kind: 'user' },
+      });
+      await studio.augmentPreStepMessages({
+        session: agent.session,
+        turn: 1,
+        step: 1,
+        messages: [userPrompt],
+        signal: new AbortController().signal,
+      });
+
+      // Tool 1: studio_edit_file triggers pre-ai guard ONCE before mutating prompts/lore.md
+      const editRes = await studio.tools.editFileTool.execute(
+        {
+          path: 'prompts/lore.md',
+          oldText: 'User manual uncommitted lore draft.',
+          newText: 'AI-expanded lore prose.',
+        },
+        makeToolExec(ctx, agent, 'tc-git-edit-1', STUDIO_EDIT_FILE_TOOL_NAME, {}),
+      );
+      expect(editRes).toMatchObject({ ok: true });
+
+      // Tool 2: studio_write_file in same turn reuses the same pre-turn base without duplicating pre-ai
+      const writeRes = await studio.tools.writeFileTool.execute(
+        {
+          path: 'prompts/epilogue.md',
+          content: 'AI-written epilogue chapter.\n',
+        },
+        makeToolExec(ctx, agent, 'tc-git-write-2', STUDIO_WRITE_FILE_TOOL_NAME, {}),
+      );
+      expect(writeRes).toMatchObject({ ok: true });
+
+      // Finalize turn (and invoke twice to verify idempotency)
+      await studio.onTurnFinished({ session: agent.session, turn: 1 });
+      await studio.onTurnFinished({ session: agent.session, turn: 1 });
+
+      const status = await assets.service.getWorkspaceGitStatus?.({
+        scope: 'project',
+        ownerId: projectId,
+      });
+      expect(status?.kind).toBe('ready');
+      if (status?.kind !== 'ready') {
+        throw new Error('Expected ready Git status');
+      }
+      expect(status.dirty).toBe(false);
+      expect(status.recentCommits).toHaveLength(3);
+
+      const [aiCommit, preAiCommit, initCommit] = status.recentCommits;
+      expect(aiCommit?.snapshotKind).toBe('ai-turn');
+      expect(aiCommit?.subject).toBe('[AI] Expand lore and add epilogue section with twist');
+      expect(aiCommit?.studioSessionId).toBe(created.sessionId);
+      expect(aiCommit?.studioTurn).toBe(1);
+      expect(aiCommit?.preTurnBaseSha).toBe(preAiCommit?.sha);
+
+      expect(preAiCommit?.snapshotKind).toBe('pre-ai');
+      expect(preAiCommit?.studioSessionId).toBe(created.sessionId);
+      expect(preAiCommit?.studioTurn).toBe(1);
+
+      expect(initCommit?.snapshotKind).toBe('init');
+
+      // 1-call restore using preTurnBaseSha restores exact pre-AI state (including user's manual edit!)
+      const restoreRes = await assets.service.restoreWorkspaceGit?.({
+        scope: 'project',
+        ownerId: projectId,
+        targetSha: aiCommit?.preTurnBaseSha ?? '',
+      });
+      expect(restoreRes?.restored).toBe(true);
+
+      const loreAfterRestore = await assets.service.readWorkspaceFile?.(
+        'project',
+        projectId,
+        parseWorkspaceRelPath('prompts/lore.md'),
+      );
+      expect(loreAfterRestore?.kind === 'text' ? loreAfterRestore.content : '').toBe(
+        'User manual uncommitted lore draft.\n',
+      );
+      await expect(
+        assets.service.readWorkspaceFile?.(
+          'project',
+          projectId,
+          parseWorkspaceRelPath('prompts/epilogue.md'),
+        ),
+      ).rejects.toThrow();
+
+      // Uninitialized project never fails or blocks Studio tools
+      const plainProjectId = parseLayerId('untracked-project');
+      await assets.service.createWorkspaceUnit?.({
+        scope: 'project',
+        id: plainProjectId,
+        title: 'Untracked Project',
+      });
+      const plainCreated = await studio.createSession(
+        { activeProjectId: plainProjectId },
+        new AbortController().signal,
+      );
+      const plainAgent = fakeAgents.agents.get(plainCreated.sessionId);
+      expect(plainAgent).toBeDefined();
+      if (plainAgent !== undefined) {
+        const plainWrite = await studio.tools.writeFileTool.execute(
+          { path: 'prompts/note.md', content: 'Works without Git.\n' },
+          makeToolExec(ctx, plainAgent, 'tc-plain-write', STUDIO_WRITE_FILE_TOOL_NAME, {}),
+        );
+        expect(plainWrite).toMatchObject({ ok: true });
+        await studio.onTurnFinished({ session: plainAgent.session, turn: 1 });
+      }
     } finally {
       fakeAgents.detachAll();
       await ctx.fiber.dispose();

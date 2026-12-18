@@ -9,6 +9,7 @@ import {
   imageGenRouteConfigSchema,
   imageGenRouteIdSchema,
   isPlainObject,
+  MAX_IMAGE_GEN_PROMPT_GUIDE_LENGTH,
   type MediaAssetSummary,
 } from '@virtualism/shared';
 
@@ -107,6 +108,7 @@ export interface ImageRouteEditorDraft {
   readonly defaultAspectRatio: ImageAspectRatio | '';
   readonly workflowTemplateJson: string;
   readonly referenceWorkflowTemplateJson: string;
+  readonly promptGuide: string;
 }
 
 export type RouteDraftValidationErrorCode =
@@ -115,6 +117,7 @@ export type RouteDraftValidationErrorCode =
   | 'INVALID_BASE_URL'
   | 'INVALID_API_KEY_ENV'
   | 'INVALID_WORKFLOW_JSON'
+  | 'PROMPT_GUIDE_TOO_LONG'
   | 'INVALID_ROUTE_CONFIG';
 
 export type BuildRouteConfigResult =
@@ -195,6 +198,8 @@ export function validationErrorMessageId(code: RouteDraftValidationErrorCode): s
       return 'image-gen-validation-invalid-env';
     case 'INVALID_WORKFLOW_JSON':
       return 'image-gen-validation-invalid-workflow';
+    case 'PROMPT_GUIDE_TOO_LONG':
+      return 'image-gen-validation-prompt-guide-too-long';
     case 'INVALID_ROUTE_CONFIG':
       return 'image-gen-validation-invalid-config';
     default:
@@ -217,6 +222,7 @@ export function createRouteDraftFromConfig(
     defaultAspectRatio: route.defaultAspectRatio ?? '',
     workflowTemplateJson: route.workflowTemplateJson ?? '',
     referenceWorkflowTemplateJson: route.referenceWorkflowTemplateJson ?? '',
+    promptGuide: route.promptGuide ?? '',
   };
 }
 
@@ -236,6 +242,7 @@ export function createNewCustomRouteDraft(
     defaultAspectRatio: '',
     workflowTemplateJson: '',
     referenceWorkflowTemplateJson: '',
+    promptGuide: '',
   };
 }
 
@@ -334,6 +341,11 @@ export function buildRouteConfigFromDraft(
     return { ok: false, errorCode: 'INVALID_WORKFLOW_JSON' };
   }
 
+  const trimmedPromptGuide = draft.promptGuide.trim();
+  if (trimmedPromptGuide.length > MAX_IMAGE_GEN_PROMPT_GUIDE_LENGTH) {
+    return { ok: false, errorCode: 'PROMPT_GUIDE_TOO_LONG' };
+  }
+
   const candidate = {
     id,
     label,
@@ -345,6 +357,7 @@ export function buildRouteConfigFromDraft(
     ...(draft.defaultAspectRatio !== '' ? { defaultAspectRatio: draft.defaultAspectRatio } : {}),
     ...(workflowRaw.length > 0 ? { workflowTemplateJson: workflowRaw } : {}),
     ...(refWorkflowRaw.length > 0 ? { referenceWorkflowTemplateJson: refWorkflowRaw } : {}),
+    ...(trimmedPromptGuide.length > 0 ? { promptGuide: trimmedPromptGuide } : {}),
   };
 
   const parsed = imageGenRouteConfigSchema.safeParse(candidate);

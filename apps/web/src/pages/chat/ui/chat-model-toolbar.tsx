@@ -1,5 +1,9 @@
 import { useLocalization } from '@fluent/react';
 import { Brain, Cpu } from 'lucide-react';
+import {
+  RequestParamsPopover,
+  type RequestParamsPopoverProps,
+} from '../../../features/request-params.ts';
 import { formatFluentMessage } from '../../../shared/i18n.ts';
 import type { SelectedModelRoute } from '../../../shared/story-ui.ts';
 import {
@@ -166,12 +170,13 @@ export interface ChatModelToolbarProps {
   readonly onSelectModel: (provider: string, model: string) => void;
   readonly onSelectEffort: (effortId: string) => void;
   readonly onOpenModelSettings: () => void;
+  readonly requestParams?: RequestParamsPopoverProps;
   readonly className?: string;
 }
 
 /**
- * Compact top-bar live Model + Thinking Effort (`思考强度`) toolbar shared by active
- * conversation headers and the Story Launcher header.
+ * Compact top-bar live Model + Thinking Effort (`思考强度`) + Request Parameters toolbar
+ * shared by active conversation headers and the Story Launcher header.
  */
 export function ChatModelToolbar({
   catalog,
@@ -180,6 +185,7 @@ export function ChatModelToolbar({
   onSelectModel,
   onSelectEffort,
   onOpenModelSettings,
+  requestParams,
   className,
 }: ChatModelToolbarProps) {
   const { l10n } = useLocalization();
@@ -302,6 +308,13 @@ export function ChatModelToolbar({
             {formatFluentMessage(l10n, 'chat-thinking-effort-fixed')}
           </span>
         </button>
+      )}
+
+      {requestParams !== undefined && (
+        <RequestParamsPopover
+          {...requestParams}
+          disabled={disabled || requestParams.disabled === true}
+        />
       )}
     </div>
   );

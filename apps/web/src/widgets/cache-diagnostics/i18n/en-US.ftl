@@ -55,3 +55,19 @@ cache-debug-format-md = Plain Markdown
 cache-debug-field-tools = Mounted Tools
 cache-debug-zero-tools = 0 Tools
 cache-debug-field-layers = Active Layer Stack
+cache-diag-outcome-max-tokens = Max Tokens
+cache-diag-outcome-error = Error
+cache-diag-outcome-aborted = Aborted
+cache-diag-outcome-interrupted = Interrupted
+cache-diag-outcome-empty-output = Empty Output
+cache-diag-outcome-empty-output-desc = This turn produced no visible narrative text (output tokens may have been spent on reasoning or unclosed tool calls).
+cache-diag-reasoning-tokens = Reasoning { $tokens } tok
+cache-diag-tool-calls =
+    { $count ->
+        [one] 1 tool call
+       *[other] { $count } tool calls
+    }
+cache-diag-params-heading = Request Params
+cache-diag-param-temperature = Temp { $value }
+cache-diag-param-max-tokens = Max { $value }
+cache-diag-param-effort = Effort { $value }

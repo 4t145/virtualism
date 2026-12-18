@@ -34,6 +34,8 @@ export interface ProjectedSessionItem {
   readonly activityAtMs: number;
   readonly cluster: SessionClusterDescriptor;
   readonly scenarioId?: string;
+  readonly lineageSessionIds: readonly SessionId[];
+  readonly branchCount: number;
 }
 
 export interface SessionClusterGroup {
@@ -59,6 +61,7 @@ export interface SessionCatalogProjectionInput {
   readonly filterTab: SessionFilterTab;
   readonly groupingMode: SessionGroupingMode;
   readonly searchQuery: string;
+  readonly activeSessionId?: SessionId;
 }
 
 export interface SessionCatalogView {
@@ -88,42 +91,176 @@ export function buildCatalogMetaMap(
   return map;
 }
 
+/**
+ * Resolves all non-deleted session IDs sharing the same branch lineage as `sessionId`
+ * within the currently known catalog metadata map (always including `sessionId`).
+ */
+export function resolveLineageMemberIds(
+  current: Readonly<Record<string, SessionCatalogMeta>>,
+  sessionId: SessionId,
+): readonly SessionId[] {
+  const existing = current[sessionId];
+  const lineageKey = existing?.lineageRootId ?? sessionId;
+  const ids = new Set<SessionId>([sessionId]);
+  for (const meta of Object.values(current)) {
+    if (meta.deleted) {
+      continue;
+    }
+    if ((meta.lineageRootId ?? meta.sessionId) === lineageKey) {
+      ids.add(meta.sessionId);
+    }
+  }
+  return [...ids];
+}
+
+function resolveBaselineMetaForIds(
+  current: Readonly<Record<string, SessionCatalogMeta>>,
+  primaryId: SessionId,
+  memberIds: readonly SessionId[],
+): {
+  readonly baseline: SessionCatalogMeta | undefined;
+  readonly fallbackScenarioId: string | undefined;
+} {
+  let baseline = current[primaryId];
+  let fallbackScenarioId = baseline?.scenarioId?.trim();
+  if (fallbackScenarioId !== undefined && fallbackScenarioId.length === 0) {
+    fallbackScenarioId = undefined;
+  }
+
+  for (const memberId of memberIds) {
+    const meta = current[memberId];
+    if (meta === undefined || meta.deleted) {
+      continue;
+    }
+    if (fallbackScenarioId === undefined) {
+      const candidate = meta.scenarioId?.trim();
+      if (candidate !== undefined && candidate.length > 0) {
+        fallbackScenarioId = candidate;
+      }
+    }
+    if (baseline === undefined || meta.updatedAtMs > baseline.updatedAtMs) {
+      baseline = meta;
+    }
+  }
+
+  return { baseline, fallbackScenarioId };
+}
+
+export function resolveLineageArchivedState(
+  current: Readonly<Record<string, SessionCatalogMeta>>,
+  sessionId: SessionId,
+): boolean {
+  const memberIds = resolveLineageMemberIds(current, sessionId);
+  const { baseline } = resolveBaselineMetaForIds(current, sessionId, memberIds);
+  return baseline?.archived ?? false;
+}
+
 export function applyOptimisticCatalogMetaPatch(
   current: Readonly<Record<string, SessionCatalogMeta>>,
   sessionId: SessionId,
   patch: SessionCatalogMetaPatch,
   nowMs: number,
 ): Readonly<Record<string, SessionCatalogMeta>> {
-  const existing = current[sessionId];
+  const memberIds = resolveLineageMemberIds(current, sessionId);
+  const { baseline, fallbackScenarioId } = resolveBaselineMetaForIds(current, sessionId, memberIds);
+
   const nextCustomTitle =
     patch.customTitle === undefined
-      ? existing?.customTitle
+      ? baseline?.customTitle
       : patch.customTitle === null || patch.customTitle.trim().length === 0
         ? undefined
         : patch.customTitle.trim();
   const nextClusterLabel =
     patch.clusterLabel === undefined
-      ? existing?.clusterLabel
+      ? baseline?.clusterLabel
       : patch.clusterLabel === null || patch.clusterLabel.trim().length === 0
         ? undefined
         : patch.clusterLabel.trim();
 
-  const updated: SessionCatalogMeta = {
-    sessionId,
-    pinned: patch.pinned ?? existing?.pinned ?? false,
-    bookmarked: patch.bookmarked ?? existing?.bookmarked ?? false,
-    archived: patch.archived ?? existing?.archived ?? false,
-    deleted: existing?.deleted ?? false,
-    ...(nextCustomTitle !== undefined ? { customTitle: nextCustomTitle } : {}),
-    ...(nextClusterLabel !== undefined ? { clusterLabel: nextClusterLabel } : {}),
-    ...(existing?.scenarioId !== undefined ? { scenarioId: existing.scenarioId } : {}),
-    updatedAtMs: nowMs,
+  const nextPinned = patch.pinned ?? baseline?.pinned ?? false;
+  const nextBookmarked = patch.bookmarked ?? baseline?.bookmarked ?? false;
+  const nextArchived = patch.archived ?? baseline?.archived ?? false;
+
+  const next: Record<string, SessionCatalogMeta> = { ...current };
+  for (const targetId of memberIds) {
+    const targetExisting = current[targetId];
+    const resolvedScenarioId = targetExisting?.scenarioId ?? fallbackScenarioId;
+    next[targetId] = {
+      sessionId: targetId,
+      pinned: nextPinned,
+      bookmarked: nextBookmarked,
+      archived: nextArchived,
+      deleted: targetExisting?.deleted ?? false,
+      ...(nextCustomTitle !== undefined ? { customTitle: nextCustomTitle } : {}),
+      ...(nextClusterLabel !== undefined ? { clusterLabel: nextClusterLabel } : {}),
+      ...(resolvedScenarioId !== undefined ? { scenarioId: resolvedScenarioId } : {}),
+      ...(targetExisting?.lineageRootId !== undefined
+        ? { lineageRootId: targetExisting.lineageRootId }
+        : {}),
+      ...(targetExisting?.parentSessionId !== undefined
+        ? { parentSessionId: targetExisting.parentSessionId }
+        : {}),
+      updatedAtMs: nowMs,
+    };
+  }
+
+  return next;
+}
+
+/**
+ * Reconciles an authoritative `sessions/updateCatalogMeta` response across all non-deleted
+ * siblings sharing the same branch lineage while preserving each branch's own linkage fields.
+ */
+export function commitCatalogMetaAcrossLineage(
+  current: Readonly<Record<string, SessionCatalogMeta>>,
+  authoritativeMeta: Readonly<SessionCatalogMeta>,
+): Readonly<Record<string, SessionCatalogMeta>> {
+  const existingPrimary = current[authoritativeMeta.sessionId];
+  const primaryLineageRootId = authoritativeMeta.lineageRootId ?? existingPrimary?.lineageRootId;
+  const primaryParentSessionId =
+    authoritativeMeta.parentSessionId ?? existingPrimary?.parentSessionId;
+
+  const hydratedPrimary: SessionCatalogMeta = {
+    ...authoritativeMeta,
+    ...(primaryLineageRootId !== undefined ? { lineageRootId: primaryLineageRootId } : {}),
+    ...(primaryParentSessionId !== undefined ? { parentSessionId: primaryParentSessionId } : {}),
   };
 
-  return {
+  const withPrimary: Record<string, SessionCatalogMeta> = {
     ...current,
-    [sessionId]: updated,
+    [hydratedPrimary.sessionId]: hydratedPrimary,
   };
+  const memberIds = resolveLineageMemberIds(withPrimary, hydratedPrimary.sessionId);
+
+  for (const targetId of memberIds) {
+    if (targetId === hydratedPrimary.sessionId) {
+      continue;
+    }
+    const targetExisting = current[targetId];
+    const resolvedScenarioId = targetExisting?.scenarioId ?? hydratedPrimary.scenarioId;
+    const resolvedLineageRootId = targetExisting?.lineageRootId ?? primaryLineageRootId;
+    withPrimary[targetId] = {
+      sessionId: targetId,
+      pinned: hydratedPrimary.pinned,
+      bookmarked: hydratedPrimary.bookmarked,
+      archived: hydratedPrimary.archived,
+      deleted: targetExisting?.deleted ?? false,
+      ...(hydratedPrimary.customTitle !== undefined
+        ? { customTitle: hydratedPrimary.customTitle }
+        : {}),
+      ...(hydratedPrimary.clusterLabel !== undefined
+        ? { clusterLabel: hydratedPrimary.clusterLabel }
+        : {}),
+      ...(resolvedScenarioId !== undefined ? { scenarioId: resolvedScenarioId } : {}),
+      ...(resolvedLineageRootId !== undefined ? { lineageRootId: resolvedLineageRootId } : {}),
+      ...(targetExisting?.parentSessionId !== undefined
+        ? { parentSessionId: targetExisting.parentSessionId }
+        : {}),
+      updatedAtMs: hydratedPrimary.updatedAtMs,
+    };
+  }
+
+  return withPrimary;
 }
 
 export function markSessionsDeletedInMetaMap(
@@ -146,6 +283,10 @@ export function markSessionsDeletedInMetaMap(
       ...(existing?.customTitle !== undefined ? { customTitle: existing.customTitle } : {}),
       ...(existing?.clusterLabel !== undefined ? { clusterLabel: existing.clusterLabel } : {}),
       ...(existing?.scenarioId !== undefined ? { scenarioId: existing.scenarioId } : {}),
+      ...(existing?.lineageRootId !== undefined ? { lineageRootId: existing.lineageRootId } : {}),
+      ...(existing?.parentSessionId !== undefined
+        ? { parentSessionId: existing.parentSessionId }
+        : {}),
       updatedAtMs: nowMs,
     };
   }
@@ -217,6 +358,192 @@ function resolveSessionActivityAtMs(
   return meta?.updatedAtMs ?? 0;
 }
 
+interface LineageMemberEntry {
+  readonly summary: SessionSummary;
+  readonly meta: SessionCatalogMeta | undefined;
+  readonly activityAtMs: number;
+  readonly originalIndex: number;
+}
+
+interface ResolvedLineageGroup {
+  readonly representative: LineageMemberEntry;
+  readonly resolvedMeta: SessionCatalogMeta | undefined;
+  readonly scenarioId: string | undefined;
+  readonly activityAtMs: number;
+  readonly running: boolean;
+  readonly lineageSessionIds: readonly SessionId[];
+  readonly firstOriginalIndex: number;
+  readonly members: readonly LineageMemberEntry[];
+}
+
+function resolveLineageGroups(
+  sessions: readonly SessionSummary[],
+  catalogMetaById: Readonly<Record<string, SessionCatalogMeta>>,
+  activeSessionId?: SessionId,
+  excludeIds?: ReadonlySet<SessionId>,
+): {
+  readonly groups: readonly ResolvedLineageGroup[];
+  readonly allNonDeletedSessionIds: readonly SessionId[];
+} {
+  const buckets = new Map<SessionId, LineageMemberEntry[]>();
+  const allNonDeletedSessionIds: SessionId[] = [];
+
+  for (let i = 0; i < sessions.length; i += 1) {
+    const summary = sessions[i];
+    if (summary === undefined) {
+      continue;
+    }
+    if (excludeIds?.has(summary.sessionId) === true) {
+      continue;
+    }
+    const meta = catalogMetaById[summary.sessionId];
+    if (meta?.deleted === true) {
+      continue;
+    }
+    allNonDeletedSessionIds.push(summary.sessionId);
+
+    const lineageKey = meta?.lineageRootId ?? summary.sessionId;
+    const entry: LineageMemberEntry = {
+      summary,
+      meta,
+      activityAtMs: resolveSessionActivityAtMs(summary, meta),
+      originalIndex: i,
+    };
+    const bucket = buckets.get(lineageKey);
+    if (bucket !== undefined) {
+      bucket.push(entry);
+    } else {
+      buckets.set(lineageKey, [entry]);
+    }
+  }
+
+  const groups: ResolvedLineageGroup[] = [];
+  for (const members of buckets.values()) {
+    const first = members[0];
+    if (first === undefined) {
+      continue;
+    }
+
+    let representative: LineageMemberEntry | undefined;
+    if (activeSessionId !== undefined) {
+      representative = members.find((m) => m.summary.sessionId === activeSessionId);
+    }
+    if (representative === undefined) {
+      representative = first;
+      for (let i = 1; i < members.length; i += 1) {
+        const candidate = members[i];
+        if (candidate !== undefined && candidate.activityAtMs > representative.activityAtMs) {
+          representative = candidate;
+        }
+      }
+    }
+
+    // Resolve lineage-wide catalog metadata from the member with the highest `updatedAtMs`
+    // (falling back to the representative's meta) so pre-existing lineages where only one
+    // fork was archived/renamed/pinned are immediately recognized consistently.
+    let bestMeta = representative.meta;
+    let fallbackScenarioId = bestMeta?.scenarioId?.trim();
+    if (fallbackScenarioId !== undefined && fallbackScenarioId.length === 0) {
+      fallbackScenarioId = undefined;
+    }
+    let maxActivityAtMs = first.activityAtMs;
+    let anyRunning = first.summary.running;
+    let firstOriginalIndex = first.originalIndex;
+
+    for (const member of members) {
+      if (member.activityAtMs > maxActivityAtMs) {
+        maxActivityAtMs = member.activityAtMs;
+      }
+      if (member.summary.running) {
+        anyRunning = true;
+      }
+      if (member.originalIndex < firstOriginalIndex) {
+        firstOriginalIndex = member.originalIndex;
+      }
+      if (member.meta !== undefined) {
+        if (fallbackScenarioId === undefined) {
+          const candidateScenario = member.meta.scenarioId?.trim();
+          if (candidateScenario !== undefined && candidateScenario.length > 0) {
+            fallbackScenarioId = candidateScenario;
+          }
+        }
+        if (bestMeta === undefined || member.meta.updatedAtMs > bestMeta.updatedAtMs) {
+          bestMeta = member.meta;
+        }
+      }
+    }
+
+    const bestScenarioTrimmed = bestMeta?.scenarioId?.trim();
+    const resolvedScenarioId =
+      bestScenarioTrimmed !== undefined && bestScenarioTrimmed.length > 0
+        ? bestScenarioTrimmed
+        : fallbackScenarioId;
+
+    const lineageRootId = representative.meta?.lineageRootId ?? bestMeta?.lineageRootId;
+    const parentSessionId = representative.meta?.parentSessionId;
+
+    const resolvedMeta: SessionCatalogMeta | undefined =
+      bestMeta !== undefined
+        ? {
+            sessionId: representative.summary.sessionId,
+            pinned: bestMeta.pinned,
+            bookmarked: bestMeta.bookmarked,
+            archived: bestMeta.archived,
+            deleted: bestMeta.deleted,
+            ...(bestMeta.customTitle !== undefined ? { customTitle: bestMeta.customTitle } : {}),
+            ...(bestMeta.clusterLabel !== undefined ? { clusterLabel: bestMeta.clusterLabel } : {}),
+            ...(resolvedScenarioId !== undefined ? { scenarioId: resolvedScenarioId } : {}),
+            ...(lineageRootId !== undefined ? { lineageRootId } : {}),
+            ...(parentSessionId !== undefined ? { parentSessionId } : {}),
+            updatedAtMs: bestMeta.updatedAtMs,
+          }
+        : undefined;
+
+    groups.push({
+      representative,
+      resolvedMeta,
+      scenarioId: resolvedScenarioId,
+      activityAtMs: maxActivityAtMs,
+      running: anyRunning,
+      lineageSessionIds: members.map((m) => m.summary.sessionId),
+      firstOriginalIndex,
+      members,
+    });
+  }
+
+  return { groups, allNonDeletedSessionIds };
+}
+
+function resolveLineageDisplayTitle(
+  group: Readonly<ResolvedLineageGroup>,
+  untitledFallback: string,
+): string {
+  const customTitle = group.resolvedMeta?.customTitle?.trim();
+  if (customTitle !== undefined && customTitle.length > 0) {
+    return customTitle;
+  }
+  const repTitle = group.representative.summary.projections?.values?.['title'];
+  if (typeof repTitle === 'string' && repTitle.trim().length > 0) {
+    return repTitle.trim();
+  }
+  // Fall back to the most recent branch with a projected title if the active/newest fork
+  // has not populated its own title projection yet.
+  let bestCandidateTitle: string | undefined;
+  let bestCandidateTs = -1;
+  for (const member of group.members) {
+    const candidate = member.summary.projections?.values?.['title'];
+    if (
+      typeof candidate === 'string' &&
+      candidate.trim().length > 0 &&
+      member.activityAtMs >= bestCandidateTs
+    ) {
+      bestCandidateTitle = candidate.trim();
+      bestCandidateTs = member.activityAtMs;
+    }
+  }
+  return bestCandidateTitle ?? untitledFallback;
+}
+
 interface IndexedProjectedSession {
   readonly item: ProjectedSessionItem;
   readonly originalIndex: number;
@@ -249,6 +576,12 @@ function matchesFilterTab(item: Readonly<ProjectedSessionItem>, tab: SessionFilt
 export function projectSessionCatalog(
   input: Readonly<SessionCatalogProjectionInput>,
 ): SessionCatalogView {
+  const { groups: lineageGroups, allNonDeletedSessionIds } = resolveLineageGroups(
+    input.sessions,
+    input.catalogMetaById,
+    input.activeSessionId,
+  );
+
   const nonDeleted: IndexedProjectedSession[] = [];
   const customClusterSet = new Set<string>();
   const archivedSessionIds: SessionId[] = [];
@@ -256,23 +589,13 @@ export function projectSessionCatalog(
   let bookmarkedCount = 0;
   let archivedCount = 0;
 
-  for (let i = 0; i < input.sessions.length; i += 1) {
-    const summary = input.sessions[i];
-    if (summary === undefined) {
-      continue;
-    }
-    const meta = input.catalogMetaById[summary.sessionId];
-    if (meta?.deleted === true) {
-      continue;
-    }
-
+  for (const group of lineageGroups) {
+    const meta = group.resolvedMeta;
     const pinned = meta?.pinned ?? false;
     const bookmarked = meta?.bookmarked ?? false;
     const archived = meta?.archived ?? false;
     const cluster = resolveSessionCluster(meta, input.layerTitleById, input.labels);
-    const title = resolveSessionDisplayTitle(summary, meta, input.labels.untitled);
-    const activityAtMs = resolveSessionActivityAtMs(summary, meta);
-    const scenarioId = meta?.scenarioId?.trim();
+    const title = resolveLineageDisplayTitle(group, input.labels.untitled);
 
     if (cluster.isCustom) {
       customClusterSet.add(cluster.label);
@@ -280,7 +603,7 @@ export function projectSessionCatalog(
 
     if (archived) {
       archivedCount += 1;
-      archivedSessionIds.push(summary.sessionId);
+      archivedSessionIds.push(...group.lineageSessionIds);
     } else {
       activeCount += 1;
       if (bookmarked) {
@@ -289,19 +612,21 @@ export function projectSessionCatalog(
     }
 
     nonDeleted.push({
-      originalIndex: i,
+      originalIndex: group.firstOriginalIndex,
       item: {
-        sessionId: summary.sessionId,
-        summary,
+        sessionId: group.representative.summary.sessionId,
+        summary: group.representative.summary,
         ...(meta !== undefined ? { meta } : {}),
         title,
         pinned,
         bookmarked,
         archived,
-        running: summary.running,
-        activityAtMs,
+        running: group.running,
+        activityAtMs: group.activityAtMs,
         cluster,
-        ...(scenarioId !== undefined && scenarioId.length > 0 ? { scenarioId } : {}),
+        ...(group.scenarioId !== undefined ? { scenarioId: group.scenarioId } : {}),
+        lineageSessionIds: group.lineageSessionIds,
+        branchCount: group.lineageSessionIds.length,
       },
     });
   }
@@ -324,7 +649,6 @@ export function projectSessionCatalog(
 
   const visibleItems = matching.map((entry) => entry.item);
   const distinctCustomClusters = [...customClusterSet].sort((a, b) => a.localeCompare(b));
-  const allNonDeletedSessionIds = nonDeleted.map((entry) => entry.item.sessionId);
 
   if (input.groupingMode === 'timeline') {
     return {
@@ -413,6 +737,19 @@ export function projectSessionCatalog(
 }
 
 /**
+ * Resolves the first non-deleted, non-archived conversation representative for auto-selection
+ * on initial page load, collapsing forked lineages to their most recent branch.
+ */
+export function resolveInitialActiveSessionId(
+  sessions: readonly SessionSummary[],
+  catalogMetaById: Readonly<Record<string, SessionCatalogMeta>>,
+): SessionId | undefined {
+  const { groups } = resolveLineageGroups(sessions, catalogMetaById);
+  const firstActive = groups.find((group) => group.resolvedMeta?.archived !== true);
+  return firstActive?.representative.summary.sessionId;
+}
+
+/**
  * Resolves the next active session ID after deleting one or more sessions so the UI
  * never remains pointed at a deleted session.
  */
@@ -430,32 +767,20 @@ export function resolveNextActiveSessionIdAfterDelete(
     return activeSessionId;
   }
 
-  const candidates = sessions.filter((summary) => {
-    if (deletedSet.has(summary.sessionId)) {
-      return false;
-    }
-    const meta = catalogMetaById[summary.sessionId];
-    return meta?.deleted !== true;
-  });
-
-  const nonArchived = candidates.filter(
-    (summary) => catalogMetaById[summary.sessionId]?.archived !== true,
-  );
-  const pool = nonArchived.length > 0 ? nonArchived : candidates;
+  const { groups } = resolveLineageGroups(sessions, catalogMetaById, undefined, deletedSet);
+  const nonArchived = groups.filter((group) => group.resolvedMeta?.archived !== true);
+  const pool = nonArchived.length > 0 ? nonArchived : groups;
   if (pool.length === 0) {
     return undefined;
   }
 
   const sortedPool = pool
-    .map((summary, originalIndex) => {
-      const meta = catalogMetaById[summary.sessionId];
-      return {
-        sessionId: summary.sessionId,
-        pinned: meta?.pinned ?? false,
-        activityAtMs: resolveSessionActivityAtMs(summary, meta),
-        originalIndex,
-      };
-    })
+    .map((group) => ({
+      sessionId: group.representative.summary.sessionId,
+      pinned: group.resolvedMeta?.pinned ?? false,
+      activityAtMs: group.activityAtMs,
+      originalIndex: group.firstOriginalIndex,
+    }))
     .sort((left, right) => {
       if (left.pinned !== right.pinned) {
         return left.pinned ? -1 : 1;

@@ -11,6 +11,7 @@ import {
   Activity,
   AlertTriangle,
   BookOpen,
+  Bug,
   ChevronDown,
   ChevronUp,
   Layers,
@@ -19,7 +20,9 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   PanelRightClose,
+  RotateCcw,
   Sparkles,
+  X,
 } from 'lucide-react';
 import { type CSSProperties, type ReactNode, useEffect, useMemo, useState } from 'react';
 import {
@@ -428,9 +431,40 @@ export interface DefaultStoryRendererProps extends StoryRendererProps {
   readonly immersiveStage?: boolean;
   /** Invoked when a custom HTML UI calls `window.Virtualism.generateImage(...)` in an image-gen-enabled session. */
   readonly onGenerateImage?: SandboxUiFrameProps['onGenerateImage'];
+  /** Invoked when a custom HTML UI calls `window.Virtualism.regenerateImage(...)` to regenerate a story CG in place. */
+  readonly onRegenerateImage?: SandboxUiFrameProps['onRegenerateImage'];
+  /** Invoked when a custom stage alert action opens the Debug Observability panel. */
+  readonly onOpenDebug?: () => void;
   /** Invoked when an isolated stage iframe forwards an unhandled Escape keypress. */
   readonly onEscape?: () => void;
 }
+
+type CustomStageAlert =
+  | {
+      readonly key: string;
+      readonly kind: 'stream-error';
+      readonly severity: 'danger';
+      readonly detail: string;
+    }
+  | {
+      readonly key: string;
+      readonly kind: 'max-tokens-empty';
+      readonly severity: 'danger';
+      readonly turn: number;
+    }
+  | {
+      readonly key: string;
+      readonly kind: 'max-tokens-partial';
+      readonly severity: 'warning';
+      readonly turn: number;
+    }
+  | {
+      readonly key: string;
+      readonly kind: 'turn-error';
+      readonly severity: 'danger';
+      readonly turn: number;
+      readonly detail?: string;
+    };
 
 /**
  * Built-in default Unified Story Stage Renderer (`builtin:default`).
@@ -451,9 +485,12 @@ export function DefaultStoryRenderer({
   hideStageChrome = false,
   immersiveStage = false,
   onGenerateImage,
+  onRegenerateImage,
+  onOpenDebug,
   onEscape,
 }: DefaultStoryRendererProps) {
   const { l10n } = useLocalization();
+  const effectiveOnRegenerateImage = onRegenerateImage ?? actions.regenerateStoryImage;
 
   const characterList = Object.values(data.characters);
   const changeCount = Object.keys(data.worldState.recentChanges).length;
@@ -513,6 +550,8 @@ export function DefaultStoryRenderer({
       data.conversation.turns.map((item) => ({
         turn: item.turn,
         status: item.status,
+        ...(item.stopReason !== undefined ? { stopReason: item.stopReason } : {}),
+        ...(item.truncationNotice !== undefined ? { truncationNotice: item.truncationNotice } : {}),
         ...(item.openingTitle !== undefined ? { openingTitle: item.openingTitle } : {}),
         ...(item.userText !== undefined ? { userText: item.userText } : {}),
         segments: item.segments,
@@ -525,23 +564,29 @@ export function DefaultStoryRenderer({
     data.sandboxUi !== undefined ? (data.sandboxUi.mode ?? 'hud') : undefined;
   const stageHasNarrativeBridge =
     data.sandboxUi !== undefined && hasStageNarrativeBridge(data.sandboxUi.html);
+  const effectiveSessionScope = data.continuityKey ?? data.sessionId;
   const [internalStageOverrideClassic, setInternalStageOverrideClassic] = useState(false);
   const [dismissedStageFallbackChat, setDismissedStageFallbackChat] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [dismissedAlertKey, setDismissedAlertKey] = useState<string | null>(null);
 
-  // Reset the temporary classic-view override whenever switching sessions or sandbox mode.
+  // Reset the temporary classic-view override whenever switching session continuity scopes or sandbox mode.
   useEffect(() => {
     setInternalStageOverrideClassic(false);
-  }, [data.sessionId, effectiveSandboxMode]);
+  }, [effectiveSessionScope, effectiveSandboxMode]);
 
-  // Reset fallback dialogue dismissal whenever switching sessions or updating the custom stage HTML.
+  // Reset fallback dialogue dismissal whenever switching session continuity scopes or updating the custom stage HTML.
   useEffect(() => {
     setDismissedStageFallbackChat(false);
-  }, [data.sessionId, data.sandboxUi?.html]);
+  }, [effectiveSessionScope, data.sandboxUi?.html]);
 
   useEffect(() => {
     setSidebarCollapsed(false);
-  }, [data.sessionId, effectiveSandboxMode]);
+  }, [effectiveSessionScope, effectiveSandboxMode]);
+
+  useEffect(() => {
+    setDismissedAlertKey(null);
+  }, [data.sessionId]);
 
   const isControlledStageOverride = stageClassicOverride !== undefined;
   const effectiveStageOverrideClassic = isControlledStageOverride
@@ -554,8 +599,149 @@ export function DefaultStoryRenderer({
   const isConfiguredSidebar = effectiveSandboxMode === 'sidebar';
   const isConfiguredHud = effectiveSandboxMode === 'hud';
 
+  const latestTurn = data.conversation.turns[data.conversation.turns.length - 1];
+  const customStageAlert = useMemo<CustomStageAlert | null>(() => {
+    if (data.conversation.streamError !== null) {
+      return {
+        key: `stream:${data.conversation.streamError}`,
+        kind: 'stream-error',
+        severity: 'danger',
+        detail: data.conversation.streamError,
+      };
+    }
+    if (latestTurn === undefined) {
+      return null;
+    }
+    if (latestTurn.truncationNotice === 'max-tokens-empty') {
+      return {
+        key: `turn:${latestTurn.turn}:max-tokens-empty`,
+        kind: 'max-tokens-empty',
+        severity: 'danger',
+        turn: latestTurn.turn,
+      };
+    }
+    if (latestTurn.status === 'error') {
+      return {
+        key: `turn:${latestTurn.turn}:error:${latestTurn.errorMessage ?? ''}`,
+        kind: 'turn-error',
+        severity: 'danger',
+        turn: latestTurn.turn,
+        ...(latestTurn.errorMessage !== undefined ? { detail: latestTurn.errorMessage } : {}),
+      };
+    }
+    if (latestTurn.truncationNotice === 'max-tokens-partial') {
+      return {
+        key: `turn:${latestTurn.turn}:max-tokens-partial`,
+        kind: 'max-tokens-partial',
+        severity: 'warning',
+        turn: latestTurn.turn,
+      };
+    }
+    return null;
+  }, [data.conversation.streamError, latestTurn]);
+
+  const showCustomStageAlert =
+    customStageAlert !== null &&
+    dismissedAlertKey !== customStageAlert.key &&
+    data.sandboxUi !== undefined &&
+    !effectiveStageOverrideClassic &&
+    (isConfiguredStage || isConfiguredSidebar);
+
+  const customStageFloatingAlert = showCustomStageAlert ? (
+    <div
+      role="alert"
+      data-story-stage-alert-banner="true"
+      data-stage-alert-kind={customStageAlert.kind}
+      className={cn(
+        'pointer-events-auto absolute top-3 left-3 z-20 mx-auto flex max-w-3xl flex-wrap items-center justify-between gap-2 rounded-xl border bg-surface-panel/95 px-3 py-2 text-xs shadow-lg backdrop-blur-sm',
+        immersiveStage ? 'right-28' : 'right-3',
+        customStageAlert.severity === 'danger'
+          ? 'border-status-danger/45 text-status-danger'
+          : 'border-status-warning/45 text-status-warning',
+      )}
+    >
+      <div className="flex min-w-0 flex-1 items-start gap-2">
+        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+        <span className="min-w-0 leading-relaxed text-fg-primary">
+          {customStageAlert.kind === 'stream-error'
+            ? formatFluentMessage(l10n, 'story-stage-stream-error', {
+                message: customStageAlert.detail,
+              })
+            : customStageAlert.kind === 'max-tokens-empty'
+              ? formatFluentMessage(l10n, 'story-stage-alert-max-tokens-empty')
+              : customStageAlert.kind === 'max-tokens-partial'
+                ? formatFluentMessage(l10n, 'story-stage-alert-max-tokens-partial')
+                : customStageAlert.detail !== undefined && customStageAlert.detail.trim().length > 0
+                  ? formatFluentMessage(l10n, 'story-stage-alert-turn-error', {
+                      detail: customStageAlert.detail,
+                    })
+                  : formatFluentMessage(l10n, 'story-stage-alert-turn-error-unknown')}
+        </span>
+      </div>
+
+      <div className="flex shrink-0 flex-wrap items-center gap-1">
+        {'turn' in customStageAlert &&
+          customStageAlert.turn >= 1 &&
+          !data.conversation.isStreaming && (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              className="h-6 px-2 text-[11px]"
+              data-stage-alert-regenerate="true"
+              onClick={() => {
+                void actions.regenerateTurn(customStageAlert.turn);
+              }}
+            >
+              <RotateCcw className="h-3 w-3" aria-hidden="true" />
+              <span>{formatFluentMessage(l10n, 'story-stage-alert-regenerate-btn')}</span>
+            </Button>
+          )}
+        {isConfiguredStage && !effectiveStageOverrideClassic && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-6 px-2 text-[11px]"
+            data-stage-alert-classic="true"
+            onClick={handleToggleStageClassic}
+          >
+            <BookOpen className="h-3 w-3" aria-hidden="true" />
+            <span>{formatFluentMessage(l10n, 'story-stage-alert-classic-btn')}</span>
+          </Button>
+        )}
+        {!immersiveStage && onOpenDebug !== undefined && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-6 px-2 text-[11px]"
+            data-stage-alert-debug="true"
+            onClick={onOpenDebug}
+          >
+            <Bug className="h-3 w-3" aria-hidden="true" />
+            <span>{formatFluentMessage(l10n, 'story-stage-alert-debug-btn')}</span>
+          </Button>
+        )}
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          className="h-6 w-6 shrink-0"
+          data-stage-alert-dismiss="true"
+          aria-label={formatFluentAttribute(l10n, 'story-stage-alert-dismiss-btn', 'aria-label')}
+          title={formatFluentAttribute(l10n, 'story-stage-alert-dismiss-btn', 'title')}
+          onClick={() => setDismissedAlertKey(customStageAlert.key)}
+        >
+          <X className="h-3.5 w-3.5" aria-hidden="true" />
+        </Button>
+      </div>
+    </div>
+  ) : null;
+
   const streamErrorBanner =
-    data.conversation.streamError !== null ? (
+    data.conversation.streamError !== null &&
+    !(showCustomStageAlert && customStageAlert.kind === 'stream-error') ? (
       <div className="shrink-0 border-b border-border-subtle bg-surface-panel px-4 py-2">
         <div className="mx-auto max-w-4xl">
           <Badge variant="danger">
@@ -577,6 +763,7 @@ export function DefaultStoryRenderer({
         turn={currentTurn}
         actors={data.characters}
         turns={sandboxTurns}
+        generatedImages={data.conversation.generatedImages}
         isStreaming={data.conversation.isStreaming}
         {...(data.worldTitle !== undefined ? { worldTitle: data.worldTitle } : {})}
         onLocalAction={actions.submitLocalAction}
@@ -590,6 +777,9 @@ export function DefaultStoryRenderer({
           void actions.regenerateTurn(turn);
         }}
         {...(onGenerateImage !== undefined ? { onGenerateImage } : {})}
+        {...(effectiveOnRegenerateImage !== undefined
+          ? { onRegenerateImage: effectiveOnRegenerateImage }
+          : {})}
         {...(onEscape !== undefined ? { onEscape } : {})}
         {...(!hideStageChrome
           ? {
@@ -618,6 +808,7 @@ export function DefaultStoryRenderer({
           className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-surface-canvas"
         >
           {streamErrorBanner}
+          {customStageFloatingAlert}
 
           {/* Keep session-scoped Cordis extensions slot mounted while full-viewport stage is active */}
           {parts.extensionsSlot !== undefined && (
@@ -660,7 +851,8 @@ export function DefaultStoryRenderer({
           </div>
         )}
 
-        <div className="flex min-h-[300px] min-w-0 flex-1 flex-col overflow-hidden">
+        <div className="relative flex min-h-[300px] min-w-0 flex-1 flex-col overflow-hidden">
+          {customStageFloatingAlert}
           {stageFrame}
         </div>
 
@@ -922,8 +1114,9 @@ export function DefaultStoryRenderer({
       <div
         data-default-story-renderer="true"
         data-story-stage-mode="sidebar"
-        className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-surface-canvas md:flex-row"
+        className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-surface-canvas md:flex-row"
       >
+        {customStageFloatingAlert}
         {/* Left Side-Docked Full-Height Custom Companion Panel */}
         {sidebarCollapsed ? (
           <div
@@ -959,6 +1152,7 @@ export function DefaultStoryRenderer({
               turn={currentTurn}
               actors={data.characters}
               turns={sandboxTurns}
+              generatedImages={data.conversation.generatedImages}
               isStreaming={data.conversation.isStreaming}
               {...(data.worldTitle !== undefined ? { worldTitle: data.worldTitle } : {})}
               onLocalAction={actions.submitLocalAction}
@@ -972,6 +1166,9 @@ export function DefaultStoryRenderer({
                 void actions.regenerateTurn(turn);
               }}
               {...(onGenerateImage !== undefined ? { onGenerateImage } : {})}
+              {...(effectiveOnRegenerateImage !== undefined
+                ? { onRegenerateImage: effectiveOnRegenerateImage }
+                : {})}
               headerActions={
                 <Button
                   type="button"
@@ -1054,6 +1251,7 @@ export function DefaultStoryRenderer({
               turn={currentTurn}
               actors={data.characters}
               turns={sandboxTurns}
+              generatedImages={data.conversation.generatedImages}
               isStreaming={data.conversation.isStreaming}
               {...(data.worldTitle !== undefined ? { worldTitle: data.worldTitle } : {})}
               onLocalAction={actions.submitLocalAction}
@@ -1067,6 +1265,9 @@ export function DefaultStoryRenderer({
                 void actions.regenerateTurn(turn);
               }}
               {...(onGenerateImage !== undefined ? { onGenerateImage } : {})}
+              {...(effectiveOnRegenerateImage !== undefined
+                ? { onRegenerateImage: effectiveOnRegenerateImage }
+                : {})}
             />
           </div>
         </div>

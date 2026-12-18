@@ -533,6 +533,66 @@ export function registerAssetsRpcAndFetchRoutes(
         VIRTUALISM_RPC_SCHEMAS['workspace/createUnit'].response,
         (req, signal) => assets.createWorkspaceUnit(req, signal),
       ),
+      rpc.register(
+        'workspaceGit/getStatus',
+        VIRTUALISM_RPC_SCHEMAS['workspaceGit/getStatus'].request,
+        VIRTUALISM_RPC_SCHEMAS['workspaceGit/getStatus'].response,
+        (req, signal) => assets.getWorkspaceGitStatus(req, signal),
+      ),
+      rpc.register(
+        'workspaceGit/init',
+        VIRTUALISM_RPC_SCHEMAS['workspaceGit/init'].request,
+        VIRTUALISM_RPC_SCHEMAS['workspaceGit/init'].response,
+        (req, signal) => assets.initWorkspaceGit(req, signal),
+      ),
+      rpc.register(
+        'workspaceGit/commit',
+        VIRTUALISM_RPC_SCHEMAS['workspaceGit/commit'].request,
+        VIRTUALISM_RPC_SCHEMAS['workspaceGit/commit'].response,
+        (req, signal) => assets.commitWorkspaceGit(req, signal),
+      ),
+      rpc.register(
+        'workspaceGit/getDiff',
+        VIRTUALISM_RPC_SCHEMAS['workspaceGit/getDiff'].request,
+        VIRTUALISM_RPC_SCHEMAS['workspaceGit/getDiff'].response,
+        (req, signal) => assets.getWorkspaceGitDiff(req, signal),
+      ),
+      rpc.register(
+        'workspaceGit/restore',
+        VIRTUALISM_RPC_SCHEMAS['workspaceGit/restore'].request,
+        VIRTUALISM_RPC_SCHEMAS['workspaceGit/restore'].response,
+        (req, signal) => assets.restoreWorkspaceGit(req, signal),
+      ),
+      rpc.register(
+        'workspaceGit/discardChanges',
+        VIRTUALISM_RPC_SCHEMAS['workspaceGit/discardChanges'].request,
+        VIRTUALISM_RPC_SCHEMAS['workspaceGit/discardChanges'].response,
+        (req, signal) => assets.discardWorkspaceGitChanges(req, signal),
+      ),
+      rpc.register(
+        'workspaceGit/checkoutBranch',
+        VIRTUALISM_RPC_SCHEMAS['workspaceGit/checkoutBranch'].request,
+        VIRTUALISM_RPC_SCHEMAS['workspaceGit/checkoutBranch'].response,
+        (req, signal) => assets.checkoutWorkspaceGitBranch(req, signal),
+      ),
+      rpc.register(
+        'workspaceGit/setRemote',
+        VIRTUALISM_RPC_SCHEMAS['workspaceGit/setRemote'].request,
+        VIRTUALISM_RPC_SCHEMAS['workspaceGit/setRemote'].response,
+        (req, signal) => assets.setWorkspaceGitRemote(req, signal),
+      ),
+      rpc.register(
+        'workspaceGit/pull',
+        VIRTUALISM_RPC_SCHEMAS['workspaceGit/pull'].request,
+        VIRTUALISM_RPC_SCHEMAS['workspaceGit/pull'].response,
+        (req, signal) => assets.pullWorkspaceGit(req, signal),
+      ),
+      rpc.register(
+        'workspaceGit/push',
+        VIRTUALISM_RPC_SCHEMAS['workspaceGit/push'].request,
+        VIRTUALISM_RPC_SCHEMAS['workspaceGit/push'].response,
+        (req, signal) => assets.pushWorkspaceGit(req, signal),
+      ),
     ];
 
     return () => {

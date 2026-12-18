@@ -106,6 +106,8 @@ export function TavernRootProviders({
         : {}),
       ...(navSnap.canvasRecipeId !== undefined ? { canvasRecipeId: navSnap.canvasRecipeId } : {}),
       openCanvasNewLayer: fallbackNavStore.openCanvasNewLayer,
+      openCanvasNewBlankCard: fallbackNavStore.openCanvasNewBlankCard,
+      openCanvasTemplatePicker: fallbackNavStore.openCanvasTemplatePicker,
       openCanvasEditLayer: fallbackNavStore.openCanvasEditLayer,
       openCanvasPushLayer: fallbackNavStore.openCanvasPushLayer,
       openCanvasWithStack: fallbackNavStore.openCanvasWithStack,

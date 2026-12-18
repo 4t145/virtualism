@@ -17,9 +17,11 @@ import {
   type StudioAgentComposerInject,
   StudioAgentPane,
   type StudioAgentStore,
+  type StudioTurnGitCheckpoint,
 } from '../../../features/studio-agent.ts';
 import { formatFluentMessage } from '../../../shared/i18n.ts';
 import type { TavernRpcClient } from '../../../shared/rpc-client.ts';
+import { planAssetUploadPaths } from '../model/asset-uploads.ts';
 import type { LayerAlgebraWorkbenchStore } from '../model/layer-algebra-store.ts';
 import {
   buildSemanticWorkspaceIndex,
@@ -72,7 +74,11 @@ export interface AgenticStudioViewProps {
   readonly projectMediaAssets: readonly MediaAssetSummary[];
   readonly layerTitles: ReadonlyMap<LayerId, string>;
   readonly treeCollapsed?: boolean;
+  readonly composerFocusNonce?: number;
   readonly pendingComposerInject?: StudioAgentComposerInject;
+  readonly turnGitCheckpoints?: ReadonlyMap<number, StudioTurnGitCheckpoint>;
+  readonly onUndoTurnGitCheckpoint?: (turn: number, preTurnBaseSha: string) => void;
+  readonly onOpenGitHistory?: () => void;
   readonly onToggleTreeCollapsed?: () => void;
   readonly onSelectProject: (layerId: LayerId) => void;
   readonly onOpenModuleLibrary?: () => void;
@@ -82,6 +88,7 @@ export interface AgenticStudioViewProps {
   readonly onOpenFileInIde?: (filePath: string) => void;
   readonly onNavigateToMention: (mention: ParsedStudioElementMention) => void;
   readonly onInjectPrompt: (text: string, mode?: 'replace' | 'append-mention') => void;
+  readonly onBeforeDiskFileMutation?: () => Promise<void>;
   readonly onOpenSettings: () => void;
 }
 
@@ -103,7 +110,11 @@ export function AgenticStudioView({
   projectMediaAssets,
   layerTitles,
   treeCollapsed: controlledTreeCollapsed,
+  composerFocusNonce,
   pendingComposerInject,
+  turnGitCheckpoints,
+  onUndoTurnGitCheckpoint,
+  onOpenGitHistory,
   onToggleTreeCollapsed,
   onSelectProject,
   onOpenModuleLibrary,
@@ -112,6 +123,7 @@ export function AgenticStudioView({
   onOpenFullFrontendPreview,
   onNavigateToMention,
   onInjectPrompt,
+  onBeforeDiskFileMutation,
   onOpenSettings,
 }: AgenticStudioViewProps) {
   const { l10n } = useLocalization();
@@ -150,22 +162,22 @@ export function AgenticStudioView({
     [workspaceTree, sourceMap],
   );
 
+  const selectedPathStillValid =
+    selectedPath !== undefined &&
+    (findFileNodeInTree(workspaceTree, selectedPath) !== undefined ||
+      selectedPath === 'project.yaml' ||
+      selectedPath === 'layer.yaml');
+
   // Reset or keep valid selection across project switches and file deletions
   useEffect(() => {
-    if (selectedPath !== undefined) {
-      const stillExists =
-        findFileNodeInTree(workspaceTree, selectedPath) !== undefined ||
-        selectedPath === 'project.yaml' ||
-        selectedPath === 'layer.yaml';
-      if (stillExists) {
-        return;
-      }
+    if (selectedPathStillValid) {
+      return;
     }
     setSelectedPath(defaultSelectedPath);
-  }, [workspaceTree, selectedPath, defaultSelectedPath]);
+  }, [selectedPathStillValid, defaultSelectedPath]);
 
   const effectiveSelectedPath: WorkspaceRelPath | undefined =
-    selectedPath ??
+    (selectedPathStillValid ? selectedPath : undefined) ??
     defaultSelectedPath ??
     (folded.sandboxUi?.entryPath !== undefined
       ? folded.sandboxUi.entryPath
@@ -208,19 +220,39 @@ export function AgenticStudioView({
     }
   }, []);
 
-  const handleUploadAssetFile = useCallback(
-    async (file: File): Promise<void> => {
-      const cleanName =
-        file.name.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'asset.png';
-      const targetRel = parseWorkspaceRelPath(`assets/uploads/${cleanName}`);
-      const base64 = await encodeFileToBase64(file);
-      const ok = await filesStore.uploadBinaryFile(targetRel, base64, file.type);
-      if (ok) {
-        setSelectedPath(targetRel);
+  const handleUploadAssetFiles = useCallback(
+    async (files: readonly File[]): Promise<void> => {
+      const targetPaths = planAssetUploadPaths(files.map((file) => file.name));
+      let lastUploaded: WorkspaceRelPath | undefined;
+      for (const [index, file] of files.entries()) {
+        const rawTarget = targetPaths[index];
+        if (rawTarget === undefined) {
+          continue;
+        }
+        const targetRel = parseWorkspaceRelPath(rawTarget);
+        const base64 = await encodeFileToBase64(file);
+        if (await filesStore.uploadBinaryFile(targetRel, base64, file.type)) {
+          lastUploaded = targetRel;
+        }
+      }
+      if (lastUploaded !== undefined) {
+        setSelectedPath(lastUploaded);
         void studioAgentController.refreshMediaAssets();
       }
     },
     [filesStore, studioAgentController],
+  );
+
+  const handleDeleteEntry = useCallback(
+    async (relPath: WorkspaceRelPath): Promise<boolean> => {
+      await onBeforeDiskFileMutation?.();
+      const ok = await filesStore.deleteEntry(relPath);
+      if (ok) {
+        void studioAgentController.refreshMediaAssets();
+      }
+      return ok;
+    },
+    [onBeforeDiskFileMutation, filesStore, studioAgentController],
   );
 
   const handleNavigateMentionInAgentic = useCallback(
@@ -303,7 +335,11 @@ export function AgenticStudioView({
             layerTitles={layerTitles}
             layoutVariant="primary"
             hideCloseButton={true}
+            {...(composerFocusNonce !== undefined ? { focusNonce: composerFocusNonce } : {})}
             {...(pendingComposerInject !== undefined ? { pendingComposerInject } : {})}
+            {...(turnGitCheckpoints !== undefined ? { turnGitCheckpoints } : {})}
+            {...(onUndoTurnGitCheckpoint !== undefined ? { onUndoTurnGitCheckpoint } : {})}
+            {...(onOpenGitHistory !== undefined ? { onOpenGitHistory } : {})}
             onFocusLayer={onSelectProject}
             onPreviewFrontend={(layerId) => {
               if (folded.sandboxUi?.entryPath !== undefined) {
@@ -327,9 +363,12 @@ export function AgenticStudioView({
         selectedFilePath={effectiveSelectedPath}
         recentTouchedFiles={filesSnap.recentTouchedFiles}
         semanticIndex={semanticIndex}
+        actionError={filesSnap.lastActionError}
+        onClearActionError={() => filesStore.clearActionError()}
+        onDeleteEntry={handleDeleteEntry}
         onToggleCollapsed={handleToggleCollapsed}
         onSelectFile={setSelectedPath}
-        onUploadAssetFile={handleUploadAssetFile}
+        onUploadAssetFiles={handleUploadAssetFiles}
         {...(onOpenImageGen !== undefined ? { onOpenImageGen } : {})}
         onReferenceInAiChat={(mention) => onInjectPrompt(mention, 'append-mention')}
       />
@@ -352,6 +391,7 @@ export function AgenticStudioView({
           void filesStore.refreshTree();
           void studioAgentController.refreshMediaAssets();
         }}
+        onDeleteEntry={handleDeleteEntry}
         onSendAiInstruction={(instruction) => onInjectPrompt(instruction, 'replace')}
       />
     </div>

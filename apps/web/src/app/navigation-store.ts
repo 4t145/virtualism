@@ -1,7 +1,11 @@
 import type { LayerId, SessionId } from '@virtualism/shared';
 import type { TavernMainPanelId, TavernSettingsSectionId } from '../shared/slots.ts';
 import { createObservableStore, type ObservableSnapshot } from '../shared/store.ts';
-import type { CanvasNavigationIntent, TavernSessionScopeTarget } from '../shared/ui.ts';
+import type {
+  CanvasNavigationIntent,
+  SetActiveSessionOptions,
+  TavernSessionScopeTarget,
+} from '../shared/ui.ts';
 
 export interface RetainedSessionScopeHandle {
   readonly target: TavernSessionScopeTarget;
@@ -24,6 +28,8 @@ export interface ShellNavigationStore extends ObservableSnapshot<ShellNavigation
   setActivePanel(panel: TavernMainPanelId): void;
   setImmersiveFullscreen(active: boolean): void;
   openCanvasNewLayer(): void;
+  openCanvasNewBlankCard(): void;
+  openCanvasTemplatePicker(): void;
   openCanvasEditLayer(layerId: LayerId): void;
   openCanvasPushLayer(layerId: LayerId): void;
   openCanvasWithStack(layerIds: readonly LayerId[]): void;
@@ -31,7 +37,10 @@ export interface ShellNavigationStore extends ObservableSnapshot<ShellNavigation
   openSettings(section?: TavernSettingsSectionId): void;
   setSettingsSection(section: TavernSettingsSectionId): void;
   exitSettings(): void;
-  setActiveSessionId(sessionId: SessionId | undefined): void;
+  setActiveSessionId(
+    sessionId: SessionId | undefined,
+    options?: Readonly<SetActiveSessionOptions>,
+  ): void;
   dispose(): void;
 }
 
@@ -136,6 +145,36 @@ export function createShellNavigationStore(
         previousWorkspacePanel: 'canvas',
         immersiveFullscreen: false,
         canvasIntent: { kind: 'create-layer', seq: intentSeq },
+      });
+    },
+
+    openCanvasNewBlankCard(): void {
+      if (disposed) {
+        return;
+      }
+      const { canvasRecipeId: _r, canvasLayerStack: _s, ...rest } = store.getSnapshot();
+      intentSeq += 1;
+      store.set({
+        ...rest,
+        activePanel: 'canvas',
+        previousWorkspacePanel: 'canvas',
+        immersiveFullscreen: false,
+        canvasIntent: { kind: 'create-blank-card', seq: intentSeq },
+      });
+    },
+
+    openCanvasTemplatePicker(): void {
+      if (disposed) {
+        return;
+      }
+      const { canvasRecipeId: _r, canvasLayerStack: _s, ...rest } = store.getSnapshot();
+      intentSeq += 1;
+      store.set({
+        ...rest,
+        activePanel: 'canvas',
+        previousWorkspacePanel: 'canvas',
+        immersiveFullscreen: false,
+        canvasIntent: { kind: 'open-template-picker', seq: intentSeq },
       });
     },
 
@@ -255,7 +294,10 @@ export function createShellNavigationStore(
       });
     },
 
-    setActiveSessionId(sessionId: SessionId | undefined): void {
+    setActiveSessionId(
+      sessionId: SessionId | undefined,
+      options?: Readonly<SetActiveSessionOptions>,
+    ): void {
       if (disposed) {
         return;
       }
@@ -273,7 +315,10 @@ export function createShellNavigationStore(
         previousWorkspacePanel: prev.previousWorkspacePanel,
         activeSettingsSection: prev.activeSettingsSection,
         activeSessionId: sessionId,
-        immersiveFullscreen: false,
+        immersiveFullscreen:
+          sessionId !== undefined && options?.preserveImmersive === true
+            ? prev.immersiveFullscreen
+            : false,
         ...(target !== undefined ? { activeSessionScopeTarget: target } : {}),
         ...(prev.canvasIntent !== undefined ? { canvasIntent: prev.canvasIntent } : {}),
         ...(prev.canvasLayerStack !== undefined ? { canvasLayerStack: prev.canvasLayerStack } : {}),

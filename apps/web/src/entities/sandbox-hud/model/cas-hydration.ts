@@ -81,6 +81,44 @@ function bytesToBase64(bytes: Uint8Array): string {
   return btoa(parts.join(''));
 }
 
+function readBlobAsDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = reader.result;
+      if (typeof result === 'string') {
+        resolve(result);
+      } else {
+        reject(new TypeError('FileReader.readAsDataURL produced a non-string result'));
+      }
+    };
+    reader.onerror = () => {
+      reject(reader.error ?? new Error('FileReader.readAsDataURL failed'));
+    };
+    reader.readAsDataURL(blob);
+  });
+}
+
+/**
+ * Encodes a fetched asset body as a `data:<mimeType>;base64,...` URI.
+ *
+ * `FileReader.readAsDataURL` performs base64 encoding natively off the JS thread, so hydrating
+ * several multi-megabyte sprites never stalls the main UI thread the way a per-byte
+ * `String.fromCharCode` + `btoa` loop does. The reader's own MIME prefix is discarded and rebuilt
+ * from the normalized `Content-Type` because browsers emit a bare `data:` prefix for empty blobs
+ * and may preserve unnormalized header parameters.
+ */
+async function encodeResponseAsDataUri(response: Response, mimeType: string): Promise<string> {
+  if (typeof FileReader !== 'undefined' && typeof response.blob === 'function') {
+    const dataUrl = await readBlobAsDataUrl(await response.blob());
+    const commaIndex = dataUrl.indexOf(',');
+    const base64Payload = commaIndex >= 0 ? dataUrl.slice(commaIndex + 1) : '';
+    return `data:${mimeType};base64,${base64Payload}`;
+  }
+  const buffer = await response.arrayBuffer();
+  return `data:${mimeType};base64,${bytesToBase64(new Uint8Array(buffer))}`;
+}
+
 function normalizeContentType(rawHeader: string | null): string {
   if (rawHeader === null) {
     return 'application/octet-stream';
@@ -413,9 +451,10 @@ export async function fetchAssetAsDataUri(
     return null;
   }
 
-  let buffer: ArrayBuffer;
+  const mimeType = normalizeContentType(response.headers.get('content-type'));
+  let dataUri: string;
   try {
-    buffer = await response.arrayBuffer();
+    dataUri = await encodeResponseAsDataUri(response, mimeType);
   } catch {
     return null;
   }
@@ -424,8 +463,6 @@ export async function fetchAssetAsDataUri(
     return null;
   }
 
-  const mimeType = normalizeContentType(response.headers.get('content-type'));
-  const dataUri = `data:${mimeType};base64,${bytesToBase64(new Uint8Array(buffer))}`;
   writeCacheEntry(cache, cacheKey, dataUri);
   return dataUri;
 }

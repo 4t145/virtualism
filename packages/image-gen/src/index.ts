@@ -23,14 +23,12 @@ export {
   type ComfyWorkflowVars,
   comfyUiAdapter,
   DEFAULT_COMFYUI_POLL_INTERVAL_MS,
-  DEFAULT_COMFYUI_POLL_TIMEOUT_MS,
   DEFAULT_COMFYUI_WORKFLOW_TEMPLATE,
   renderComfyWorkflowGraph,
 } from './adapters/comfyui.ts';
 export {
   aspectRatioToDashScopeSize,
   DEFAULT_DASHSCOPE_POLL_INTERVAL_MS,
-  DEFAULT_DASHSCOPE_POLL_TIMEOUT_MS,
   dashScopeAsyncAdapter,
 } from './adapters/dashscope-async.ts';
 export { googleGeminiAdapter } from './adapters/google-gemini.ts';

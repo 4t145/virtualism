@@ -181,6 +181,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
     expect(formatFluentMessage(zh, 'lanes-studio-identity-title')).toBe('空白对话');
     expect(formatFluentMessage(zh, 'lanes-studio-ai-agent-btn')).toBe('AI 助手');
     expect(formatFluentMessage(zh, 'studio-agent-title')).toBe('AI 助手');
+    expect(formatFluentMessage(zh, 'workspace-git-dialog-title')).toBe('版本管理');
     expect(formatFluentMessage(zh, 'cache-diag-title')).toContain('KV Cache');
 
     i18nController.service.setLocale('en-US');
@@ -199,6 +200,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
     expect(formatFluentMessage(en, 'lanes-studio-identity-title')).toBe('Blank Chat');
     expect(formatFluentMessage(en, 'lanes-studio-ai-agent-btn')).toBe('AI Copilot');
     expect(formatFluentMessage(en, 'studio-agent-title')).toBe('AI Copilot');
+    expect(formatFluentMessage(en, 'workspace-git-dialog-title')).toBe('Version Control');
     expect(formatFluentMessage(en, 'cache-diag-title')).toContain('KV Cache');
     expect(formatFluentMessage(en, 'chat-composer-visibility-public')).toContain('Public');
     expect(
@@ -2007,6 +2009,7 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
                   isStreaming: false,
                   streamError: null,
                   dramaXmlEnabled: false,
+                  generatedImages: {},
                 },
                 characters: { [linWanId]: linWanChar },
                 worldState: {
@@ -2636,15 +2639,16 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
         expect(container.querySelector('[data-explorer-file="dnd-5e-srd-rules"]')).not.toBeNull();
       });
 
-      // Toggle Explorer collapsed & expanded cleanly via the dedicated IDE bottom function bar
-      const toggleExplorerBtn = container.querySelector(
-        '[data-studio-bottom-bar="true"] [data-toggle-studio-explorer="true"]',
-      );
-      expect(toggleExplorerBtn).not.toBeNull();
-      if (toggleExplorerBtn instanceof HTMLElement) {
-        fireEvent.click(toggleExplorerBtn);
+      // Toggle Projects & Modules catalog popup closed & reopened via StudioHeaderBar's canonical trigger (with no duplicate in StudioBottomBar)
+      expect(
+        container.querySelector('[data-studio-bottom-bar="true"] [data-toggle-studio-explorer]'),
+      ).toBeNull();
+      const catalogTriggerBtn = container.querySelector('[data-open-workspace-catalog="true"]');
+      expect(catalogTriggerBtn).not.toBeNull();
+      if (catalogTriggerBtn instanceof HTMLElement) {
+        fireEvent.click(catalogTriggerBtn);
         expect(container.querySelector('[data-studio-explorer="true"]')).toBeNull();
-        fireEvent.click(toggleExplorerBtn);
+        fireEvent.click(catalogTriggerBtn);
         expect(container.querySelector('[data-studio-explorer="true"]')).not.toBeNull();
       }
 
@@ -6951,9 +6955,12 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
     const liveSession = createTavernLiveSessionBridge();
     const navStore = createShellNavigationStore({ initialPanel: 'chat' });
 
-    // 1. ShellNavigationStore automatically resets immersiveFullscreen across panel/session transitions
+    // 1. ShellNavigationStore automatically resets immersiveFullscreen across panel/session transitions,
+    //    while preserving it across in-tree branch transitions when `preserveImmersive: true` is passed.
     expect(navStore.getSnapshot().immersiveFullscreen).toBe(false);
     navStore.setImmersiveFullscreen(true);
+    expect(navStore.getSnapshot().immersiveFullscreen).toBe(true);
+    navStore.setActiveSessionId(SessionId('sess-nav-branch-1'), { preserveImmersive: true });
     expect(navStore.getSnapshot().immersiveFullscreen).toBe(true);
     navStore.setActiveSessionId(SessionId('sess-nav-reset-1'));
     expect(navStore.getSnapshot().immersiveFullscreen).toBe(false);
@@ -8420,4 +8427,1458 @@ describe('app Phase 3 & 4 integration (i18n, theme DOM sync, dynamic slots, A2UI
       themeCtrl.dispose();
     }
   });
+
+  it('surfaces max-tokens alerts in Classic TurnRow & Custom Stage, refreshes DebugObservabilityPanel on error/max-tokens turns, and wires Request Parameters in ChatModelToolbar & Settings', async () => {
+    const i18nCtrl = createTavernI18nService({ initialLocale: 'en-US' });
+    const disposeSlices = registerBuiltInSliceI18nResources(i18nCtrl.service);
+    const themeCtrl = createTavernThemeService({ initialPreference: 'dark' });
+    const a2ui = createTavernA2UIService();
+    const storyUI = createTavernStoryUIService(DefaultStoryRenderer);
+    const liveSession = createTavernLiveSessionBridge();
+    const sessionId = SessionId('sess-params-debug-1');
+
+    let globalParams: {
+      temperature?: number;
+      maxTokens?: number;
+      stopSequences?: readonly string[];
+    } = {};
+    let sessionOverrides:
+      | { temperature?: number; maxTokens?: number; stopSequences?: readonly string[] }
+      | undefined;
+    const setParamsCalls: Array<Record<string, unknown>> = [];
+    let diagFetchCount = 0;
+    let swipeCalls = 0;
+
+    // Live controllable session stream so we can push a live `turn/end: max-tokens` event
+    // and assert `DebugObservabilityPanel` auto-refreshes on non-completed terminal turns!
+    let pushLiveFrame: ((frame: Record<string, unknown>) => void) | undefined;
+    let finishLiveStream: (() => void) | undefined;
+
+    const computeEffective = () => ({
+      ...globalParams,
+      ...(sessionOverrides ?? {}),
+    });
+
+    const rpc = createTavernRpcClient({
+      async call(_channel, endpoint, payload) {
+        if (endpoint === 'layers/list') {
+          return { ok: true, value: { layers: [] } };
+        }
+        if (endpoint === 'assets/list') {
+          return { ok: true, value: { packages: [], layers: [], pendingCodeTrust: [] } };
+        }
+        if (endpoint === 'sessions/listCatalogMeta') {
+          return { ok: true, value: { items: [] } };
+        }
+        if (endpoint === 'imageGen/getConfig') {
+          return {
+            ok: true,
+            value: { defaultRouteId: 'auto', routes: [] },
+          };
+        }
+        if (endpoint === 'branches/listSiblings') {
+          return {
+            ok: true,
+            value: { lineageRootId: sessionId, turn: 1, activeIndex: 0, siblings: [] },
+          };
+        }
+        if (endpoint === 'branches/swipeTurn') {
+          swipeCalls += 1;
+          return {
+            ok: true,
+            value: {
+              sessionId: SessionId('sess-params-debug-fork'),
+              parentSessionId: sessionId,
+              lineageRootId: sessionId,
+              forkTurn: 1,
+              forkAnchorSeq: 0,
+            },
+          };
+        }
+        if (endpoint === 'diagnostics/turnCache') {
+          diagFetchCount += 1;
+          return {
+            ok: true,
+            value: {
+              sessionId,
+              diagnostics:
+                diagFetchCount >= 2
+                  ? [
+                      {
+                        turn: 1,
+                        step: 1,
+                        provider: 'google',
+                        model: 'gemini-4-hydrogen',
+                        inputTokens: 1200,
+                        cacheReadTokens: 0,
+                        cacheWriteTokens: 0,
+                        outputTokens: 65543,
+                        reasoningTokens: 65543,
+                        missAttribution: 'cold-start',
+                        activatedLoreIds: [],
+                        activatedRuleIds: [],
+                        turnOutcome: 'max-tokens',
+                        emptyVisibleOutput: true,
+                        maxTokens: 8192,
+                      },
+                    ]
+                  : [],
+            },
+          };
+        }
+        if (endpoint === 'models/getGenerationParams') {
+          const parsed = VIRTUALISM_RPC_SCHEMAS['models/getGenerationParams'].request.parse(
+            payload ?? {},
+          );
+          const hasSess = parsed.sessionId !== undefined && sessionOverrides !== undefined;
+          return {
+            ok: true,
+            value: {
+              globalDefaults: globalParams,
+              ...(hasSess ? { sessionOverrides } : {}),
+              effective: parsed.sessionId !== undefined ? computeEffective() : globalParams,
+            },
+          };
+        }
+        if (endpoint === 'models/setGenerationParams') {
+          const parsed =
+            VIRTUALISM_RPC_SCHEMAS['models/setGenerationParams'].request.parse(payload);
+          setParamsCalls.push(parsed as unknown as Record<string, unknown>);
+          if (parsed.scope === 'global') {
+            globalParams = parsed.params ?? {};
+          } else {
+            sessionOverrides =
+              parsed.params !== null && Object.keys(parsed.params).length > 0
+                ? parsed.params
+                : undefined;
+          }
+          const hasSess = parsed.sessionId !== undefined && sessionOverrides !== undefined;
+          return {
+            ok: true,
+            value: {
+              globalDefaults: globalParams,
+              ...(hasSess ? { sessionOverrides } : {}),
+              effective: parsed.sessionId !== undefined ? computeEffective() : globalParams,
+            },
+          };
+        }
+        return { ok: false, error: { code: 'UNKNOWN', message: endpoint, details: {} } };
+      },
+    });
+
+    const remote = {
+      session: {
+        list: async () => ({ ok: true, value: { items: [], hasMore: false } }),
+        follow: () => ({
+          async *[Symbol.asyncIterator]() {
+            yield {
+              type: 'snapshot',
+              records: [
+                {
+                  seq: 0,
+                  event: {
+                    type: PLUGIN_RECORD_TYPES.scenarioLock,
+                    data: {
+                      schemaVersion: 1,
+                      scenarioId: 'stage-alert-demo',
+                      mode: 'dm',
+                      compiledTier0: 'System prompt.',
+                      initialWorldState: {},
+                      characterSnapshots: {},
+                      hasStateTracking: false,
+                      activeToolNames: [],
+                      sandboxUiSnapshot: {
+                        title: 'Interactive Stage',
+                        mode: 'stage',
+                        html: '<main><script>window.Virtualism.onState(s=>{s.turns;});window.Virtualism.sendPrompt;</script></main>',
+                      },
+                    },
+                  },
+                },
+              ],
+            };
+            const queue: Array<Record<string, unknown>> = [];
+            let resolver: (() => void) | null = null;
+            let done = false;
+            pushLiveFrame = (frame) => {
+              queue.push(frame);
+              resolver?.();
+              resolver = null;
+            };
+            finishLiveStream = () => {
+              done = true;
+              resolver?.();
+              resolver = null;
+            };
+            while (!done || queue.length > 0) {
+              if (queue.length === 0) {
+                await new Promise<void>((resolve) => {
+                  resolver = resolve;
+                });
+              }
+              while (queue.length > 0) {
+                const next = queue.shift();
+                if (next !== undefined) {
+                  yield next;
+                }
+              }
+            }
+          },
+        }),
+        selectModel: async () => ({ ok: true, value: {} }),
+        prompt: async () => ({ ok: true, value: { accepted: true } }),
+        cancel: async () => ({ ok: true, value: { cancelled: true } }),
+      },
+      models: {
+        catalog: async () => ({
+          ok: true,
+          value: {
+            default: { provider: 'deepseek', model: 'deepseek-chat' },
+            routableProviders: ['deepseek'],
+            groups: [
+              {
+                id: 'deepseek',
+                name: 'DeepSeek',
+                models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat' }],
+              },
+            ],
+            failures: [],
+          },
+        }),
+      },
+      account: {
+        getState: async () => ({
+          ok: true,
+          value: { status: 'signed-out', links: { usageUrl: 'https://example.test/usage' } },
+        }),
+      },
+      settings: {
+        describe: async () => ({ ok: true, value: { writable: true, namespaces: [] } }),
+      },
+      llm: {
+        listProviders: async () => ({ ok: true, value: [] }),
+        listConfigurableProviders: async () => ({ ok: true, value: [] }),
+      },
+      credentials: {
+        describe: async () => ({ ok: true, value: {} }),
+      },
+    } as unknown as TavernShellContextValue['remote'];
+
+    const makeShell = (
+      activeSid: SessionId | undefined,
+      panel: 'chat' | 'settings' = 'chat',
+    ): TavernShellContextValue => ({
+      theme: themeCtrl.service,
+      i18n: i18nCtrl.service,
+      a2ui,
+      storyUI,
+      liveSession,
+      rpc,
+      remote,
+      activePanel: panel,
+      previousWorkspacePanel: 'chat',
+      activeSettingsSection: 'models',
+      setActivePanel: () => undefined,
+      openSettings: () => undefined,
+      setSettingsSection: () => undefined,
+      exitSettings: () => undefined,
+      activeSessionId: activeSid,
+      setActiveSessionId: () => undefined,
+      renderSlot: () => null,
+      SessionProvider: ({ children }) => <>{children}</>,
+    });
+
+    try {
+      // 1. Classic TurnRow renders dedicated max-tokens-empty danger alert & max-tokens-partial warning alert
+      const rowView = render(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <TavernShellProvider value={makeShell(sessionId)}>
+            <TurnRow
+              sessionId={sessionId}
+              turn={{
+                turn: 1,
+                status: 'error',
+                stopReason: 'max-tokens',
+                truncationNotice: 'max-tokens-empty',
+                reasoning: [],
+                segments: [],
+                roomEntries: [],
+                toolCalls: [],
+              }}
+              characters={{}}
+            />
+            <TurnRow
+              sessionId={sessionId}
+              turn={{
+                turn: 2,
+                status: 'completed',
+                stopReason: 'max-tokens',
+                truncationNotice: 'max-tokens-partial',
+                reasoning: [],
+                segments: [
+                  { kind: 'narration', id: 'seg-p1', markdown: 'Half finished...', closed: true },
+                ],
+                roomEntries: [],
+                toolCalls: [],
+              }}
+              characters={{}}
+            />
+          </TavernShellProvider>
+        </LocalizationProvider>,
+      );
+
+      expect(
+        rowView.container.querySelector('[data-turn-truncation-notice="max-tokens-empty"]'),
+      ).not.toBeNull();
+      expect(
+        rowView.container.querySelector('[data-turn-truncation-notice="max-tokens-partial"]'),
+      ).not.toBeNull();
+      rowView.unmount();
+
+      // 2. ChatPage with Custom Stage + Request Params Popover + Debug panel live refresh on max-tokens error turn
+      const chatView = render(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <TavernShellProvider value={makeShell(sessionId)}>
+            <ChatPage />
+          </TavernShellProvider>
+        </LocalizationProvider>,
+      );
+
+      await waitFor(() => {
+        expect(
+          chatView.container.querySelector('[data-chat-request-params-trigger="true"]'),
+        ).not.toBeNull();
+      });
+
+      // Open Request Parameters popover, enable Temperature, select 8K Max Output Tokens preset
+      const paramsTrigger = chatView.container.querySelector(
+        '[data-chat-request-params-trigger="true"]',
+      );
+      if (paramsTrigger instanceof HTMLElement) {
+        fireEvent.click(paramsTrigger);
+      }
+      await waitFor(() => {
+        expect(
+          chatView.container.querySelector('[data-chat-request-params-popover="true"]'),
+        ).not.toBeNull();
+        expect(
+          chatView.container
+            .querySelector('[data-chat-request-params-popover="true"]')
+            ?.getAttribute('data-request-params-scope'),
+        ).toBe('session');
+      });
+
+      const tempSwitch = chatView.container.querySelector(
+        '[data-request-params-temp-switch="true"]',
+      );
+      if (tempSwitch instanceof HTMLElement) {
+        fireEvent.click(tempSwitch);
+      }
+      await waitFor(() => {
+        expect(setParamsCalls).toHaveLength(1);
+      });
+      expect(setParamsCalls[0]).toEqual({
+        scope: 'session',
+        sessionId,
+        params: { temperature: 0.7 },
+      });
+
+      const preset8k = chatView.container.querySelector('[data-request-params-max-preset="8192"]');
+      if (preset8k instanceof HTMLElement) {
+        fireEvent.click(preset8k);
+      }
+      await waitFor(() => {
+        expect(setParamsCalls).toHaveLength(2);
+        expect(
+          chatView.container.querySelector('[data-chat-request-params-summary="true"]')
+            ?.textContent,
+        ).toBe('T 0.7 · 8K');
+      });
+
+      // Promote session params to global defaults
+      const promoteBtn = chatView.container.querySelector(
+        '[data-request-params-promote-global="true"]',
+      );
+      if (promoteBtn instanceof HTMLElement) {
+        fireEvent.click(promoteBtn);
+      }
+      await waitFor(() => {
+        expect(globalParams).toEqual({ temperature: 0.7, maxTokens: 8192 });
+        expect(sessionOverrides).toBeUndefined();
+      });
+
+      // Open Debug Observability Panel before pushing a live failed max-tokens turn
+      const debugToggle = chatView.container.querySelector(
+        '[data-toggle-debug-observability="true"]',
+      );
+      if (debugToggle instanceof HTMLElement) {
+        fireEvent.click(debugToggle);
+      }
+      await waitFor(() => {
+        expect(diagFetchCount).toBe(1);
+      });
+
+      // Push live turn/start + reasoning-only assistant/message + turn/end: max-tokens!
+      pushLiveFrame?.({ type: 'event', event: { type: 'turn/start', seq: 1, data: { turn: 1 } } });
+      pushLiveFrame?.({
+        type: 'event',
+        event: {
+          type: 'assistant/message',
+          seq: 2,
+          data: {
+            turn: 1,
+            step: 1,
+            message: { role: 'assistant', content: [{ type: 'reasoning', text: 'Thinking...' }] },
+            stream: [],
+          },
+        },
+      });
+      pushLiveFrame?.({
+        type: 'event',
+        event: { type: 'turn/end', seq: 3, data: { turn: 1, reason: { kind: 'max-tokens' } } },
+      });
+
+      // Verify: (a) Custom Stage floating alert banner appears with quick Regenerate + Classic View + Dismiss actions
+      //         (b) DebugObservabilityPanel auto-refreshes despite status === 'error' (refreshKey blind spot fixed!)
+      await waitFor(() => {
+        const alertBanner = chatView.container.querySelector(
+          '[data-story-stage-alert-banner="true"]',
+        );
+        expect(alertBanner).not.toBeNull();
+        expect(alertBanner?.getAttribute('data-stage-alert-kind')).toBe('max-tokens-empty');
+        expect(diagFetchCount).toBeGreaterThanOrEqual(2);
+        expect(
+          chatView.container.querySelector('[data-cache-turn-outcome="max-tokens"]'),
+        ).not.toBeNull();
+      });
+
+      // Quick Regenerate action on custom stage alert invokes branches/swipeTurn
+      const regenBtn = chatView.container.querySelector('[data-stage-alert-regenerate="true"]');
+      if (regenBtn instanceof HTMLElement) {
+        fireEvent.click(regenBtn);
+      }
+      await waitFor(() => {
+        expect(swipeCalls).toBe(1);
+      });
+
+      // Dismiss hides the floating alert cleanly
+      const dismissBtn = chatView.container.querySelector('[data-stage-alert-dismiss="true"]');
+      if (dismissBtn instanceof HTMLElement) {
+        fireEvent.click(dismissBtn);
+      }
+      await waitFor(() => {
+        expect(
+          chatView.container.querySelector('[data-story-stage-alert-banner="true"]'),
+        ).toBeNull();
+      });
+
+      finishLiveStream?.();
+      chatView.unmount();
+
+      // 3. Settings -> ModelsSection mounts Default Request Parameters card backed by global RPC
+      const settingsView = render(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <TavernShellProvider value={makeShell(undefined, 'settings')}>
+            <SettingsPage />
+          </TavernShellProvider>
+        </LocalizationProvider>,
+      );
+
+      await waitFor(() => {
+        expect(
+          settingsView.container.querySelector('[data-request-params-settings-card="true"]'),
+        ).not.toBeNull();
+      });
+
+      const stopInput = settingsView.container.querySelector(
+        '[data-request-params-settings-card="true"] [data-request-params-stop-input="true"]',
+      );
+      expect(stopInput).toBeInstanceOf(HTMLTextAreaElement);
+      if (stopInput instanceof HTMLTextAreaElement) {
+        fireEvent.change(stopInput, { target: { value: '</end>, ---' } });
+      }
+      const saveSettingsBtn = settingsView.container.querySelector(
+        '[data-request-params-settings-save="true"]',
+      );
+      if (saveSettingsBtn instanceof HTMLElement) {
+        fireEvent.click(saveSettingsBtn);
+      }
+      await waitFor(() => {
+        expect(globalParams).toEqual({
+          temperature: 0.7,
+          maxTokens: 8192,
+          stopSequences: ['</end>', '---'],
+        });
+      });
+
+      settingsView.unmount();
+    } finally {
+      finishLiveStream?.();
+      disposeSlices();
+      i18nCtrl.dispose();
+      themeCtrl.dispose();
+    }
+  });
+
+  it('auto-detects outdated prompt version in ChatPage header, surfaces outdated sync pill in immersive mode, and syncs via RPC without wiping history/worldState/A2UI', async () => {
+    const i18nCtrl = createTavernI18nService({ initialLocale: 'zh-CN' });
+    const disposeSlices = registerBuiltInSliceI18nResources(i18nCtrl.service);
+    const themeCtrl = createTavernThemeService();
+    const a2ui = createTavernA2UIService();
+    registerBuiltInA2UICatalog(a2ui);
+    const liveSession = createTavernLiveSessionBridge();
+    const storyUI = createTavernStoryUIService(DefaultStoryRenderer);
+
+    const sessionId = SessionId('sess-prompt-sync-1');
+    const scenarioLayerId = parseLayerId('clockwork-sync-demo');
+    let isOutdated = true;
+    let statusQueryCount = 0;
+    let syncCalls = 0;
+    let pushLiveFrame: ((frame: Record<string, unknown>) => void) | undefined;
+    let finishLiveStream: (() => void) | undefined;
+
+    const projectLayerV2: PromptLayerDef = {
+      id: scenarioLayerId,
+      version: '2.0.0',
+      title: 'Clockwork Sync Demo',
+      kind: 'vrecipe',
+      sections: { 'world:premise': { content: 'V2 prompt.' } },
+      sandboxUi: {
+        title: 'Custom Stage V2',
+        mode: 'stage',
+        html: '<main><script>window.Virtualism.onState(s=>{s.turns;});window.Virtualism.sendPrompt;</script></main>',
+      },
+    };
+
+    const hudSurface = {
+      surfaceId: 'sync-hud-1',
+      slot: 'hud' as const,
+      rootId: 'root',
+      components: {
+        root: { id: 'root', component: 'Text', props: { content: 'HUD Active' } },
+      },
+      dataModel: {},
+    };
+
+    const rpc = createTavernRpcClient({
+      async call(_channel, endpoint, payload) {
+        if (endpoint === 'layers/list') {
+          return { ok: true, value: { layers: [projectLayerV2] } };
+        }
+        if (endpoint === 'assets/list') {
+          return {
+            ok: true,
+            value: { packages: [], layers: [projectLayerV2], pendingCodeTrust: [] },
+          };
+        }
+        if (endpoint === 'sessions/listCatalogMeta') {
+          return { ok: true, value: { items: [] } };
+        }
+        if (endpoint === 'models/getGenerationParams') {
+          return { ok: true, value: { globalDefaults: {}, effective: {} } };
+        }
+        if (endpoint === 'sessions/getScenarioSyncStatus') {
+          const parsed =
+            VIRTUALISM_RPC_SCHEMAS['sessions/getScenarioSyncStatus'].request.parse(payload);
+          statusQueryCount += 1;
+          return {
+            ok: true,
+            value: {
+              sessionId: parsed.sessionId,
+              canSync: true,
+              isOutdated,
+              scenarioId: scenarioLayerId,
+              layerOrder: [scenarioLayerId],
+              lockedFingerprint: isOutdated ? 'sha256:v1' : 'sha256:v2',
+              latestFingerprint: 'sha256:v2',
+            },
+          };
+        }
+        if (endpoint === 'sessions/syncScenarioPrompt') {
+          const parsed =
+            VIRTUALISM_RPC_SCHEMAS['sessions/syncScenarioPrompt'].request.parse(payload);
+          syncCalls += 1;
+          isOutdated = false;
+          // Emit the live preserveWorldState scenario-lock event just as the Host session store does.
+          pushLiveFrame?.({
+            type: 'event',
+            event: {
+              type: PLUGIN_RECORD_TYPES.scenarioLock,
+              seq: 5,
+              data: {
+                schemaVersion: 1,
+                scenarioId: scenarioLayerId,
+                compiledTier0: 'V2 prompt.',
+                characterSnapshots: {},
+                mergedStateContract: {
+                  fields: {
+                    points: { kind: 'integer', min: 0, max: 100 },
+                    reputation: { kind: 'integer', min: 0, max: 100 },
+                  },
+                  initialState: { points: 100, reputation: 45 },
+                },
+                initialWorldState: { points: 100, reputation: 45 },
+                selectedOpening: {
+                  id: 'opening-v2',
+                  title: 'MUST NOT CLOBBER TURN 0',
+                  segments: [
+                    {
+                      kind: 'narration',
+                      id: 'seg-0',
+                      markdown: 'Clobbered opening',
+                      closed: true,
+                    },
+                  ],
+                },
+                layerOrder: [scenarioLayerId],
+                capabilities: { [BUILTIN_CAPABILITY_IDS.dramaXml]: true },
+                hasStateTracking: true,
+                activeToolNames: ['commit_turn_effects'],
+                sandboxUiSnapshot: projectLayerV2.sandboxUi,
+                preserveWorldState: true,
+                mode: 'dm',
+                tailPlacement: 'after-user',
+              },
+            },
+          });
+          return {
+            ok: true,
+            value: {
+              sessionId: parsed.sessionId,
+              updated: true,
+              scenarioId: scenarioLayerId,
+              layerOrder: [scenarioLayerId],
+              activeToolNames: ['commit_turn_effects'],
+              fingerprint: 'sha256:v2',
+            },
+          };
+        }
+        return { ok: false, error: { code: 'UNKNOWN', message: endpoint, details: {} } };
+      },
+    });
+
+    const remote = {
+      session: {
+        list: async () => ({
+          ok: true,
+          value: {
+            items: [
+              {
+                agentAvailable: true,
+                sessionId,
+                updatedAt: 1000,
+                running: false,
+                blank: false,
+              },
+            ],
+            hasMore: false,
+          },
+        }),
+        follow: () => ({
+          async *[Symbol.asyncIterator]() {
+            yield {
+              type: 'snapshot',
+              records: [
+                {
+                  seq: 0,
+                  event: {
+                    type: PLUGIN_RECORD_TYPES.scenarioLock,
+                    data: {
+                      schemaVersion: 1,
+                      scenarioId: scenarioLayerId,
+                      compiledTier0: 'V1 prompt.',
+                      characterSnapshots: {},
+                      mergedStateContract: {
+                        fields: { points: { kind: 'integer', min: 0, max: 100 } },
+                        initialState: { points: 100 },
+                      },
+                      initialWorldState: { points: 100 },
+                      selectedOpening: {
+                        id: 'opening-v1',
+                        title: 'Original Opening',
+                        segments: [
+                          {
+                            kind: 'narration',
+                            id: 'seg-0',
+                            markdown: 'Original Turn 0 narration.',
+                            closed: true,
+                          },
+                        ],
+                      },
+                      layerOrder: [scenarioLayerId],
+                      capabilities: { [BUILTIN_CAPABILITY_IDS.dramaXml]: true },
+                      hasStateTracking: true,
+                      activeToolNames: ['commit_turn_effects'],
+                      sandboxUiSnapshot: {
+                        title: 'Custom Stage V1',
+                        mode: 'stage',
+                        html: '<main><script>window.Virtualism.onState(s=>{s.turns;});window.Virtualism.sendPrompt;</script></main>',
+                      },
+                      mode: 'dm',
+                      tailPlacement: 'after-user',
+                    },
+                  },
+                },
+                {
+                  seq: 1,
+                  event: { type: 'turn/start', data: { turn: 1 } },
+                },
+                {
+                  seq: 2,
+                  event: {
+                    type: 'user/message',
+                    data: {
+                      role: 'user',
+                      content: [{ type: 'text', text: 'Inspect the clocktower.' }],
+                      source: { kind: 'user' },
+                    },
+                  },
+                },
+                {
+                  seq: 3,
+                  event: {
+                    type: PLUGIN_RECORD_TYPES.turnEffects,
+                    data: {
+                      turn: 1,
+                      step: 1,
+                      worldState: { points: 80 },
+                      a2uiSurfaces: { 'sync-hud-1': hudSurface },
+                      pendingSummaries: [],
+                    },
+                  },
+                },
+                {
+                  seq: 4,
+                  event: {
+                    type: 'assistant/message',
+                    data: {
+                      turn: 1,
+                      step: 1,
+                      message: {
+                        role: 'assistant',
+                        content: [
+                          { type: 'text', text: '<narration>Turn 1 brass gears turn.</narration>' },
+                        ],
+                      },
+                      stream: [],
+                    },
+                  },
+                },
+                {
+                  seq: 5,
+                  event: { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+                },
+              ],
+            };
+            const queue: Array<Record<string, unknown>> = [];
+            let resolver: (() => void) | null = null;
+            let done = false;
+            pushLiveFrame = (frame) => {
+              queue.push(frame);
+              resolver?.();
+              resolver = null;
+            };
+            finishLiveStream = () => {
+              done = true;
+              resolver?.();
+              resolver = null;
+            };
+            while (!done || queue.length > 0) {
+              if (queue.length === 0) {
+                await new Promise<void>((resolve) => {
+                  resolver = resolve;
+                });
+              }
+              while (queue.length > 0) {
+                const next = queue.shift();
+                if (next !== undefined) {
+                  yield next;
+                }
+              }
+            }
+          },
+        }),
+        selectModel: async () => ({ ok: true, value: {} }),
+        prompt: async () => ({ ok: true, value: { accepted: true } }),
+        cancel: async () => ({ ok: true, value: { cancelled: true } }),
+      },
+      models: {
+        catalog: async () => ({
+          ok: true,
+          value: {
+            default: { provider: 'deepseek', model: 'deepseek-chat' },
+            routableProviders: ['deepseek'],
+            groups: [
+              {
+                id: 'deepseek',
+                name: 'DeepSeek',
+                models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat' }],
+              },
+            ],
+            failures: [],
+          },
+        }),
+      },
+    } as unknown as TavernShellContextValue['remote'];
+
+    const shell: TavernShellContextValue = {
+      theme: themeCtrl.service,
+      i18n: i18nCtrl.service,
+      a2ui,
+      storyUI,
+      liveSession,
+      rpc,
+      remote,
+      activePanel: 'chat',
+      previousWorkspacePanel: 'chat',
+      activeSettingsSection: 'models',
+      setActivePanel: () => undefined,
+      openSettings: () => undefined,
+      setSettingsSection: () => undefined,
+      exitSettings: () => undefined,
+      activeSessionId: sessionId,
+      setActiveSessionId: () => undefined,
+      renderSlot: () => null,
+      SessionProvider: ({ children }) => <>{children}</>,
+    };
+
+    try {
+      const view = render(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <TavernShellProvider value={shell}>
+            <ChatPage />
+          </TavernShellProvider>
+        </LocalizationProvider>,
+      );
+
+      // 1. Outdated prompt pill renders in Custom Stage header with zh-CN copy
+      await waitFor(() => {
+        const btn = view.container.querySelector('[data-sync-scenario-prompt="true"]');
+        expect(btn).not.toBeNull();
+        expect(btn?.getAttribute('data-sync-outdated')).toBe('true');
+        expect(btn?.textContent).toContain('更新提示词');
+        expect(statusQueryCount).toBeGreaterThanOrEqual(1);
+      });
+
+      // 2. Entering immersive fullscreen hides the header while surfacing the outdated sync pill in the floating bar; exiting restores header chrome
+      const enterImmersive = view.container.querySelector('[data-toggle-immersive-stage="true"]');
+      expect(enterImmersive).toBeInstanceOf(HTMLElement);
+      if (enterImmersive instanceof HTMLElement) {
+        fireEvent.click(enterImmersive);
+      }
+      await waitFor(() => {
+        expect(view.container.querySelector('header')).toBeNull();
+        const floatingSyncBtn = view.container.querySelector(
+          '[data-immersive-floating-bar="true"] [data-sync-scenario-prompt="true"]',
+        );
+        expect(floatingSyncBtn).not.toBeNull();
+        expect(floatingSyncBtn?.getAttribute('data-sync-outdated')).toBe('true');
+      });
+      const exitImmersive = view.container.querySelector('[data-exit-immersive-stage="true"]');
+      if (exitImmersive instanceof HTMLElement) {
+        fireEvent.click(exitImmersive);
+      }
+      await waitFor(() => {
+        expect(view.container.querySelector('header')).not.toBeNull();
+        expect(
+          view.container.querySelector('header [data-sync-scenario-prompt="true"]'),
+        ).not.toBeNull();
+      });
+
+      // 3. Switching to Classic Chat view keeps the sync button visible AND shows Turn 0 + Turn 1 prose
+      const switchClassic = view.container.querySelector('[data-toggle-stage-classic="true"]');
+      expect(switchClassic).toBeInstanceOf(HTMLElement);
+      if (switchClassic instanceof HTMLElement) {
+        fireEvent.click(switchClassic);
+      }
+      await waitFor(() => {
+        expect(view.container.textContent).toContain('Original Turn 0 narration.');
+        expect(view.container.textContent).toContain('Turn 1 brass gears turn.');
+        expect(
+          view.container
+            .querySelector('[data-sync-scenario-prompt="true"]')
+            ?.getAttribute('data-sync-outdated'),
+        ).toBe('true');
+      });
+
+      // 4. Button remains clickable while a turn is actively streaming, so clicking mid-stream
+      // immediately invokes sessions/syncScenarioPrompt in place WITHOUT interrupting the active turn,
+      // and transitions to synced feedback while preserving history + worldState + A2UI!
+      pushLiveFrame?.({ type: 'event', event: { type: 'turn/start', seq: 6, data: { turn: 2 } } });
+      await waitFor(() => {
+        const btn = view.container.querySelector('[data-sync-scenario-prompt="true"]');
+        expect(btn).toBeInstanceOf(HTMLButtonElement);
+        expect((btn as HTMLButtonElement).disabled).toBe(false);
+        expect(btn?.getAttribute('title')).toContain('不会中断当前回合');
+      });
+
+      // 5. Clicking mid-stream invokes sessions/syncScenarioPrompt, transitions to synced feedback,
+      // keeps the active turn streaming (Stop button stays active), and preserves history + worldState + A2UI!
+      const syncBtn = view.container.querySelector('[data-sync-scenario-prompt="true"]');
+      expect(syncBtn).toBeInstanceOf(HTMLElement);
+      if (syncBtn instanceof HTMLElement) {
+        fireEvent.click(syncBtn);
+      }
+
+      await waitFor(() => {
+        expect(syncCalls).toBe(1);
+        const btn = view.container.querySelector('[data-sync-scenario-prompt="true"]');
+        expect(btn?.getAttribute('data-sync-outdated')).toBe('false');
+        expect(btn?.getAttribute('data-sync-state')).toBe('synced');
+        expect(btn?.textContent).toContain('已同步最新设定');
+        // Active turn stays streaming uninterrupted (Stop button remains rendered)
+        expect(view.queryByRole('button', { name: /停止|stop/i })).not.toBeNull();
+        // Mutated Turn 1 worldState (`points: 80`) & `a2uiSurfaces` preserved, new v2 `reputation: 45` backfilled!
+        expect(liveSession.getSnapshot().publicWorldState).toEqual({
+          points: 80,
+          reputation: 45,
+        });
+        expect(liveSession.getSnapshot().a2uiSurfaces['sync-hud-1']).toEqual(hudSurface);
+        // Existing Turn 0 & Turn 1 narrative prose untouched!
+        expect(view.container.textContent).toContain('Original Turn 0 narration.');
+        expect(view.container.textContent).toContain('Turn 1 brass gears turn.');
+        expect(view.container.textContent).not.toContain('Clobbered opening');
+      });
+
+      finishLiveStream?.();
+      view.unmount();
+    } finally {
+      finishLiveStream?.();
+      disposeSlices();
+      i18nCtrl.dispose();
+      themeCtrl.dispose();
+    }
+  });
+
+  it('reconciles isStreaming via remote.session.state on follow snapshot with an open tool-running turn and guards against stale state overwrites after turn/end', async () => {
+    const i18nCtrl = createTavernI18nService({ initialLocale: 'en-US' });
+    const disposeSlices = registerBuiltInSliceI18nResources(i18nCtrl.service);
+    const themeCtrl = createTavernThemeService();
+    const a2ui = createTavernA2UIService();
+    const liveSession = createTavernLiveSessionBridge();
+    const storyUI = createTavernStoryUIService(DefaultStoryRenderer);
+
+    const sessionId = SessionId('sess-reconnect-tool-stream');
+    let pushLiveFrame: ((frame: unknown) => void) | undefined;
+    let finishLiveStream: (() => void) | undefined;
+    let resolveStateQuery:
+      | ((val: {
+          ok: true;
+          value: {
+            cursor: number;
+            active: boolean;
+            running: boolean;
+            queue: null;
+            pendingInput: [];
+          };
+        }) => void)
+      | undefined;
+    let stateQueryCount = 0;
+
+    const rpc = createTavernRpcClient({
+      call: async (_channel, endpoint) => {
+        if (endpoint === 'layers/list') {
+          return { ok: true, value: { layers: [] } };
+        }
+        if (endpoint === 'assets/list') {
+          return { ok: true, value: { packages: [], layers: [], pendingCodeTrust: [] } };
+        }
+        if (endpoint === 'sessions/listCatalogMeta') {
+          return { ok: true, value: { items: [] } };
+        }
+        if (endpoint === 'sessions/getScenarioSyncStatus') {
+          return {
+            ok: true,
+            value: { sessionId, canSync: false, isOutdated: false },
+          };
+        }
+        if (endpoint === 'models/getGenerationParams') {
+          return { ok: true, value: { globalDefaults: {}, effective: {} } };
+        }
+        return { ok: false, error: { code: 'UNHANDLED', message: endpoint, details: {} } };
+      },
+    });
+
+    const remote = {
+      session: {
+        list: async () => ({
+          ok: true as const,
+          value: {
+            items: [
+              {
+                sessionId,
+                title: 'Image Gen Turn',
+                updatedAt: 1_700_000_000_000,
+                createdAt: 1_700_000_000_000,
+                active: true,
+                running: true,
+              },
+            ],
+          },
+        }),
+        state: async () => {
+          stateQueryCount += 1;
+          return new Promise((resolve) => {
+            resolveStateQuery = resolve;
+          });
+        },
+        follow: () => {
+          const queue: unknown[] = [];
+          let notifyNext: (() => void) | undefined;
+          let closed = false;
+          pushLiveFrame = (frame: unknown) => {
+            queue.push(frame);
+            const wake = notifyNext;
+            notifyNext = undefined;
+            wake?.();
+          };
+          finishLiveStream = () => {
+            closed = true;
+            const wake = notifyNext;
+            notifyNext = undefined;
+            wake?.();
+          };
+          return {
+            async *[Symbol.asyncIterator]() {
+              // Snapshot arrives mid-turn while generate_image is running (activeAttempt is undefined!)
+              yield {
+                type: 'snapshot',
+                records: [
+                  {
+                    event: {
+                      type: 'turn/start',
+                      seq: 1,
+                      time: 1001,
+                      data: { turn: 1 },
+                    },
+                  },
+                  {
+                    event: {
+                      type: 'user/message',
+                      seq: 2,
+                      time: 1002,
+                      data: {
+                        role: 'user',
+                        content: [{ type: 'text', text: 'Paint the moonlit harbor.' }],
+                        source: { kind: 'user' },
+                      },
+                    },
+                  },
+                ],
+                assistantStream: {},
+              };
+              while (!closed || queue.length > 0) {
+                if (queue.length > 0) {
+                  yield queue.shift();
+                  continue;
+                }
+                await new Promise<void>((resolve) => {
+                  notifyNext = resolve;
+                });
+              }
+            },
+          };
+        },
+      },
+    } as unknown as TavernShellContextValue['remote'];
+
+    const shell: TavernShellContextValue = {
+      theme: themeCtrl.service,
+      i18n: i18nCtrl.service,
+      a2ui,
+      storyUI,
+      liveSession,
+      rpc,
+      remote,
+      activePanel: 'chat',
+      previousWorkspacePanel: 'chat',
+      activeSettingsSection: 'models',
+      setActivePanel: () => undefined,
+      openSettings: () => undefined,
+      setSettingsSection: () => undefined,
+      exitSettings: () => undefined,
+      activeSessionId: sessionId,
+      setActiveSessionId: () => undefined,
+      renderSlot: () => null,
+      SessionProvider: ({ children }) => <>{children}</>,
+    };
+
+    try {
+      const view = render(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <TavernShellProvider value={shell}>
+            <ChatPage />
+          </TavernShellProvider>
+        </LocalizationProvider>,
+      );
+
+      // 1. Snapshot with open turn queries remote.session.state; running: true restores Stop button (isStreaming = true)
+      await waitFor(() => {
+        expect(stateQueryCount).toBe(1);
+      });
+      resolveStateQuery?.({
+        ok: true,
+        value: { cursor: 2, active: true, running: true, queue: null, pendingInput: [] },
+      });
+      await waitFor(() => {
+        expect(view.queryByRole('button', { name: /stop/i })).not.toBeNull();
+      });
+
+      // 2. Second snapshot triggers another state query, but turn/end arrives BEFORE state resolves -> stale running: true MUST NOT overwrite turn/end!
+      pushLiveFrame?.({
+        type: 'snapshot',
+        records: [{ event: { type: 'turn/start', seq: 1, time: 1001, data: { turn: 1 } } }],
+        assistantStream: {},
+      });
+      await waitFor(() => {
+        expect(stateQueryCount).toBe(2);
+      });
+      const staleResolve = resolveStateQuery;
+
+      pushLiveFrame?.({
+        type: 'event',
+        event: {
+          type: 'turn/end',
+          seq: 3,
+          time: 1005,
+          data: { turn: 1, reason: { kind: 'completed' } },
+        },
+      });
+      await waitFor(() => {
+        expect(view.queryByRole('button', { name: /stop/i })).toBeNull();
+      });
+
+      // Resolving the stale state query with running: true must NOT flip isStreaming back to true!
+      staleResolve?.({
+        ok: true,
+        value: { cursor: 2, active: true, running: true, queue: null, pendingInput: [] },
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(view.queryByRole('button', { name: /stop/i })).toBeNull();
+
+      finishLiveStream?.();
+      view.unmount();
+    } finally {
+      finishLiveStream?.();
+      disposeSlices();
+      i18nCtrl.dispose();
+      themeCtrl.dispose();
+    }
+  });
+
+  it('completes end-to-end new-user onboarding: ChatPage Hero 1-click blank card -> Agentic View (collapsed tree, focused empty input, auto-expand on new file) and template picker flow', async () => {
+    const i18nCtrl = createTavernI18nService({ initialLocale: 'zh-CN' });
+    const disposeSlices = registerBuiltInSliceI18nResources(i18nCtrl.service);
+    const themeCtrl = createTavernThemeService({ initialPreference: 'dark' });
+    const a2ui = createTavernA2UIService();
+    const storyUI = createTavernStoryUIService(DefaultStoryRenderer);
+    const studio = createTavernStudioService();
+    const disposeRp = registerBuiltInRpCapabilities(studio, i18nCtrl.service);
+    const liveSession = createTavernLiveSessionBridge();
+    const navStore = createShellNavigationStore({ initialPanel: 'chat' });
+
+    const createdId = parseLayerId('untitled-story-card-e2e');
+    const createdLayer: PromptLayerDef = {
+      id: createdId,
+      version: '0.1.0',
+      title: '未命名故事卡',
+      kind: 'vrecipe',
+      includes: [],
+      sections: {},
+      triggers: {},
+    };
+    const manifestRel = parseWorkspaceRelPath('project.yaml');
+    const promptsDirRel = parseWorkspaceRelPath('prompts');
+    const worldPromptRel = parseWorkspaceRelPath('prompts/world.md');
+
+    let workspaceRevision = 1;
+    let currentTree: WorkspaceUnitSnapshot['tree'] = [
+      {
+        kind: 'file',
+        name: 'project.yaml',
+        relPath: manifestRel,
+        role: 'manifest',
+        sizeBytes: 42,
+        updatedAtMs: 1_700_000_000_000,
+        isBinary: false,
+      },
+      {
+        kind: 'directory',
+        name: 'prompts',
+        relPath: promptsDirRel,
+        children: [],
+      },
+    ];
+    const storedLayers: PromptLayerDef[] = [];
+    const createUnitCalls: Array<{
+      readonly scope: string;
+      readonly title: string;
+      readonly template?: string;
+    }> = [];
+
+    const buildSnapshot = (): WorkspaceUnitSnapshot => ({
+      scope: 'project',
+      ownerId: createdId,
+      revision: workspaceRevision,
+      tree: currentTree,
+      compiledLayers: [createdLayer],
+      sourceMap: {
+        scope: 'project',
+        ownerId: createdId,
+        manifestPath: manifestRel,
+        sections: {},
+        triggers: {},
+        actors: {},
+        openings: {},
+        tables: {},
+        scripts: {},
+        uiFiles: [],
+      },
+      diagnostics: [],
+    });
+
+    const rpc = createTavernRpcClient({
+      async call(_channel, endpoint, payload) {
+        if (endpoint === 'sessions/listCatalogMeta') {
+          return { ok: true, value: { items: [] } };
+        }
+        if (endpoint === 'models/getGenerationParams') {
+          return { ok: true, value: { globalDefaults: {}, effective: {} } };
+        }
+        if (endpoint === 'layers/list') {
+          return { ok: true, value: { layers: [...storedLayers] } };
+        }
+        if (endpoint === 'assets/list') {
+          return {
+            ok: true,
+            value: { packages: [], layers: [...storedLayers], pendingCodeTrust: [] },
+          };
+        }
+        if (endpoint === 'assets/listMedia') {
+          return { ok: true, value: { assets: [] } };
+        }
+        if (endpoint === 'workspace/createUnit') {
+          const parsed = VIRTUALISM_RPC_SCHEMAS['workspace/createUnit'].request.parse(payload);
+          createUnitCalls.push(parsed);
+          if (!storedLayers.some((item) => item.id === createdLayer.id)) {
+            storedLayers.push(createdLayer);
+          }
+          return {
+            ok: true,
+            value: {
+              layer: createdLayer,
+              snapshot: buildSnapshot(),
+            },
+          };
+        }
+        if (endpoint === 'workspace/getRevision') {
+          return {
+            ok: true,
+            value: {
+              workspaceRevision,
+              unitRevisions: { [createdId]: workspaceRevision },
+            },
+          };
+        }
+        if (endpoint === 'workspace/getSnapshot') {
+          return {
+            ok: true,
+            value: {
+              snapshot: buildSnapshot(),
+              workspaceRevision,
+            },
+          };
+        }
+        if (endpoint === 'workspaceGit/getStatus') {
+          return {
+            ok: true,
+            value: {
+              kind: 'git-unavailable',
+              scope: 'project',
+              ownerId: createdId,
+              unitDir: `/tmp/workspace/projects/${createdId}`,
+              reason: 'not-git',
+            },
+          };
+        }
+        if (endpoint === 'layers/previewStack') {
+          return {
+            ok: true,
+            value: {
+              linearizedLayers: [createdLayer],
+              folded: foldLayerStack([createdLayer]),
+              compiledTier0: '',
+              estimatedPrefixTokens: 0,
+            },
+          };
+        }
+        if (endpoint === 'imageGen/getConfig') {
+          return { ok: true, value: { defaultRouteId: 'auto', routes: [] } };
+        }
+        if (endpoint === 'studio/setWorkspaceContext') {
+          return { ok: true, value: { updated: true } };
+        }
+        return { ok: false, error: { code: 'UNKNOWN', message: endpoint, details: {} } };
+      },
+    });
+
+    const remote = {
+      session: {
+        list: async () => ({ ok: true, value: { items: [], hasMore: false } }),
+        follow: (_args: unknown, signal?: AbortSignal) => ({
+          async *[Symbol.asyncIterator]() {
+            await new Promise<void>((resolve) => {
+              if (signal?.aborted) {
+                resolve();
+                return;
+              }
+              signal?.addEventListener('abort', () => resolve(), { once: true });
+            });
+          },
+        }),
+        prompt: async () => ({ ok: true, value: {} }),
+        cancel: async () => ({ ok: true, value: {} }),
+      },
+    } as unknown as TavernShellContextValue['remote'];
+
+    const renderSlot: TavernShellContextValue['renderSlot'] = (slotKey, _props, opts) => {
+      if (slotKey === 'tavern.main.panel') {
+        if (opts?.entryKey === 'canvas') {
+          return <CanvasPage />;
+        }
+        return <ChatPage />;
+      }
+      return null;
+    };
+
+    try {
+      const view = render(
+        <TavernRootProviders
+          theme={themeCtrl.service}
+          i18n={i18nCtrl.service}
+          a2ui={a2ui}
+          storyUI={storyUI}
+          tavernStudio={studio}
+          liveSession={liveSession}
+          rpc={rpc}
+          remote={remote}
+          navigationStore={navStore}
+          renderSlot={renderSlot}
+          SessionProvider={({ children }) => <>{children}</>}
+        />,
+      );
+
+      // 1. ChatPage Story Launcher renders the prominent Create Story Card Hero
+      await waitFor(() => {
+        expect(
+          view.container.querySelector('[data-theater-create-card-hero="true"]'),
+        ).not.toBeNull();
+      });
+
+      const createCardBtn = view.container.querySelector('[data-theater-create-story-card="true"]');
+      expect(createCardBtn).toBeInstanceOf(HTMLButtonElement);
+      if (createCardBtn instanceof HTMLButtonElement) {
+        fireEvent.click(createCardBtn);
+      }
+
+      // 2. Navigates straight to Studio Agentic View, creates blank card without modal, collapses empty tree, and focuses empty composer
+      await waitFor(() => {
+        expect(navStore.getSnapshot().activePanel).toBe('canvas');
+        expect(createUnitCalls).toEqual([
+          {
+            scope: 'project',
+            title: '未命名故事卡',
+            template: 'blank',
+          },
+        ]);
+        expect(view.container.querySelector('[data-agentic-studio-view="true"]')).not.toBeNull();
+        expect(view.container.querySelector('[data-agentic-file-tree="collapsed"]')).not.toBeNull();
+        expect(
+          view.container.querySelector('[data-agentic-blank-card-callout="true"]'),
+        ).not.toBeNull();
+        expect(
+          view.container.querySelector('[data-studio-onboarding-guide="true"]'),
+        ).not.toBeNull();
+      });
+      expect(document.querySelector('[data-create-project-template-dialog="true"]')).toBeNull();
+      expect(view.container.querySelector('[data-copilot-quick-full-stage]')).toBeNull();
+      expect(view.container.querySelector('[data-studio-starter-prompt]')).toBeNull();
+
+      const agentTextarea = view.container.querySelector(
+        '[data-studio-agent-input="true"]',
+      ) as HTMLTextAreaElement;
+      expect(agentTextarea).toBeInstanceOf(HTMLTextAreaElement);
+      expect(agentTextarea.value).toBe('');
+      await waitFor(() => {
+        expect(document.activeElement).toBe(agentTextarea);
+      });
+
+      // 3. Once new project files arrive on disk (e.g., AI writes prompts/world.md), the tree auto-expands on the next revision poll
+      workspaceRevision = 2;
+      currentTree = [
+        {
+          kind: 'file',
+          name: 'project.yaml',
+          relPath: manifestRel,
+          role: 'manifest',
+          sizeBytes: 42,
+          updatedAtMs: 1_700_000_000_000,
+          isBinary: false,
+        },
+        {
+          kind: 'directory',
+          name: 'prompts',
+          relPath: promptsDirRel,
+          children: [
+            {
+              kind: 'file',
+              name: 'world.md',
+              relPath: worldPromptRel,
+              role: 'prompt',
+              sizeBytes: 120,
+              updatedAtMs: 1_700_000_001_000,
+              isBinary: false,
+            },
+          ],
+        },
+      ];
+
+      await waitFor(
+        () => {
+          expect(
+            view.container.querySelector('[data-agentic-file-tree="expanded"]'),
+          ).not.toBeNull();
+        },
+        { timeout: 5000 },
+      );
+
+      // 4. Returning to ChatPage and clicking "Start from Genre Template…" opens Studio with CreateProjectTemplateDialog visible
+      act(() => {
+        navStore.setActivePanel('chat');
+      });
+      await waitFor(() => {
+        expect(view.container.querySelector('[data-theater-open-templates="true"]')).not.toBeNull();
+      });
+      const openTemplatesBtn = view.container.querySelector('[data-theater-open-templates="true"]');
+      if (openTemplatesBtn instanceof HTMLButtonElement) {
+        fireEvent.click(openTemplatesBtn);
+      }
+
+      await waitFor(() => {
+        expect(navStore.getSnapshot().activePanel).toBe('canvas');
+        expect(
+          document.querySelector('[data-create-project-template-dialog="true"]'),
+        ).not.toBeNull();
+      });
+
+      view.unmount();
+    } finally {
+      navStore.dispose();
+      disposeRp();
+      disposeSlices();
+      i18nCtrl.dispose();
+      themeCtrl.dispose();
+    }
+  }, 10_000);
 });

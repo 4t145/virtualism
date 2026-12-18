@@ -16,6 +16,7 @@ import {
   createVirtualismWorldStateProjection,
   type WorldStateProjectionState,
 } from './projection.ts';
+import { installGenerationParamsMiddleware } from './request-params.ts';
 import { registerStateMechanicsRpcHandlers } from './rpc-handlers.ts';
 import { SandboxRuntime } from './sandbox.ts';
 import { VirtualismStudioAgent } from './studio-agent.ts';
@@ -31,6 +32,7 @@ export {
   type MultiActorRoomForkHook,
   SESSION_CATALOG_META_MIGRATION_SQL,
   SESSION_CATALOG_META_MIGRATION_VERSION,
+  type TurnDiagnosticsExtra,
   VirtualismBranchOrchestrator,
 } from './branches.ts';
 export {
@@ -78,6 +80,17 @@ export {
   type PublicWorldStateView,
   type WorldStateProjectionState,
 } from './projection.ts';
+export {
+  applyGenerationParamsToCallConfig,
+  GENERATION_PARAMS_MIGRATION_MODULE_ID,
+  GENERATION_PARAMS_MIGRATION_SQL,
+  GENERATION_PARAMS_MIGRATION_VERSION,
+  type GenerationParamsMiddlewareDeps,
+  installGenerationParamsMiddleware,
+  LlmGenerationParamsStore,
+  NATIVE_STOP_SEQUENCE_PROVIDERS,
+  supportsNativeStopSequences,
+} from './request-params.ts';
 export {
   registerSandboxRpcHandlers,
   registerStateMechanicsRpcHandlers,
@@ -142,6 +155,7 @@ export {
   type FoldedCompositionSummary,
   MAX_HYDRATED_CAS_ASSETS_PER_TURN,
   MAX_HYDRATED_LAYERS_PER_TURN,
+  MAX_HYDRATED_PROMPT_GUIDE_CHARS,
   MAX_INLINE_SVG_BYTES,
   STUDIO_CREATE_PROJECT_TOOL_NAME,
   STUDIO_DELETE_FILE_TOOL_NAME,
@@ -157,6 +171,7 @@ export {
   STUDIO_WRITE_FILE_TOOL_NAME,
   type StudioAgentDeps,
   type StudioAttachmentsFace,
+  type StudioBeforeWorkspaceMutationInput,
   type StudioFileDiffHunk,
   type StudioToolName,
   type StudioToolsBundle,
@@ -290,6 +305,7 @@ export class VirtualismStateService extends Service {
       validateModelSelection,
       prompts: this.ctx.virtualismPrompts,
       worldStateHandle,
+      getImageGen: () => this.ctx.get('virtualismImageGen'),
       ...(this.pluginConfig.sessionsRoot !== undefined
         ? { sessionsRoot: this.pluginConfig.sessionsRoot }
         : {}),
@@ -323,6 +339,15 @@ export class VirtualismStateService extends Service {
           getAgentDefaultModel: () => this.ctx.get('agentDefaultModel'),
         }),
       ),
+    );
+
+    this.ctx.effect(() =>
+      installGenerationParamsMiddleware({
+        ctx: this.ctx,
+        prompts: this.ctx.virtualismPrompts,
+        sessions: this.ctx.sessions,
+        store: orchestrator.generationParams,
+      }),
     );
 
     this.ctx.effect(() =>

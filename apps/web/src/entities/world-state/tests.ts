@@ -81,4 +81,66 @@ describe('entities/world-state state-diff-store', () => {
     store.clearHighlights();
     expect(store.getSnapshot().recentChanges).toEqual({});
   });
+
+  it('reconciles mid-session scenario updates preserving mutated publicState, backfilling new public defaults without false diff highlights, and stripping secrets', () => {
+    const store = createWorldStateDiffStore();
+    store.initialize(contract.initialState, contract);
+
+    // Turn 1 mutates elena.hp=12, removes lantern, adds brass_key, sets pending summary
+    store.applyTurnEffects({
+      turn: 1,
+      step: 1,
+      worldState: {
+        actors: { elena: { hp: 12, maxHp: 20, hiddenAgenda: 'secret-1' } },
+        inventory: { brass_key: { qty: 1 } },
+      },
+      a2uiSurfaces: {},
+      pendingSummaries: ['Examined door'],
+    });
+
+    const contractV2: StateContractDef = {
+      fields: {
+        ...contract.fields,
+        reputation: { kind: 'integer', min: 0, max: 100 },
+        secretBoss: { kind: 'string', visibility: 'secret' },
+        actors: {
+          kind: 'object',
+          properties: {
+            elena: {
+              kind: 'object',
+              properties: {
+                hp: { kind: 'integer', min: 0, maxRef: 'maxHp' },
+                maxHp: { kind: 'integer', min: 1 },
+                mood: { kind: 'string' },
+                hiddenAgenda: { kind: 'string', visibility: 'secret' },
+              },
+            },
+          },
+        },
+      },
+      initialState: {
+        actors: { elena: { hp: 20, maxHp: 20, mood: 'alert', hiddenAgenda: 'secret-2' } },
+        inventory: { lantern: { qty: 1 } },
+        reputation: 60,
+        secretBoss: 'never-expose',
+      },
+    };
+
+    store.reconcileScenarioUpdate(contractV2.initialState, contractV2);
+
+    const afterSync = store.getSnapshot();
+    expect(afterSync.publicState).toEqual({
+      actors: { elena: { hp: 12, maxHp: 20, mood: 'alert' } },
+      inventory: { brass_key: { qty: 1 } },
+      reputation: 60,
+    });
+    expect(afterSync.recentChanges).toEqual({});
+    expect(afterSync.latestTurn).toBe(1);
+    expect(afterSync.pendingSummaries).toEqual(['Examined door']);
+    expect(afterSync.contract).toEqual(contractV2);
+
+    // Repeating identical reconcileScenarioUpdate preserves exact Object.is snapshot identity.
+    store.reconcileScenarioUpdate(contractV2.initialState, contractV2);
+    expect(Object.is(store.getSnapshot(), afterSync)).toBe(true);
+  });
 });

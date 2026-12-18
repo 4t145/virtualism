@@ -28,15 +28,18 @@ import {
   createStudioAgentStore,
   isStudioAgentBusy,
   isStudioAgentSessionSummary,
+  partitionStudioToolCalls,
   resolveMentionChipMeta,
   STUDIO_MENTION_CATEGORY_ORDER,
   StudioAgentPane,
   type StudioAgentRemoteFace,
   type StudioMentionWorkspaceContext,
+  type StudioTurnGitCheckpoint,
   summarizeMentionCategories,
 } from '../studio-agent.ts';
 import studioAgentEnUs from './i18n/en-US.ftl';
 import studioAgentZhCn from './i18n/zh-CN.ftl';
+import { insertMentionTokensAtCaret } from './ui/studio-agent-pane.tsx';
 
 type FollowStream = ReturnType<ClientRemote['session']['follow']>;
 type FollowFrame = FollowStream extends AsyncIterable<infer F> ? F : never;
@@ -2274,21 +2277,46 @@ describe('features/studio-agent', () => {
         </LocalizationProvider>,
       );
 
-      // Quick full-stage starter chip populates composer with @project and @ui references without auto-sending
-      const quickChip = container.querySelector(
-        '[data-copilot-quick-full-stage="true"]',
-      ) as HTMLElement | null;
-      expect(quickChip).not.toBeNull();
-      if (quickChip !== null) {
-        fireEvent.click(quickChip);
-      }
+      // Empty state renders zero-prefill read-only conversational onboarding guide (no starter buttons)
+      expect(container.querySelector('[data-copilot-quick-full-stage]')).toBeNull();
+      expect(container.querySelector('[data-studio-starter-prompt]')).toBeNull();
+      const guide = container.querySelector('[data-studio-onboarding-guide="true"]');
+      expect(guide).not.toBeNull();
+      const cueIds = Array.from(guide?.querySelectorAll('[data-studio-onboarding-cue]') ?? []).map(
+        (el) => el.getAttribute('data-studio-onboarding-cue'),
+      );
+      expect(cueIds).toEqual(['world', 'opening', 'mechanics', 'ui']);
+      expect(guide?.querySelector('button')).toBeNull();
+      expect(guide?.textContent ?? '').not.toContain('mode: "stage"');
+      expect(guide?.textContent ?? '').not.toContain('snap.turns');
+      expect(guide?.textContent ?? '').not.toContain('ctx.dice.roll');
 
       const textarea = container.querySelector(
         '[data-studio-agent-input="true"]',
       ) as HTMLTextAreaElement;
-      expect(textarea.value).toContain(`@project:${projId}`);
-      expect(textarea.value).toContain(`@ui:${projId}`);
-      expect(textarea.value).toContain('mode: "stage"');
+      expect(textarea.value).toBe('');
+
+      // focusNonce focuses the empty composer cleanly without inserting any prefill text
+      rerender(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <StudioAgentPane
+            controller={controller}
+            catalog={[projectWithUi]}
+            activeFolded={folded}
+            activeRootDraft={projectWithUi}
+            focusedLayer={projectWithUi}
+            focusNonce={1}
+            onFocusLayer={() => undefined}
+            onPreviewFrontend={() => undefined}
+            onClose={() => undefined}
+          />
+        </LocalizationProvider>,
+      );
+
+      await waitFor(() => {
+        expect(document.activeElement).toBe(textarea);
+      });
+      expect(textarea.value).toBe('');
 
       // pendingComposerInject updates composer programmatically whenever nonce increments
       rerender(
@@ -3642,6 +3670,860 @@ describe('features/studio-agent', () => {
       queue.close();
       controller.dispose();
       disposeAgent();
+      i18nCtrl.dispose();
+    }
+  });
+
+  it('partitions Studio tool calls deterministically, keeps singletons/errors/settled images standalone, and aggregates category + diff summaries', () => {
+    const generatedUri = formatCasAssetUri(parseCasSha256('d'.repeat(64)));
+    expect(partitionStudioToolCalls(1, [])).toEqual([]);
+
+    const singleton = partitionStudioToolCalls(1, [
+      {
+        callId: 'solo-1',
+        step: 1,
+        name: 'studio_read_file',
+        argumentsRaw: '{}',
+        status: 'success',
+        mutatedLayerIds: [],
+        deletedLayerIds: [],
+        filePath: 'project.yaml',
+      },
+    ]);
+    expect(singleton).toHaveLength(1);
+    expect(singleton[0]?.kind).toBe('standalone');
+
+    const mixed = partitionStudioToolCalls(2, [
+      {
+        callId: 'r-1',
+        step: 1,
+        name: 'studio_read_file',
+        argumentsRaw: '{}',
+        status: 'success',
+        mutatedLayerIds: [],
+        deletedLayerIds: [],
+      },
+      {
+        callId: 'img-running',
+        step: 2,
+        name: 'studio_generate_image',
+        argumentsRaw: '{}',
+        status: 'running',
+        mutatedLayerIds: [],
+        deletedLayerIds: [],
+      },
+      {
+        callId: 'err-1',
+        step: 3,
+        name: 'studio_edit_file',
+        argumentsRaw: '{}',
+        status: 'error',
+        mutatedLayerIds: [],
+        deletedLayerIds: [],
+      },
+      {
+        callId: 'img-done',
+        step: 4,
+        name: 'studio_generate_image',
+        argumentsRaw: '{}',
+        status: 'success',
+        mutatedLayerIds: [],
+        deletedLayerIds: [],
+        generatedAssetUri: generatedUri,
+      },
+      {
+        callId: 'edit-1',
+        step: 5,
+        name: 'studio_edit_file',
+        argumentsRaw: '{}',
+        status: 'success',
+        mutatedLayerIds: [],
+        deletedLayerIds: [],
+        addedLines: 7,
+        removedLines: 2,
+      },
+      {
+        callId: 'del-1',
+        step: 6,
+        name: 'studio_delete_file',
+        argumentsRaw: '{}',
+        status: 'success',
+        mutatedLayerIds: [],
+        deletedLayerIds: [],
+      },
+    ]);
+
+    expect(mixed.map((seg) => seg.kind)).toEqual(['group', 'standalone', 'standalone', 'group']);
+    const firstGroup = mixed[0];
+    expect(firstGroup?.kind).toBe('group');
+    if (firstGroup?.kind === 'group') {
+      expect(firstGroup.groupId).toBe('turn-2:r-1');
+      expect(firstGroup.runningCalls.map((c) => c.callId)).toEqual(['img-running']);
+      expect(firstGroup.summary.completedCount).toBe(1);
+      expect(firstGroup.summary.totalCount).toBe(2);
+      expect(firstGroup.summary.categories).toEqual([
+        { category: 'read', count: 1 },
+        { category: 'image', count: 1 },
+      ]);
+    }
+    const secondGroup = mixed[3];
+    expect(secondGroup?.kind).toBe('group');
+    if (secondGroup?.kind === 'group') {
+      expect(secondGroup.groupId).toBe('turn-2:edit-1');
+      expect(secondGroup.summary.addedLines).toBe(7);
+      expect(secondGroup.summary.removedLines).toBe(2);
+      expect(secondGroup.summary.categories).toEqual([
+        { category: 'edit', count: 1 },
+        { category: 'delete', count: 1 },
+      ]);
+    }
+  });
+
+  it('collapses 5+ consecutive Studio tool calls with live active-tool view, aggregated category/diff summary, and expandable inline actions', async () => {
+    const projId = parseLayerId('proj-collapse-batch');
+    const studioSessionId = SessionId('vt-studio-collapse-1');
+    const queue = createManualAsyncQueue<FollowFrame>();
+    const openedVisualPaths: string[] = [];
+
+    const projLayer = makeLayer('proj-collapse-batch', 'Collapse Batch Project');
+
+    const rpc = createTavernRpcClient({
+      call: async (_channel, endpoint) => {
+        if (endpoint === 'assets/listMedia') {
+          return { ok: true, value: { media: [] } };
+        }
+        if (endpoint === 'studio/setWorkspaceContext') {
+          return { ok: true, value: { updated: true } };
+        }
+        return { ok: false, error: { code: 'UNUSED', message: endpoint, details: {} } };
+      },
+    });
+
+    const remote: StudioAgentRemoteFace = {
+      session: {
+        list: async () => ({
+          ok: true,
+          value: {
+            items: [
+              makeMockSummary(studioSessionId, {
+                title: 'Batch Session',
+                virtualismStudioSession: {
+                  schemaVersion: 1,
+                  activeProjectId: projId,
+                  createdAtMs: 1000,
+                },
+              }),
+            ],
+            hasMore: false,
+          },
+        }),
+        follow: () => queue.iterable as unknown as FollowStream,
+      },
+    };
+
+    const controller = createStudioAgentStore({
+      rpc,
+      remote,
+      autoSelectProjectSession: true,
+      initialWorkspaceFocus: { activeProjectId: projId, focusedLayerId: projId },
+    });
+
+    const i18nCtrl = createTavernI18nService({ initialLocale: 'zh-CN' });
+    const disposeAgent = i18nCtrl.service.registerResources({
+      namespace: 'features.studio-agent',
+      resources: { 'zh-CN': studioAgentZhCn, 'en-US': studioAgentEnUs },
+    });
+
+    const pushToolCall = (
+      step: number,
+      callId: string,
+      name: string,
+      args: Record<string, unknown>,
+    ) => {
+      queue.push({
+        type: 'event',
+        event: {
+          type: 'tool/call',
+          data: { turn: 1, step, callId, name, arguments: JSON.stringify(args) },
+        },
+      } as unknown as FollowFrame);
+    };
+
+    const pushToolResult = (step: number, callId: string, result: Record<string, unknown>) => {
+      queue.push({
+        type: 'event',
+        event: {
+          type: 'tool/result',
+          data: {
+            turn: 1,
+            step,
+            message: {
+              source: { callId },
+              content: [{ type: 'text', text: JSON.stringify(result) }],
+            },
+          },
+        },
+      } as unknown as FollowFrame);
+    };
+
+    try {
+      await controller.bootstrap();
+      const view = render(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <StudioAgentPane
+            controller={controller}
+            catalog={[projLayer]}
+            activeRootDraft={projLayer}
+            layerTitles={new Map([[projId, projLayer.title]])}
+            onFocusLayer={() => undefined}
+            onPreviewFrontend={() => undefined}
+            onOpenFileInVisualCanvas={(filePath) => openedVisualPaths.push(filePath)}
+            onClose={() => undefined}
+          />
+        </LocalizationProvider>,
+      );
+
+      queue.push({
+        type: 'event',
+        event: { type: 'turn/start', data: { turn: 1 } },
+      } as unknown as FollowFrame);
+
+      // Tools 1 & 2 settle (studio_read_file x 2), Tool 3 is running (studio_grep_files)
+      pushToolCall(1, 'call-read-1', 'studio_read_file', { path: 'project.yaml' });
+      pushToolResult(1, 'call-read-1', { ok: true, path: 'project.yaml', content: 'id: proj' });
+      pushToolCall(2, 'call-read-2', 'studio_read_file', { path: 'prompts/system.md' });
+      pushToolResult(2, 'call-read-2', { ok: true, path: 'prompts/system.md', content: '# Sys' });
+      pushToolCall(3, 'call-grep-1', 'studio_grep_files', { query: 'lantern' });
+
+      await waitFor(() => {
+        const groupEl = view.container.querySelector('[data-studio-tool-group="true"]');
+        expect(groupEl).not.toBeNull();
+        expect(groupEl?.getAttribute('data-studio-tool-group-count')).toBe('3');
+        const toggleBtn = view.container.querySelector('[data-studio-toggle-tool-group]');
+        expect(toggleBtn?.getAttribute('aria-expanded')).toBe('false');
+        expect(toggleBtn?.textContent).toContain('2/3');
+
+        // Collapsed while streaming shows ONLY the currently running tool card, not settled reads
+        const visibleCards = view.container.querySelectorAll('[data-studio-tool-card]');
+        expect(visibleCards).toHaveLength(1);
+        expect(visibleCards[0]?.getAttribute('data-studio-tool-card')).toBe('studio_grep_files');
+        expect(visibleCards[0]?.getAttribute('data-studio-tool-status')).toBe('running');
+      });
+
+      // Settle tool 3, then execute tools 4 & 5 (studio_edit_file x 2 with diffs) & tool 6 (studio_validate_project)
+      pushToolResult(3, 'call-grep-1', { ok: true, matches: [] });
+      pushToolCall(4, 'call-edit-1', 'studio_edit_file', { path: 'prompts/system.md' });
+      pushToolResult(4, 'call-edit-1', {
+        ok: true,
+        path: 'prompts/system.md',
+        editsApplied: 1,
+        addedLines: 5,
+        removedLines: 2,
+        diffs: [
+          {
+            path: 'prompts/system.md',
+            oldText: 'Old tone',
+            newText: 'New refined atmospheric tone',
+          },
+        ],
+      });
+      pushToolCall(5, 'call-edit-2', 'studio_edit_file', { path: 'ui/style.css' });
+      pushToolResult(5, 'call-edit-2', {
+        ok: true,
+        path: 'ui/style.css',
+        editsApplied: 1,
+        addedLines: 3,
+        removedLines: 1,
+        diffs: [
+          {
+            path: 'ui/style.css',
+            oldText: '.root { opacity: 0.8; }',
+            newText: '.root { opacity: 1; }',
+          },
+        ],
+      });
+      pushToolCall(6, 'call-validate-1', 'studio_validate_project', {});
+      pushToolResult(6, 'call-validate-1', { ok: true, valid: true, errors: [] });
+      queue.push({
+        type: 'event',
+        event: { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+      } as unknown as FollowFrame);
+
+      await waitFor(() => {
+        expect(controller.getSnapshot().turns[0]?.status).toBe('completed');
+        const groupEl = view.container.querySelector('[data-studio-tool-group="true"]');
+        expect(groupEl?.getAttribute('data-studio-tool-group-count')).toBe('6');
+        // Once settled, all 6 cards fold cleanly into the 1-line summary header
+        expect(view.container.querySelectorAll('[data-studio-tool-card]')).toHaveLength(0);
+      });
+
+      const toggleBtn = view.container.querySelector(
+        '[data-studio-toggle-tool-group="turn-1:call-read-1"]',
+      );
+      expect(toggleBtn instanceof HTMLButtonElement).toBe(true);
+      expect(toggleBtn?.getAttribute('aria-expanded')).toBe('false');
+      expect(toggleBtn?.textContent).toContain('6');
+      expect(toggleBtn?.textContent).toContain('读取 2');
+      expect(toggleBtn?.textContent).toContain('搜索 1');
+      expect(toggleBtn?.textContent).toContain('编辑 2');
+      expect(toggleBtn?.textContent).toContain('校验 1');
+      expect(toggleBtn?.textContent).toContain('+8');
+      expect(toggleBtn?.textContent).toContain('-3');
+
+      // Expand the group and verify all 6 cards + inline diff toggle + inline visual open + inline validation badge
+      if (toggleBtn instanceof HTMLButtonElement) {
+        fireEvent.click(toggleBtn);
+      }
+      expect(toggleBtn?.getAttribute('aria-expanded')).toBe('true');
+      expect(view.container.querySelectorAll('[data-studio-tool-card]')).toHaveLength(6);
+
+      const validateCard = view.container.querySelector(
+        '[data-studio-tool-card="studio_validate_project"]',
+      );
+      expect(validateCard?.textContent).toContain('校验通过');
+
+      expect(view.container.querySelector('[data-studio-tool-diff="ui/style.css"]')).toBeNull();
+      const diffToggle = view.container.querySelector(
+        '[data-studio-toggle-tool-diff="call-edit-2"]',
+      );
+      expect(diffToggle instanceof HTMLButtonElement).toBe(true);
+      if (diffToggle instanceof HTMLButtonElement) {
+        fireEvent.click(diffToggle);
+      }
+      expect(view.container.querySelector('[data-studio-tool-diff="ui/style.css"]')).not.toBeNull();
+
+      const openVisualBtn = view.container.querySelector(
+        '[data-studio-open-file-visual="ui/style.css"]',
+      );
+      expect(openVisualBtn instanceof HTMLButtonElement).toBe(true);
+      if (openVisualBtn instanceof HTMLButtonElement) {
+        fireEvent.click(openVisualBtn);
+      }
+      expect(openedVisualPaths).toEqual(['ui/style.css']);
+
+      // Collapse again -> all 6 cards fold back cleanly
+      if (toggleBtn instanceof HTMLButtonElement) {
+        fireEvent.click(toggleBtn);
+      }
+      expect(toggleBtn?.getAttribute('aria-expanded')).toBe('false');
+      expect(view.container.querySelectorAll('[data-studio-tool-card]')).toHaveLength(0);
+    } finally {
+      queue.close();
+      controller.dispose();
+      disposeAgent();
+      i18nCtrl.dispose();
+    }
+  });
+
+  it('keeps error cards and settled image preview cards surfaced standalone while collapsing adjacent multi-tool batches', async () => {
+    const projId = parseLayerId('proj-surface-special');
+    const studioSessionId = SessionId('vt-studio-surface-1');
+    const generatedUri = formatCasAssetUri(parseCasSha256('e'.repeat(64)));
+    const queue = createManualAsyncQueue<FollowFrame>();
+    const openedIdePaths: string[] = [];
+
+    const projLayer = makeLayer('proj-surface-special', 'Surface Special Project');
+
+    const rpc = createTavernRpcClient({
+      call: async (_channel, endpoint) => {
+        if (endpoint === 'assets/listMedia') {
+          return { ok: true, value: { media: [] } };
+        }
+        if (endpoint === 'studio/setWorkspaceContext') {
+          return { ok: true, value: { updated: true } };
+        }
+        return { ok: false, error: { code: 'UNUSED', message: endpoint, details: {} } };
+      },
+    });
+
+    const remote: StudioAgentRemoteFace = {
+      session: {
+        list: async () => ({
+          ok: true,
+          value: {
+            items: [
+              makeMockSummary(studioSessionId, {
+                title: 'Surface Special Session',
+                virtualismStudioSession: {
+                  schemaVersion: 1,
+                  activeProjectId: projId,
+                  createdAtMs: 1000,
+                },
+              }),
+            ],
+            hasMore: false,
+          },
+        }),
+        follow: () => queue.iterable as unknown as FollowStream,
+      },
+    };
+
+    const controller = createStudioAgentStore({
+      rpc,
+      remote,
+      autoSelectProjectSession: true,
+      initialWorkspaceFocus: { activeProjectId: projId, focusedLayerId: projId },
+    });
+
+    const i18nCtrl = createTavernI18nService({ initialLocale: 'zh-CN' });
+    const disposeAgent = i18nCtrl.service.registerResources({
+      namespace: 'features.studio-agent',
+      resources: { 'zh-CN': studioAgentZhCn, 'en-US': studioAgentEnUs },
+    });
+
+    const pushSettledCall = (
+      step: number,
+      callId: string,
+      name: string,
+      args: Record<string, unknown>,
+      result: Record<string, unknown>,
+    ) => {
+      queue.push({
+        type: 'event',
+        event: {
+          type: 'tool/call',
+          data: { turn: 1, step, callId, name, arguments: JSON.stringify(args) },
+        },
+      } as unknown as FollowFrame);
+      queue.push({
+        type: 'event',
+        event: {
+          type: 'tool/result',
+          data: {
+            turn: 1,
+            step,
+            message: {
+              source: { callId },
+              content: [{ type: 'text', text: JSON.stringify(result) }],
+            },
+          },
+        },
+      } as unknown as FollowFrame);
+    };
+
+    try {
+      await controller.bootstrap();
+      const view = render(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <StudioAgentPane
+            controller={controller}
+            catalog={[projLayer]}
+            activeRootDraft={projLayer}
+            layerTitles={new Map([[projId, projLayer.title]])}
+            onFocusLayer={() => undefined}
+            onPreviewFrontend={() => undefined}
+            onOpenFileInIde={(filePath) => openedIdePaths.push(filePath)}
+            onClose={() => undefined}
+          />
+        </LocalizationProvider>,
+      );
+
+      queue.push({
+        type: 'event',
+        event: { type: 'turn/start', data: { turn: 1 } },
+      } as unknown as FollowFrame);
+
+      // Batch 1: 2 consecutive reads -> collapsed group of 2
+      pushSettledCall(
+        1,
+        'pre-read-1',
+        'studio_read_file',
+        { path: 'project.yaml' },
+        { ok: true, path: 'project.yaml', content: 'id: proj' },
+      );
+      pushSettledCall(
+        2,
+        'pre-read-2',
+        'studio_read_file',
+        { path: 'lore/harbor.md' },
+        { ok: true, path: 'lore/harbor.md', content: '# Harbor' },
+      );
+
+      // Standalone 1: error call -> stays directly visible
+      pushSettledCall(
+        3,
+        'err-edit-1',
+        'studio_edit_file',
+        { path: 'missing.md' },
+        { ok: false, errorCode: 'NOT_FOUND', error: 'File does not exist' },
+      );
+
+      // Standalone 2: settled image generation with generatedAssetUri -> stays directly visible
+      pushSettledCall(
+        4,
+        'gen-img-1',
+        'studio_generate_image',
+        { prompt: 'Moonlit harbor tavern facade', aspectRatio: '16:9' },
+        {
+          ok: true,
+          uri: generatedUri,
+          sha256: 'e'.repeat(64),
+          mimeType: 'image/png',
+          byteLength: 4096,
+          aspectRatio: '16:9',
+          routeId: 'google-gemini',
+          model: 'gemini-2.5-flash-image',
+        },
+      );
+
+      // Batch 2: 2 consecutive normal calls -> collapsed group of 2
+      pushSettledCall(
+        5,
+        'post-write-1',
+        'studio_write_file',
+        { path: 'ui/stage.html' },
+        { ok: true, path: 'ui/stage.html', addedLines: 10, removedLines: 0 },
+      );
+      pushSettledCall(
+        6,
+        'post-validate-1',
+        'studio_validate_project',
+        {},
+        { ok: true, valid: true, errors: [] },
+      );
+
+      queue.push({
+        type: 'event',
+        event: { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+      } as unknown as FollowFrame);
+
+      await waitFor(() => {
+        expect(controller.getSnapshot().turns[0]?.status).toBe('completed');
+        const groups = view.container.querySelectorAll('[data-studio-tool-group="true"]');
+        expect(groups).toHaveLength(2);
+        expect(groups[0]?.getAttribute('data-studio-tool-group-count')).toBe('2');
+        expect(groups[1]?.getAttribute('data-studio-tool-group-count')).toBe('2');
+      });
+
+      // Without clicking expand, ONLY the error card and image preview card are directly visible
+      const visibleCards = view.container.querySelectorAll('[data-studio-tool-card]');
+      expect(visibleCards).toHaveLength(2);
+      expect(
+        view.container.querySelector(
+          '[data-studio-tool-card="studio_edit_file"][data-studio-tool-status="error"]',
+        ),
+      ).not.toBeNull();
+      expect(
+        view.container.querySelector(`[data-studio-tool-image-preview="${generatedUri}"]`),
+      ).not.toBeNull();
+
+      // Expanding the second batch exposes its 2 cards & inline IDE button without opening the first batch
+      const secondToggle = view.container.querySelector(
+        '[data-studio-toggle-tool-group="turn-1:post-write-1"]',
+      );
+      expect(secondToggle instanceof HTMLButtonElement).toBe(true);
+      if (secondToggle instanceof HTMLButtonElement) {
+        fireEvent.click(secondToggle);
+      }
+      expect(view.container.querySelectorAll('[data-studio-tool-card]')).toHaveLength(4);
+
+      const openIdeBtn = view.container.querySelector(
+        '[data-studio-open-file-ide="ui/stage.html"]',
+      );
+      expect(openIdeBtn instanceof HTMLButtonElement).toBe(true);
+      if (openIdeBtn instanceof HTMLButtonElement) {
+        fireEvent.click(openIdeBtn);
+      }
+      expect(openedIdePaths).toEqual(['ui/stage.html']);
+    } finally {
+      queue.close();
+      controller.dispose();
+      disposeAgent();
+      i18nCtrl.dispose();
+    }
+  });
+
+  it('renders turn Git checkpoint bar with 1-click undo on settled Studio AI turns and invokes callbacks', async () => {
+    const queue = createManualAsyncQueue<FollowFrame>();
+    const projId = parseLayerId('proj-turn-git-undo');
+    const studioSessionId = SessionId('vt-studio-git-undo');
+    const projLayer = makeLayer('proj-turn-git-undo', 'Git Undo Studio');
+    const settledSessions: SessionId[] = [];
+    const undoCalls: Array<{ readonly turn: number; readonly preTurnBaseSha: string }> = [];
+    let historyClicks = 0;
+
+    const rpc = createTavernRpcClient({
+      call: async (_channel, endpoint) => {
+        if (endpoint === 'studio/setWorkspaceContext') {
+          return { ok: true, value: { updated: true } };
+        }
+        return { ok: false, error: { code: 'UNUSED', message: endpoint, details: {} } };
+      },
+    });
+
+    const remote: StudioAgentRemoteFace = {
+      session: {
+        list: async () => ({
+          ok: true,
+          value: {
+            items: [
+              makeMockSummary(studioSessionId, {
+                title: 'Git Undo Session',
+                virtualismStudioSession: {
+                  schemaVersion: 1,
+                  activeProjectId: projId,
+                  createdAtMs: 1000,
+                },
+              }),
+            ],
+            hasMore: false,
+          },
+        }),
+        follow: () => queue.iterable as unknown as FollowStream,
+      },
+    };
+
+    const controller = createStudioAgentStore({
+      rpc,
+      remote,
+      autoSelectProjectSession: true,
+      initialWorkspaceFocus: { activeProjectId: projId, focusedLayerId: projId },
+      onTurnSettled: (sid) => settledSessions.push(sid),
+    });
+
+    const i18nCtrl = createTavernI18nService({ initialLocale: 'zh-CN' });
+    const disposeAgent = i18nCtrl.service.registerResources({
+      namespace: 'features.studio-agent',
+      resources: { 'zh-CN': studioAgentZhCn, 'en-US': studioAgentEnUs },
+    });
+
+    const checkpoints = new Map<number, StudioTurnGitCheckpoint>([
+      [
+        1,
+        {
+          commitSha: 'aaaaaaa111111111111111111111111111111111',
+          shortSha: 'aaaaaaa',
+          preTurnBaseSha: 'bbbbbbb222222222222222222222222222222222',
+        },
+      ],
+    ]);
+
+    try {
+      await controller.bootstrap();
+      const view = render(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <StudioAgentPane
+            controller={controller}
+            catalog={[projLayer]}
+            activeRootDraft={projLayer}
+            layerTitles={new Map([[projId, projLayer.title]])}
+            turnGitCheckpoints={checkpoints}
+            onUndoTurnGitCheckpoint={(turn, preTurnBaseSha) => {
+              undoCalls.push({ turn, preTurnBaseSha });
+            }}
+            onOpenGitHistory={() => {
+              historyClicks += 1;
+            }}
+            onFocusLayer={() => undefined}
+            onPreviewFrontend={() => undefined}
+            onClose={() => undefined}
+          />
+        </LocalizationProvider>,
+      );
+
+      // While streaming, checkpoint bar must not render yet
+      queue.push({
+        type: 'event',
+        event: { type: 'turn/start', data: { turn: 1 } },
+      } as unknown as FollowFrame);
+
+      await waitFor(() => {
+        expect(view.container.querySelector('[data-studio-agent-turn="1"]')).not.toBeNull();
+      });
+      expect(view.container.querySelector('[data-studio-turn-git-checkpoint="1"]')).toBeNull();
+
+      // Once settled, checkpoint bar + undo + version history buttons appear
+      queue.push({
+        type: 'event',
+        event: { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+      } as unknown as FollowFrame);
+
+      await waitFor(() => {
+        expect(settledSessions).toEqual([studioSessionId]);
+        expect(
+          view.container.querySelector('[data-studio-turn-git-checkpoint="1"]'),
+        ).not.toBeNull();
+      });
+
+      const checkpointEl = view.container.querySelector('[data-studio-turn-git-checkpoint="1"]');
+      expect(checkpointEl?.textContent).toContain('aaaaaaa');
+
+      const undoBtn = view.container.querySelector('[data-studio-undo-turn-git="1"]');
+      expect(undoBtn instanceof HTMLButtonElement).toBe(true);
+      if (undoBtn instanceof HTMLButtonElement) {
+        fireEvent.click(undoBtn);
+      }
+      expect(undoCalls).toEqual([
+        { turn: 1, preTurnBaseSha: 'bbbbbbb222222222222222222222222222222222' },
+      ]);
+
+      const historyBtn = view.container.querySelector('[data-studio-open-git-history="1"]');
+      expect(historyBtn instanceof HTMLButtonElement).toBe(true);
+      if (historyBtn instanceof HTMLButtonElement) {
+        fireEvent.click(historyBtn);
+      }
+      expect(historyClicks).toBe(1);
+    } finally {
+      queue.close();
+      controller.dispose();
+      disposeAgent();
+      i18nCtrl.dispose();
+    }
+  });
+
+  it('splices uploaded mention tokens at the caret with stable spacing', () => {
+    expect(insertMentionTokensAtCaret('', 0, ['@cas:a', '@cas:b'])).toEqual({
+      text: '@cas:a @cas:b ',
+      caretOffset: 14,
+    });
+    expect(insertMentionTokensAtCaret('对比和', 2, ['@cas:a'])).toEqual({
+      text: '对比 @cas:a 和',
+      caretOffset: 10,
+    });
+    expect(insertMentionTokensAtCaret('看 图', 2, ['@cas:a'])).toEqual({
+      text: '看 @cas:a 图',
+      caretOffset: 9,
+    });
+    expect(insertMentionTokensAtCaret('看图', 1, ['@cas:a'])).toEqual({
+      text: '看 @cas:a 图',
+      caretOffset: 9,
+    });
+    expect(insertMentionTokensAtCaret('看 图', 1, ['@cas:a'])).toEqual({
+      text: '看 @cas:a 图',
+      caretOffset: 9,
+    });
+    expect(insertMentionTokensAtCaret('草稿', 99, ['  '])).toEqual({
+      text: '草稿',
+      caretOffset: 2,
+    });
+  });
+
+  it('uploads every file picked through the multiple file input with live progress and inserts all mentions at the caret without clobbering text typed meanwhile', async () => {
+    const i18nCtrl = createTavernI18nService({ initialLocale: 'zh-CN' });
+    const disposeI18n = i18nCtrl.service.registerResources({
+      namespace: 'features.studio-agent',
+      resources: { 'zh-CN': studioAgentZhCn, 'en-US': studioAgentEnUs },
+    });
+
+    const projLayer = makeLayer('proj-multi-upload', '多图项目', { kind: 'vrecipe' });
+    const shaByLabel: Readonly<Record<string, ReturnType<typeof parseCasSha256>>> = {
+      'a.png': parseCasSha256('d'.repeat(64)),
+      'b.webp': parseCasSha256('e'.repeat(64)),
+    };
+    const uploadLabels: string[] = [];
+    let releaseFirstUpload: (() => void) | undefined;
+    const firstUploadGate = new Promise<void>((resolve) => {
+      releaseFirstUpload = resolve;
+    });
+
+    const rpc = createTavernRpcClient({
+      async call(_channel, endpoint, payload) {
+        if (endpoint === 'assets/listMedia') {
+          return { ok: true, value: { media: [] } };
+        }
+        if (endpoint === 'assets/uploadMedia') {
+          const parsed = VIRTUALISM_RPC_SCHEMAS['assets/uploadMedia'].request.parse(payload);
+          const label = parsed.label ?? '';
+          uploadLabels.push(label);
+          if (uploadLabels.length === 1) {
+            await firstUploadGate;
+          }
+          const sha = shaByLabel[label] ?? parseCasSha256('f'.repeat(64));
+          const asset: MediaAssetSummary = {
+            sha256: sha,
+            uri: formatCasAssetUri(sha),
+            mimeType: parsed.mimeType ?? 'image/png',
+            sizeBytes: 8,
+            label,
+            tags: [],
+            createdAtMs: 3000,
+          };
+          return { ok: true, value: { asset, deduplicated: false } };
+        }
+        return { ok: false, error: { code: 'UNKNOWN', message: endpoint, details: {} } };
+      },
+    });
+
+    const queue = createManualAsyncQueue<FollowFrame>();
+    const remote: StudioAgentRemoteFace = {
+      session: {
+        list: async () => ({ ok: true, value: { items: [], hasMore: false } }),
+        follow: () => queue.iterable as unknown as FollowStream,
+        prompt: async () =>
+          ({ ok: true, value: { accepted: true } }) as unknown as Awaited<
+            ReturnType<ClientRemote['session']['prompt']>
+          >,
+        cancel: async () =>
+          ({ ok: true, value: { cancelled: true } }) as unknown as Awaited<
+            ReturnType<ClientRemote['session']['cancel']>
+          >,
+      },
+    };
+    const controller = createStudioAgentStore({
+      rpc,
+      remote,
+      initialWorkspaceFocus: { activeProjectId: projLayer.id, focusedLayerId: projLayer.id },
+    });
+
+    try {
+      await controller.bootstrap();
+      const view = render(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <StudioAgentPane
+            controller={controller}
+            catalog={[projLayer]}
+            onFocusLayer={() => undefined}
+            onPreviewFrontend={() => undefined}
+            onClose={() => undefined}
+          />
+        </LocalizationProvider>,
+      );
+
+      const fileInput = view.container.querySelector(
+        '[data-studio-upload-media-input="true"]',
+      ) as HTMLInputElement;
+      expect(fileInput.multiple).toBe(true);
+
+      const input = view.container.querySelector(
+        '[data-studio-agent-input="true"]',
+      ) as HTMLTextAreaElement;
+      const draft = '对比 和 的构图';
+      fireEvent.change(input, { target: { value: draft, selectionStart: 3 } });
+
+      const pngFile = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'a.png', {
+        type: 'image/png',
+      });
+      const webpFile = new File([new Uint8Array([0x52, 0x49, 0x46, 0x46])], 'b.webp', {
+        type: 'image/webp',
+      });
+      fireEvent.change(fileInput, { target: { files: [pngFile, webpFile] } });
+
+      const progressPill = await waitFor(() => {
+        const el = view.container.querySelector('[data-studio-upload-progress]');
+        expect(el?.getAttribute('data-studio-upload-progress')).toBe('0/2');
+        return el;
+      });
+      expect(progressPill?.textContent?.replace(/[\u2068\u2069]/g, '')).toContain('（1/2）');
+      const uploadBtn = view.container.querySelector('[data-studio-upload-media-btn="true"]');
+      expect(uploadBtn?.getAttribute('aria-label')?.replace(/[\u2068\u2069]/g, '')).toContain(
+        '（1/2）',
+      );
+
+      // User keeps typing while uploads are in flight; the caret stays after `对比 `.
+      fireEvent.change(input, { target: { value: `${draft}！`, selectionStart: 3 } });
+      releaseFirstUpload?.();
+
+      await waitFor(() => {
+        expect(uploadLabels).toEqual(['a.png', 'b.webp']);
+        expect(input.value).toBe(
+          `对比 @cas:${shaByLabel['a.png']} @cas:${shaByLabel['b.webp']} 和 的构图！`,
+        );
+        expect(view.container.querySelector('[data-studio-upload-progress]')).toBeNull();
+      });
+    } finally {
+      queue.close();
+      controller.dispose();
+      disposeI18n();
       i18nCtrl.dispose();
     }
   });

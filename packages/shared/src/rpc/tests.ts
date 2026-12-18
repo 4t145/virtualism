@@ -1,10 +1,18 @@
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
-import { formatCasAssetUri, parseCasSha256, parseLayerId, SessionId, SessionSeq } from '../ids.ts';
+import {
+  formatCasAssetUri,
+  parseAssetUri,
+  parseCasSha256,
+  parseLayerId,
+  SessionId,
+  SessionSeq,
+} from '../ids.ts';
 import {
   mediaAssetSummarySchema,
   PLUGIN_RECORD_TYPES,
   type SqliteDatabaseFace,
+  storyImageRegenPayloadSchema,
   VIRTUALISM_FETCH_CAS_PATH,
   VIRTUALISM_FETCH_UPLOAD_PATH,
   VIRTUALISM_RPC_CHANNEL,
@@ -25,11 +33,40 @@ describe('rpc contracts and structural service faces', () => {
       'plugin:virtualism/local-action',
       'plugin:virtualism/room-turn',
       'plugin:virtualism/studio-session-lock',
+      'plugin:virtualism/image-regen',
     ]);
   });
 
-  it('validates all 43 /virtualism RPC request and response schemas', () => {
-    expect(Object.keys(VIRTUALISM_RPC_SCHEMAS)).toHaveLength(43);
+  it('validates all 58 /virtualism RPC request and response schemas', () => {
+    expect(Object.keys(VIRTUALISM_RPC_SCHEMAS)).toHaveLength(58);
+
+    expect(VIRTUALISM_RPC_SCHEMAS['models/getGenerationParams'].request.parse({})).toEqual({});
+    expect(
+      VIRTUALISM_RPC_SCHEMAS['models/setGenerationParams'].request.parse({
+        scope: 'global',
+        params: { temperature: 0.8, maxTokens: 8192, stopSequences: ['END'] },
+      }),
+    ).toEqual({
+      scope: 'global',
+      params: { temperature: 0.8, maxTokens: 8192, stopSequences: ['END'] },
+    });
+    expect(
+      VIRTUALISM_RPC_SCHEMAS['models/setGenerationParams'].request.safeParse({
+        scope: 'session',
+        params: { temperature: 0.7 },
+      }).success,
+    ).toBe(false);
+    expect(
+      VIRTUALISM_RPC_SCHEMAS['models/getGenerationParams'].response.parse({
+        globalDefaults: { temperature: 0.8 },
+        sessionOverrides: { maxTokens: 4096 },
+        effective: { temperature: 0.8, maxTokens: 4096 },
+      }),
+    ).toEqual({
+      globalDefaults: { temperature: 0.8 },
+      sessionOverrides: { maxTokens: 4096 },
+      effective: { temperature: 0.8, maxTokens: 4096 },
+    });
 
     expect(
       VIRTUALISM_RPC_SCHEMAS['models/setDefault'].request.parse({
@@ -224,6 +261,16 @@ describe('rpc contracts and structural service faces', () => {
           scenarioId: 'fog-mystery',
           updatedAtMs: 1700000000000,
         },
+        {
+          sessionId: 'sess-2',
+          pinned: true,
+          bookmarked: false,
+          archived: false,
+          deleted: false,
+          lineageRootId: 'sess-1',
+          parentSessionId: 'sess-1',
+          updatedAtMs: 1700000000100,
+        },
       ],
     });
     expect(listCatalogRes.items[0]).toEqual({
@@ -237,6 +284,18 @@ describe('rpc contracts and structural service faces', () => {
       updatedAtMs: 1700000000000,
     });
     expect(Object.hasOwn(listCatalogRes.items[0] ?? {}, 'clusterLabel')).toBe(false);
+    expect(Object.hasOwn(listCatalogRes.items[0] ?? {}, 'lineageRootId')).toBe(false);
+    expect(Object.hasOwn(listCatalogRes.items[0] ?? {}, 'parentSessionId')).toBe(false);
+    expect(listCatalogRes.items[1]).toEqual({
+      sessionId: SessionId('sess-2'),
+      pinned: true,
+      bookmarked: false,
+      archived: false,
+      deleted: false,
+      lineageRootId: SessionId('sess-1'),
+      parentSessionId: SessionId('sess-1'),
+      updatedAtMs: 1700000000100,
+    });
 
     const updateCatalogReq = VIRTUALISM_RPC_SCHEMAS['sessions/updateCatalogMeta'].request.parse({
       sessionId: 'sess-1',
@@ -596,12 +655,523 @@ describe('rpc contracts and structural service faces', () => {
       }).routeId,
     ).toBe('google-gemini');
 
+    const syncStatusMinimal = VIRTUALISM_RPC_SCHEMAS[
+      'sessions/getScenarioSyncStatus'
+    ].response.parse({
+      sessionId: 'sess-sync-1',
+      canSync: false,
+      isOutdated: false,
+    });
+    expect(syncStatusMinimal).toEqual({
+      sessionId: SessionId('sess-sync-1'),
+      canSync: false,
+      isOutdated: false,
+    });
+    expect(Object.hasOwn(syncStatusMinimal, 'scenarioId')).toBe(false);
+    expect(Object.hasOwn(syncStatusMinimal, 'missingLayerIds')).toBe(false);
+
+    const syncStatusOutdated = VIRTUALISM_RPC_SCHEMAS[
+      'sessions/getScenarioSyncStatus'
+    ].response.parse({
+      sessionId: 'sess-sync-1',
+      canSync: true,
+      isOutdated: true,
+      scenarioId: 'fog-mystery',
+      layerOrder: ['clockwork', 'fog-mystery'],
+      lockedFingerprint: 'sha256:aaa',
+      latestFingerprint: 'sha256:bbb',
+    });
+    expect(syncStatusOutdated.layerOrder).toEqual([
+      parseLayerId('clockwork'),
+      parseLayerId('fog-mystery'),
+    ]);
+
+    expect(
+      VIRTUALISM_RPC_SCHEMAS['sessions/syncScenarioPrompt'].request.parse({
+        sessionId: 'sess-sync-1',
+      }),
+    ).toEqual({ sessionId: SessionId('sess-sync-1') });
+
+    const syncResult = VIRTUALISM_RPC_SCHEMAS['sessions/syncScenarioPrompt'].response.parse({
+      sessionId: 'sess-sync-1',
+      updated: true,
+      scenarioId: 'fog-mystery',
+      layerOrder: ['clockwork', 'fog-mystery'],
+      activeToolNames: ['commit_turn_effects', 'resolve_mechanic'],
+      fingerprint: 'sha256:bbb',
+    });
+    expect(syncResult.updated).toBe(true);
+    expect(syncResult.activeToolNames).toEqual(['commit_turn_effects', 'resolve_mechanic']);
+
+    const regenHexNext = 'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210';
+    const rootCasUri = formatCasAssetUri(parseCasSha256(VALID_HEX));
+    const nextCasUri = formatCasAssetUri(parseCasSha256(regenHexNext));
+
+    const regenReq = VIRTUALISM_RPC_SCHEMAS['sessions/regenerateStoryImage'].request.parse({
+      sessionId: 'sess-regen-1',
+      turn: 2,
+      targetUri: rootCasUri,
+      prompt: '  Rainy harbor lantern glow  ',
+      negativePrompt: '   ',
+      aspectRatio: '16:9',
+      label: '  Harbor CG  ',
+    });
+    expect(regenReq).toEqual({
+      sessionId: SessionId('sess-regen-1'),
+      turn: 2,
+      targetUri: rootCasUri,
+      prompt: 'Rainy harbor lantern glow',
+      aspectRatio: '16:9',
+      label: 'Harbor CG',
+    });
+    expect(Object.hasOwn(regenReq, 'negativePrompt')).toBe(false);
+
+    const regenRes = VIRTUALISM_RPC_SCHEMAS['sessions/regenerateStoryImage'].response.parse({
+      sessionId: 'sess-regen-1',
+      rootUri: rootCasUri,
+      previousUri: rootCasUri,
+      uri: nextCasUri,
+      prompt: 'Rainy harbor lantern glow',
+      aspectRatio: '16:9',
+      label: 'Harbor CG',
+      routeId: 'local-comfyui',
+      model: '',
+    });
+    expect(regenRes).toEqual({
+      sessionId: SessionId('sess-regen-1'),
+      rootUri: rootCasUri,
+      previousUri: rootCasUri,
+      uri: nextCasUri,
+      prompt: 'Rainy harbor lantern glow',
+      aspectRatio: '16:9',
+      label: 'Harbor CG',
+      routeId: 'local-comfyui',
+      model: '',
+    });
+    expect(Object.hasOwn(regenRes, 'negativePrompt')).toBe(false);
+
+    const regenPayload = storyImageRegenPayloadSchema.parse({
+      schemaVersion: 1,
+      rootUri: rootCasUri,
+      previousUri: rootCasUri,
+      uri: nextCasUri,
+      prompt: 'Rainy harbor lantern glow',
+      negativePrompt: 'blurry',
+      aspectRatio: '16:9',
+      routeId: 'google-gemini',
+      model: 'gemini-2.5-flash-image',
+      turn: 2,
+      createdAtMs: 1700000000000,
+    });
+    expect(regenPayload).toEqual({
+      schemaVersion: 1,
+      rootUri: rootCasUri,
+      previousUri: rootCasUri,
+      uri: nextCasUri,
+      prompt: 'Rainy harbor lantern glow',
+      negativePrompt: 'blurry',
+      aspectRatio: '16:9',
+      routeId: 'google-gemini',
+      model: 'gemini-2.5-flash-image',
+      turn: 2,
+      createdAtMs: 1700000000000,
+    });
+    expect(Object.hasOwn(regenPayload, 'label')).toBe(false);
+    expect(Object.hasOwn(regenPayload, 'actors')).toBe(false);
+    expect(Object.hasOwn(regenPayload, 'referenceAssets')).toBe(false);
+
+    const workspaceRefUri = parseAssetUri('vt-asset://project/harbor-story/assets/refs/elena.png');
+    const regenReqWithRefs = VIRTUALISM_RPC_SCHEMAS['sessions/regenerateStoryImage'].request.parse({
+      sessionId: 'sess-regen-1',
+      targetUri: rootCasUri,
+      prompt: 'Rainy harbor with Elena',
+      actors: ['  elena  ', 'marcus:smile'],
+      referenceAssets: [workspaceRefUri, rootCasUri],
+    });
+    expect(regenReqWithRefs).toEqual({
+      sessionId: SessionId('sess-regen-1'),
+      targetUri: rootCasUri,
+      prompt: 'Rainy harbor with Elena',
+      actors: ['elena', 'marcus:smile'],
+      referenceAssets: [workspaceRefUri, rootCasUri],
+    });
+
+    // Explicit empty arrays are preserved on request & payload so callers can clear inherited refs.
+    const regenReqCleared = VIRTUALISM_RPC_SCHEMAS['sessions/regenerateStoryImage'].request.parse({
+      sessionId: 'sess-regen-1',
+      targetUri: rootCasUri,
+      prompt: 'Empty harbor without characters',
+      actors: [],
+      referenceAssets: [],
+    });
+    expect(regenReqCleared.actors).toEqual([]);
+    expect(regenReqCleared.referenceAssets).toEqual([]);
+
+    const regenResWithRefs = VIRTUALISM_RPC_SCHEMAS['sessions/regenerateStoryImage'].response.parse(
+      {
+        sessionId: 'sess-regen-1',
+        rootUri: rootCasUri,
+        previousUri: rootCasUri,
+        uri: nextCasUri,
+        prompt: 'Rainy harbor with Elena',
+        aspectRatio: '16:9',
+        actors: ['  elena  '],
+        referenceAssets: [workspaceRefUri],
+        routeId: 'local-comfyui',
+        model: 'qwen-image-2.1',
+      },
+    );
+    expect(regenResWithRefs.actors).toEqual(['elena']);
+    expect(regenResWithRefs.referenceAssets).toEqual([workspaceRefUri]);
+
+    // Empty arrays are omitted from response.
+    const regenResEmptyRefs = VIRTUALISM_RPC_SCHEMAS[
+      'sessions/regenerateStoryImage'
+    ].response.parse({
+      sessionId: 'sess-regen-1',
+      rootUri: rootCasUri,
+      previousUri: rootCasUri,
+      uri: nextCasUri,
+      prompt: 'Empty harbor without characters',
+      aspectRatio: '16:9',
+      actors: [],
+      referenceAssets: [],
+      routeId: 'local-comfyui',
+      model: 'qwen-image-2.1',
+    });
+    expect(Object.hasOwn(regenResEmptyRefs, 'actors')).toBe(false);
+    expect(Object.hasOwn(regenResEmptyRefs, 'referenceAssets')).toBe(false);
+
+    const regenPayloadWithRefs = storyImageRegenPayloadSchema.parse({
+      schemaVersion: 1,
+      rootUri: rootCasUri,
+      previousUri: rootCasUri,
+      uri: nextCasUri,
+      prompt: 'Rainy harbor with Elena',
+      aspectRatio: '16:9',
+      actors: ['  elena  '],
+      referenceAssets: [workspaceRefUri],
+      routeId: 'local-comfyui',
+      model: 'qwen-image-2.1',
+      createdAtMs: 1700000000000,
+    });
+    expect(regenPayloadWithRefs.actors).toEqual(['elena']);
+    expect(regenPayloadWithRefs.referenceAssets).toEqual([workspaceRefUri]);
+
+    const regenPayloadCleared = storyImageRegenPayloadSchema.parse({
+      schemaVersion: 1,
+      rootUri: rootCasUri,
+      previousUri: rootCasUri,
+      uri: nextCasUri,
+      prompt: 'Empty harbor',
+      aspectRatio: '16:9',
+      actors: [],
+      referenceAssets: [],
+      routeId: 'local-comfyui',
+      model: 'qwen-image-2.1',
+      createdAtMs: 1700000000000,
+    });
+    expect(regenPayloadCleared.actors).toEqual([]);
+    expect(regenPayloadCleared.referenceAssets).toEqual([]);
+
+    expect(() =>
+      VIRTUALISM_RPC_SCHEMAS['sessions/regenerateStoryImage'].request.parse({
+        sessionId: 'sess-regen-1',
+        targetUri: rootCasUri,
+        prompt: 'Invalid empty actor',
+        actors: ['   '],
+      }),
+    ).toThrow();
+    expect(() =>
+      VIRTUALISM_RPC_SCHEMAS['sessions/regenerateStoryImage'].request.parse({
+        sessionId: 'sess-regen-1',
+        targetUri: rootCasUri,
+        prompt: 'Too many actors',
+        actors: ['a1', 'a2', 'a3', 'a4', 'a5', 'a6', 'a7', 'a8', 'a9'],
+      }),
+    ).toThrow();
+    expect(() =>
+      VIRTUALISM_RPC_SCHEMAS['sessions/regenerateStoryImage'].request.parse({
+        sessionId: 'sess-regen-1',
+        targetUri: rootCasUri,
+        prompt: 'Too many reference assets',
+        referenceAssets: [rootCasUri, nextCasUri, workspaceRefUri, rootCasUri, nextCasUri],
+      }),
+    ).toThrow();
+
     expect(() =>
       VIRTUALISM_RPC_SCHEMAS['branches/swipeTurn'].request.parse({
         sessionId: 'sess-1',
         turn: 0,
       }),
     ).toThrow();
+
+    const sampleWorkspaceSnapshot = {
+      scope: 'project' as const,
+      ownerId: 'fog-mystery',
+      revision: 3,
+      tree: [],
+      compiledLayers: [],
+      sourceMap: {
+        scope: 'project' as const,
+        ownerId: 'fog-mystery',
+        manifestPath: 'project.yaml',
+        sections: {},
+        triggers: {},
+        actors: {},
+        openings: {},
+        tables: {},
+        scripts: {},
+        uiFiles: [],
+      },
+      diagnostics: [],
+    };
+    const readyGitStatus = {
+      kind: 'ready' as const,
+      scope: 'project' as const,
+      ownerId: 'fog-mystery',
+      unitDir: '/tmp/workspace/projects/fog-mystery',
+      gitVersion: 'git version 2.45.0',
+      headSha: 'abcdef1234567890abcdef1234567890abcdef12',
+      currentBranch: 'main',
+      detached: false,
+      aheadCount: 0,
+      behindCount: 0,
+      dirty: false,
+      changes: [{ path: 'prompts/lore.md', status: 'modified' as const }],
+      branches: [{ name: 'main', current: true, upstream: 'origin/main' }],
+      remotes: [
+        {
+          name: 'origin',
+          fetchUrl: 'https://github.com/org/repo.git',
+          pushUrl: 'https://github.com/org/repo.git',
+        },
+      ],
+      recentCommits: [
+        {
+          sha: 'abcdef1234567890abcdef1234567890abcdef12',
+          shortSha: 'abcdef1',
+          subject: '[AI] Refine lore section',
+          authorName: 'Virtualism Studio',
+          committedAtMs: 1700000000000,
+          snapshotKind: 'ai-turn' as const,
+          studioSessionId: 'vt-studio-1',
+          studioTurn: 2,
+          preTurnBaseSha: '1234567890abcdef1234567890abcdef12345678',
+        },
+      ],
+    };
+
+    expect(
+      VIRTUALISM_RPC_SCHEMAS['workspaceGit/getStatus'].request.parse({
+        scope: 'project',
+        ownerId: 'fog-mystery',
+      }),
+    ).toEqual({
+      scope: 'project',
+      ownerId: parseLayerId('fog-mystery'),
+    });
+    expect(
+      VIRTUALISM_RPC_SCHEMAS['workspaceGit/getStatus'].request.safeParse({
+        scope: 'project',
+        ownerId: 'fog-mystery',
+        limit: 201,
+      }).success,
+    ).toBe(false);
+    expect(
+      VIRTUALISM_RPC_SCHEMAS['workspaceGit/getStatus'].response.parse({
+        kind: 'git-unavailable',
+        scope: 'project',
+        ownerId: 'fog-mystery',
+        unitDir: '/tmp/workspace/projects/fog-mystery',
+        reason: 'git binary not found',
+      }).kind,
+    ).toBe('git-unavailable');
+    expect(
+      VIRTUALISM_RPC_SCHEMAS['workspaceGit/getStatus'].response.parse({
+        kind: 'uninitialized',
+        scope: 'project',
+        ownerId: 'fog-mystery',
+        unitDir: '/tmp/workspace/projects/fog-mystery',
+        gitVersion: 'git version 2.45.0',
+      }).kind,
+    ).toBe('uninitialized');
+    expect(
+      VIRTUALISM_RPC_SCHEMAS['workspaceGit/getStatus'].response.parse(readyGitStatus).kind,
+    ).toBe('ready');
+
+    expect(
+      VIRTUALISM_RPC_SCHEMAS['workspaceGit/init'].request.parse({
+        scope: 'project',
+        ownerId: 'fog-mystery',
+        initialBranch: 'main',
+      }),
+    ).toEqual({
+      scope: 'project',
+      ownerId: parseLayerId('fog-mystery'),
+      initialBranch: 'main',
+    });
+    expect(
+      VIRTUALISM_RPC_SCHEMAS['workspaceGit/init'].response.parse({ status: readyGitStatus }).status
+        .kind,
+    ).toBe('ready');
+
+    expect(
+      VIRTUALISM_RPC_SCHEMAS['workspaceGit/commit'].request.parse({
+        scope: 'project',
+        ownerId: 'fog-mystery',
+        message: 'Manual snapshot',
+      }),
+    ).toEqual({
+      scope: 'project',
+      ownerId: parseLayerId('fog-mystery'),
+      message: 'Manual snapshot',
+    });
+    expect(
+      VIRTUALISM_RPC_SCHEMAS['workspaceGit/commit'].response.parse({
+        committed: true,
+        commitSha: 'abcdef1234567890abcdef1234567890abcdef12',
+        status: readyGitStatus,
+      }).committed,
+    ).toBe(true);
+
+    expect(
+      VIRTUALISM_RPC_SCHEMAS['workspaceGit/getDiff'].request.parse({
+        scope: 'project',
+        ownerId: 'fog-mystery',
+        target: { kind: 'commit', sha: 'abcdef1' },
+      }).target,
+    ).toEqual({ kind: 'commit', sha: 'abcdef1' });
+    expect(
+      VIRTUALISM_RPC_SCHEMAS['workspaceGit/getDiff'].response.parse({
+        scope: 'project',
+        ownerId: 'fog-mystery',
+        target: { kind: 'working-tree' },
+        files: [
+          {
+            path: 'prompts/lore.md',
+            status: 'modified',
+            isBinary: false,
+            addedLines: 2,
+            removedLines: 1,
+            patch: '@@ -1 +1,2 @@\n-old\n+new\n+more',
+          },
+        ],
+        totalAddedLines: 2,
+        totalRemovedLines: 1,
+      }).totalAddedLines,
+    ).toBe(2);
+
+    expect(
+      VIRTUALISM_RPC_SCHEMAS['workspaceGit/restore'].request.parse({
+        scope: 'project',
+        ownerId: 'fog-mystery',
+        targetSha: 'abcdef1',
+      }),
+    ).toEqual({
+      scope: 'project',
+      ownerId: parseLayerId('fog-mystery'),
+      targetSha: 'abcdef1',
+    });
+    expect(
+      VIRTUALISM_RPC_SCHEMAS['workspaceGit/restore'].response.parse({
+        restored: true,
+        preRestoreCommitSha: '1111111111111111111111111111111111111111',
+        restoreCommitSha: '2222222222222222222222222222222222222222',
+        status: readyGitStatus,
+        workspaceSnapshot: sampleWorkspaceSnapshot,
+        workspaceRevision: 4,
+      }).restored,
+    ).toBe(true);
+
+    expect(
+      VIRTUALISM_RPC_SCHEMAS['workspaceGit/discardChanges'].request.parse({
+        scope: 'project',
+        ownerId: 'fog-mystery',
+      }),
+    ).toEqual({
+      scope: 'project',
+      ownerId: parseLayerId('fog-mystery'),
+    });
+    expect(
+      VIRTUALISM_RPC_SCHEMAS['workspaceGit/discardChanges'].response.parse({
+        discarded: true,
+        status: readyGitStatus,
+        workspaceSnapshot: sampleWorkspaceSnapshot,
+        workspaceRevision: 5,
+      }).discarded,
+    ).toBe(true);
+
+    expect(
+      VIRTUALISM_RPC_SCHEMAS['workspaceGit/checkoutBranch'].request.parse({
+        scope: 'project',
+        ownerId: 'fog-mystery',
+        branch: 'draft-v2',
+        create: true,
+      }),
+    ).toEqual({
+      scope: 'project',
+      ownerId: parseLayerId('fog-mystery'),
+      branch: 'draft-v2',
+      create: true,
+    });
+    expect(
+      VIRTUALISM_RPC_SCHEMAS['workspaceGit/checkoutBranch'].response.parse({
+        preSwitchCommitSha: '1111111111111111111111111111111111111111',
+        status: readyGitStatus,
+        workspaceSnapshot: sampleWorkspaceSnapshot,
+        workspaceRevision: 6,
+      }).workspaceRevision,
+    ).toBe(6);
+
+    expect(
+      VIRTUALISM_RPC_SCHEMAS['workspaceGit/setRemote'].request.parse({
+        scope: 'project',
+        ownerId: 'fog-mystery',
+        url: 'https://github.com/org/repo.git',
+      }),
+    ).toEqual({
+      scope: 'project',
+      ownerId: parseLayerId('fog-mystery'),
+      url: 'https://github.com/org/repo.git',
+    });
+    expect(
+      VIRTUALISM_RPC_SCHEMAS['workspaceGit/setRemote'].response.parse({
+        status: readyGitStatus,
+      }).status.kind,
+    ).toBe('ready');
+
+    expect(
+      VIRTUALISM_RPC_SCHEMAS['workspaceGit/pull'].request.parse({
+        scope: 'project',
+        ownerId: 'fog-mystery',
+      }),
+    ).toEqual({
+      scope: 'project',
+      ownerId: parseLayerId('fog-mystery'),
+    });
+    expect(
+      VIRTUALISM_RPC_SCHEMAS['workspaceGit/pull'].response.parse({
+        status: readyGitStatus,
+        workspaceSnapshot: sampleWorkspaceSnapshot,
+        workspaceRevision: 7,
+      }).workspaceRevision,
+    ).toBe(7);
+
+    expect(
+      VIRTUALISM_RPC_SCHEMAS['workspaceGit/push'].request.parse({
+        scope: 'project',
+        ownerId: 'fog-mystery',
+      }),
+    ).toEqual({
+      scope: 'project',
+      ownerId: parseLayerId('fog-mystery'),
+    });
+    expect(
+      VIRTUALISM_RPC_SCHEMAS['workspaceGit/push'].response.parse({
+        status: readyGitStatus,
+      }).status.kind,
+    ).toBe('ready');
   });
 
   it('verifies Node 24 DatabaseSync directly satisfies SqliteDatabaseFace without casts', () => {

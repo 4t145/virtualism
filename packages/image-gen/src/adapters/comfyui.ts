@@ -20,7 +20,6 @@ import {
 } from '../adapters.ts';
 
 export const DEFAULT_COMFYUI_POLL_INTERVAL_MS = 1000;
-export const DEFAULT_COMFYUI_POLL_TIMEOUT_MS = 120_000;
 
 export const DEFAULT_COMFYUI_WORKFLOW_TEMPLATE: string = JSON.stringify(
   {
@@ -490,11 +489,15 @@ export const comfyUiAdapter: ImageProtocolAdapter = {
       request.pollIntervalMs ??
       readNumberExtraParam(request.route.extraParams, 'pollIntervalMs') ??
       DEFAULT_COMFYUI_POLL_INTERVAL_MS;
+    // Do not arm a default wall-clock deadline so heavy local/Colab workflows run until
+    // completion, provider failure, or cooperative AbortSignal cancellation unless opted in.
+    const rawPollTimeoutMs =
+      request.pollTimeoutMs ?? readNumberExtraParam(request.route.extraParams, 'pollTimeoutMs');
     const pollTimeoutMs =
-      request.pollTimeoutMs ??
-      readNumberExtraParam(request.route.extraParams, 'pollTimeoutMs') ??
-      DEFAULT_COMFYUI_POLL_TIMEOUT_MS;
-    const deadlineMs = Date.now() + pollTimeoutMs;
+      rawPollTimeoutMs !== undefined && Number.isFinite(rawPollTimeoutMs) && rawPollTimeoutMs > 0
+        ? rawPollTimeoutMs
+        : undefined;
+    const deadlineMs = pollTimeoutMs !== undefined ? Date.now() + pollTimeoutMs : undefined;
     const historyUrl = `${baseUrl}/history/${encodeURIComponent(promptId)}`;
 
     let outputImage: ComfyOutputImageRef | undefined;
@@ -541,7 +544,7 @@ export const comfyUiAdapter: ImageProtocolAdapter = {
         }
       }
 
-      if (Date.now() >= deadlineMs) {
+      if (deadlineMs !== undefined && pollTimeoutMs !== undefined && Date.now() >= deadlineMs) {
         throw new DomainError(
           'IMAGE_GEN_TIMEOUT',
           `ComfyUI workflow "${promptId}" timed out after ${pollTimeoutMs}ms`,

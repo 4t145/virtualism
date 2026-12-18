@@ -13,6 +13,7 @@ import {
   jsonObjectSchema,
   PLUGIN_RECORD_TYPES,
   projectPublicStateView,
+  reconcileWorldStateForScenarioUpdate,
   type StateContractDef,
   stateContractDefSchema,
 } from '@virtualism/shared';
@@ -194,6 +195,19 @@ export function createVirtualismWorldStateProjection(): ProjectionDefinition<
           if (contractRes.success) {
             contract = contractRes.data;
           }
+        }
+        if (record.data['preserveWorldState'] === true) {
+          const nextWorldState = reconcileWorldStateForScenarioUpdate(
+            state.worldState,
+            initialRes.data,
+            contract,
+          );
+          return {
+            worldState: nextWorldState,
+            ...(contract !== undefined ? { contract } : {}),
+            a2uiSurfaces: state.a2uiSurfaces,
+            pendingSummaries: state.pendingSummaries,
+          };
         }
         return {
           worldState: initialRes.data,

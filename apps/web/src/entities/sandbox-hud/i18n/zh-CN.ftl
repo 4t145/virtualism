@@ -9,3 +9,4 @@ sandbox-hud-collapse =
 sandbox-hud-expand =
     .aria-label = 展开自定义界面
     .title = 展开
+sandbox-hud-loading = 正在加载交互界面…

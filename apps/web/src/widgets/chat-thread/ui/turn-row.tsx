@@ -1,7 +1,7 @@
 import { useLocalization } from '@fluent/react';
 import type { CharacterDef, RoomVisibility, SessionId } from '@virtualism/shared';
-import { EyeOff, Sparkles } from 'lucide-react';
-import type { CSSProperties } from 'react';
+import { AlertTriangle, EyeOff, Sparkles } from 'lucide-react';
+import { type CSSProperties, useCallback, useMemo, useState } from 'react';
 import { CharacterAvatarBadge } from '../../../entities/character-card.ts';
 import { MechanicRollCard } from '../../../entities/mechanic-roll.ts';
 import {
@@ -11,6 +11,10 @@ import {
 } from '../../../entities/narrative-turn.ts';
 import { BranchBar, type BranchNavigationStore } from '../../../features/branch-navigation.ts';
 import { formatFluentMessage } from '../../../shared/i18n.ts';
+import type {
+  RegenerateStoryImageInput,
+  StoryGeneratedImageEntry,
+} from '../../../shared/story-ui.ts';
 import {
   AIMessageBubble,
   AIReasoningCollapsible,
@@ -18,6 +22,13 @@ import {
   SafeMarkdown,
   useTavernShell,
 } from '../../../shared/ui.ts';
+import { extractEmbeddedCasImageUris } from '../model/story-images.ts';
+import { partitionNarrativeToolCalls } from '../model/tool-call-groups.ts';
+import { NarrativeToolCallGroup } from './narrative-tool-call-group.tsx';
+import {
+  StoryGeneratedImageCard,
+  StorySegmentMarkdown,
+} from './story-generated-image-controls.tsx';
 
 interface CompanionAccentStyle extends CSSProperties {
   readonly '--vt-actor-hue'?: string;
@@ -30,6 +41,10 @@ export interface TurnRowProps {
   readonly dramaXmlEnabled?: boolean;
   readonly branchStore?: BranchNavigationStore;
   readonly isStreamingSession?: boolean;
+  readonly generatedImages?: Readonly<Record<string, StoryGeneratedImageEntry>>;
+  readonly onRegenerateImage?: (
+    input: Readonly<RegenerateStoryImageInput>,
+  ) => Promise<StoryGeneratedImageEntry | undefined>;
 }
 
 function renderWhisperBadge(
@@ -56,12 +71,66 @@ export function TurnRow({
   dramaXmlEnabled = true,
   branchStore,
   isStreamingSession = false,
+  generatedImages,
+  onRegenerateImage,
 }: TurnRowProps) {
   const { l10n } = useLocalization();
   const { renderSlot } = useTavernShell();
+  const [expandedToolGroupIds, setExpandedToolGroupIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const toggleToolGroupExpanded = useCallback((groupId: string): void => {
+    setExpandedToolGroupIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(groupId)) {
+        next.delete(groupId);
+      } else {
+        next.add(groupId);
+      }
+      return next;
+    });
+  }, []);
   const hasActiveSession = sessionId !== undefined;
   const characterList = Object.values(characters);
   const singlePersona = characterList.length === 1 ? characterList[0] : undefined;
+
+  const effectiveGeneratedImages = useMemo<
+    Readonly<Record<string, StoryGeneratedImageEntry>>
+  >(() => {
+    if (turn.generatedImages === undefined || turn.generatedImages.length === 0) {
+      return generatedImages ?? {};
+    }
+    const merged: Record<string, StoryGeneratedImageEntry> = { ...(generatedImages ?? {}) };
+    for (const entry of turn.generatedImages) {
+      merged[entry.rootUri] = entry;
+      merged[entry.uri] = entry;
+    }
+    return merged;
+  }, [generatedImages, turn.generatedImages]);
+
+  const unembeddedGeneratedImages = useMemo<readonly StoryGeneratedImageEntry[]>(() => {
+    if (
+      onRegenerateImage === undefined ||
+      turn.generatedImages === undefined ||
+      turn.generatedImages.length === 0
+    ) {
+      return [];
+    }
+    const embeddedUris = new Set<string>();
+    for (const segment of turn.segments) {
+      for (const uri of extractEmbeddedCasImageUris(segment.markdown)) {
+        embeddedUris.add(uri);
+      }
+    }
+    for (const entry of turn.roomEntries) {
+      for (const uri of extractEmbeddedCasImageUris(entry.markdown)) {
+        embeddedUris.add(uri);
+      }
+    }
+    return turn.generatedImages.filter(
+      (entry) => !embeddedUris.has(entry.uri) && !embeddedUris.has(entry.rootUri),
+    );
+  }, [onRegenerateImage, turn.generatedImages, turn.segments, turn.roomEntries]);
 
   return (
     <article className="mx-auto flex w-full max-w-4xl flex-col gap-3 px-4 py-3">
@@ -99,9 +168,22 @@ export function TurnRow({
         />
       ))}
 
-      {turn.toolCalls.map((call) => (
-        <MechanicRollCard key={call.callId} invocation={call} className="mx-auto" />
-      ))}
+      {partitionNarrativeToolCalls(turn.turn, turn.toolCalls).map((segment) =>
+        segment.kind === 'standalone' ? (
+          <MechanicRollCard
+            key={segment.call.callId}
+            invocation={segment.call}
+            className="mx-auto"
+          />
+        ) : (
+          <NarrativeToolCallGroup
+            key={segment.groupId}
+            group={segment}
+            expanded={expandedToolGroupIds.has(segment.groupId)}
+            onToggle={toggleToolGroupExpanded}
+          />
+        ),
+      )}
 
       {turn.segments.map((segment) => {
         const bubbleAddon = hasActiveSession
@@ -145,7 +227,12 @@ export function TurnRow({
                   </>
                 }
               >
-                <SafeMarkdown content={segment.markdown} />
+                <StorySegmentMarkdown
+                  content={segment.markdown}
+                  turn={turn.turn}
+                  generatedImages={effectiveGeneratedImages}
+                  {...(onRegenerateImage !== undefined ? { onRegenerateImage } : {})}
+                />
               </AIMessageBubble>
             );
           }
@@ -155,7 +242,15 @@ export function TurnRow({
               key={segment.id}
               segment={segment}
               {...(bubbleAddon !== null ? { trailing: bubbleAddon } : {})}
-            />
+            >
+              <StorySegmentMarkdown
+                content={segment.markdown}
+                turn={turn.turn}
+                generatedImages={effectiveGeneratedImages}
+                {...(onRegenerateImage !== undefined ? { onRegenerateImage } : {})}
+                className="italic"
+              />
+            </NarrationBar>
           );
         }
 
@@ -177,7 +272,14 @@ export function TurnRow({
             {...(character !== undefined ? { character } : {})}
             {...(avatarNode !== undefined ? { avatar: avatarNode } : {})}
             {...(bubbleAddon !== null ? { trailing: bubbleAddon } : {})}
-          />
+          >
+            <StorySegmentMarkdown
+              content={segment.markdown}
+              turn={turn.turn}
+              generatedImages={effectiveGeneratedImages}
+              {...(onRegenerateImage !== undefined ? { onRegenerateImage } : {})}
+            />
+          </SpeechBubble>
         );
       })}
 
@@ -216,7 +318,15 @@ export function TurnRow({
                 closed: true,
               }}
               {...(whisperBadge !== null ? { trailing: whisperBadge } : {})}
-            />
+            >
+              <StorySegmentMarkdown
+                content={entry.markdown}
+                turn={turn.turn}
+                generatedImages={effectiveGeneratedImages}
+                {...(onRegenerateImage !== undefined ? { onRegenerateImage } : {})}
+                className="italic"
+              />
+            </NarrationBar>
           );
         }
 
@@ -243,9 +353,30 @@ export function TurnRow({
             {...(character !== undefined ? { character } : {})}
             {...(avatarNode !== undefined ? { avatar: avatarNode } : {})}
             {...(whisperBadge !== null ? { headerBadge: whisperBadge } : {})}
-          />
+          >
+            <StorySegmentMarkdown
+              content={entry.markdown}
+              turn={turn.turn}
+              generatedImages={effectiveGeneratedImages}
+              {...(onRegenerateImage !== undefined ? { onRegenerateImage } : {})}
+            />
+          </SpeechBubble>
         );
       })}
+
+      {onRegenerateImage !== undefined && unembeddedGeneratedImages.length > 0 && (
+        <div className="mx-auto w-full max-w-3xl space-y-2">
+          {unembeddedGeneratedImages.map((entry) => (
+            <StoryGeneratedImageCard
+              key={entry.rootUri}
+              uri={entry.uri}
+              turn={turn.turn}
+              entry={entry}
+              onRegenerateImage={onRegenerateImage}
+            />
+          ))}
+        </div>
+      )}
 
       {turn.status === 'streaming' &&
         turn.segments.length === 0 &&
@@ -269,12 +400,50 @@ export function TurnRow({
         </div>
       )}
 
-      {turn.status === 'error' && (
+      {turn.truncationNotice === 'max-tokens-partial' && (
+        <div
+          role="status"
+          data-turn-truncation-notice="max-tokens-partial"
+          className="mx-auto flex w-full max-w-3xl items-start gap-2 rounded-lg border border-status-warning/40 bg-status-warning/10 px-3 py-2 text-xs text-status-warning"
+        >
+          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <div className="space-y-0.5">
+            <div className="font-medium">
+              {formatFluentMessage(l10n, 'narrative-truncation-partial-title')}
+            </div>
+            <p className="leading-relaxed text-fg-secondary">
+              {formatFluentMessage(l10n, 'narrative-truncation-partial-desc')}
+            </p>
+          </div>
+        </div>
+      )}
+
+      {turn.truncationNotice === 'max-tokens-empty' && (
+        <div
+          role="alert"
+          data-turn-truncation-notice="max-tokens-empty"
+          className="mx-auto flex w-full max-w-3xl items-start gap-2 rounded-lg border border-status-danger/40 bg-status-danger/10 px-3 py-2.5 text-xs text-status-danger"
+        >
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+          <div className="space-y-1">
+            <div className="font-semibold">
+              {formatFluentMessage(l10n, 'narrative-truncation-empty-title')}
+            </div>
+            <p className="leading-relaxed text-fg-secondary">
+              {formatFluentMessage(l10n, 'narrative-truncation-empty-desc')}
+            </p>
+          </div>
+        </div>
+      )}
+
+      {turn.status === 'error' && turn.truncationNotice !== 'max-tokens-empty' && (
         <div className="mx-auto">
           <Badge variant="danger">
-            {formatFluentMessage(l10n, 'narrative-status-error', {
-              detail: turn.errorMessage ?? '',
-            })}
+            {turn.errorMessage !== undefined && turn.errorMessage.trim().length > 0
+              ? formatFluentMessage(l10n, 'narrative-status-error', {
+                  detail: turn.errorMessage,
+                })
+              : formatFluentMessage(l10n, 'narrative-status-error-unknown')}
           </Badge>
         </div>
       )}

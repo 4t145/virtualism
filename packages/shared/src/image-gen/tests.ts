@@ -15,6 +15,7 @@ import {
   imageGenGenerateInputSchema,
   imageGenGenerateOutputSchema,
   imageGenRouteConfigSchema,
+  MAX_IMAGE_GEN_PROMPT_GUIDE_LENGTH,
   parseCasAssetUri,
   parseCasSha256,
   parseLayerId,
@@ -77,6 +78,18 @@ describe('@virtualism/shared image-gen contracts', () => {
     expect(parsedRoute.baseUrl).toBe('https://api.example.com/v1');
     expect(parsedRoute.apiKeyEnv).toBe('CUSTOM_FLUX_KEY');
     expect(Object.hasOwn(parsedRoute, 'workflowTemplateJson')).toBe(false);
+    expect(Object.hasOwn(parsedRoute, 'promptGuide')).toBe(false);
+
+    const routeWithGuide = imageGenRouteConfigSchema.parse({
+      id: 'guided-route',
+      label: 'Guided Route',
+      protocol: 'openai-images',
+      enabled: true,
+      baseUrl: 'https://api.example.com/v1',
+      model: 'guided-v1',
+      promptGuide: '  # Style Rules\n\n- Start with composition.\n  ',
+    });
+    expect(routeWithGuide.promptGuide).toBe('# Style Rules\n\n- Start with composition.');
 
     const keylessLocal = imageGenRouteConfigSchema.parse({
       id: 'local-sd',
@@ -86,8 +99,23 @@ describe('@virtualism/shared image-gen contracts', () => {
       baseUrl: 'http://127.0.0.1:7860',
       model: '',
       apiKeyEnv: '   ',
+      promptGuide: '   \n\t  ',
     });
     expect(Object.hasOwn(keylessLocal, 'apiKeyEnv')).toBe(false);
+    expect(Object.hasOwn(keylessLocal, 'promptGuide')).toBe(false);
+
+    expect(MAX_IMAGE_GEN_PROMPT_GUIDE_LENGTH).toBe(262_144);
+    expect(() =>
+      imageGenRouteConfigSchema.parse({
+        id: 'oversized-guide',
+        label: 'Oversized Guide',
+        protocol: 'openai-images',
+        enabled: true,
+        baseUrl: 'https://api.example.com/v1',
+        model: 'guided-v1',
+        promptGuide: 'x'.repeat(MAX_IMAGE_GEN_PROMPT_GUIDE_LENGTH + 1),
+      }),
+    ).toThrow();
 
     // Rejects reserved 'auto' id, non-http URL, invalid env var name, and invalid workflow JSON
     expect(() =>

@@ -6,6 +6,7 @@ import {
   type ImageGenConfigSnapshot,
   type ImageGenGenerateOutput,
   type ImageGenRouteConfig,
+  MAX_IMAGE_GEN_PROMPT_GUIDE_LENGTH,
   type MediaAssetSummary,
   parseCasSha256,
   parseLayerId,
@@ -25,6 +26,7 @@ import {
   ImageGenDialog,
   ImageGenSettingsCard,
   validateWorkflowTemplateJson,
+  validationErrorMessageId,
 } from '../image-gen.ts';
 import imageGenEnUs from './i18n/en-US.ftl';
 import imageGenZhCn from './i18n/zh-CN.ftl';
@@ -211,9 +213,14 @@ describe('entities/image-gen route-draft model', () => {
     }
 
     const baseDraft = createNewCustomRouteDraft('openai-images');
-    const comfyDraft = applyProtocolDefaultsToNewDraft(baseDraft, 'comfyui');
+    expect(baseDraft.promptGuide).toBe('');
+    const comfyDraft = applyProtocolDefaultsToNewDraft(
+      { ...baseDraft, promptGuide: '# Custom Guide\n- Keep prompts concise.' },
+      'comfyui',
+    );
     expect(comfyDraft.baseUrl).toBe('http://127.0.0.1:8188');
     expect(comfyDraft.apiKeyEnv).toBe('');
+    expect(comfyDraft.promptGuide).toBe('# Custom Guide\n- Keep prompts concise.');
 
     expect(validateWorkflowTemplateJson('').ok).toBe(true);
     expect(validateWorkflowTemplateJson('{"1":{"class_type":"KSampler"}}').ok).toBe(true);
@@ -257,6 +264,7 @@ describe('entities/image-gen route-draft model', () => {
       workflowTemplateJson: '{"3":{"inputs":{"text":"{{prompt}}"}}}',
       referenceWorkflowTemplateJson:
         '{"101":{"class_type":"LoadImage","inputs":{"image":"{{reference_image_1}}"}}}',
+      promptGuide: '  # Model Guide\n- Put subject first.  ',
     });
     expect(validBuilt.ok).toBe(true);
     if (validBuilt.ok) {
@@ -265,12 +273,41 @@ describe('entities/image-gen route-draft model', () => {
       expect(validBuilt.value.referenceWorkflowTemplateJson).toBe(
         '{"101":{"class_type":"LoadImage","inputs":{"image":"{{reference_image_1}}"}}}',
       );
+      expect(validBuilt.value.promptGuide).toBe('# Model Guide\n- Put subject first.');
       const roundTripped = createRouteDraftFromConfig(validBuilt.value);
       expect(roundTripped.id).toBe('lan-comfy');
       expect(roundTripped.referenceWorkflowTemplateJson).toBe(
         '{"101":{"class_type":"LoadImage","inputs":{"image":"{{reference_image_1}}"}}}',
       );
+      expect(roundTripped.promptGuide).toBe('# Model Guide\n- Put subject first.');
     }
+
+    // Whitespace-only promptGuide is omitted cleanly; oversized promptGuide returns PROMPT_GUIDE_TOO_LONG
+    const emptyGuideBuilt = buildRouteConfigFromDraft({
+      ...comfyDraft,
+      id: 'lan-comfy-empty-guide',
+      label: 'LAN ComfyUI Empty Guide',
+      promptGuide: '   \n\t  ',
+    });
+    expect(emptyGuideBuilt.ok).toBe(true);
+    if (emptyGuideBuilt.ok) {
+      expect(Object.hasOwn(emptyGuideBuilt.value, 'promptGuide')).toBe(false);
+    }
+
+    expect(
+      buildRouteConfigFromDraft({
+        ...comfyDraft,
+        id: 'lan-comfy-huge',
+        label: 'LAN ComfyUI Huge Guide',
+        promptGuide: 'x'.repeat(MAX_IMAGE_GEN_PROMPT_GUIDE_LENGTH + 1),
+      }),
+    ).toEqual({
+      ok: false,
+      errorCode: 'PROMPT_GUIDE_TOO_LONG',
+    });
+    expect(validationErrorMessageId('PROMPT_GUIDE_TOO_LONG')).toBe(
+      'image-gen-validation-prompt-guide-too-long',
+    );
   });
 });
 
@@ -517,6 +554,143 @@ describe('entities/image-gen ImageGenSettingsCard', () => {
       }
       await waitFor(() => {
         expect(deletedRouteIds).toEqual(['my-oneapi-flux']);
+      });
+    } finally {
+      i18n.dispose();
+    }
+  });
+
+  it('imports a .md prompt guide, saves route with promptGuide badge, and clears promptGuide cleanly', async () => {
+    const i18n = createImageGenTestI18n('zh-CN');
+    let snapshot = makeInitialSnapshot();
+    const savedRoutes: ImageGenRouteConfig[] = [];
+
+    const rpc = createTavernRpcClient({
+      call: async (_channel, endpoint, payload) => {
+        if (endpoint === 'imageGen/getConfig') {
+          return { ok: true, value: snapshot };
+        }
+        if (endpoint === 'imageGen/saveRoute') {
+          const parsed = VIRTUALISM_RPC_SCHEMAS['imageGen/saveRoute'].request.parse(payload);
+          savedRoutes.push(parsed.route);
+          snapshot = {
+            ...snapshot,
+            routes: snapshot.routes.map((entry) =>
+              entry.route.id === parsed.route.id ? { ...entry, route: parsed.route } : entry,
+            ),
+          };
+          return { ok: true, value: snapshot };
+        }
+        return { ok: false, error: { code: 'UNEXPECTED', message: endpoint, details: {} } };
+      },
+    });
+
+    try {
+      const { container } = render(
+        <LocalizationProvider l10n={i18n.l10n}>
+          <ImageGenSettingsCard rpc={rpc} />
+        </LocalizationProvider>,
+      );
+
+      await waitFor(() => {
+        expect(
+          container.querySelector('[data-image-gen-route-row="google-gemini"]'),
+        ).not.toBeNull();
+      });
+
+      // Initially no prompt guide badge on google-gemini
+      expect(
+        container.querySelector('[data-image-route-has-prompt-guide="google-gemini"]'),
+      ).toBeNull();
+
+      // Expand google-gemini editor
+      const editBtn = container.querySelector('[data-image-gen-route-edit="google-gemini"]');
+      expect(editBtn instanceof HTMLButtonElement).toBe(true);
+      if (editBtn instanceof HTMLButtonElement) {
+        fireEvent.click(editBtn);
+      }
+
+      const editor = container.querySelector('[data-image-gen-route-editor="google-gemini"]');
+      expect(editor instanceof HTMLElement).toBe(true);
+      if (!(editor instanceof HTMLElement)) {
+        return;
+      }
+
+      // Clear button hidden while empty
+      expect(editor.querySelector('[data-image-gen-clear-guide-btn="true"]')).toBeNull();
+      expect(editor.querySelector('[data-image-gen-prompt-guide-count="true"]')).toBeNull();
+
+      // Import a .md file into the prompt guide textarea
+      const importBtn = editor.querySelector('[data-image-gen-import-guide-btn="true"]');
+      const fileInput = editor.querySelector('[data-image-gen-import-guide-input="true"]');
+      expect(importBtn instanceof HTMLButtonElement).toBe(true);
+      expect(fileInput instanceof HTMLInputElement).toBe(true);
+
+      const importedGuide = '# Gemini Prompt Guide\n\n- Lead with composition and lighting.';
+      const mdFile = new File([importedGuide], 'gemini-guide.md', { type: 'text/markdown' });
+      if (importBtn instanceof HTMLButtonElement && fileInput instanceof HTMLInputElement) {
+        const clickSpy = vi.spyOn(fileInput, 'click');
+        fireEvent.click(importBtn);
+        expect(clickSpy).toHaveBeenCalledTimes(1);
+        clickSpy.mockRestore();
+        fireEvent.change(fileInput, { target: { files: [mdFile] } });
+      }
+
+      const guideTextarea = editor.querySelector('[data-image-gen-draft-prompt-guide="true"]');
+      expect(guideTextarea instanceof HTMLTextAreaElement).toBe(true);
+      if (!(guideTextarea instanceof HTMLTextAreaElement)) {
+        return;
+      }
+
+      await waitFor(() => {
+        expect(guideTextarea.value).toBe(importedGuide);
+      });
+      expect(editor.querySelector('[data-image-gen-prompt-guide-count="true"]')?.textContent).toBe(
+        `${importedGuide.length} 字符`,
+      );
+      expect(editor.querySelector('[data-image-gen-clear-guide-btn="true"]')).not.toBeNull();
+
+      // Append an extra line manually via textarea edit
+      const editedGuide = `${importedGuide}\n- Avoid text overlays.`;
+      fireEvent.change(guideTextarea, { target: { value: editedGuide } });
+
+      // Save route and verify promptGuide persisted + route badge renders
+      const saveBtn = editor.querySelector('[data-image-gen-route-save="google-gemini"]');
+      expect(saveBtn instanceof HTMLButtonElement).toBe(true);
+      if (saveBtn instanceof HTMLButtonElement) {
+        fireEvent.click(saveBtn);
+      }
+
+      await waitFor(() => {
+        expect(savedRoutes).toHaveLength(1);
+        expect(savedRoutes[0]?.promptGuide).toBe(editedGuide);
+        const guideBadge = container.querySelector(
+          '[data-image-route-has-prompt-guide="google-gemini"]',
+        );
+        expect(guideBadge).not.toBeNull();
+        expect(guideBadge?.textContent).toBe('已配写词规范');
+      });
+
+      // Clear prompt guide via clear button and re-save
+      const clearBtn = editor.querySelector('[data-image-gen-clear-guide-btn="true"]');
+      expect(clearBtn instanceof HTMLButtonElement).toBe(true);
+      if (clearBtn instanceof HTMLButtonElement) {
+        fireEvent.click(clearBtn);
+      }
+      expect(guideTextarea.value).toBe('');
+      expect(editor.querySelector('[data-image-gen-clear-guide-btn="true"]')).toBeNull();
+
+      if (saveBtn instanceof HTMLButtonElement) {
+        fireEvent.click(saveBtn);
+      }
+
+      await waitFor(() => {
+        expect(savedRoutes).toHaveLength(2);
+        expect(savedRoutes[1]?.promptGuide).toBeUndefined();
+        expect(Object.hasOwn(savedRoutes[1] ?? {}, 'promptGuide')).toBe(false);
+        expect(
+          container.querySelector('[data-image-route-has-prompt-guide="google-gemini"]'),
+        ).toBeNull();
       });
     } finally {
       i18n.dispose();

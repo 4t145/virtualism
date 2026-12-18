@@ -11,7 +11,6 @@ import {
   ChevronDown,
   ChevronRight,
   Code2,
-  FileCode2,
   FolderKanban,
   LayoutPanelTop,
   Package,
@@ -51,7 +50,6 @@ export interface StudioHeaderBarProps {
   readonly onUpdateTitle: (title: string) => void;
   readonly onUpdateKind?: (kind: LayerKind) => void;
   readonly onSelectOpeningId: (openingId: string) => void;
-  readonly onOpenCompilePreview: () => void;
   readonly hasSandboxUi?: boolean;
   readonly studioViewMode?: StudioViewMode;
   readonly onChangeStudioViewMode?: (mode: StudioViewMode) => void;
@@ -64,7 +62,7 @@ export interface StudioHeaderBarProps {
  * Symmetric 3-zone 48px Studio Top Bar:
  * - Left (`flex-1`): Projects & Modules popup trigger + quiet document identity (kind badge, seamless inline title, compact icon actions)
  * - Center (`shrink-0`): True centered view-mode switcher (`Agentic 视图` | `IDE 视图`) with neutral elevated highlight
- * - Right (`flex-1 justify-end`): Compact preview controls + single accent-filled primary CTA (`运行测试`)
+ * - Right (`flex-1 justify-end`): Compact frontend preview & opening controls + single accent-filled primary CTA (`运行测试`)
  */
 export function StudioHeaderBar({
   activeWork,
@@ -80,7 +78,6 @@ export function StudioHeaderBar({
   onSelectProjectRoot,
   onUpdateTitle,
   onSelectOpeningId,
-  onOpenCompilePreview,
   hasSandboxUi = false,
   studioViewMode = 'engineering',
   onChangeStudioViewMode,
@@ -112,7 +109,6 @@ export function StudioHeaderBar({
     ? formatProjectMention(draft.id)
     : formatLayerMention(draft.id);
   const docPropsLabel = formatFluentMessage(l10n, 'lanes-studio-doc-props-btn');
-  const compilePreviewLabel = formatFluentMessage(l10n, 'lanes-studio-compile-preview-btn');
 
   return (
     <header
@@ -304,21 +300,8 @@ export function StudioHeaderBar({
         </fieldset>
       )}
 
-      {/* ③ Right Zone: Compact Preview Controls + #1 Primary CTA (`运行测试`) */}
+      {/* ③ Right Zone: Frontend Preview, Opening Selector & #1 Primary CTA (`运行测试`) */}
       <div className="flex min-w-0 flex-1 items-center justify-end gap-1.5">
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          className="h-8 w-8 shrink-0 text-fg-muted hover:bg-surface-elevated hover:text-fg-primary"
-          data-open-compile-preview="true"
-          aria-label={compilePreviewLabel}
-          title={compilePreviewLabel}
-          onClick={onOpenCompilePreview}
-        >
-          <FileCode2 className="h-4 w-4 shrink-0" aria-hidden="true" />
-        </Button>
-
         {showFrontendPreview && (
           <Button
             type="button"

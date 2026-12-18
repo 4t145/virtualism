@@ -26,6 +26,15 @@ lanes-studio-bottom-compile-summary =
         [one] 1 layer · ~{ $tokens } tok
        *[other] { $layers } layers · ~{ $tokens } tok
     }
+lanes-studio-bottom-context-summary-agentic = Context ~{ $tokens } tok
+lanes-studio-bottom-agent-busy = AI working…
+lanes-studio-bottom-diagnostics =
+    { $count ->
+        [one] 1 issue
+       *[other] { $count } issues
+    }
+    .aria-label = View { $count } workspace diagnostics
+    .title = Click to inspect diagnostics and compile preview
 lanes-studio-kind-short-vlayer = Module
 lanes-studio-kind-short-vrecipe = Project
 lanes-studio-doc-props-btn = Properties
@@ -882,7 +891,7 @@ lanes-explorer-folder-toggle-aria =
     .aria-label = Expand or collapse folder { $name }
 lanes-explorer-rename-folder-aria =
     .aria-label = Rename folder { $folder }
-    .title = Rename folder
+    .title = Rename folder (F2)
 lanes-explorer-file-menu-aria =
     .aria-label = More actions for "{ $title }"
     .title = More actions
@@ -1061,7 +1070,7 @@ lanes-explorer-folder-new-subfolder-aria =
     .title = New Subfolder
 lanes-explorer-delete-empty-folder-aria =
     .aria-label = Delete empty folder "{ $folder }"
-    .title = Delete empty folder
+    .title = Delete empty folder (Delete)
 lanes-explorer-ai-image-btn = AI Image
     .aria-label = Generate an image asset with AI into the Media Library
     .title = AI Image Generation
@@ -1116,7 +1125,21 @@ lanes-ws-diagnostics-count =
     }
 lanes-ws-delete-file-aria =
     .aria-label = Delete file { $path }
-    .title = Delete { $path }
+    .title = Delete { $path } (Delete)
+lanes-ws-delete-dir-aria =
+    .aria-label = Delete folder { $path }
+    .title = Delete folder { $path } and its contents (Delete)
+lanes-ws-confirm-delete-file-aria =
+    .aria-label = Confirm deleting file { $path }
+    .title = Click again to delete { $path }
+lanes-ws-confirm-delete-dir-aria =
+    .aria-label = Confirm deleting folder { $path }
+    .title = Click again to delete folder { $path } and all contents
+lanes-ws-cancel-delete-aria =
+    .aria-label = Cancel deletion
+    .title = Cancel deletion
+lanes-ws-delete-entry-btn = Delete File
+lanes-ws-delete-confirm-btn = Confirm Delete
 lanes-ws-back-to-visual-btn = Visual Form
 lanes-ws-save-error = Disk save failed
 lanes-ws-save-saving = Saving to disk…
@@ -1349,6 +1372,9 @@ lanes-tpl-blank-title = Blank Project
 lanes-tpl-blank-genre = Minimal Start
 lanes-tpl-blank-desc = Initializes only a clean project manifest and prompts folder without extra files.
 lanes-tpl-blank-default-name = Untitled Project
+lanes-onboarding-blank-card-default-name = Untitled Story Card
+lanes-agentic-blank-card-callout-title = Your blank story card is ready — no forms required
+lanes-agentic-blank-card-callout-desc = Just describe your world, characters, opening scene, or desired interface to the AI on the left. As you chat, generated characters, story settings, and custom interactive interfaces will appear live right here.
 
 lanes-tpl-companion-title = Late-Night Breeze & Hot Cocoa
 lanes-tpl-companion-genre = Companion · Sidebar Note UI
@@ -1369,3 +1395,24 @@ lanes-tpl-dnd-title = Ember Tavern & Dragonbone Keep
 lanes-tpl-dnd-genre = Fantasy D&D · Top Character & D20 HUD
 lanes-tpl-dnd-desc = D&D 5e dungeon crawl with DM guide, rogue companion & player sheet, encounter table, D20 advantage/disadvantage skill check script, and top adventure HUD.
 lanes-tpl-dnd-default-name = Ember Tavern & Dragonbone Keep
+
+# Workspace Git Triggers & Notices
+lanes-studio-git-btn = Git
+    .aria-label = Open Version Control
+    .title = Open project version control and snapshot history
+lanes-studio-git-head-label = HEAD
+lanes-studio-git-dirty-count-aria =
+    { $count ->
+        [one] 1 unsaved version change
+       *[other] { $count } unsaved version changes
+    }
+lanes-studio-git-restored-notice = Workspace files restored from version history
+lanes-ws-rename-entry-aria =
+    .aria-label = Rename { $path }
+    .title = Rename { $path } (F2)
+lanes-ws-rename-input =
+    .aria-label = New name for { $path }; Enter to confirm, Esc to cancel
+lanes-explorer-confirm-delete-aria =
+    .aria-label = Confirm deleting "{ $title }"
+    .title = Click again to delete "{ $title }" (Esc to cancel)
+lanes-shortcut-key-delete = Del

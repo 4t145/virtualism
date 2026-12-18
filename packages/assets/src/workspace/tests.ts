@@ -1,8 +1,17 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   BUILTIN_CAPABILITY_IDS,
+  DomainError,
   parseCharacterId,
   parseLayerId,
   parseWorkspaceRelPath,
@@ -222,6 +231,26 @@ describe('WorkspaceStore File-First Directory Engine & Multi-File UI Bundler', (
       expect(() =>
         store.deleteEntry('project', projId, parseWorkspaceRelPath('project.yaml')),
       ).toThrow(/Cannot delete root manifest/);
+
+      // Protect internal `.git` and `.git/**` repository metadata from deletion
+      const gitDir = join(root, 'ws', 'projects', 'safe-proj', '.git');
+      mkdirSync(gitDir, { recursive: true });
+      const gitHeadFile = join(gitDir, 'HEAD');
+      writeFileSync(gitHeadFile, 'ref: refs/heads/main\n', 'utf8');
+
+      for (const protectedGitPath of ['.git', '.git/HEAD']) {
+        let caught: unknown;
+        try {
+          store.deleteEntry('project', projId, parseWorkspaceRelPath(protectedGitPath));
+        } catch (err: unknown) {
+          caught = err;
+        }
+        expect(caught).toBeInstanceOf(DomainError);
+        if (caught instanceof DomainError) {
+          expect(caught.code).toBe('WORKSPACE_PROTECTED_ENTRY');
+        }
+      }
+      expect(existsSync(gitHeadFile)).toBe(true);
     } finally {
       store.close();
     }

@@ -417,4 +417,95 @@ describe('widgets/cache-diagnostics', () => {
 
     i18n.dispose();
   });
+
+  it('renders Level 1 outcome/empty-output badges on collapsed rows and Level 2 request params, reasoning/tool metrics, and error details on expand', () => {
+    const i18n = createTavernI18nService({ initialLocale: 'zh-CN' });
+    i18n.service.registerResources({
+      namespace: 'widgets.cache-diagnostics',
+      resources: { 'en-US': diagEnUs, 'zh-CN': diagZhCn },
+    });
+
+    const failureDiagnostics: readonly TurnCacheDiagnostic[] = [
+      {
+        turn: 1,
+        step: 1,
+        provider: 'google',
+        model: 'gemini-4-hydrogen',
+        inputTokens: 1500,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        outputTokens: 65543,
+        reasoningTokens: 65543,
+        missAttribution: 'cold-start',
+        activatedLoreIds: [],
+        activatedRuleIds: [],
+        turnOutcome: 'max-tokens',
+        emptyVisibleOutput: true,
+        toolCallCount: 2,
+        temperature: 0.85,
+        maxTokens: 65536,
+        reasoningEffort: 'high',
+      },
+      {
+        turn: 2,
+        step: 1,
+        provider: 'deepseek',
+        model: 'deepseek-reasoner',
+        inputTokens: 0,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        outputTokens: 0,
+        reasoningTokens: 0,
+        missAttribution: 'normal-incremental',
+        activatedLoreIds: [],
+        activatedRuleIds: [],
+        turnOutcome: 'error',
+        errorMessage: '429 Too Many Requests',
+        temperature: 0.7,
+        maxTokens: 8192,
+      },
+    ];
+
+    const summary = computeCacheWaterlineSummary(failureDiagnostics);
+    const { container } = render(
+      <LocalizationProvider l10n={i18n.service.getSnapshot().l10n}>
+        <CacheWaterlineChart summary={summary} compact />
+      </LocalizationProvider>,
+    );
+
+    // Collapsed Level 1 immediately surfaces failure/truncation/empty-output badges
+    expect(container.querySelector('[data-cache-turn-outcome="max-tokens"]')?.textContent).toBe(
+      '达到上限',
+    );
+    expect(container.querySelector('[data-cache-turn-empty-output="true"]')?.textContent).toBe(
+      '空输出',
+    );
+    expect(container.querySelector('[data-cache-turn-outcome="error"]')?.textContent).toBe('失败');
+
+    // Expand Turn 1 -> surfaces reasoningTokens, toolCallCount, temperature, maxTokens, reasoningEffort & empty output callout
+    const toggle1 = container.querySelector('[data-cache-turn-toggle="1-1"]');
+    if (toggle1 instanceof HTMLElement) {
+      fireEvent.click(toggle1);
+    }
+    const details1 = container.querySelector('[data-cache-turn-details="1-1"]');
+    expect(details1).not.toBeNull();
+    expect(details1?.textContent).toContain('推理 65,543 tok');
+    expect(details1?.textContent).toContain('工具调用 2 次');
+    expect(details1?.textContent).toContain('温度 0.85');
+    expect(details1?.textContent).toContain('上限 65,536');
+    expect(details1?.textContent).toContain('思考 high');
+    expect(details1?.querySelector('[data-cache-turn-outcome-detail="true"]')).not.toBeNull();
+
+    // Expand Turn 2 -> surfaces synthesized 0-token errorMessage & effective request params
+    const toggle2 = container.querySelector('[data-cache-turn-toggle="2-1"]');
+    if (toggle2 instanceof HTMLElement) {
+      fireEvent.click(toggle2);
+    }
+    const details2 = container.querySelector('[data-cache-turn-details="2-1"]');
+    expect(details2?.textContent).toContain('429 Too Many Requests');
+    expect(details2?.textContent).toContain('温度 0.70');
+    expect(details2?.textContent).toContain('上限 8,192');
+
+    i18n.dispose();
+  });
 });

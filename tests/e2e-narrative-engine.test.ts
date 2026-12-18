@@ -1,4 +1,4 @@
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -28,6 +28,12 @@ import {
 import LiteraryCompactionEngine, {
   RECALL_MEMORY_MECHANIC_ID,
 } from '../packages/compaction-rp/src/index.ts';
+import {
+  type ImageProtocolAdapter,
+  type ImageProtocolRequest,
+  registerImageGenRpcHandlers,
+  VirtualismImageGenService,
+} from '../packages/image-gen/src/index.ts';
 import * as layerFramePlugin from '../packages/layer-frame/src/index.ts';
 import {
   FRAME_LAYER_VERSION,
@@ -38,11 +44,15 @@ import VirtualismPromptsService from '../packages/prompt-composer/src/index.ts';
 import {
   BUILTIN_CAPABILITY_IDS,
   type CharacterId,
+  formatWorkspaceAssetUri,
+  isCasAssetUri,
   type JsonObject,
   type LayerId,
   type PromptLayerDef,
+  parseAssetUri,
   parseCharacterId,
   parseLayerId,
+  parseWorkspaceRelPath,
   type TurnCacheDiagnostic,
   VIRTUALISM_RPC_SCHEMAS,
   type VirtualismRpcResponse,
@@ -51,6 +61,7 @@ import VirtualismStateService, {
   COMMIT_TURN_EFFECTS_TOOL_NAME,
   createSeededDiceRoller,
   DICE_CHECK_MECHANIC_ID,
+  GENERATE_IMAGE_TOOL_NAME,
   type MechanicExecutionContext,
   type MechanicHandlerResult,
   RESOLVE_MECHANIC_TOOL_NAME,
@@ -929,15 +940,20 @@ describe('Virtualism full-stack Cordis + SQLite E2E narrative engine', () => {
           'layers/previewStack',
           'layers/save',
           'layers/saveBatch',
+          'models/getGenerationParams',
           'models/setDefault',
+          'models/setGenerationParams',
           'rooms/sendTurn',
           'sandbox/getPermissions',
           'sandbox/setPermissions',
           'sandbox/testScript',
           'sessions/createFromLayers',
           'sessions/delete',
+          'sessions/getScenarioSyncStatus',
           'sessions/listCatalogMeta',
+          'sessions/regenerateStoryImage',
           'sessions/submitLocalAction',
+          'sessions/syncScenarioPrompt',
           'sessions/updateCatalogMeta',
           'studio/createSession',
           'studio/setWorkspaceContext',
@@ -951,6 +967,16 @@ describe('Virtualism full-stack Cordis + SQLite E2E narrative engine', () => {
           'workspace/readFile',
           'workspace/uploadBinary',
           'workspace/writeFile',
+          'workspaceGit/checkoutBranch',
+          'workspaceGit/commit',
+          'workspaceGit/discardChanges',
+          'workspaceGit/getDiff',
+          'workspaceGit/getStatus',
+          'workspaceGit/init',
+          'workspaceGit/pull',
+          'workspaceGit/push',
+          'workspaceGit/restore',
+          'workspaceGit/setRemote',
         ]);
 
         expect(host.ctx.virtualismMechanics.has(DICE_CHECK_MECHANIC_ID)).toBe(true);
@@ -3671,6 +3697,232 @@ describe('Virtualism full-stack Cordis + SQLite E2E narrative engine', () => {
           previousOffset = offset;
         }
       } finally {
+        await host.dispose();
+      }
+    });
+  });
+
+  it('isolates runtime story-turn generate_image CGs in CAS without polluting workspace project assets/ while preserving vt-asset:// cast portrait references and design-time projectId writes', async () => {
+    await withTempWorkspace('virtualism-e2e-runtime-cg-', async (rootTempDir) => {
+      const signal = new AbortController().signal;
+      let generatedToolUri = '';
+      const capturedAdapterRequests: ImageProtocolRequest[] = [];
+
+      const listRelativeFiles = (dir: string, prefix = ''): string[] => {
+        if (!existsSync(dir)) {
+          return [];
+        }
+        const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
+          a.name.localeCompare(b.name),
+        );
+        const out: string[] = [];
+        for (const entry of entries) {
+          const rel = prefix.length > 0 ? `${prefix}/${entry.name}` : entry.name;
+          if (entry.isDirectory()) {
+            out.push(...listRelativeFiles(join(dir, entry.name), rel));
+          } else {
+            out.push(rel);
+          }
+        }
+        return out;
+      };
+
+      const host = await bootFullStackHost({
+        rootTempDir,
+        responder: (options, callIndex) => {
+          if (callIndex === 0) {
+            return {
+              toolCalls: [
+                {
+                  id: 'tc-runtime-cg-1',
+                  name: GENERATE_IMAGE_TOOL_NAME,
+                  arguments: {
+                    prompt: 'Elena standing beside a glowing harbor lantern in rain',
+                    actors: ['elena'],
+                    label: 'Harbor Rain CG',
+                  },
+                },
+              ],
+            };
+          }
+          // Extract returned URI from the XML tool result so narrative embeds it cleanly.
+          for (const msg of options.messages) {
+            const text = extractMessageText(host.mods, msg);
+            const match = /uri="([^"]+)"/.exec(text);
+            if (match?.[1] !== undefined) {
+              generatedToolUri = match[1];
+            }
+          }
+          return {
+            text: `<narration>\n![Harbor Rain CG](${generatedToolUri})\nRain streaked across the harbor glass.\n</narration>`,
+          };
+        },
+      });
+
+      const portraitPng = makeSolidPng(host.mods, 4, 4, [20, 90, 180]);
+      const runtimeCgPng = makeSolidPng(host.mods, 8, 8, [210, 120, 40]);
+      const designTimeCoverPng = makeSolidPng(host.mods, 6, 6, [40, 180, 90]);
+      let adapterCallCount = 0;
+
+      const stubAdapter: ImageProtocolAdapter = {
+        protocol: 'sd-webui',
+        async generate(req) {
+          capturedAdapterRequests.push(req);
+          adapterCallCount += 1;
+          return {
+            bytes: adapterCallCount === 1 ? runtimeCgPng : designTimeCoverPng,
+            mimeType: 'image/png',
+          };
+        },
+      };
+
+      const imageGenService = new VirtualismImageGenService(host.ctx, {
+        db: host.ctx.virtualismDb,
+        assets: host.ctx.virtualismAssets,
+      });
+      registerImageGenRpcHandlers(host.ctx, host.ctx.virtualismRpc, imageGenService);
+      const disposeAdapter = imageGenService.registerAdapter(stubAdapter);
+
+      try {
+        await imageGenService.saveRoute(
+          {
+            id: 'local-sd-webui',
+            label: 'Local SD WebUI Test',
+            protocol: 'sd-webui',
+            enabled: true,
+            baseUrl: 'http://127.0.0.1:7860',
+            model: 'test-sdxl',
+          },
+          { setAsDefault: true },
+          signal,
+        );
+
+        const projectId = parseLayerId('harbor-cg-isolation');
+        const elenaId = parseCharacterId('elena');
+        const portraitRelPath = parseWorkspaceRelPath('assets/portraits/elena.png');
+        const portraitUri = formatWorkspaceAssetUri('project', projectId, portraitRelPath);
+
+        const projectLayer: PromptLayerDef = {
+          id: projectId,
+          version: '1.0.0',
+          title: 'Harbor CG Isolation Study',
+          kind: 'vrecipe',
+          sections: {
+            'scene:premise': {
+              slot: 'body',
+              title: 'Premise',
+              content: 'Rain falls across the silent harbor pier.',
+            },
+          },
+          capabilities: {
+            [BUILTIN_CAPABILITY_IDS.cast]: {
+              actors: {
+                [elenaId]: {
+                  id: elenaId,
+                  name: 'Elena',
+                  presentation: {
+                    avatar: portraitUri,
+                  },
+                },
+              },
+            },
+            [BUILTIN_CAPABILITY_IDS.imageGen]: {
+              stylePrompt: 'painterly ink wash',
+              defaultAspectRatio: '16:9',
+              maxImagesPerTurn: 1,
+              routeId: 'local-sd-webui',
+            },
+          },
+        };
+
+        // 1. Materialize project and authored portrait onto workspace/projects/<projectId>/assets/
+        await host.rpc('layers/save', { layer: projectLayer }, signal);
+        const uploadedPortrait = await host.ctx.virtualismAssets.uploadMediaAsset(
+          {
+            bytes: portraitPng,
+            label: 'elena.png',
+            projectId,
+            relPath: portraitRelPath,
+            tags: ['portrait'],
+          },
+          signal,
+        );
+        expect(uploadedPortrait.asset.uri).toBe(portraitUri);
+
+        const assetsDir = join(host.virtualismDir, 'workspace', 'projects', projectId, 'assets');
+        const beforeDiskFiles = listRelativeFiles(assetsDir);
+        expect(beforeDiskFiles).toEqual(['portraits/elena.png']);
+        const beforeSnapshot = requireDefined(
+          host.ctx.virtualismAssets.workspace.getUnitSnapshot('project', projectId),
+          'workspace project snapshot before runtime turn',
+        );
+
+        // 2. Launch gameplay session and trigger story-turn generate_image({ actors: ['elena'] })
+        const created = await host.rpc(
+          'sessions/createFromLayers',
+          { entryLayerIds: [projectId] },
+          signal,
+        );
+        expect(created.activeToolNames).toContain(GENERATE_IMAGE_TOOL_NAME);
+
+        const agent = requireDefined(
+          host.ctx.agents.get(created.sessionId),
+          'runtime CG session agent',
+        );
+        await host.sendUserTurn(agent, 'Show Elena waiting by the harbor lantern.');
+
+        expect(capturedAdapterRequests).toHaveLength(1);
+        const runtimeReq = requireDefined(capturedAdapterRequests[0], 'runtime adapter request');
+        expect(runtimeReq.referenceImages).toHaveLength(1);
+        expect(runtimeReq.referenceImages[0]?.uri).toBe(portraitUri);
+        expect(Buffer.from(runtimeReq.referenceImages[0]?.bytes ?? [])).toEqual(
+          Buffer.from(portraitPng),
+        );
+
+        // 3. Generated story CG lives strictly in CAS, is readable via readAsset, and NEVER writes into project assets/
+        const parsedRuntimeUri = parseAssetUri(generatedToolUri);
+        expect(isCasAssetUri(parsedRuntimeUri)).toBe(true);
+        const storedRuntimeBlob = await host.ctx.virtualismAssets.readAsset(
+          parsedRuntimeUri,
+          signal,
+        );
+        expect(storedRuntimeBlob).toBeDefined();
+        expect(Buffer.from(storedRuntimeBlob?.bytes ?? [])).toEqual(Buffer.from(runtimeCgPng));
+
+        const afterDiskFiles = listRelativeFiles(assetsDir);
+        expect(afterDiskFiles).toEqual(['portraits/elena.png']);
+        const afterSnapshot = requireDefined(
+          host.ctx.virtualismAssets.workspace.getUnitSnapshot('project', projectId),
+          'workspace project snapshot after runtime turn',
+        );
+        expect(afterSnapshot.revision).toBe(beforeSnapshot.revision);
+
+        const projectMediaAfterRuntime = await host.ctx.virtualismAssets.listMediaAssets(signal, {
+          projectId,
+        });
+        expect(projectMediaAfterRuntime.map((asset) => asset.uri)).toEqual([portraitUri]);
+
+        // 4. Design-time imageGen/generate WITH projectId still materializes authored assets inside project assets/
+        const designTimeOut = await host.rpc(
+          'imageGen/generate',
+          {
+            prompt: 'Harbor project cover illustration',
+            projectId,
+            outputPath: 'assets/cover.png',
+            label: 'Cover',
+            tags: ['cover'],
+          },
+          signal,
+        );
+        const expectedCoverUri = formatWorkspaceAssetUri(
+          'project',
+          projectId,
+          parseWorkspaceRelPath('assets/cover.png'),
+        );
+        expect(designTimeOut.asset.uri).toBe(expectedCoverUri);
+        expect(listRelativeFiles(assetsDir)).toEqual(['cover.png', 'portraits/elena.png']);
+      } finally {
+        disposeAdapter();
         await host.dispose();
       }
     });

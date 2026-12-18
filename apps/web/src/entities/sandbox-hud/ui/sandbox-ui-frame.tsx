@@ -8,10 +8,10 @@ import {
   type SandboxUiLayoutMode,
   type SandboxUiSurfaceDef,
 } from '@virtualism/shared';
-import { ChevronDown, ChevronUp, Lock } from 'lucide-react';
+import { ChevronDown, ChevronUp, Loader2, Lock } from 'lucide-react';
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { formatFluentAttribute, formatFluentMessage } from '../../../shared/i18n.ts';
-import type { StoryLocalActionInput } from '../../../shared/story-ui.ts';
+import type { StoryGeneratedImageEntry, StoryLocalActionInput } from '../../../shared/story-ui.ts';
 import { Badge, Button, cn } from '../../../shared/ui.ts';
 import {
   areSandboxThemeSnapshotsEqual,
@@ -22,7 +22,9 @@ import {
   SANDBOX_HUD_SURFACE_ID,
   type SandboxGenerateImageInput,
   type SandboxImageGeneratedHostMessage,
+  type SandboxImageRegeneratedHostMessage,
   type SandboxNarrativeTurnView,
+  type SandboxRegenerateImageInput,
   type SandboxResolvedCasHostMessage,
   type SandboxStateHostMessage,
   type SandboxThemeSnapshot,
@@ -43,6 +45,7 @@ export interface SandboxUiFrameProps {
   readonly turn: number;
   readonly actors: Readonly<Record<string, CharacterDef>>;
   readonly turns?: readonly SandboxNarrativeTurnView[];
+  readonly generatedImages?: Readonly<Record<string, StoryGeneratedImageEntry>>;
   readonly isStreaming?: boolean;
   readonly worldTitle?: string;
   readonly theme?: SandboxThemeSnapshot;
@@ -58,6 +61,9 @@ export interface SandboxUiFrameProps {
   readonly onGenerateImage?: (
     input: Readonly<SandboxGenerateImageInput>,
   ) => Promise<{ readonly uri: AssetUri }>;
+  readonly onRegenerateImage?: (
+    input: Readonly<SandboxRegenerateImageInput>,
+  ) => Promise<StoryGeneratedImageEntry | undefined>;
   readonly onEscape?: () => void;
   readonly defaultOpen?: boolean;
   readonly className?: string;
@@ -80,6 +86,7 @@ export function SandboxUiFrame({
   turn,
   actors,
   turns,
+  generatedImages,
   isStreaming,
   worldTitle,
   theme,
@@ -92,6 +99,7 @@ export function SandboxUiFrame({
   onCancelTurn,
   onRegenerateTurn,
   onGenerateImage,
+  onRegenerateImage,
   onEscape,
   defaultOpen = true,
   className,
@@ -240,6 +248,18 @@ export function SandboxUiFrame({
     [hydratedHtml],
   );
 
+  // `srcDoc` revision whose document has finished loading (via `load` or its first bridge frame);
+  // any mismatch with `composedSrcDoc` means the iframe is still parsing/rendering.
+  const [loadedSrcDoc, setLoadedSrcDoc] = useState<string | null>(null);
+  const composedSrcDocRef = useRef(composedSrcDoc);
+  composedSrcDocRef.current = composedSrcDoc;
+
+  useEffect(() => {
+    if (!isFrameMounted) {
+      setLoadedSrcDoc(null);
+    }
+  }, [isFrameMounted]);
+
   const onLocalActionRef = useRef(onLocalAction);
   onLocalActionRef.current = onLocalAction;
   const onSendPromptRef = useRef(onSendPrompt);
@@ -250,6 +270,8 @@ export function SandboxUiFrame({
   onRegenerateTurnRef.current = onRegenerateTurn;
   const onGenerateImageRef = useRef(onGenerateImage);
   onGenerateImageRef.current = onGenerateImage;
+  const onRegenerateImageRef = useRef(onRegenerateImage);
+  onRegenerateImageRef.current = onRegenerateImage;
   const onEscapeRef = useRef(onEscape);
   onEscapeRef.current = onEscape;
   const fetchImplRef = useRef(fetchImpl);
@@ -266,6 +288,7 @@ export function SandboxUiFrame({
     turn,
     actors: hydratedActors,
     ...(turns !== undefined ? { turns } : {}),
+    ...(generatedImages !== undefined ? { generatedImages } : {}),
     ...(isStreaming !== undefined ? { isStreaming } : {}),
     ...(worldTitle !== undefined ? { worldTitle } : {}),
     ...(resolvedTheme !== undefined ? { theme: resolvedTheme } : {}),
@@ -277,6 +300,7 @@ export function SandboxUiFrame({
     turn,
     actors: hydratedActors,
     ...(turns !== undefined ? { turns } : {}),
+    ...(generatedImages !== undefined ? { generatedImages } : {}),
     ...(isStreaming !== undefined ? { isStreaming } : {}),
     ...(worldTitle !== undefined ? { worldTitle } : {}),
     ...(resolvedTheme !== undefined ? { theme: resolvedTheme } : {}),
@@ -297,6 +321,11 @@ export function SandboxUiFrame({
     targetWindow.postMessage(statePayloadRef.current, '*');
   }, []);
 
+  const handleIframeLoad = useCallback((): void => {
+    setLoadedSrcDoc(composedSrcDocRef.current);
+    postCurrentState();
+  }, [postCurrentState]);
+
   // Sync updated host state & theme into the sandbox whenever inputs change.
   useEffect(() => {
     if (!isFrameMounted) {
@@ -310,6 +339,7 @@ export function SandboxUiFrame({
     hydratedActors,
     hydratedAssetAliases,
     turns,
+    generatedImages,
     isStreaming,
     worldTitle,
     resolvedTheme,
@@ -332,6 +362,7 @@ export function SandboxUiFrame({
       if (parsed === undefined) {
         return;
       }
+      setLoadedSrcDoc(composedSrcDocRef.current);
       switch (parsed.type) {
         case 'virtualism:local-action':
           void onLocalActionRef.current({
@@ -487,6 +518,126 @@ export function SandboxUiFrame({
             });
           return;
         }
+        case 'virtualism:regenerate-image': {
+          const handler = onRegenerateImageRef.current;
+          if (handler === undefined) {
+            const reply: SandboxImageRegeneratedHostMessage = {
+              type: 'virtualism:image-regenerated',
+              requestId: parsed.requestId,
+              ok: false,
+              error: 'IMAGE_GEN_NOT_ENABLED',
+            };
+            iframeWindow.postMessage(reply, '*');
+            return;
+          }
+          const regenInput: SandboxRegenerateImageInput = {
+            targetUri: parsed.targetUri,
+            ...(parsed.turn !== undefined ? { turn: parsed.turn } : {}),
+            prompt: parsed.prompt,
+            ...(parsed.negativePrompt !== undefined
+              ? { negativePrompt: parsed.negativePrompt }
+              : {}),
+            ...(parsed.aspectRatio !== undefined ? { aspectRatio: parsed.aspectRatio } : {}),
+            ...(parsed.label !== undefined ? { label: parsed.label } : {}),
+            ...(parsed.actors !== undefined ? { actors: parsed.actors } : {}),
+            ...(parsed.referenceAssets !== undefined
+              ? { referenceAssets: parsed.referenceAssets }
+              : {}),
+          };
+          void Promise.resolve(handler(regenInput))
+            .then(async (entry) => {
+              if (resolveController.signal.aborted) {
+                return;
+              }
+              if (entry === undefined) {
+                const currentWindow = iframeRef.current?.contentWindow;
+                if (
+                  currentWindow === null ||
+                  currentWindow === undefined ||
+                  currentWindow !== iframeWindow
+                ) {
+                  return;
+                }
+                const reply: SandboxImageRegeneratedHostMessage = {
+                  type: 'virtualism:image-regenerated',
+                  requestId: parsed.requestId,
+                  ok: false,
+                  error: 'IMAGE_REGEN_FAILED',
+                };
+                currentWindow.postMessage(reply, '*');
+                return;
+              }
+              const lookupKey = extractCasSha256FromUri(entry.uri) ?? entry.uri;
+              let resolvedUrl = '';
+              const cached = resolvedCasByShaRef.current.get(lookupKey);
+              if (cached !== undefined) {
+                resolvedUrl = cached;
+              } else {
+                const hydrated = await fetchAssetAsDataUri(lookupKey, {
+                  ...(fetchImplRef.current !== undefined
+                    ? { fetchImpl: fetchImplRef.current }
+                    : {}),
+                  signal: resolveController.signal,
+                });
+                resolvedUrl = hydrated ?? '';
+              }
+              if (resolveController.signal.aborted) {
+                return;
+              }
+              const currentWindow = iframeRef.current?.contentWindow;
+              if (
+                currentWindow === null ||
+                currentWindow === undefined ||
+                currentWindow !== iframeWindow
+              ) {
+                return;
+              }
+              const reply: SandboxImageRegeneratedHostMessage = {
+                type: 'virtualism:image-regenerated',
+                requestId: parsed.requestId,
+                ok: true,
+                rootUri: entry.rootUri,
+                previousUri: parsed.targetUri,
+                uri: entry.uri,
+                resolvedUrl,
+                prompt: entry.prompt,
+                ...(entry.negativePrompt !== undefined
+                  ? { negativePrompt: entry.negativePrompt }
+                  : {}),
+                ...(entry.aspectRatio !== undefined ? { aspectRatio: entry.aspectRatio } : {}),
+                ...(entry.label !== undefined ? { label: entry.label } : {}),
+                ...(entry.actors !== undefined && entry.actors.length > 0
+                  ? { actors: entry.actors }
+                  : {}),
+                ...(entry.referenceAssets !== undefined && entry.referenceAssets.length > 0
+                  ? { referenceAssets: entry.referenceAssets }
+                  : {}),
+              };
+              currentWindow.postMessage(reply, '*');
+            })
+            .catch((err: unknown) => {
+              if (resolveController.signal.aborted) {
+                return;
+              }
+              const currentWindow = iframeRef.current?.contentWindow;
+              if (
+                currentWindow === null ||
+                currentWindow === undefined ||
+                currentWindow !== iframeWindow
+              ) {
+                return;
+              }
+              const message = err instanceof Error ? err.message : String(err);
+              const reply: SandboxImageRegeneratedHostMessage = {
+                type: 'virtualism:image-regenerated',
+                requestId: parsed.requestId,
+                ok: false,
+                error: message.trim().length > 0 ? message : 'IMAGE_REGEN_FAILED',
+              };
+              currentWindow.postMessage(reply, '*');
+            });
+          return;
+        }
         case 'virtualism:escape':
           onEscapeRef.current?.();
           return;
@@ -573,19 +724,40 @@ export function SandboxUiFrame({
       )}
 
       {isFrameMounted && (
-        <iframe
-          ref={iframeRef}
-          title={resolvedTitle}
-          sandbox="allow-scripts"
-          referrerPolicy="no-referrer"
-          srcDoc={composedSrcDoc}
-          onLoad={postCurrentState}
-          {...(!isFullHeight ? { style: { height: `${heightPx}px` } } : {})}
-          className={cn(
-            'block w-full border-0 bg-surface-canvas',
-            isFullHeight && 'min-h-0 flex-1',
+        <div
+          data-sandbox-frame-viewport="true"
+          className={cn('relative', isFullHeight && 'flex min-h-0 flex-1 flex-col')}
+        >
+          <iframe
+            ref={iframeRef}
+            title={resolvedTitle}
+            sandbox="allow-scripts"
+            referrerPolicy="no-referrer"
+            srcDoc={composedSrcDoc}
+            onLoad={handleIframeLoad}
+            {...(!isFullHeight ? { style: { height: `${heightPx}px` } } : {})}
+            className={cn(
+              'block w-full border-0 bg-surface-canvas',
+              isFullHeight && 'min-h-0 flex-1',
+            )}
+          />
+          {loadedSrcDoc !== composedSrcDoc && (
+            <div
+              data-sandbox-loading-overlay="true"
+              role="status"
+              aria-live="polite"
+              className="pointer-events-none absolute inset-0 flex items-center justify-center bg-surface-canvas/80 backdrop-blur-xs"
+            >
+              <div className="flex items-center gap-2 rounded-full border border-border-subtle bg-surface-panel/90 px-3 py-1.5 text-xs text-fg-secondary shadow-xs">
+                <Loader2
+                  className="h-3.5 w-3.5 animate-spin text-accent-primary"
+                  aria-hidden="true"
+                />
+                <span>{formatFluentMessage(l10n, 'sandbox-hud-loading')}</span>
+              </div>
+            </div>
           )}
-        />
+        </div>
       )}
     </section>
   );

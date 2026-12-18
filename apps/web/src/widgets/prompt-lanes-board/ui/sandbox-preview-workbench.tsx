@@ -8,7 +8,6 @@ import {
   type FoldedLayerComposition,
   hasStageNarrativeBridge,
   type JsonObject,
-  type LayerId,
   mergeWorldState,
   readCastCapability,
   readImageGenCapability,
@@ -59,8 +58,6 @@ export type SandboxPreviewViewportPreset = 'fluid' | 'desktop' | 'mobile';
 export interface SandboxPreviewWorkbenchProps {
   readonly surface: SandboxUiSurfaceDef;
   readonly folded: FoldedLayerComposition;
-  /** Optional active project ID linked onto generated preview CAS media assets. */
-  readonly projectId?: LayerId;
   readonly worldTitle?: string;
   /** True when rendered inside the spacious full-window FrontendPreviewDialog. */
   readonly fullModal?: boolean;
@@ -186,7 +183,6 @@ function resolvePreviewModeTitleKey(mode: SandboxUiLayoutMode): string {
 export function SandboxPreviewWorkbench({
   surface,
   folded,
-  projectId,
   worldTitle,
   fullModal = false,
   onExpandFullPreview,
@@ -352,6 +348,8 @@ export function SandboxPreviewWorkbench({
           ? `${previewImageGenCap.stylePrompt}\n\n${input.prompt}`
           : input.prompt;
       const aspectRatio = input.aspectRatio ?? previewImageGenCap.defaultAspectRatio;
+      // Intentionally omit `projectId` so simulator test renders persist in runtime CAS without
+      // writing temporary preview images into the project's authored `assets/` directory.
       const res = await rpc.call('imageGen/generate', {
         prompt: mergedPrompt,
         ...(input.negativePrompt !== undefined ? { negativePrompt: input.negativePrompt } : {}),
@@ -363,7 +361,6 @@ export function SandboxPreviewWorkbench({
           ? { routeId: previewImageGenCap.routeId }
           : {}),
         ...(input.label !== undefined ? { label: input.label } : {}),
-        ...(projectId !== undefined ? { projectId } : {}),
         tags: ['sandbox-preview'],
       });
       if (!res.ok) {
@@ -373,7 +370,6 @@ export function SandboxPreviewWorkbench({
     },
     [
       rpc,
-      projectId,
       previewImageGenCap.stylePrompt,
       previewImageGenCap.defaultAspectRatio,
       previewImageGenCap.routeId,

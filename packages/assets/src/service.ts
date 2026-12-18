@@ -13,6 +13,8 @@ import {
   type ExportBundleRequest,
   type ExportBundleResponse,
   extractCasSha256,
+  type FinalizeStudioTurnGitSnapshotInput,
+  type FinalizeStudioTurnGitSnapshotOutput,
   type ImportFromUrlOutcome,
   type ImportFromUrlRequest,
   type InstalledPackageSummary,
@@ -27,6 +29,8 @@ import {
   normalizeFolderPath,
   normalizeLayerTags,
   type PendingCodeTrustSummary,
+  type PrepareStudioTurnGitGuardInput,
+  type PrepareStudioTurnGitGuardOutput,
   type PromptLayerDef,
   parseCasAssetUri,
   parseCasSha256,
@@ -40,6 +44,26 @@ import {
   type UploadWorkspaceBinaryFileOutput,
   type VirtualismAssetsServiceFace,
   type VirtualismDbServiceFace,
+  type WorkspaceGitCheckoutBranchInput,
+  type WorkspaceGitCheckoutBranchOutput,
+  type WorkspaceGitCommitInput,
+  type WorkspaceGitCommitOutput,
+  type WorkspaceGitDiffSnapshot,
+  type WorkspaceGitDiscardChangesInput,
+  type WorkspaceGitDiscardChangesOutput,
+  type WorkspaceGitGetDiffInput,
+  type WorkspaceGitGetStatusInput,
+  type WorkspaceGitInitInput,
+  type WorkspaceGitInitOutput,
+  type WorkspaceGitPullInput,
+  type WorkspaceGitPullOutput,
+  type WorkspaceGitPushInput,
+  type WorkspaceGitPushOutput,
+  type WorkspaceGitRestoreInput,
+  type WorkspaceGitRestoreOutput,
+  type WorkspaceGitSetRemoteInput,
+  type WorkspaceGitSetRemoteOutput,
+  type WorkspaceGitStatusSnapshot,
   type WorkspaceReadFileResult,
   type WorkspaceRelPath,
   type WorkspaceRevisionSnapshot,
@@ -60,6 +84,7 @@ import {
 } from './classifier/zip-guard.ts';
 import { BundleImportFlow, type SecurityViolation } from './classifier.ts';
 import { defaultVirtualismRootDir } from './db.ts';
+import { WorkspaceGitService } from './git.ts';
 import {
   fetchRemoteBytesSafe,
   MAX_REMOTE_INPUT_DEPTH,
@@ -116,6 +141,8 @@ export interface VirtualismAssetsServiceOptions {
   readonly cas?: CasStore;
   readonly fetchImpl?: typeof fetch;
   readonly allowPrivateNetworkForTesting?: boolean;
+  readonly gitBinary?: string;
+  readonly allowLocalRemotePathsForTesting?: boolean;
 }
 
 const EXECUTABLE_PKG_FIELDS = [
@@ -309,6 +336,7 @@ export class VirtualismAssetsService extends Service implements VirtualismAssets
   readonly rootDir: string;
   readonly cas: CasStore;
   readonly workspace: WorkspaceStore;
+  readonly git: WorkspaceGitService;
   private readonly database: VirtualismDbServiceFace;
   private readonly stagingDir: string;
   private readonly fetchImpl: typeof fetch;
@@ -324,6 +352,13 @@ export class VirtualismAssetsService extends Service implements VirtualismAssets
     this.workspace = new WorkspaceStore({
       workspaceRoot: options.workspaceRoot ?? join(this.rootDir, 'workspace'),
       ...(options.watchWorkspace !== undefined ? { watchFs: options.watchWorkspace } : {}),
+    });
+    this.git = new WorkspaceGitService({
+      workspace: this.workspace,
+      ...(options.gitBinary !== undefined ? { gitBinary: options.gitBinary } : {}),
+      ...(options.allowLocalRemotePathsForTesting !== undefined
+        ? { allowLocalRemotePathsForTesting: options.allowLocalRemotePathsForTesting }
+        : {}),
     });
     this.stagingDir = join(this.rootDir, 'staging');
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
@@ -493,6 +528,90 @@ export class VirtualismAssetsService extends Service implements VirtualismAssets
   ): Promise<{ readonly layer: PromptLayerDef; readonly snapshot: WorkspaceUnitSnapshot }> {
     signal?.throwIfAborted();
     return this.workspace.createUnit(input);
+  }
+
+  getWorkspaceGitStatus(
+    input: Readonly<WorkspaceGitGetStatusInput>,
+    signal?: AbortSignal,
+  ): Promise<WorkspaceGitStatusSnapshot> {
+    return this.git.getStatus(input, signal);
+  }
+
+  initWorkspaceGit(
+    input: Readonly<WorkspaceGitInitInput>,
+    signal?: AbortSignal,
+  ): Promise<WorkspaceGitInitOutput> {
+    return this.git.init(input, signal);
+  }
+
+  commitWorkspaceGit(
+    input: Readonly<WorkspaceGitCommitInput>,
+    signal?: AbortSignal,
+  ): Promise<WorkspaceGitCommitOutput> {
+    return this.git.commit(input, signal);
+  }
+
+  getWorkspaceGitDiff(
+    input: Readonly<WorkspaceGitGetDiffInput>,
+    signal?: AbortSignal,
+  ): Promise<WorkspaceGitDiffSnapshot> {
+    return this.git.getDiff(input, signal);
+  }
+
+  restoreWorkspaceGit(
+    input: Readonly<WorkspaceGitRestoreInput>,
+    signal?: AbortSignal,
+  ): Promise<WorkspaceGitRestoreOutput> {
+    return this.git.restore(input, signal);
+  }
+
+  discardWorkspaceGitChanges(
+    input: Readonly<WorkspaceGitDiscardChangesInput>,
+    signal?: AbortSignal,
+  ): Promise<WorkspaceGitDiscardChangesOutput> {
+    return this.git.discardChanges(input, signal);
+  }
+
+  checkoutWorkspaceGitBranch(
+    input: Readonly<WorkspaceGitCheckoutBranchInput>,
+    signal?: AbortSignal,
+  ): Promise<WorkspaceGitCheckoutBranchOutput> {
+    return this.git.checkoutBranch(input, signal);
+  }
+
+  setWorkspaceGitRemote(
+    input: Readonly<WorkspaceGitSetRemoteInput>,
+    signal?: AbortSignal,
+  ): Promise<WorkspaceGitSetRemoteOutput> {
+    return this.git.setRemote(input, signal);
+  }
+
+  pullWorkspaceGit(
+    input: Readonly<WorkspaceGitPullInput>,
+    signal?: AbortSignal,
+  ): Promise<WorkspaceGitPullOutput> {
+    return this.git.pull(input, signal);
+  }
+
+  pushWorkspaceGit(
+    input: Readonly<WorkspaceGitPushInput>,
+    signal?: AbortSignal,
+  ): Promise<WorkspaceGitPushOutput> {
+    return this.git.push(input, signal);
+  }
+
+  prepareStudioTurnGitGuard(
+    input: Readonly<PrepareStudioTurnGitGuardInput>,
+    signal?: AbortSignal,
+  ): Promise<PrepareStudioTurnGitGuardOutput> {
+    return this.git.prepareStudioTurnGuard(input, signal);
+  }
+
+  finalizeStudioTurnGitSnapshot(
+    input: Readonly<FinalizeStudioTurnGitSnapshotInput>,
+    signal?: AbortSignal,
+  ): Promise<FinalizeStudioTurnGitSnapshotOutput> {
+    return this.git.finalizeStudioTurnSnapshot(input, signal);
   }
 
   async readCasAsset(

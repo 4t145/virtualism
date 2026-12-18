@@ -367,6 +367,14 @@ export function parseScenarioLockPayload(raw: unknown): ScenarioLockPayload | un
     activeToolNames = parsedTools;
   }
 
+  let preserveWorldState: boolean | undefined;
+  if (raw['preserveWorldState'] !== undefined) {
+    if (typeof raw['preserveWorldState'] !== 'boolean') {
+      return undefined;
+    }
+    preserveWorldState = raw['preserveWorldState'];
+  }
+
   return {
     schemaVersion: 1,
     scenarioId: scenarioIdRes.data,
@@ -386,6 +394,7 @@ export function parseScenarioLockPayload(raw: unknown): ScenarioLockPayload | un
     ...(sandboxUiSnapshot !== undefined ? { sandboxUiSnapshot } : {}),
     ...(permissionsSnapshot !== undefined ? { permissionsSnapshot } : {}),
     ...(activeToolNames !== undefined ? { activeToolNames } : {}),
+    ...(preserveWorldState !== undefined ? { preserveWorldState } : {}),
     mode,
     tailPlacement: 'after-user',
   };
@@ -627,8 +636,8 @@ export const virtualismStudioSessionProjection: ProjectionDefinition<
 };
 
 /**
- * Host-only projection folding `plugin:virtualism/scenario-lock` at seq 0.
- * Pure synchronous fold preserving exact `Object.is` reference on irrelevant events.
+ * Host-only projection folding `plugin:virtualism/scenario-lock` at seq 0 and on in-place
+ * mid-session prompt updates. Pure synchronous fold preserving `Object.is` on irrelevant events.
  */
 export const virtualismScenarioProjection: ProjectionDefinition<
   'virtualismScenario',

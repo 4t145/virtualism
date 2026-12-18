@@ -13,11 +13,13 @@ import {
   type JsonObject,
   jsonObjectSchema,
   PLUGIN_RECORD_TYPES,
+  reconcileWorldStateForScenarioUpdate,
   type ScenarioLockPayload,
 } from '@virtualism/shared';
 import { buildEphemeralContextXml, type TurnTextSlice } from './lore-engine.ts';
 import {
   type LoreProjectionState,
+  parseScenarioLockPayload,
   type ScenarioProjectionState,
   type StudioSessionProjectionState,
   type TailTrackerProjectionState,
@@ -120,11 +122,17 @@ export interface StudioAgentPreStepInput {
   readonly signal: AbortSignal;
 }
 
+export interface StudioAgentTurnFinishedInput {
+  readonly session: Session;
+  readonly turn: number;
+}
+
 export interface StudioAgentLifecycleHooks {
   readonly buildSystemPrompt: (session: Session) => string;
   readonly augmentPreStepMessages?: (
     input: Readonly<StudioAgentPreStepInput>,
   ) => Promise<readonly UserMessage[]>;
+  readonly onTurnFinished?: (input: Readonly<StudioAgentTurnFinishedInput>) => Promise<void> | void;
 }
 
 export interface StoryPreStepVisualHydratorInput {
@@ -232,6 +240,22 @@ async function readFallbackWorldState(
     if (record === undefined) {
       continue;
     }
+    if (record.type === PLUGIN_RECORD_TYPES.scenarioLock) {
+      const parsedLock = parseScenarioLockPayload(record.data);
+      if (parsedLock !== undefined) {
+        if (parsedLock.preserveWorldState === true) {
+          worldState = reconcileWorldStateForScenarioUpdate(
+            worldState,
+            parsedLock.initialWorldState,
+            parsedLock.mergedStateContract,
+          );
+        } else {
+          worldState = parsedLock.initialWorldState;
+          pendingSummaries = [];
+        }
+      }
+      continue;
+    }
     if (
       (record.type === PLUGIN_RECORD_TYPES.turnEffects ||
         record.type === PLUGIN_RECORD_TYPES.localAction) &&
@@ -289,6 +313,8 @@ export class VirtualismPromptsService extends Service {
       // 0. Studio Agent sessions use their own dedicated architect system prompt & multimodal
       //    pre-step hydration — never mount virtualism:tier0 or story ephemeral tail pipelines.
       if (this.isStudioSession(agent.session)) {
+        let activeTurn: number | undefined;
+
         agent.ctx.systemPrompt.section({
           name: 'virtualism:studio-architect',
           order: 0,
@@ -297,7 +323,12 @@ export class VirtualismPromptsService extends Service {
           text: () => this.studioAgentHooks?.buildSystemPrompt(agent.session) ?? '',
         });
 
+        agent.ctx.on('agent/inbox/claimed', ({ turn }) => {
+          activeTurn = turn;
+        });
+
         agent.ctx.on('agent/pre-step', async ({ turn, step, signal }, next) => {
+          activeTurn = turn;
           const downstream = await next();
           signal.throwIfAborted();
           if (step !== 1 || downstream.kind !== 'enter' || downstream.messages.length === 0) {
@@ -317,6 +348,43 @@ export class VirtualismPromptsService extends Service {
           return augmented === downstream.messages
             ? downstream
             : { ...downstream, messages: [...augmented] };
+        });
+
+        agent.ctx.on('agent/turn-stopping', async ({ turn }) => {
+          activeTurn = turn;
+          await this.studioAgentHooks?.onTurnFinished?.({
+            session: agent.session,
+            turn,
+          });
+          if (activeTurn === turn) {
+            activeTurn = undefined;
+          }
+        });
+
+        const flushTurnOnTermination = (): void => {
+          if (activeTurn === undefined) {
+            return;
+          }
+          const finishedTurn = activeTurn;
+          activeTurn = undefined;
+          void Promise.resolve(
+            this.studioAgentHooks?.onTurnFinished?.({
+              session: agent.session,
+              turn: finishedTurn,
+            }),
+          ).catch(() => {
+            // Post-turn snapshot finalization must never crash status or disposal events.
+          });
+        };
+
+        agent.ctx.on('agent/status', ({ status }) => {
+          if (status === 'idle') {
+            flushTurnOnTermination();
+          }
+        });
+
+        agent.ctx.on('agent/disposed', () => {
+          flushTurnOnTermination();
         });
 
         return undefined;

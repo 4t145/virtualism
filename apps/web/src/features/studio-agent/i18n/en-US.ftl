@@ -18,25 +18,16 @@ studio-agent-context-project = Project: { $title }
 studio-agent-context-focused = Focused: { $title }
 studio-agent-context-none = No active project
 
-studio-agent-empty-title = Studio AI Copilot
-studio-agent-empty-desc = Inspect and edit system prompts, triggers, state fields, sandbox scripts, and custom frontends. Type @ to reference workspace elements or media files by category.
-
-studio-agent-quick-full-stage-chip = Design fullscreen custom UI
-studio-agent-quick-full-stage-prompt-upgrade = Based on the state schema and rules of { $project }, upgrade { $ui } into a fullscreen custom UI (mode: "stage") integrating the chat stream (snap.turns), main input (sendPrompt / cancelTurn / regenerateTurn), and interactive panels.
-studio-agent-quick-full-stage-prompt = Based on the state schema and rules of { $target }, design a fullscreen custom UI (mode: "stage") integrating the chat stream (snap.turns), main input (sendPrompt / cancelTurn / regenerateTurn), and interactive panels.
-studio-agent-quick-full-stage-prompt-generic = Based on the active project's state schema and rules, design a fullscreen custom UI (mode: "stage") integrating the chat stream (snap.turns), main input (sendPrompt / cancelTurn / regenerateTurn), and interactive panels.
-
-studio-agent-starter-stage-label = Design a fullscreen custom UI
-studio-agent-starter-stage-prompt = Design a responsive fullscreen custom UI (mode: "stage") for { $target }, connected to window.Virtualism state and actions.
-studio-agent-starter-stage-prompt-generic = Design a responsive fullscreen custom UI (mode: "stage") for the active project, connected to window.Virtualism state and actions.
-
-studio-agent-starter-expand-label = Expand prompts, triggers & state
-studio-agent-starter-expand-prompt = Read { $target } first, then expand its system prompts, triggers, state schema, and character configuration.
-studio-agent-starter-expand-prompt-generic = Inspect the workspace first, then expand the active project's system prompts, triggers, state schema, and character configuration.
-
-studio-agent-starter-mechanic-label = Write & test a sandbox script
-studio-agent-starter-mechanic-prompt = Write a sandbox rule script using ctx.dice.roll for { $target }, then verify it with the sandbox test tool.
-studio-agent-starter-mechanic-prompt-generic = Write a sandbox rule script using ctx.dice.roll for the active project, then verify it with the sandbox test tool.
+studio-agent-empty-title = What kind of story do you want to create? Tell me in your own words
+studio-agent-empty-desc = No coding, prompt formatting, or forms required. Start with any rough idea — for example:
+studio-agent-guide-world-title = World & Characters
+studio-agent-guide-world-desc = The setting, protagonist, and key characters' personalities, looks, and relationships (attach reference images using the image button below)
+studio-agent-guide-opening-title = Opening Scene
+studio-agent-guide-opening-desc = Where the player starts and what is happening in the very first moment
+studio-agent-guide-mechanics-title = Interactions & Stats
+studio-agent-guide-mechanics-desc = Whether you want affinity, sanity, inventory, a phone messenger, or dice/skill checks
+studio-agent-guide-ui-title = Custom Interface Style
+studio-agent-guide-ui-desc = Whether you prefer classic narrative chat or a bespoke full-screen stage (like a phone terminal, scroll dossier, or control panel)
 
 studio-agent-tool-list-files = List Workspace Files
 studio-agent-tool-read-file = Read Workspace File
@@ -90,7 +81,7 @@ studio-agent-activity-executing-image = Generating image asset…
 studio-agent-activity-streaming-reply = Writing response ({ $chars } chars)…
 
 studio-agent-input =
-    .placeholder = Ask Copilot to edit layers or UI, type @ to reference prompts/state/characters/UI/media, Enter to send…
+    .placeholder = Describe the story, characters, or custom interface in your own words (attach images, type @ to reference elements, Enter to send)…
     .aria-label = Studio Copilot prompt input
 
 studio-agent-mention-btn = Mention
@@ -100,6 +91,7 @@ studio-agent-upload-media-btn = Upload Media
     .aria-label = Upload image or audio file
     .title = Upload local image or audio file to CAS storage
 studio-agent-uploading-media = Uploading…
+studio-agent-uploading-media-progress = Uploading attachments ({ $current }/{ $total })…
 studio-agent-drop-hint = Drop image or audio files to upload and reference
 studio-agent-unsupported-file = Only PNG, JPEG, WebP, GIF, SVG images and audio files are supported.
 studio-agent-send-btn = Send
@@ -168,3 +160,21 @@ studio-agent-user-mention-layer-aria = View layer { $id }
 studio-agent-tool-show-diff-btn = View change details
 studio-agent-tool-hide-diff-btn = Hide change details
 studio-agent-tool-open-file-visual = View in canvas
+studio-agent-tool-group-running = Running tool operations ({ $done }/{ $total })
+studio-agent-tool-group-settled =
+    { $count ->
+        [one] Executed 1 tool operation
+       *[other] Executed { $count } tool operations
+    }
+studio-agent-tool-cat-read = Read { $count }
+studio-agent-tool-cat-search = Search { $count }
+studio-agent-tool-cat-edit = Edit { $count }
+studio-agent-tool-cat-delete = Delete { $count }
+studio-agent-tool-cat-validate = Validate { $count }
+studio-agent-tool-cat-image = Image { $count }
+studio-agent-tool-cat-create = Create { $count }
+studio-agent-tool-cat-other = Other { $count }
+
+studio-agent-turn-git-checkpoint = Auto-saved snapshot ({ $sha })
+studio-agent-turn-git-undo-btn = Undo Turn Changes
+studio-agent-turn-git-history-btn = Version History

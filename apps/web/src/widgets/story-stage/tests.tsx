@@ -4,9 +4,13 @@ import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react
 import {
   BUILTIN_CAPABILITY_IDS,
   formatCasAssetUri,
+  formatWorkspaceAssetUri,
+  type ImageGenGenerateInput,
   parseCasSha256,
   parseCharacterId,
+  parseLayerId,
   parseScenarioId,
+  parseWorkspaceRelPath,
   type SandboxUiSurfaceDef,
   SessionId,
   VIRTUALISM_RPC_SCHEMAS,
@@ -89,6 +93,7 @@ function createStageData(
       isStreaming: false,
       streamError: null,
       dramaXmlEnabled: true,
+      generatedImages: {},
     },
     characters: {
       [elenaId]: {
@@ -710,6 +715,7 @@ describe('widgets/story-stage DefaultStoryRenderer stage & hud modes', () => {
         isStreaming: false,
         streamError: null,
         dramaXmlEnabled: false,
+        generatedImages: {},
       },
       characters: {},
       worldState: {
@@ -1337,7 +1343,7 @@ describe('widgets/story-stage orthogonal state machine & i18n parity', () => {
 
     const genSha = parseCasSha256('f'.repeat(64));
     const genUri = formatCasAssetUri(genSha);
-    const rpcPayloads: unknown[] = [];
+    const rpcPayloads: ImageGenGenerateInput[] = [];
 
     const shellValue: TavernShellContextValue = {
       theme: themeCtrl.service,
@@ -1463,10 +1469,19 @@ describe('widgets/story-stage orthogonal state machine & i18n parity', () => {
         },
       ]);
 
-      // When scenarioId is a valid LayerId, StoryStageWidget forwards it as projectId
+      // Even when scenarioId and layerOrder identify a workspace project, StoryStageWidget
+      // omits projectId so runtime stage renders stay in CAS and never write into project assets/,
+      // while still forwarding project vt-asset:// referenceAssets for visual consistency.
+      const projectId = parseLayerId('changan-lantern-case');
+      const portraitRef = formatWorkspaceAssetUri(
+        'project',
+        projectId,
+        parseWorkspaceRelPath('assets/portraits/pei.png'),
+      );
       const scopedData: StoryRenderData = {
         ...enabledData,
         scenarioId: parseScenarioId('changan-lantern-case'),
+        layerOrder: [projectId],
       };
       const scopedView = render(
         <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
@@ -1490,6 +1505,7 @@ describe('widgets/story-stage orthogonal state machine & i18n parity', () => {
             type: 'virtualism:generate-image',
             requestId: 'stage-gen-2',
             prompt: 'ChangAn market at dusk',
+            referenceAssets: [portraitRef],
           },
         }),
       );
@@ -1500,11 +1516,458 @@ describe('widgets/story-stage orthogonal state machine & i18n parity', () => {
         prompt: 'watercolor anime\n\nChangAn market at dusk',
         aspectRatio: '16:9',
         routeId: 'local-comfyui',
-        projectId: 'changan-lantern-case',
+        referenceAssets: [portraitRef],
         tags: ['sandbox-stage'],
       });
+      expect(Object.hasOwn(rpcPayloads[1] ?? {}, 'projectId')).toBe(false);
+
+      // Verify StoryStageWidget forwards data.conversation.generatedImages in virtualism:state
+      // and bridges virtualism:regenerate-image -> actions.regenerateStoryImage -> virtualism:image-regenerated
+      const regenRootUri = formatCasAssetUri(parseCasSha256('1'.repeat(64)));
+      const regenNextUri = formatCasAssetUri(parseCasSha256('2'.repeat(64)));
+      const regenCalls: unknown[] = [];
+      const regenActions: StoryRenderActions = {
+        ...actions,
+        regenerateStoryImage: async (input) => {
+          regenCalls.push(input);
+          return {
+            rootUri: regenRootUri,
+            uri: regenNextUri,
+            turn: input.turn ?? 1,
+            prompt: input.prompt,
+            ...(input.negativePrompt !== undefined ? { negativePrompt: input.negativePrompt } : {}),
+            aspectRatio: input.aspectRatio ?? '16:9',
+            ...(input.label !== undefined ? { label: input.label } : {}),
+            routeId: 'local-comfyui',
+            model: 'flux-dev',
+            regenCount: 1,
+          };
+        },
+      };
+      const regenData: StoryRenderData = {
+        ...enabledData,
+        conversation: {
+          ...enabledData.conversation,
+          generatedImages: {
+            [regenRootUri]: {
+              rootUri: regenRootUri,
+              uri: regenRootUri,
+              turn: 1,
+              prompt: 'Lantern harbor dusk',
+              aspectRatio: '16:9',
+              label: 'Harbor',
+              regenCount: 0,
+            },
+          },
+        },
+      };
+      const regenView = render(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <TavernShellProvider value={shellValue}>
+            <StoryStageWidget data={regenData} actions={regenActions} parts={parts} />
+          </TavernShellProvider>
+        </LocalizationProvider>,
+      );
+      const regenIframe = regenView.container.querySelector('iframe');
+      const regenPosted: unknown[] = [];
+      const regenWin = { postMessage: (msg: unknown) => regenPosted.push(msg) };
+      if (regenIframe !== null) {
+        Object.defineProperty(regenIframe, 'contentWindow', {
+          configurable: true,
+          value: regenWin,
+        });
+        fireEvent.load(regenIframe);
+      }
+      expect(regenPosted).toContainEqual(
+        expect.objectContaining({
+          type: 'virtualism:state',
+          generatedImages: regenData.conversation.generatedImages,
+        }),
+      );
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          source: regenWin as unknown as MessageEventSource,
+          data: {
+            type: 'virtualism:regenerate-image',
+            requestId: 'stage-regen-1',
+            targetUri: regenRootUri,
+            turn: 1,
+            prompt: 'Lantern harbor storm',
+            negativePrompt: 'blurry',
+            aspectRatio: '4:3',
+          },
+        }),
+      );
+      await waitFor(() => {
+        expect(regenPosted).toContainEqual(
+          expect.objectContaining({
+            type: 'virtualism:image-regenerated',
+            requestId: 'stage-regen-1',
+            ok: true,
+            rootUri: regenRootUri,
+            previousUri: regenRootUri,
+            uri: regenNextUri,
+            prompt: 'Lantern harbor storm',
+            negativePrompt: 'blurry',
+            aspectRatio: '4:3',
+          }),
+        );
+      });
+      expect(regenCalls).toEqual([
+        {
+          targetUri: regenRootUri,
+          turn: 1,
+          prompt: 'Lantern harbor storm',
+          negativePrompt: 'blurry',
+          aspectRatio: '4:3',
+        },
+      ]);
+      regenView.unmount();
     } finally {
       globalThis.fetch = originalFetch;
+      disposeStage();
+      disposeHud();
+      i18nCtrl.dispose();
+      themeCtrl.dispose();
+    }
+  });
+
+  it('preserves immersive fullscreen, sidebar collapse, and fallback dismissal across sessionId branch transitions sharing continuityKey while still resetting dismissed alerts and rotating on new continuityKey', () => {
+    const i18nCtrl = createTavernI18nService({ initialLocale: 'en-US' });
+    const disposeHud = i18nCtrl.service.registerResources({
+      namespace: 'entities.sandbox-hud',
+      resources: { 'en-US': sandboxHudEnUs, 'zh-CN': sandboxHudZhCn },
+    });
+    const disposeStage = i18nCtrl.service.registerResources({
+      namespace: 'widgets.story-stage',
+      resources: { 'en-US': storyStageEnUs, 'zh-CN': storyStageZhCn },
+    });
+    const themeCtrl = createTavernThemeService();
+    const a2ui = createTavernA2UIService();
+    const liveSession = createTavernLiveSessionBridge();
+    const storyUI = createTavernStoryUIService(DefaultStoryRenderer);
+
+    const shellValue: TavernShellContextValue = {
+      theme: themeCtrl.service,
+      i18n: i18nCtrl.service,
+      a2ui,
+      storyUI,
+      liveSession,
+      rpc: createTavernRpcClient({
+        call: async () => ({
+          ok: false,
+          error: { code: 'UNUSED', message: 'unused', details: {} },
+        }),
+      }),
+      remote: {} as TavernShellContextValue['remote'],
+      activePanel: 'chat',
+      previousWorkspacePanel: 'chat',
+      activeSettingsSection: 'appearance',
+      setActivePanel: () => undefined,
+      openSettings: () => undefined,
+      setSettingsSection: () => undefined,
+      exitSettings: () => undefined,
+      activeSessionId: SessionId('sess-branch-a'),
+      setActiveSessionId: () => undefined,
+      renderSlot: () => null,
+      SessionProvider: ({ children }) => <>{children}</>,
+    };
+
+    const actions = createStubActions();
+    const parts: StoryStageParts = {
+      conversationStream: <div data-test-stream="true">Stream</div>,
+      composer: <div data-test-composer="true">Composer</div>,
+    };
+
+    const incompleteStageSurface: SandboxUiSurfaceDef = {
+      title: 'Dashboard Stage',
+      mode: 'stage',
+      html: '<main id="dash">Dashboard without narrative bridge</main>',
+    };
+
+    const makeErrorStageData = (sessionId: string, continuityKey: string): StoryRenderData => {
+      const base = createStageData(incompleteStageSurface, sessionId);
+      return {
+        ...base,
+        continuityKey,
+        conversation: {
+          ...base.conversation,
+          streamError: 'Upstream timeout',
+        },
+      };
+    };
+
+    try {
+      // 1. StoryStageWidget preserves immersive fullscreen across sessionId change with same continuityKey
+      const { container, rerender } = render(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <TavernShellProvider value={shellValue}>
+            <StoryStageWidget
+              data={makeErrorStageData('sess-branch-a', 'stage:0:sess-branch-a')}
+              actions={actions}
+              parts={parts}
+            />
+          </TavernShellProvider>
+        </LocalizationProvider>,
+      );
+
+      // Hide fallback narrative chat and dismiss alert on branch-a, then enter immersive
+      const hideFallbackBtn = container.querySelector('[data-hide-stage-fallback-chat="true"]');
+      expect(hideFallbackBtn).not.toBeNull();
+      if (hideFallbackBtn instanceof HTMLElement) {
+        fireEvent.click(hideFallbackBtn);
+      }
+      expect(container.querySelector('[data-stage-fallback-narrative-pane="true"]')).toBeNull();
+
+      const dismissAlertBtn = container.querySelector('[data-stage-alert-dismiss="true"]');
+      expect(dismissAlertBtn).not.toBeNull();
+      if (dismissAlertBtn instanceof HTMLElement) {
+        fireEvent.click(dismissAlertBtn);
+      }
+      expect(container.querySelector('[data-story-stage-alert-banner="true"]')).toBeNull();
+
+      const enterImmersiveBtn = container.querySelector('[data-toggle-immersive-stage="true"]');
+      expect(enterImmersiveBtn).not.toBeNull();
+      if (enterImmersiveBtn instanceof HTMLElement) {
+        fireEvent.click(enterImmersiveBtn);
+      }
+      expect(
+        container.querySelector('[data-story-stage="true"]')?.getAttribute('data-story-immersive'),
+      ).toBe('true');
+
+      const iframeBefore = container.querySelector('iframe');
+      expect(iframeBefore).not.toBeNull();
+
+      // Switch to sibling branch-b with SAME continuityKey:
+      // - immersive stays true, iframe DOM node stays identical
+      // - dismissedAlertKey resets on new sessionId so errors on branch-b surface cleanly
+      rerender(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <TavernShellProvider value={shellValue}>
+            <StoryStageWidget
+              data={makeErrorStageData('sess-branch-b', 'stage:0:sess-branch-a')}
+              actions={actions}
+              parts={parts}
+            />
+          </TavernShellProvider>
+        </LocalizationProvider>,
+      );
+
+      expect(container.querySelector('iframe')).toBe(iframeBefore);
+      expect(
+        container.querySelector('[data-story-stage="true"]')?.getAttribute('data-story-immersive'),
+      ).toBe('true');
+      expect(container.querySelector('[data-story-stage-alert-banner="true"]')).not.toBeNull();
+
+      // Exit immersive -> fallback dismissal was also preserved across branch-a -> branch-b
+      const exitImmersiveBtn = container.querySelector('[data-exit-immersive-stage="true"]');
+      if (exitImmersiveBtn instanceof HTMLElement) {
+        fireEvent.click(exitImmersiveBtn);
+      }
+      expect(container.querySelector('[data-stage-fallback-narrative-pane="true"]')).toBeNull();
+      expect(container.querySelector('[data-restore-stage-fallback-chat="true"]')).not.toBeNull();
+
+      // Re-enter immersive then rotate continuityKey (unrelated session): resets BOTH immersive & fallback dismissal
+      const reenterBtn = container.querySelector('[data-toggle-immersive-stage="true"]');
+      if (reenterBtn instanceof HTMLElement) {
+        fireEvent.click(reenterBtn);
+      }
+      expect(
+        container.querySelector('[data-story-stage="true"]')?.getAttribute('data-story-immersive'),
+      ).toBe('true');
+
+      rerender(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <TavernShellProvider value={shellValue}>
+            <StoryStageWidget
+              data={makeErrorStageData('sess-unrelated', 'stage:1:sess-unrelated')}
+              actions={actions}
+              parts={parts}
+            />
+          </TavernShellProvider>
+        </LocalizationProvider>,
+      );
+
+      expect(
+        container.querySelector('[data-story-stage="true"]')?.getAttribute('data-story-immersive'),
+      ).toBe('false');
+      expect(container.querySelector('[data-stage-fallback-narrative-pane="true"]')).not.toBeNull();
+
+      // 2. Sidebar mode preserves sidebarCollapsed across same continuityKey and resets on new continuityKey
+      const sidebarSurface: SandboxUiSurfaceDef = {
+        title: 'Status Sidebar',
+        mode: 'sidebar',
+        html: '<aside>Status</aside>',
+      };
+      const makeSidebarData = (sessionId: string, continuityKey: string): StoryRenderData => ({
+        ...createStageData(sidebarSurface, sessionId),
+        continuityKey,
+      });
+
+      rerender(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <TavernShellProvider value={shellValue}>
+            <StoryStageWidget
+              data={makeSidebarData('sess-side-a', 'stage:2:sess-side-a')}
+              actions={actions}
+              parts={parts}
+            />
+          </TavernShellProvider>
+        </LocalizationProvider>,
+      );
+
+      const collapseBtn = container.querySelector('[data-toggle-story-sidebar="true"]');
+      expect(collapseBtn).not.toBeNull();
+      if (collapseBtn instanceof HTMLElement) {
+        fireEvent.click(collapseBtn);
+      }
+      expect(container.querySelector('[data-story-sidebar-collapsed="true"]')).not.toBeNull();
+
+      rerender(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <TavernShellProvider value={shellValue}>
+            <StoryStageWidget
+              data={makeSidebarData('sess-side-b', 'stage:2:sess-side-a')}
+              actions={actions}
+              parts={parts}
+            />
+          </TavernShellProvider>
+        </LocalizationProvider>,
+      );
+      expect(container.querySelector('[data-story-sidebar-collapsed="true"]')).not.toBeNull();
+
+      rerender(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <TavernShellProvider value={shellValue}>
+            <StoryStageWidget
+              data={makeSidebarData('sess-side-unrelated', 'stage:3:sess-side-unrelated')}
+              actions={actions}
+              parts={parts}
+            />
+          </TavernShellProvider>
+        </LocalizationProvider>,
+      );
+      expect(container.querySelector('[data-story-sidebar-collapsed="true"]')).toBeNull();
+      expect(container.querySelector('[data-story-sidebar-pane="true"]')).not.toBeNull();
+    } finally {
+      disposeStage();
+      disposeHud();
+      i18nCtrl.dispose();
+      themeCtrl.dispose();
+    }
+  });
+
+  it('renders immersivePromptSyncControls immediately before exit button in immersive floating bar and stays single-button when null', () => {
+    const i18nCtrl = createTavernI18nService({ initialLocale: 'en-US' });
+    const disposeHud = i18nCtrl.service.registerResources({
+      namespace: 'entities.sandbox-hud',
+      resources: { 'en-US': sandboxHudEnUs, 'zh-CN': sandboxHudZhCn },
+    });
+    const disposeStage = i18nCtrl.service.registerResources({
+      namespace: 'widgets.story-stage',
+      resources: { 'en-US': storyStageEnUs, 'zh-CN': storyStageZhCn },
+    });
+    const themeCtrl = createTavernThemeService({ initialPreference: 'dark' });
+    const a2ui = createTavernA2UIService();
+    const storyUI = createTavernStoryUIService(DefaultStoryRenderer);
+    const liveSession = createTavernLiveSessionBridge();
+
+    const shellValue: TavernShellContextValue = {
+      theme: themeCtrl.service,
+      i18n: i18nCtrl.service,
+      a2ui,
+      storyUI,
+      liveSession,
+      rpc: createTavernRpcClient({
+        call: async () => ({
+          ok: false,
+          error: { code: 'UNUSED', message: 'unused', details: {} },
+        }),
+      }),
+      remote: {} as TavernShellContextValue['remote'],
+      activePanel: 'chat',
+      previousWorkspacePanel: 'chat',
+      activeSettingsSection: 'appearance',
+      setActivePanel: () => undefined,
+      openSettings: () => undefined,
+      setSettingsSection: () => undefined,
+      exitSettings: () => undefined,
+      activeSessionId: undefined,
+      setActiveSessionId: () => undefined,
+      renderSlot: () => null,
+      SessionProvider: ({ children }) => <>{children}</>,
+    };
+
+    const stageSurface: SandboxUiSurfaceDef = {
+      title: 'Stage Sync Slot',
+      mode: 'stage',
+      html: '<main>Stage</main>',
+    };
+    const stageData = createStageData(stageSurface, 'sess-immersive-slot-1');
+    const actions = createStubActions();
+    const parts = {
+      conversationStream: <div data-test-stream="true" />,
+      composer: <div data-test-composer="true" />,
+    };
+
+    try {
+      const { container, rerender } = render(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <TavernShellProvider value={shellValue}>
+            <StoryStageWidget
+              data={stageData}
+              actions={actions}
+              parts={parts}
+              immersivePromptSyncControls={
+                <button type="button" data-sync-scenario-prompt="true" data-sync-outdated="true">
+                  Update Prompt
+                </button>
+              }
+            />
+          </TavernShellProvider>
+        </LocalizationProvider>,
+      );
+
+      const enterBtn = container.querySelector('[data-toggle-immersive-stage="true"]');
+      expect(enterBtn).not.toBeNull();
+      if (enterBtn instanceof HTMLElement) {
+        fireEvent.click(enterBtn);
+      }
+
+      const floatingBar = container.querySelector('[data-immersive-floating-bar="true"]');
+      expect(floatingBar).not.toBeNull();
+      expect(floatingBar?.className).toContain('flex');
+      expect(floatingBar?.className).toContain('items-center');
+      expect(floatingBar?.className).toContain('gap-1.5');
+      expect(floatingBar?.querySelectorAll('button')).toHaveLength(2);
+
+      const syncBtn = floatingBar?.querySelector('[data-sync-scenario-prompt="true"]');
+      const exitBtn = floatingBar?.querySelector('[data-exit-immersive-stage="true"]');
+      expect(syncBtn).not.toBeNull();
+      expect(exitBtn).not.toBeNull();
+      if (syncBtn instanceof Element && exitBtn instanceof Element) {
+        expect(
+          Boolean(syncBtn.compareDocumentPosition(exitBtn) & Node.DOCUMENT_POSITION_FOLLOWING),
+        ).toBe(true);
+      }
+
+      // When slot renders null (up-to-date), floating bar returns to single exit button only
+      rerender(
+        <LocalizationProvider l10n={i18nCtrl.service.getSnapshot().l10n}>
+          <TavernShellProvider value={shellValue}>
+            <StoryStageWidget
+              data={stageData}
+              actions={actions}
+              parts={parts}
+              immersivePromptSyncControls={null}
+            />
+          </TavernShellProvider>
+        </LocalizationProvider>,
+      );
+      expect(floatingBar?.querySelectorAll('button')).toHaveLength(1);
+      expect(floatingBar?.querySelector('[data-sync-scenario-prompt="true"]')).toBeNull();
+      expect(floatingBar?.querySelector('[data-exit-immersive-stage="true"]')).not.toBeNull();
+    } finally {
       disposeStage();
       disposeHud();
       i18nCtrl.dispose();

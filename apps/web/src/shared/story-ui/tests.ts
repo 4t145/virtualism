@@ -18,6 +18,7 @@ function makeStoryData(overrides?: Partial<StoryRenderData>): StoryRenderData {
       isStreaming: false,
       streamError: null,
       dramaXmlEnabled: true,
+      generatedImages: {},
     },
     characters: {},
     worldState: {

@@ -6,13 +6,19 @@ import {
   type MediaAssetSummary,
   type PromptLayerDef,
   type SandboxUiSurfaceDef,
+  type WorkspaceRelPath,
 } from '@virtualism/shared';
-import { Sparkles } from 'lucide-react';
-import { formatFluentMessage } from '../../../shared/i18n.ts';
+import { Check, Loader2, Sparkles, Trash2, X } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
+import { formatFluentAttribute, formatFluentMessage } from '../../../shared/i18n.ts';
 import type { TavernRpcClient } from '../../../shared/rpc-client.ts';
+import { Button } from '../../../shared/ui.ts';
 import type { LayerAlgebraWorkbenchStore } from '../model/layer-algebra-store.ts';
 import type { SemanticFilePresentation } from '../model/semantic-file-lens.ts';
-import type { WorkspaceFilesStore } from '../model/workspace-files-store.ts';
+import {
+  isProtectedWorkspaceEntryPath,
+  type WorkspaceFilesStore,
+} from '../model/workspace-files-store.ts';
 import {
   VisualCastActorEditor,
   VisualCastPlayerEditor,
@@ -46,6 +52,7 @@ export interface AgenticVisualCanvasProps {
   readonly onOpenModuleLibrary?: () => void;
   readonly onOpenSettings: () => void;
   readonly onMediaChanged: () => void;
+  readonly onDeleteEntry?: (relPath: WorkspaceRelPath) => Promise<boolean>;
   readonly onSendAiInstruction: (instruction: string) => void;
 }
 
@@ -63,9 +70,49 @@ export function AgenticVisualCanvas({
   onOpenModuleLibrary,
   onOpenSettings,
   onMediaChanged,
+  onDeleteEntry,
   onSendAiInstruction,
 }: AgenticVisualCanvasProps) {
   const { l10n } = useLocalization();
+  const [pendingDeletePath, setPendingDeletePath] = useState<WorkspaceRelPath | null>(null);
+  const [deletingPath, setDeletingPath] = useState<WorkspaceRelPath | null>(null);
+
+  const activeRelPath = presentation?.target.relPath;
+
+  useEffect(() => {
+    setPendingDeletePath((prev) => (prev === activeRelPath ? prev : null));
+  }, [activeRelPath]);
+
+  useEffect(() => {
+    if (pendingDeletePath === null || deletingPath !== null) {
+      return undefined;
+    }
+    const handleKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') {
+        setPendingDeletePath(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [pendingDeletePath, deletingPath]);
+
+  const handleConfirmDelete = useCallback(
+    async (relPath: WorkspaceRelPath): Promise<void> => {
+      if (onDeleteEntry === undefined || deletingPath !== null) {
+        return;
+      }
+      setDeletingPath(relPath);
+      try {
+        await onDeleteEntry(relPath);
+      } finally {
+        setDeletingPath((prev) => (prev === relPath ? null : prev));
+        setPendingDeletePath((prev) => (prev === relPath ? null : prev));
+      }
+    },
+    [onDeleteEntry, deletingPath],
+  );
 
   if (presentation === undefined) {
     return (
@@ -93,6 +140,10 @@ export function AgenticVisualCanvas({
       : titleSource.text;
 
   const isFullHeightStage = target.kind === 'ui-stage';
+  const canDeleteFile =
+    onDeleteEntry !== undefined && !isProtectedWorkspaceEntryPath(target.relPath);
+  const isDeleteArmed = pendingDeletePath === target.relPath;
+  const isDeletingFile = deletingPath === target.relPath;
 
   const renderTargetSurface = () => {
     switch (target.kind) {
@@ -213,7 +264,6 @@ export function AgenticVisualCanvas({
         return (
           <VisualUiStageCanvas
             relPath={target.relPath}
-            projectId={draftLayer.id}
             projectTitle={projectTitle}
             folded={folded}
             onOpenFullFrontendPreview={onOpenFullFrontendPreview}
@@ -283,6 +333,88 @@ export function AgenticVisualCanvas({
           : 'min-h-0 min-w-0 flex-1 overflow-y-auto bg-surface-canvas p-5'
       }
     >
+      {canDeleteFile && (
+        <div
+          data-agentic-canvas-header="true"
+          className={
+            isFullHeightStage
+              ? 'mb-2 flex shrink-0 items-center justify-between gap-2 border-b border-border-subtle pb-1.5'
+              : 'mx-auto mb-3 flex w-full max-w-4xl items-center justify-between gap-2 border-b border-border-subtle pb-2'
+          }
+        >
+          <span
+            title={target.relPath}
+            className="min-w-0 truncate text-xs font-medium text-fg-muted"
+          >
+            {resolvedTitle}
+          </span>
+          <div className="flex shrink-0 items-center gap-1">
+            {isDeleteArmed ? (
+              <>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  disabled={isDeletingFile}
+                  data-visual-canvas-confirm-delete={target.relPath}
+                  aria-label={formatFluentAttribute(
+                    l10n,
+                    'lanes-ws-confirm-delete-file-aria',
+                    'aria-label',
+                    { path: target.relPath },
+                  )}
+                  onClick={() => {
+                    void handleConfirmDelete(target.relPath);
+                  }}
+                  className="h-7 gap-1 bg-status-danger/15 px-2 text-xs font-medium text-status-danger hover:bg-status-danger/25"
+                >
+                  {isDeletingFile ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                  <span>{formatFluentMessage(l10n, 'lanes-ws-delete-confirm-btn')}</span>
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  disabled={isDeletingFile}
+                  data-visual-canvas-cancel-delete={target.relPath}
+                  aria-label={formatFluentAttribute(
+                    l10n,
+                    'lanes-ws-cancel-delete-aria',
+                    'aria-label',
+                  )}
+                  onClick={() => setPendingDeletePath(null)}
+                  className="h-7 gap-1 px-2 text-xs text-fg-secondary hover:text-fg-primary"
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{formatFluentMessage(l10n, 'common-action-cancel')}</span>
+                </Button>
+              </>
+            ) : (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                data-visual-canvas-delete={target.relPath}
+                aria-label={formatFluentAttribute(l10n, 'lanes-ws-delete-file-aria', 'aria-label', {
+                  path: target.relPath,
+                })}
+                title={formatFluentAttribute(l10n, 'lanes-ws-delete-file-aria', 'title', {
+                  path: target.relPath,
+                })}
+                onClick={() => setPendingDeletePath(target.relPath)}
+                className="h-7 gap-1 px-2 text-xs text-fg-muted hover:bg-status-danger/15 hover:text-status-danger"
+              >
+                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{formatFluentMessage(l10n, 'lanes-ws-delete-entry-btn')}</span>
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
       {renderTargetSurface()}
     </section>
   );

@@ -192,6 +192,11 @@ export class WorkspaceStore implements Disposable {
             return;
           }
           const parts = normalized.split('/').filter((p) => p.length > 0);
+          // Read-only git status/fetch updates `.git/index` and `.git/FETCH_HEAD`; ignore `.git`
+          // entirely so Git commands never trigger workspace hot-reload feedback loops.
+          if (parts[2] === '.git' || parts.includes('.git')) {
+            return;
+          }
           const group = parts[0];
           const rawOwner = parts[1];
           if ((group !== 'projects' && group !== 'modules') || rawOwner === undefined) {
@@ -252,6 +257,75 @@ export class WorkspaceStore implements Disposable {
 
   private unitBaseDir(scope: WorkspaceScope, ownerId: LayerId): string {
     return join(scope === 'project' ? this.projectsDir : this.modulesDir, ownerId);
+  }
+
+  /**
+   * Resolves and verifies the canonical real directory for `(scope, ownerId)`, confirming it
+   * exists, is a regular directory (not a symlink), and resides strictly inside `projectsDir`
+   * or `modulesDir`.
+   *
+   * @throws {DomainError} `INVALID_LAYER_ID` | `WORKSPACE_UNIT_NOT_FOUND` | `WORKSPACE_PATH_ESCAPE`
+   */
+  resolveUnitDirectory(scope: WorkspaceScope, ownerId: LayerId): string {
+    const validOwner = parseLayerId(ownerId);
+    const parentRealDir = realpathSync(scope === 'project' ? this.projectsDir : this.modulesDir);
+    const rawUnitDir = this.unitBaseDir(scope, validOwner);
+
+    if (!existsSync(rawUnitDir)) {
+      throw new DomainError(
+        'WORKSPACE_UNIT_NOT_FOUND',
+        `Workspace ${scope} "${validOwner}" does not exist`,
+      );
+    }
+
+    const unitStat = lstatSync(rawUnitDir);
+    if (unitStat.isSymbolicLink() || !unitStat.isDirectory()) {
+      throw new DomainError(
+        'WORKSPACE_PATH_ESCAPE',
+        `Workspace root for "${validOwner}" is not a regular directory`,
+      );
+    }
+
+    const unitRealDir = realpathSync(rawUnitDir);
+    if (!unitRealDir.startsWith(`${parentRealDir}${sep}`)) {
+      throw new DomainError(
+        'WORKSPACE_PATH_ESCAPE',
+        `Workspace root for "${validOwner}" escapes ${scope}s directory`,
+      );
+    }
+
+    return unitRealDir;
+  }
+
+  /**
+   * Re-synchronizes a unit from disk after an external/Git working-tree mutation, cancels any
+   * pending watch debounce timer for the same unit, and notifies subscribers immediately.
+   *
+   * @throws {DomainError} `WORKSPACE_UNIT_NOT_FOUND`
+   */
+  syncUnitFromDiskAndNotify(
+    scope: WorkspaceScope,
+    ownerId: LayerId,
+  ): { readonly snapshot: WorkspaceUnitSnapshot; readonly workspaceRevision: number } {
+    const validOwner = parseLayerId(ownerId);
+    const key = unitKey(scope, validOwner);
+    const prevTimer = this.watchDebounceTimers.get(key);
+    if (prevTimer !== undefined) {
+      clearTimeout(prevTimer);
+      this.watchDebounceTimers.delete(key);
+    }
+    const snapshot = this.syncUnitFromDisk(scope, validOwner);
+    if (snapshot === undefined) {
+      throw new DomainError(
+        'WORKSPACE_UNIT_NOT_FOUND',
+        `Workspace ${scope} "${validOwner}" was not found after disk synchronization`,
+      );
+    }
+    this.emitChange();
+    return {
+      snapshot,
+      workspaceRevision: this.workspaceRevision,
+    };
   }
 
   /**
@@ -936,25 +1010,38 @@ export class WorkspaceStore implements Disposable {
     });
   }
 
+  /**
+   * Deletes a file or directory inside a workspace unit, rejecting protected root manifests
+   * and the unit's internal `.git` directory tree.
+   *
+   * @throws {DomainError} `WORKSPACE_PROTECTED_MANIFEST` | `WORKSPACE_PROTECTED_ENTRY` | `WORKSPACE_UNIT_NOT_FOUND` | `WORKSPACE_PATH_ESCAPE`
+   */
   deleteEntry(
     scope: WorkspaceScope,
     ownerId: LayerId,
     relPath: WorkspaceRelPath,
   ): { readonly deleted: boolean; readonly snapshot: WorkspaceUnitSnapshot } {
+    const normalizedRel = parseWorkspaceRelPath(relPath);
     if (
-      relPath === 'project.yaml' ||
-      relPath === 'project.yml' ||
-      relPath === 'layer.yaml' ||
-      relPath === 'layer.yml'
+      normalizedRel === 'project.yaml' ||
+      normalizedRel === 'project.yml' ||
+      normalizedRel === 'layer.yaml' ||
+      normalizedRel === 'layer.yml'
     ) {
       throw new DomainError(
         'WORKSPACE_PROTECTED_MANIFEST',
-        `Cannot delete root manifest "${relPath}"; delete the ${scope} instead`,
+        `Cannot delete root manifest "${normalizedRel}"; delete the ${scope} instead`,
+      );
+    }
+    if (normalizedRel === '.git' || normalizedRel.startsWith('.git/')) {
+      throw new DomainError(
+        'WORKSPACE_PROTECTED_ENTRY',
+        `Cannot delete protected Git path "${normalizedRel}"`,
       );
     }
 
     return this.runSelfMutation(() => {
-      const { targetPath } = this.resolveSafeEntryPath(scope, ownerId, relPath);
+      const { targetPath } = this.resolveSafeEntryPath(scope, ownerId, normalizedRel);
       const existed = existsSync(targetPath);
       if (existed) {
         rmSync(targetPath, { recursive: true, force: true });

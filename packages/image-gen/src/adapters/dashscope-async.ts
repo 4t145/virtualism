@@ -10,7 +10,6 @@ import {
 } from '../adapters.ts';
 
 export const DEFAULT_DASHSCOPE_POLL_INTERVAL_MS = 1500;
-export const DEFAULT_DASHSCOPE_POLL_TIMEOUT_MS = 120_000;
 
 export function aspectRatioToDashScopeSize(aspectRatio: ImageAspectRatio): string {
   switch (aspectRatio) {
@@ -114,11 +113,15 @@ export const dashScopeAsyncAdapter: ImageProtocolAdapter = {
       request.pollIntervalMs ??
       readNumberExtraParam(request.route.extraParams, 'pollIntervalMs') ??
       DEFAULT_DASHSCOPE_POLL_INTERVAL_MS;
+    // Do not arm a default wall-clock deadline; poll cooperatively until completion, failure,
+    // or AbortSignal cancellation unless an explicit positive pollTimeoutMs is configured.
+    const rawPollTimeoutMs =
+      request.pollTimeoutMs ?? readNumberExtraParam(request.route.extraParams, 'pollTimeoutMs');
     const pollTimeoutMs =
-      request.pollTimeoutMs ??
-      readNumberExtraParam(request.route.extraParams, 'pollTimeoutMs') ??
-      DEFAULT_DASHSCOPE_POLL_TIMEOUT_MS;
-    const deadlineMs = Date.now() + pollTimeoutMs;
+      rawPollTimeoutMs !== undefined && Number.isFinite(rawPollTimeoutMs) && rawPollTimeoutMs > 0
+        ? rawPollTimeoutMs
+        : undefined;
+    const deadlineMs = pollTimeoutMs !== undefined ? Date.now() + pollTimeoutMs : undefined;
     const taskUrl = `${baseUrl}/api/v1/tasks/${encodeURIComponent(taskId)}`;
 
     while (true) {
@@ -181,7 +184,7 @@ export const dashScopeAsyncAdapter: ImageProtocolAdapter = {
         );
       }
 
-      if (Date.now() >= deadlineMs) {
+      if (deadlineMs !== undefined && pollTimeoutMs !== undefined && Date.now() >= deadlineMs) {
         throw new DomainError(
           'IMAGE_GEN_TIMEOUT',
           `DashScope task "${taskId}" timed out after ${pollTimeoutMs}ms`,

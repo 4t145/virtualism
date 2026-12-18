@@ -10,10 +10,11 @@ export type NarrationNarrativeSegment = Extract<NarrativeSegment, { readonly kin
 export interface NarrationBarProps {
   readonly segment: NarrationNarrativeSegment;
   readonly trailing?: ReactNode;
+  readonly children?: ReactNode;
   readonly className?: string;
 }
 
-export function NarrationBar({ segment, trailing, className }: NarrationBarProps) {
+export function NarrationBar({ segment, trailing, children, className }: NarrationBarProps) {
   const { l10n } = useLocalization();
 
   return (
@@ -31,7 +32,7 @@ export function NarrationBar({ segment, trailing, className }: NarrationBarProps
         </span>
       }
     >
-      <SafeMarkdown content={segment.markdown} className="italic" />
+      {children ?? <SafeMarkdown content={segment.markdown} className="italic" />}
     </AIMessageBubble>
   );
 }

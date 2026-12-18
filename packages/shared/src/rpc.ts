@@ -1,6 +1,58 @@
 import { z } from 'zod';
 import type { A2UISurfaceSnapshot } from './a2ui.ts';
 import {
+  llmGenerationParamsSchema,
+  llmGenerationParamsSnapshotSchema,
+} from './generation-params.ts';
+import {
+  type FinalizeStudioTurnGitSnapshotInput,
+  type FinalizeStudioTurnGitSnapshotOutput,
+  type PrepareStudioTurnGitGuardInput,
+  type PrepareStudioTurnGitGuardOutput,
+  type WorkspaceGitCheckoutBranchInput,
+  type WorkspaceGitCheckoutBranchOutput,
+  type WorkspaceGitCommitInput,
+  type WorkspaceGitCommitOutput,
+  type WorkspaceGitDiffSnapshot,
+  type WorkspaceGitDiscardChangesInput,
+  type WorkspaceGitDiscardChangesOutput,
+  type WorkspaceGitGetDiffInput,
+  type WorkspaceGitGetStatusInput,
+  type WorkspaceGitInitInput,
+  type WorkspaceGitInitOutput,
+  type WorkspaceGitPullInput,
+  type WorkspaceGitPullOutput,
+  type WorkspaceGitPushInput,
+  type WorkspaceGitPushOutput,
+  type WorkspaceGitRestoreInput,
+  type WorkspaceGitRestoreOutput,
+  type WorkspaceGitSetRemoteInput,
+  type WorkspaceGitSetRemoteOutput,
+  type WorkspaceGitStatusSnapshot,
+  workspaceGitCheckoutBranchRequestSchema,
+  workspaceGitCheckoutBranchResponseSchema,
+  workspaceGitCommitRequestSchema,
+  workspaceGitCommitResponseSchema,
+  workspaceGitDiffSnapshotSchema,
+  workspaceGitDiscardChangesRequestSchema,
+  workspaceGitDiscardChangesResponseSchema,
+  workspaceGitGetDiffRequestSchema,
+  workspaceGitGetStatusRequestSchema,
+  workspaceGitInitRequestSchema,
+  workspaceGitInitResponseSchema,
+  workspaceGitPullRequestSchema,
+  workspaceGitPullResponseSchema,
+  workspaceGitPushRequestSchema,
+  workspaceGitPushResponseSchema,
+  workspaceGitRestoreRequestSchema,
+  workspaceGitRestoreResponseSchema,
+  workspaceGitSetRemoteRequestSchema,
+  workspaceGitSetRemoteResponseSchema,
+  workspaceGitStatusSnapshotSchema,
+} from './git.ts';
+import {
+  assetUriSchema,
+  casAssetUriSchema,
   casSha256Schema,
   characterIdSchema,
   jsonObjectSchema,
@@ -12,6 +64,7 @@ import {
 } from './ids/schemas.ts';
 import type {
   AssetUri,
+  CasAssetUri,
   CasSha256,
   CharacterId,
   JsonObject,
@@ -23,10 +76,17 @@ import type {
   WorkspaceScope,
 } from './ids.ts';
 import {
+  type ImageAspectRatio,
+  imageAspectRatioSchema,
   imageGenConfigSnapshotSchema,
   imageGenGenerateInputSchema,
   imageGenGenerateOutputSchema,
   imageGenRouteConfigSchema,
+  MAX_IMAGE_GEN_ACTOR_QUERY_LENGTH,
+  MAX_IMAGE_GEN_ACTORS,
+  MAX_IMAGE_GEN_NEGATIVE_PROMPT_LENGTH,
+  MAX_IMAGE_GEN_PROMPT_LENGTH,
+  MAX_IMAGE_GEN_REFERENCE_ASSETS,
   type VirtualismImageGenFace,
 } from './image-gen.ts';
 import {
@@ -80,7 +140,36 @@ export const PLUGIN_RECORD_TYPES = {
   localAction: 'plugin:virtualism/local-action',
   roomTurn: 'plugin:virtualism/room-turn',
   studioSessionLock: 'plugin:virtualism/studio-session-lock',
+  imageRegen: 'plugin:virtualism/image-regen',
 } as const;
+
+export interface StoryImageRegenPayload {
+  readonly schemaVersion: 1;
+  readonly rootUri: CasAssetUri;
+  readonly previousUri: CasAssetUri;
+  readonly uri: CasAssetUri;
+  readonly prompt: string;
+  readonly negativePrompt?: string;
+  readonly aspectRatio: ImageAspectRatio;
+  readonly label?: string;
+  /**
+   * Logical actor queries bound to this image.
+   * - `undefined`: inherit from prior regen record or original `generate_image` tool call (legacy v1 compatible).
+   * - `[]`: explicitly cleared to zero actors so subsequent regenerations stay unbound.
+   * - non-empty: resolved dynamically against the session's active `scenarioLock.characterSnapshots`.
+   */
+  readonly actors?: readonly string[];
+  /**
+   * Explicit non-actor reference asset URIs bound to this image.
+   * - `undefined`: inherit from prior regen record or original `generate_image` tool call.
+   * - `[]`: explicitly cleared to zero explicit reference assets.
+   */
+  readonly referenceAssets?: readonly AssetUri[];
+  readonly routeId: string;
+  readonly model: string;
+  readonly turn?: number;
+  readonly createdAtMs: number;
+}
 
 export interface StudioSessionLockPayload {
   readonly schemaVersion: 1;
@@ -127,6 +216,12 @@ export interface ScenarioLockPayload {
   readonly permissionsSnapshot?: SandboxPermissionsDef;
   /** Core tools emerging from active capabilities, state contract, and sandbox scripts. */
   readonly activeToolNames?: readonly VirtualismCoreToolName[];
+  /**
+   * When `true`, this `scenario-lock` updates an existing session's prompt/layer snapshot
+   * in place so Host and Client projections preserve ongoing `worldState` (backfilling only
+   * newly added schema defaults), `a2uiSurfaces`, `pendingSummaries`, and Turn-0 history.
+   */
+  readonly preserveWorldState?: boolean;
   readonly mode: 'dm' | 'multi-agent';
   readonly tailPlacement: 'after-user';
 }
@@ -187,6 +282,7 @@ export interface TurnEffectsPayload {
 export interface LocalActionPayload {
   readonly actionId: string;
   readonly summaryForNextTurn: string;
+  readonly stateMerge?: JsonObject;
   readonly worldState: JsonObject;
   readonly a2uiSurfaces: Readonly<Record<string, A2UISurfaceSnapshot>>;
   readonly pendingSummaries: readonly string[];
@@ -218,6 +314,15 @@ export type CacheMissAttribution =
   | 'compaction-rebaseline'
   | 'normal-incremental';
 
+export type TurnOutcomeKind =
+  | 'completed'
+  | 'max-tokens'
+  | 'forked'
+  | 'aborted'
+  | 'blocked'
+  | 'interrupted'
+  | 'error';
+
 export interface TurnCacheDiagnostic {
   readonly turn: number;
   readonly step: number;
@@ -236,6 +341,13 @@ export interface TurnCacheDiagnostic {
   readonly budgetUsedTokens?: number;
   readonly budgetLimitTokens?: number;
   readonly droppedByBudgetIds?: readonly string[];
+  readonly turnOutcome?: TurnOutcomeKind;
+  readonly errorMessage?: string;
+  readonly emptyVisibleOutput?: boolean;
+  readonly toolCallCount?: number;
+  readonly temperature?: number;
+  readonly maxTokens?: number;
+  readonly reasoningEffort?: string;
 }
 
 export interface InstalledPackageSummary {
@@ -274,6 +386,8 @@ export interface SessionCatalogMeta {
   readonly customTitle?: string;
   readonly clusterLabel?: string;
   readonly scenarioId?: string;
+  readonly lineageRootId?: SessionId;
+  readonly parentSessionId?: SessionId;
   readonly updatedAtMs: number;
 }
 
@@ -470,6 +584,54 @@ export interface VirtualismAssetsServiceFace {
     input: Readonly<CreateWorkspaceUnitInput>,
     signal?: AbortSignal,
   ): Promise<{ readonly layer: PromptLayerDef; readonly snapshot: WorkspaceUnitSnapshot }>;
+  getWorkspaceGitStatus?(
+    input: Readonly<WorkspaceGitGetStatusInput>,
+    signal?: AbortSignal,
+  ): Promise<WorkspaceGitStatusSnapshot>;
+  initWorkspaceGit?(
+    input: Readonly<WorkspaceGitInitInput>,
+    signal?: AbortSignal,
+  ): Promise<WorkspaceGitInitOutput>;
+  commitWorkspaceGit?(
+    input: Readonly<WorkspaceGitCommitInput>,
+    signal?: AbortSignal,
+  ): Promise<WorkspaceGitCommitOutput>;
+  getWorkspaceGitDiff?(
+    input: Readonly<WorkspaceGitGetDiffInput>,
+    signal?: AbortSignal,
+  ): Promise<WorkspaceGitDiffSnapshot>;
+  restoreWorkspaceGit?(
+    input: Readonly<WorkspaceGitRestoreInput>,
+    signal?: AbortSignal,
+  ): Promise<WorkspaceGitRestoreOutput>;
+  discardWorkspaceGitChanges?(
+    input: Readonly<WorkspaceGitDiscardChangesInput>,
+    signal?: AbortSignal,
+  ): Promise<WorkspaceGitDiscardChangesOutput>;
+  checkoutWorkspaceGitBranch?(
+    input: Readonly<WorkspaceGitCheckoutBranchInput>,
+    signal?: AbortSignal,
+  ): Promise<WorkspaceGitCheckoutBranchOutput>;
+  setWorkspaceGitRemote?(
+    input: Readonly<WorkspaceGitSetRemoteInput>,
+    signal?: AbortSignal,
+  ): Promise<WorkspaceGitSetRemoteOutput>;
+  pullWorkspaceGit?(
+    input: Readonly<WorkspaceGitPullInput>,
+    signal?: AbortSignal,
+  ): Promise<WorkspaceGitPullOutput>;
+  pushWorkspaceGit?(
+    input: Readonly<WorkspaceGitPushInput>,
+    signal?: AbortSignal,
+  ): Promise<WorkspaceGitPushOutput>;
+  prepareStudioTurnGitGuard?(
+    input: Readonly<PrepareStudioTurnGitGuardInput>,
+    signal?: AbortSignal,
+  ): Promise<PrepareStudioTurnGitGuardOutput>;
+  finalizeStudioTurnGitSnapshot?(
+    input: Readonly<FinalizeStudioTurnGitSnapshotInput>,
+    signal?: AbortSignal,
+  ): Promise<FinalizeStudioTurnGitSnapshotOutput>;
   approveCodeTrust(
     stagingId: string,
     approved: boolean,
@@ -545,6 +707,16 @@ const cacheMissAttributionSchema: z.ZodType<CacheMissAttribution> = z.enum([
   'normal-incremental',
 ]);
 
+export const turnOutcomeKindSchema: z.ZodType<TurnOutcomeKind> = z.enum([
+  'completed',
+  'max-tokens',
+  'forked',
+  'aborted',
+  'blocked',
+  'interrupted',
+  'error',
+]);
+
 export const triggerHitTelemetrySchema: z.ZodType<TriggerHitTelemetry> = z.object({
   id: z.string().min(1),
   channel: z.enum(['lore', 'rule']),
@@ -586,6 +758,13 @@ export const turnCacheDiagnosticSchema: z.ZodType<TurnCacheDiagnostic> = z
     budgetUsedTokens: z.number().int().nonnegative().optional(),
     budgetLimitTokens: z.number().int().nonnegative().optional(),
     droppedByBudgetIds: z.array(z.string()).optional(),
+    turnOutcome: turnOutcomeKindSchema.optional(),
+    errorMessage: z.string().optional(),
+    emptyVisibleOutput: z.boolean().optional(),
+    toolCallCount: z.number().int().nonnegative().optional(),
+    temperature: z.number().finite().optional(),
+    maxTokens: z.number().int().positive().optional(),
+    reasoningEffort: z.string().min(1).optional(),
   })
   .transform(
     (raw): TurnCacheDiagnostic => ({
@@ -607,6 +786,15 @@ export const turnCacheDiagnosticSchema: z.ZodType<TurnCacheDiagnostic> = z
       ...(raw.droppedByBudgetIds !== undefined
         ? { droppedByBudgetIds: raw.droppedByBudgetIds }
         : {}),
+      ...(raw.turnOutcome !== undefined ? { turnOutcome: raw.turnOutcome } : {}),
+      ...(raw.errorMessage !== undefined ? { errorMessage: raw.errorMessage } : {}),
+      ...(raw.emptyVisibleOutput !== undefined
+        ? { emptyVisibleOutput: raw.emptyVisibleOutput }
+        : {}),
+      ...(raw.toolCallCount !== undefined ? { toolCallCount: raw.toolCallCount } : {}),
+      ...(raw.temperature !== undefined ? { temperature: raw.temperature } : {}),
+      ...(raw.maxTokens !== undefined ? { maxTokens: raw.maxTokens } : {}),
+      ...(raw.reasoningEffort !== undefined ? { reasoningEffort: raw.reasoningEffort } : {}),
     }),
   );
 
@@ -636,6 +824,8 @@ export const sessionCatalogMetaSchema: z.ZodType<SessionCatalogMeta> = z
     customTitle: z.string().min(1).optional(),
     clusterLabel: z.string().min(1).optional(),
     scenarioId: z.string().min(1).optional(),
+    lineageRootId: sessionIdSchema.optional(),
+    parentSessionId: sessionIdSchema.optional(),
     updatedAtMs: z.number().int().nonnegative(),
   })
   .transform(
@@ -648,9 +838,54 @@ export const sessionCatalogMetaSchema: z.ZodType<SessionCatalogMeta> = z
       ...(raw.customTitle !== undefined ? { customTitle: raw.customTitle } : {}),
       ...(raw.clusterLabel !== undefined ? { clusterLabel: raw.clusterLabel } : {}),
       ...(raw.scenarioId !== undefined ? { scenarioId: raw.scenarioId } : {}),
+      ...(raw.lineageRootId !== undefined ? { lineageRootId: raw.lineageRootId } : {}),
+      ...(raw.parentSessionId !== undefined ? { parentSessionId: raw.parentSessionId } : {}),
       updatedAtMs: raw.updatedAtMs,
     }),
   );
+
+export const storyImageRegenPayloadSchema: z.ZodType<StoryImageRegenPayload> = z
+  .object({
+    schemaVersion: z.literal(1),
+    rootUri: casAssetUriSchema,
+    previousUri: casAssetUriSchema,
+    uri: casAssetUriSchema,
+    prompt: z.string().trim().min(1).max(MAX_IMAGE_GEN_PROMPT_LENGTH),
+    negativePrompt: z.string().trim().max(MAX_IMAGE_GEN_NEGATIVE_PROMPT_LENGTH).optional(),
+    aspectRatio: imageAspectRatioSchema,
+    label: z.string().trim().min(1).max(240).optional(),
+    actors: z
+      .array(z.string().trim().min(1).max(MAX_IMAGE_GEN_ACTOR_QUERY_LENGTH))
+      .max(MAX_IMAGE_GEN_ACTORS)
+      .optional(),
+    referenceAssets: z.array(assetUriSchema).max(MAX_IMAGE_GEN_REFERENCE_ASSETS).optional(),
+    routeId: z.string(),
+    model: z.string(),
+    turn: z.number().int().min(0).optional(),
+    createdAtMs: z.number().int().nonnegative(),
+  })
+  .transform((raw): StoryImageRegenPayload => {
+    const negativePrompt =
+      raw.negativePrompt !== undefined && raw.negativePrompt.length > 0
+        ? raw.negativePrompt
+        : undefined;
+    return {
+      schemaVersion: raw.schemaVersion,
+      rootUri: raw.rootUri,
+      previousUri: raw.previousUri,
+      uri: raw.uri,
+      prompt: raw.prompt,
+      ...(negativePrompt !== undefined ? { negativePrompt } : {}),
+      aspectRatio: raw.aspectRatio,
+      ...(raw.label !== undefined ? { label: raw.label } : {}),
+      ...(raw.actors !== undefined ? { actors: raw.actors } : {}),
+      ...(raw.referenceAssets !== undefined ? { referenceAssets: raw.referenceAssets } : {}),
+      routeId: raw.routeId,
+      model: raw.model,
+      ...(raw.turn !== undefined ? { turn: raw.turn } : {}),
+      createdAtMs: raw.createdAtMs,
+    };
+  });
 
 const emptyRequestSchema = z.object({}).default({});
 
@@ -916,6 +1151,117 @@ export const VIRTUALISM_RPC_SCHEMAS = {
       activeToolNames: z.array(z.enum(VIRTUALISM_CORE_TOOL_NAMES)),
     }),
   },
+  'sessions/getScenarioSyncStatus': {
+    request: z.object({
+      sessionId: sessionIdSchema,
+    }),
+    response: z
+      .object({
+        sessionId: sessionIdSchema,
+        canSync: z.boolean(),
+        isOutdated: z.boolean(),
+        scenarioId: z.string().min(1).optional(),
+        layerOrder: z.array(layerIdSchema).optional(),
+        lockedFingerprint: z.string().min(1).optional(),
+        latestFingerprint: z.string().min(1).optional(),
+        missingLayerIds: z.array(layerIdSchema).optional(),
+      })
+      .transform((raw) => ({
+        sessionId: raw.sessionId,
+        canSync: raw.canSync,
+        isOutdated: raw.isOutdated,
+        ...(raw.scenarioId !== undefined ? { scenarioId: raw.scenarioId } : {}),
+        ...(raw.layerOrder !== undefined ? { layerOrder: raw.layerOrder } : {}),
+        ...(raw.lockedFingerprint !== undefined
+          ? { lockedFingerprint: raw.lockedFingerprint }
+          : {}),
+        ...(raw.latestFingerprint !== undefined
+          ? { latestFingerprint: raw.latestFingerprint }
+          : {}),
+        ...(raw.missingLayerIds !== undefined ? { missingLayerIds: raw.missingLayerIds } : {}),
+      })),
+  },
+  'sessions/syncScenarioPrompt': {
+    request: z.object({
+      sessionId: sessionIdSchema,
+    }),
+    response: z.object({
+      sessionId: sessionIdSchema,
+      updated: z.boolean(),
+      scenarioId: z.string().min(1),
+      layerOrder: z.array(layerIdSchema),
+      activeToolNames: z.array(z.enum(VIRTUALISM_CORE_TOOL_NAMES)),
+      fingerprint: z.string().min(1),
+    }),
+  },
+  'sessions/regenerateStoryImage': {
+    request: z
+      .object({
+        sessionId: sessionIdSchema,
+        turn: z.number().int().min(0).optional(),
+        targetUri: casAssetUriSchema,
+        prompt: z.string().trim().min(1).max(MAX_IMAGE_GEN_PROMPT_LENGTH),
+        negativePrompt: z.string().trim().max(MAX_IMAGE_GEN_NEGATIVE_PROMPT_LENGTH).optional(),
+        aspectRatio: imageAspectRatioSchema.optional(),
+        label: z.string().trim().min(1).max(240).optional(),
+        actors: z
+          .array(z.string().trim().min(1).max(MAX_IMAGE_GEN_ACTOR_QUERY_LENGTH))
+          .max(MAX_IMAGE_GEN_ACTORS)
+          .optional(),
+        referenceAssets: z.array(assetUriSchema).max(MAX_IMAGE_GEN_REFERENCE_ASSETS).optional(),
+      })
+      .transform((raw) => {
+        const negativePrompt =
+          raw.negativePrompt !== undefined && raw.negativePrompt.length > 0
+            ? raw.negativePrompt
+            : undefined;
+        return {
+          sessionId: raw.sessionId,
+          ...(raw.turn !== undefined ? { turn: raw.turn } : {}),
+          targetUri: raw.targetUri,
+          prompt: raw.prompt,
+          ...(negativePrompt !== undefined ? { negativePrompt } : {}),
+          ...(raw.aspectRatio !== undefined ? { aspectRatio: raw.aspectRatio } : {}),
+          ...(raw.label !== undefined ? { label: raw.label } : {}),
+          ...(raw.actors !== undefined ? { actors: raw.actors } : {}),
+          ...(raw.referenceAssets !== undefined ? { referenceAssets: raw.referenceAssets } : {}),
+        };
+      }),
+    response: z
+      .object({
+        sessionId: sessionIdSchema,
+        rootUri: casAssetUriSchema,
+        previousUri: casAssetUriSchema,
+        uri: casAssetUriSchema,
+        prompt: z.string(),
+        negativePrompt: z.string().optional(),
+        aspectRatio: imageAspectRatioSchema,
+        label: z.string().optional(),
+        actors: z
+          .array(z.string().trim().min(1).max(MAX_IMAGE_GEN_ACTOR_QUERY_LENGTH))
+          .max(MAX_IMAGE_GEN_ACTORS)
+          .optional(),
+        referenceAssets: z.array(assetUriSchema).max(MAX_IMAGE_GEN_REFERENCE_ASSETS).optional(),
+        routeId: z.string(),
+        model: z.string(),
+      })
+      .transform((raw) => ({
+        sessionId: raw.sessionId,
+        rootUri: raw.rootUri,
+        previousUri: raw.previousUri,
+        uri: raw.uri,
+        prompt: raw.prompt,
+        ...(raw.negativePrompt !== undefined ? { negativePrompt: raw.negativePrompt } : {}),
+        aspectRatio: raw.aspectRatio,
+        ...(raw.label !== undefined ? { label: raw.label } : {}),
+        ...(raw.actors !== undefined && raw.actors.length > 0 ? { actors: raw.actors } : {}),
+        ...(raw.referenceAssets !== undefined && raw.referenceAssets.length > 0
+          ? { referenceAssets: raw.referenceAssets }
+          : {}),
+        routeId: raw.routeId,
+        model: raw.model,
+      })),
+  },
   'sessions/submitLocalAction': {
     request: z
       .object({
@@ -1066,6 +1412,40 @@ export const VIRTUALISM_RPC_SCHEMAS = {
       model: z.string().min(1),
       reasoningEffort: z.string().min(1).optional(),
     }),
+  },
+  'models/getGenerationParams': {
+    request: z
+      .object({
+        sessionId: sessionIdSchema.optional(),
+      })
+      .default({})
+      .transform((raw) => ({
+        ...(raw.sessionId !== undefined ? { sessionId: raw.sessionId } : {}),
+      })),
+    response: llmGenerationParamsSnapshotSchema,
+  },
+  'models/setGenerationParams': {
+    request: z
+      .object({
+        scope: z.enum(['global', 'session']),
+        sessionId: sessionIdSchema.optional(),
+        params: llmGenerationParamsSchema.nullable(),
+      })
+      .superRefine((raw, ctx) => {
+        if (raw.scope === 'session' && raw.sessionId === undefined) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['sessionId'],
+            message: 'sessionId is required when scope is "session"',
+          });
+        }
+      })
+      .transform((raw) => ({
+        scope: raw.scope,
+        ...(raw.sessionId !== undefined ? { sessionId: raw.sessionId } : {}),
+        params: raw.params,
+      })),
+    response: llmGenerationParamsSnapshotSchema,
   },
   'sandbox/testScript': {
     request: z
@@ -1343,6 +1723,46 @@ export const VIRTUALISM_RPC_SCHEMAS = {
       snapshot: workspaceUnitSnapshotSchema,
     }),
   },
+  'workspaceGit/getStatus': {
+    request: workspaceGitGetStatusRequestSchema,
+    response: workspaceGitStatusSnapshotSchema,
+  },
+  'workspaceGit/init': {
+    request: workspaceGitInitRequestSchema,
+    response: workspaceGitInitResponseSchema,
+  },
+  'workspaceGit/commit': {
+    request: workspaceGitCommitRequestSchema,
+    response: workspaceGitCommitResponseSchema,
+  },
+  'workspaceGit/getDiff': {
+    request: workspaceGitGetDiffRequestSchema,
+    response: workspaceGitDiffSnapshotSchema,
+  },
+  'workspaceGit/restore': {
+    request: workspaceGitRestoreRequestSchema,
+    response: workspaceGitRestoreResponseSchema,
+  },
+  'workspaceGit/discardChanges': {
+    request: workspaceGitDiscardChangesRequestSchema,
+    response: workspaceGitDiscardChangesResponseSchema,
+  },
+  'workspaceGit/checkoutBranch': {
+    request: workspaceGitCheckoutBranchRequestSchema,
+    response: workspaceGitCheckoutBranchResponseSchema,
+  },
+  'workspaceGit/setRemote': {
+    request: workspaceGitSetRemoteRequestSchema,
+    response: workspaceGitSetRemoteResponseSchema,
+  },
+  'workspaceGit/pull': {
+    request: workspaceGitPullRequestSchema,
+    response: workspaceGitPullResponseSchema,
+  },
+  'workspaceGit/push': {
+    request: workspaceGitPushRequestSchema,
+    response: workspaceGitPushResponseSchema,
+  },
 } as const;
 
 export type VirtualismRpcEndpoint = keyof typeof VIRTUALISM_RPC_SCHEMAS;
@@ -1411,5 +1831,6 @@ declare module '@deepseek-ai/dsh-session/types' {
     'plugin:virtualism/local-action': LocalActionPayload;
     'plugin:virtualism/room-turn': RoomTurnPayload;
     'plugin:virtualism/studio-session-lock': StudioSessionLockPayload;
+    'plugin:virtualism/image-regen': StoryImageRegenPayload;
   }
 }

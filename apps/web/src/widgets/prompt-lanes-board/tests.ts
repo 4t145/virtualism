@@ -2961,7 +2961,6 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
             onUpdateTitle: () => undefined,
             onUpdateKind: () => undefined,
             onSelectOpeningId: () => undefined,
-            onOpenCompilePreview: () => undefined,
             onStartSession: async () => undefined,
           }),
         }),
@@ -3481,6 +3480,8 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
       expect(headerBar.querySelector('[data-toggle-stack-workbench]')).toBeNull();
       expect(headerBar.querySelector('[data-toggle-studio-agent]')).toBeNull();
       expect(headerBar.querySelector('[data-studio-autosave-status]')).toBeNull();
+      expect(headerBar.querySelector('[data-header-open-workspace-git]')).toBeNull();
+      expect(headerBar.querySelector('[data-open-compile-preview]')).toBeNull();
 
       // Compact properties icon button displays tag count badge, and clicking the quiet kind badge opens DocPropertiesDrawer containing `[data-layer-kind-toggle]`
       const docPropsBtn = headerBar.querySelector('[data-toggle-doc-properties="true"]');
@@ -3500,38 +3501,39 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
         fireEvent.click(closePropsBtn);
       }
 
-      // 2. Bottom function bar houses popup & panel toggles + auto-save + compile summary
-      const toggleExplorerBtn = bottomBar?.querySelector('[data-toggle-studio-explorer="true"]');
+      // 2. Bottom function bar houses view-specific panel toggles + auto-save + compile summary (without duplicating the header catalog trigger)
+      const catalogTriggerBtn = headerBar.querySelector('[data-open-workspace-catalog="true"]');
       const toggleStackBtn = bottomBar?.querySelector('[data-toggle-stack-workbench="true"]');
       const toggleAgentBtn = bottomBar?.querySelector('[data-toggle-studio-agent="true"]');
       const autoSaveEl = bottomBar?.querySelector('[data-studio-autosave-status="saved"]');
       const compileSummaryBtn = bottomBar?.querySelector('[data-bottom-compile-summary="true"]');
-      expect(toggleExplorerBtn).not.toBeNull();
+      expect(bottomBar?.querySelector('[data-toggle-studio-explorer]')).toBeNull();
+      expect(catalogTriggerBtn).not.toBeNull();
       expect(toggleStackBtn).not.toBeNull();
       expect(toggleAgentBtn).not.toBeNull();
       expect(autoSaveEl).not.toBeNull();
       expect(compileSummaryBtn).not.toBeNull();
 
       // Default open states in IDE View: Catalog Popup=false (on-demand), Stack=true, Agent=false
-      expect(toggleExplorerBtn?.getAttribute('aria-pressed')).toBe('false');
+      expect(catalogTriggerBtn?.getAttribute('aria-expanded')).toBe('false');
       expect(toggleStackBtn?.getAttribute('aria-pressed')).toBe('true');
       expect(toggleAgentBtn?.getAttribute('aria-pressed')).toBe('false');
       expect(view.container.querySelector('[data-studio-explorer="true"]')).toBeNull();
       expect(view.container.querySelector('[data-stack-workbench-pane="true"]')).not.toBeNull();
 
-      // Toggle Projects & Modules popup on & back off via bottom bar
-      if (toggleExplorerBtn instanceof HTMLElement) {
-        fireEvent.click(toggleExplorerBtn);
+      // Toggle Projects & Modules popup on & back off via StudioHeaderBar's canonical trigger
+      if (catalogTriggerBtn instanceof HTMLElement) {
+        fireEvent.click(catalogTriggerBtn);
       }
-      expect(toggleExplorerBtn?.getAttribute('aria-pressed')).toBe('true');
+      expect(catalogTriggerBtn?.getAttribute('aria-expanded')).toBe('true');
       expect(view.container.querySelector('[data-studio-explorer="true"]')).not.toBeNull();
       expect(
         view.container.querySelector('[data-workspace-catalog-popover="true"]'),
       ).not.toBeNull();
-      if (toggleExplorerBtn instanceof HTMLElement) {
-        fireEvent.click(toggleExplorerBtn);
+      if (catalogTriggerBtn instanceof HTMLElement) {
+        fireEvent.click(catalogTriggerBtn);
       }
-      expect(toggleExplorerBtn?.getAttribute('aria-pressed')).toBe('false');
+      expect(catalogTriggerBtn?.getAttribute('aria-expanded')).toBe('false');
       expect(view.container.querySelector('[data-studio-explorer="true"]')).toBeNull();
 
       // Toggle Left Layer Stack Workbench off & back on in-session without persisting closed flags
@@ -3560,12 +3562,13 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
       expect(toggleAgentBtn?.getAttribute('aria-pressed')).toBe('false');
       expect(view.container.querySelector('[data-studio-agent-pane="true"]')).toBeNull();
 
-      // Switching to Agentic View keeps StudioBottomBar active with Project Structure toggle and hides redundant AI dock toggle
+      // Switching to Agentic View keeps StudioBottomBar active with Project Structure toggle, no duplicate catalog trigger, and hides redundant AI dock toggle
       const agenticBtn = headerBar.querySelector('[data-studio-view-mode="agentic"]');
       if (agenticBtn instanceof HTMLElement) {
         fireEvent.click(agenticBtn);
       }
-      expect(bottomBar?.querySelector('[data-toggle-studio-explorer="true"]')).not.toBeNull();
+      expect(headerBar.querySelector('[data-open-workspace-catalog="true"]')).not.toBeNull();
+      expect(bottomBar?.querySelector('[data-toggle-studio-explorer]')).toBeNull();
       expect(bottomBar?.querySelector('[data-toggle-agentic-tree="true"]')).not.toBeNull();
       expect(bottomBar?.querySelector('[data-toggle-studio-agent="true"]')).toBeNull();
 
@@ -3603,14 +3606,18 @@ describe('widgets/prompt-lanes-board unified single-work layer-algebra-store', (
           remountedView.container.querySelector('[data-stack-workbench-pane="true"]'),
         ).not.toBeNull();
       });
+      const remountedHeaderBar = remountedView.container.querySelector(
+        '[data-studio-header-bar="true"]',
+      );
       const remountedBottomBar = remountedView.container.querySelector(
         '[data-studio-bottom-bar="true"]',
       );
       expect(
-        remountedBottomBar
-          ?.querySelector('[data-toggle-studio-explorer="true"]')
-          ?.getAttribute('aria-pressed'),
+        remountedHeaderBar
+          ?.querySelector('[data-open-workspace-catalog="true"]')
+          ?.getAttribute('aria-expanded'),
       ).toBe('false');
+      expect(remountedBottomBar?.querySelector('[data-toggle-studio-explorer]')).toBeNull();
       expect(
         remountedBottomBar
           ?.querySelector('[data-toggle-stack-workbench="true"]')

@@ -101,6 +101,24 @@ export function registerStateMechanicsRpcHandlers(
       (req, signal) => orchestrator.createFromLayers(req, signal),
     ),
     rpc.register(
+      'sessions/getScenarioSyncStatus',
+      VIRTUALISM_RPC_SCHEMAS['sessions/getScenarioSyncStatus'].request,
+      VIRTUALISM_RPC_SCHEMAS['sessions/getScenarioSyncStatus'].response,
+      (req, signal) => orchestrator.getScenarioSyncStatus(req, signal),
+    ),
+    rpc.register(
+      'sessions/syncScenarioPrompt',
+      VIRTUALISM_RPC_SCHEMAS['sessions/syncScenarioPrompt'].request,
+      VIRTUALISM_RPC_SCHEMAS['sessions/syncScenarioPrompt'].response,
+      (req, signal) => orchestrator.syncScenarioPrompt(req, signal),
+    ),
+    rpc.register(
+      'sessions/regenerateStoryImage',
+      VIRTUALISM_RPC_SCHEMAS['sessions/regenerateStoryImage'].request,
+      VIRTUALISM_RPC_SCHEMAS['sessions/regenerateStoryImage'].response,
+      (req, signal) => orchestrator.regenerateStoryImage(req, signal),
+    ),
+    rpc.register(
       'sessions/submitLocalAction',
       VIRTUALISM_RPC_SCHEMAS['sessions/submitLocalAction'].request,
       VIRTUALISM_RPC_SCHEMAS['sessions/submitLocalAction'].response,
@@ -153,6 +171,18 @@ export function registerStateMechanicsRpcHandlers(
       VIRTUALISM_RPC_SCHEMAS['models/setDefault'].request,
       VIRTUALISM_RPC_SCHEMAS['models/setDefault'].response,
       (req, signal) => orchestrator.setDefaultModel(req, signal),
+    ),
+    rpc.register(
+      'models/getGenerationParams',
+      VIRTUALISM_RPC_SCHEMAS['models/getGenerationParams'].request,
+      VIRTUALISM_RPC_SCHEMAS['models/getGenerationParams'].response,
+      (req, signal) => orchestrator.getGenerationParams(req, signal),
+    ),
+    rpc.register(
+      'models/setGenerationParams',
+      VIRTUALISM_RPC_SCHEMAS['models/setGenerationParams'].request,
+      VIRTUALISM_RPC_SCHEMAS['models/setGenerationParams'].response,
+      (req, signal) => orchestrator.setGenerationParams(req, signal),
     ),
   ];
 

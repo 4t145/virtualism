@@ -401,7 +401,6 @@ export function LayerEditorView({
             <AdvancedSandboxEditor
               draft={layer}
               effectiveFolded={effectiveFolded}
-              {...(projectId !== undefined ? { projectId } : {})}
               {...(sandboxUiSourceLayerId !== undefined ? { sandboxUiSourceLayerId } : {})}
               onUpsertScript={onUpsertScript}
               onMaskScript={onMaskScript}

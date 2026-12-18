@@ -126,6 +126,20 @@ export {
   VirtualismDbService,
 } from './db.ts';
 export {
+  DEFAULT_GITIGNORE_ENTRIES,
+  GIT_TRAILER_PRE_TURN_BASE,
+  GIT_TRAILER_RESTORED_FROM,
+  GIT_TRAILER_SNAPSHOT_KIND,
+  GIT_TRAILER_STUDIO_SESSION,
+  GIT_TRAILER_STUDIO_TURN,
+  MAX_GIT_DIFF_FILE_PATCH_BYTES,
+  MAX_GIT_DIFF_TOTAL_BYTES,
+  validateGitRemoteName,
+  validateGitRemoteUrl,
+  WorkspaceGitService,
+  type WorkspaceGitServiceOptions,
+} from './git.ts';
+export {
   type FetchRemoteBytesOptions,
   type FetchRemoteBytesResult,
   fetchRemoteBytesSafe,

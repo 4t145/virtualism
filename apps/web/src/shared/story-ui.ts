@@ -1,7 +1,10 @@
 import {
   type A2UISurfaceSnapshot,
+  type AssetUri,
+  type CasAssetUri,
   type CharacterDef,
   DomainError,
+  type ImageAspectRatio,
   type JsonObject,
   type JsonValue,
   type LayerId,
@@ -12,6 +15,7 @@ import {
   type ScenarioId,
   type SessionId,
   type StateContractDef,
+  type TurnOutcomeKind,
   type VirtualismCoreToolName,
 } from '@virtualism/shared';
 import type { ReactNode } from 'react';
@@ -40,6 +44,8 @@ export interface WorldStateSnapshot {
 }
 
 export type NarrativeTurnStatus = 'streaming' | 'completed' | 'aborted' | 'error' | 'interrupted';
+export type NarrativeTurnStopReason = TurnOutcomeKind;
+export type NarrativeTurnTruncationNotice = 'max-tokens-empty' | 'max-tokens-partial';
 
 export interface TurnReasoningEntry {
   readonly id: string;
@@ -59,9 +65,37 @@ export interface TurnToolInvocation {
   readonly errorReason?: string;
 }
 
+export interface StoryGeneratedImageEntry {
+  readonly rootUri: CasAssetUri;
+  readonly uri: CasAssetUri;
+  readonly turn: number;
+  readonly prompt: string;
+  readonly negativePrompt?: string;
+  readonly aspectRatio?: ImageAspectRatio;
+  readonly label?: string;
+  readonly actors?: readonly string[];
+  readonly referenceAssets?: readonly AssetUri[];
+  readonly routeId?: string;
+  readonly model?: string;
+  readonly regenCount: number;
+}
+
+export interface RegenerateStoryImageInput {
+  readonly targetUri: CasAssetUri;
+  readonly turn?: number;
+  readonly prompt: string;
+  readonly negativePrompt?: string;
+  readonly aspectRatio?: ImageAspectRatio;
+  readonly label?: string;
+  readonly actors?: readonly string[];
+  readonly referenceAssets?: readonly AssetUri[];
+}
+
 export interface NarrativeTurn {
   readonly turn: number;
   readonly status: NarrativeTurnStatus;
+  readonly stopReason?: NarrativeTurnStopReason;
+  readonly truncationNotice?: NarrativeTurnTruncationNotice;
   readonly openingTitle?: string;
   readonly userText?: string;
   readonly userTimeMs?: number;
@@ -69,6 +103,7 @@ export interface NarrativeTurn {
   readonly segments: readonly NarrativeSegment[];
   readonly roomEntries: readonly RoomTranscriptEntry[];
   readonly toolCalls: readonly TurnToolInvocation[];
+  readonly generatedImages?: readonly StoryGeneratedImageEntry[];
   readonly errorMessage?: string;
 }
 
@@ -82,6 +117,7 @@ export interface NarrativeTimelineSnapshot {
   readonly turns: readonly NarrativeTurn[];
   readonly characters: Readonly<Record<string, CharacterDef>>;
   readonly actorChildSessions: Readonly<Record<string, SessionId>>;
+  readonly generatedImages: Readonly<Record<string, StoryGeneratedImageEntry>>;
   readonly scenarioId?: ScenarioId;
   readonly worldTitle?: string;
   readonly selectedModel?: SelectedModelRoute;
@@ -101,6 +137,7 @@ export interface StoryConversationSnapshot {
   readonly isStreaming: boolean;
   readonly streamError: string | null;
   readonly dramaXmlEnabled: boolean;
+  readonly generatedImages: Readonly<Record<string, StoryGeneratedImageEntry>>;
 }
 
 /**
@@ -115,6 +152,12 @@ export interface StoryConversationSnapshot {
  */
 export interface StoryRenderData {
   readonly sessionId?: SessionId;
+  /**
+   * Stable stage continuity identity preserved across in-tree branch transitions
+   * (`regenerateTurn` / `editAndForkTurn` / `switchBranch`) and rotated whenever
+   * switching to an unrelated session. Falls back to `sessionId` when omitted.
+   */
+  readonly continuityKey?: string;
   readonly mode: 'dm' | 'multi-agent';
   readonly worldTitle?: string;
   readonly scenarioId?: ScenarioId;
@@ -167,6 +210,10 @@ export interface StoryRenderActions {
   readonly editAndForkTurn: (turn: number, editedPrompt: string) => Promise<SessionId | undefined>;
   /** Switch to the previous (`-1`) or next (`1`) sibling branch at `turn`. */
   readonly switchBranch: (turn: number, delta: -1 | 1) => SessionId | undefined;
+  /** Regenerate a generated story CAS image in place (same prompt or edited prompt/aspectRatio). */
+  readonly regenerateStoryImage?: (
+    input: Readonly<RegenerateStoryImageInput>,
+  ) => Promise<StoryGeneratedImageEntry | undefined>;
 }
 
 /**

@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { ImageGenSettingsCard } from '../../../entities/image-gen.ts';
+import { RequestParamsSettingsCard } from '../../../features/request-params.ts';
 import { formatFluentMessage } from '../../../shared/i18n.ts';
 import {
   Badge,
@@ -378,6 +379,9 @@ export function ModelsSection({
           )}
         </CardContent>
       </Card>
+
+      {/* 1b. Global Default LLM Request Parameters */}
+      {rpc !== undefined && <RequestParamsSettingsCard rpc={rpc} busy={busy} />}
 
       {/* 2. DeepSeek Account OAuth Connection */}
       <Card>

@@ -633,6 +633,9 @@ export function pickDefaultAgenticSelectedPath(
   }
   const findFirstFile = (nodes: readonly WorkspaceEntryNode[]): WorkspaceRelPath | undefined => {
     for (const node of nodes) {
+      if (node.name.startsWith('.')) {
+        continue;
+      }
       if (node.kind === 'file') {
         return node.relPath;
       }

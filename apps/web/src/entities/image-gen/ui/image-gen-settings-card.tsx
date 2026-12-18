@@ -18,6 +18,8 @@ import {
   RotateCcw,
   Sparkles,
   Trash2,
+  Upload,
+  X,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { formatFluentAttribute, formatFluentMessage } from '../../../shared/i18n.ts';
@@ -92,6 +94,33 @@ function ImageRouteEditorFields({
 }: RouteEditorFieldsProps) {
   const { l10n } = useLocalization();
   const meta = IMAGE_PROTOCOL_METADATA[draft.protocol];
+  const guideFileInputRef = useRef<HTMLInputElement | null>(null);
+  const mountedRef = useRef(true);
+  const [guideImportError, setGuideImportError] = useState<string | null>(null);
+  const trimmedGuideLength = draft.promptGuide.trim().length;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const handleImportPromptGuideFile = async (file: File): Promise<void> => {
+    try {
+      const text = await file.text();
+      if (!mountedRef.current) {
+        return;
+      }
+      setGuideImportError(null);
+      onUpdate({ promptGuide: text });
+    } catch {
+      if (!mountedRef.current) {
+        return;
+      }
+      setGuideImportError(formatFluentMessage(l10n, 'image-gen-field-prompt-guide-import-error'));
+    }
+  };
 
   return (
     <div className="space-y-3">
@@ -345,6 +374,109 @@ function ImageRouteEditorFields({
           </div>
         </div>
       )}
+
+      <div className="space-y-1.5" data-image-gen-prompt-guide-section="true">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="text-xs font-medium text-fg-secondary">
+              {formatFluentMessage(l10n, 'image-gen-field-prompt-guide-label')}
+            </div>
+            {trimmedGuideLength > 0 && (
+              <Badge
+                variant="muted"
+                data-image-gen-prompt-guide-count="true"
+                className="font-mono text-[10px]"
+              >
+                {formatFluentMessage(l10n, 'image-gen-field-prompt-guide-char-count', {
+                  count: trimmedGuideLength,
+                })}
+              </Badge>
+            )}
+          </div>
+
+          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+            <input
+              ref={guideFileInputRef}
+              type="file"
+              accept=".md,.markdown,.txt,text/markdown,text/plain"
+              data-image-gen-import-guide-input="true"
+              className="sr-only"
+              disabled={disabled}
+              aria-label={formatFluentMessage(l10n, 'image-gen-field-prompt-guide-import-aria')}
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                event.target.value = '';
+                if (file === undefined) {
+                  return;
+                }
+                void handleImportPromptGuideFile(file);
+              }}
+            />
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              data-image-gen-import-guide-btn="true"
+              disabled={disabled}
+              onClick={() => {
+                guideFileInputRef.current?.click();
+              }}
+            >
+              <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{formatFluentMessage(l10n, 'image-gen-field-prompt-guide-import-btn')}</span>
+            </Button>
+            {draft.promptGuide.length > 0 && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                data-image-gen-clear-guide-btn="true"
+                disabled={disabled}
+                onClick={() => {
+                  setGuideImportError(null);
+                  onUpdate({ promptGuide: '' });
+                }}
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{formatFluentMessage(l10n, 'image-gen-field-prompt-guide-clear-btn')}</span>
+              </Button>
+            )}
+          </div>
+        </div>
+        <p className="text-[11px] leading-relaxed text-fg-muted">
+          {formatFluentMessage(l10n, 'image-gen-field-prompt-guide-hint')}
+        </p>
+        <Textarea
+          data-image-gen-draft-prompt-guide="true"
+          rows={5}
+          value={draft.promptGuide}
+          disabled={disabled}
+          onChange={(event) => {
+            setGuideImportError(null);
+            onUpdate({ promptGuide: event.target.value });
+          }}
+          placeholder={formatFluentAttribute(
+            l10n,
+            'image-gen-field-prompt-guide-input',
+            'placeholder',
+          )}
+          aria-label={formatFluentAttribute(
+            l10n,
+            'image-gen-field-prompt-guide-input',
+            'aria-label',
+          )}
+          className="font-mono text-xs"
+        />
+        {guideImportError !== null && (
+          <div
+            role="alert"
+            data-image-gen-import-guide-error="true"
+            className="rounded-lg border border-status-danger/40 bg-status-danger/10 px-3 py-2 text-xs text-status-danger"
+          >
+            {guideImportError}
+          </div>
+        )}
+      </div>
 
       {validationError !== null && (
         <div
@@ -954,6 +1086,12 @@ function ImageGenSettingsCardBody({
                           {formatFluentMessage(l10n, 'image-gen-badge-default')}
                         </Badge>
                       )}
+                      {entry.route.promptGuide !== undefined &&
+                        entry.route.promptGuide.length > 0 && (
+                          <Badge variant="muted" data-image-route-has-prompt-guide={id}>
+                            {formatFluentMessage(l10n, 'image-gen-badge-prompt-guide')}
+                          </Badge>
+                        )}
                     </div>
 
                     <div className="flex shrink-0 items-center gap-2">

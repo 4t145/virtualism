@@ -15,10 +15,12 @@ import {
   readOpeningsCapability,
   type SandboxUiSurfaceDef,
   type SessionId,
+  type WorkspaceEntryNode,
 } from '@virtualism/shared';
 import { FolderTree, Layers, ShieldAlert } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { ImageGenDialog } from '../entities/image-gen.ts';
+import { invalidateWorkspaceAssetDataUriCache } from '../entities/sandbox-hud.ts';
 import { createBundleImportApi, createBundleImportFlowStore } from '../features/bundle-import.ts';
 import {
   createStudioAgentStore,
@@ -26,7 +28,13 @@ import {
   type StudioAgentComposerInject,
   StudioAgentPane,
   type StudioAgentStore,
+  type StudioTurnGitCheckpoint,
 } from '../features/studio-agent.ts';
+import {
+  createWorkspaceGitStore,
+  WorkspaceGitDialog,
+  type WorkspaceGitStore,
+} from '../features/workspace-git.ts';
 import { formatFluentMessage } from '../shared/i18n.ts';
 import { Badge, Button, type CanvasNavigationIntent, cn, useTavernShell } from '../shared/ui.ts';
 import {
@@ -46,6 +54,7 @@ import {
 } from './prompt-lanes-board/model/folder-tags.ts';
 import type { StudioPrimitiveKey } from './prompt-lanes-board/model/geometric-matrix.ts';
 import {
+  type AutoSaveStatus,
   createLayerAlgebraStore,
   deriveLayerSlugId,
   type LayerAlgebraWorkbenchStore,
@@ -211,6 +220,24 @@ export {
 
 const AUTO_SAVE_DEBOUNCE_MS = 300;
 
+function hasCreatedProjectContentFiles(nodes: readonly WorkspaceEntryNode[]): boolean {
+  let fileCount = 0;
+  const walk = (entries: readonly WorkspaceEntryNode[]): boolean => {
+    for (const entry of entries) {
+      if (entry.kind === 'file') {
+        fileCount += 1;
+        if (fileCount > 1 || (entry.relPath !== 'project.yaml' && entry.relPath !== 'layer.yaml')) {
+          return true;
+        }
+      } else if (walk(entry.children)) {
+        return true;
+      }
+    }
+    return false;
+  };
+  return walk(nodes);
+}
+
 function resolveSandboxUiSourceLayerId(layers: readonly PromptLayerDef[]): LayerId | undefined {
   for (let i = layers.length - 1; i >= 0; i -= 1) {
     const candidate = layers[i];
@@ -305,15 +332,22 @@ export function PromptLanesBoardWidget({
   const [initialPersisted] = useState<PersistedIdeWorkspace | undefined>(() =>
     readPersistedWorkspace(),
   );
-  const [studioViewMode, setStudioViewMode] = useState<StudioViewMode>(
-    () => initialPersisted?.studioViewMode ?? 'agentic',
+  const [studioViewMode, setStudioViewMode] = useState<StudioViewMode>(() =>
+    navigationIntent?.kind === 'create-blank-card' ||
+    navigationIntent?.kind === 'open-template-picker'
+      ? 'agentic'
+      : (initialPersisted?.studioViewMode ?? 'agentic'),
   );
   const [engineeringNavMode, setEngineeringNavMode] = useState<EngineeringWorkbenchNavMode>(
     () => initialPersisted?.engineeringNavMode ?? 'layers',
   );
-  const [agenticTreeCollapsed, setAgenticTreeCollapsed] = useState<boolean>(
-    () => initialPersisted?.agenticTreeCollapsed ?? false,
+  const [agenticTreeCollapsed, setAgenticTreeCollapsed] = useState<boolean>(() =>
+    navigationIntent?.kind === 'create-blank-card'
+      ? true
+      : (initialPersisted?.agenticTreeCollapsed ?? false),
   );
+  const [composerFocusNonce, setComposerFocusNonce] = useState<number>(0);
+  const onboardingCollapsedProjectIdRef = useRef<LayerId | null>(null);
   const [explorerOpen, setExplorerOpen] = useState<boolean>(false);
   const [catalogSection, setCatalogSection] = useState<ExplorerSectionKind | undefined>(undefined);
   const [catalogSectionNonce, setCatalogSectionNonce] = useState<number>(0);
@@ -322,21 +356,25 @@ export function PromptLanesBoardWidget({
     () => initialPersisted?.studioAgentOpen ?? false,
   );
   const initialActiveRootId: LayerId | undefined =
-    initialRecipeId ??
-    (navigationIntent?.kind === 'edit-recipe'
-      ? navigationIntent.recipeId
-      : navigationIntent?.kind === 'edit-layer'
-        ? navigationIntent.layerId
-        : undefined) ??
-    initialPersisted?.activeRootId;
+    navigationIntent?.kind === 'create-blank-card'
+      ? undefined
+      : (initialRecipeId ??
+        (navigationIntent?.kind === 'edit-recipe'
+          ? navigationIntent.recipeId
+          : navigationIntent?.kind === 'edit-layer'
+            ? navigationIntent.layerId
+            : undefined) ??
+        initialPersisted?.activeRootId);
   const [studioAgentSessionsByRoot, setStudioAgentSessionsByRoot] = useState<
     Readonly<Record<string, SessionId>>
   >(() => initialPersisted?.studioAgentSessionsByRoot ?? {});
   const [studioAgentSessionId, setStudioAgentSessionId] = useState<SessionId | undefined>(() =>
-    initialActiveRootId !== undefined
-      ? (initialPersisted?.studioAgentSessionsByRoot?.[initialActiveRootId] ??
-        initialPersisted?.studioAgentSessionId)
-      : initialPersisted?.studioAgentSessionId,
+    navigationIntent?.kind === 'create-blank-card'
+      ? undefined
+      : initialActiveRootId !== undefined
+        ? (initialPersisted?.studioAgentSessionsByRoot?.[initialActiveRootId] ??
+          initialPersisted?.studioAgentSessionId)
+        : initialPersisted?.studioAgentSessionId,
   );
   const [customFoldersBySection, setCustomFoldersBySection] =
     useState<ExplorerCustomFoldersBySection>(() => ({
@@ -361,6 +399,7 @@ export function PromptLanesBoardWidget({
 
   const filesStoreRef = useRef<WorkspaceFilesStore | null>(null);
   const studioAgentControllerRef = useRef<StudioAgentStore | null>(null);
+  const workspaceGitStoreRef = useRef<WorkspaceGitStore | null>(null);
 
   const filesStore = useMemo(
     () =>
@@ -372,6 +411,9 @@ export function PromptLanesBoardWidget({
         },
         onMediaChanged: () => {
           void studioAgentControllerRef.current?.refreshMediaAssets();
+        },
+        onDiskMutated: () => {
+          void workspaceGitStoreRef.current?.refreshStatus();
         },
       }),
     [rpc, store],
@@ -433,6 +475,10 @@ export function PromptLanesBoardWidget({
           } else {
             void filesStoreRef.current?.refreshTree();
           }
+          void workspaceGitStoreRef.current?.refreshStatus();
+        },
+        onTurnSettled: () => {
+          void workspaceGitStoreRef.current?.refreshStatus();
         },
         onSessionChange: (nextSessionId) => {
           setStudioAgentSessionId(nextSessionId);
@@ -541,6 +587,30 @@ export function PromptLanesBoardWidget({
     };
   }, [filesStore, activeUnitOwnerId]);
 
+  useEffect(() => {
+    const trackedProjectId = onboardingCollapsedProjectIdRef.current;
+    if (trackedProjectId === null) {
+      return;
+    }
+    if (activeUnitOwnerId !== undefined && activeUnitOwnerId !== trackedProjectId) {
+      onboardingCollapsedProjectIdRef.current = null;
+      return;
+    }
+    const unitSnapshot = filesSnap.unitSnapshot;
+    if (unitSnapshot === null || unitSnapshot.ownerId !== trackedProjectId) {
+      return;
+    }
+    if (hasCreatedProjectContentFiles(unitSnapshot.tree)) {
+      onboardingCollapsedProjectIdRef.current = null;
+      setAgenticTreeCollapsed(false);
+    }
+  }, [filesSnap.unitSnapshot, activeUnitOwnerId]);
+
+  const handleToggleAgenticTreeCollapsed = useCallback((): void => {
+    onboardingCollapsedProjectIdRef.current = null;
+    setAgenticTreeCollapsed((prev) => !prev);
+  }, []);
+
   const activeProjectMediaScope = useMemo<ProjectMediaFilterScope>(() => {
     if (studioActiveProjectId === undefined) {
       return {};
@@ -589,6 +659,7 @@ export function PromptLanesBoardWidget({
   const [treeImageGenOpen, setTreeImageGenOpen] = useState(false);
   const [layerPickerMode, setLayerPickerMode] = useState<LayerPickerMode | null>(null);
   const [compilePreviewOpen, setCompilePreviewOpen] = useState(false);
+  const [gitDialogOpen, setGitDialogOpen] = useState(false);
   const [frontendPreviewOverride, setFrontendPreviewOverride] =
     useState<SandboxUiSurfaceDef | null>(null);
   const [frontendPreviewOpen, setFrontendPreviewOpen] = useState(false);
@@ -650,6 +721,7 @@ export function PromptLanesBoardWidget({
         onLayersPersistedRef.current?.(nextRes.value.layers);
       }
       void filesStoreRef.current?.refreshTree();
+      void workspaceGitStoreRef.current?.refreshStatus();
       return true;
     })();
 
@@ -665,6 +737,98 @@ export function PromptLanesBoardWidget({
 
   const flushAutoSaveRef = useRef(flushAutoSave);
   flushAutoSaveRef.current = flushAutoSave;
+
+  const handleBeforeDiskFileMutation = useCallback(async (): Promise<void> => {
+    await flushAutoSaveRef.current();
+  }, []);
+
+  const workspaceGitStore = useMemo(
+    () =>
+      createWorkspaceGitStore({
+        rpc,
+        beforeGitMutation: async () => {
+          await flushAutoSaveRef.current();
+          await filesStoreRef.current?.flushOpenFileSave();
+        },
+        onWorkspaceFilesRestored: ({ snapshot }) => {
+          invalidateWorkspaceAssetDataUriCache();
+          if (snapshot.compiledLayers.length > 0) {
+            store.applyExternalLayerMutations({ mutatedLayers: snapshot.compiledLayers });
+            onLayersPersistedRef.current?.(snapshot.compiledLayers);
+          }
+          void (async () => {
+            await filesStoreRef.current?.reconcileRestoredSnapshot(snapshot);
+            await filesStoreRef.current?.refreshTree();
+          })();
+          onRefreshCatalogRef.current?.();
+          void studioAgentControllerRef.current?.refreshMediaAssets();
+          setStatusNotice(formatFluentMessage(l10nRef.current, 'lanes-studio-git-restored-notice'));
+        },
+      }),
+    [rpc, store],
+  );
+  workspaceGitStoreRef.current = workspaceGitStore;
+
+  useEffect(
+    () => () => {
+      workspaceGitStore.dispose();
+    },
+    [workspaceGitStore],
+  );
+
+  const gitSnap = useSyncExternalStore(
+    workspaceGitStore.subscribe,
+    workspaceGitStore.getSnapshot,
+    workspaceGitStore.getSnapshot,
+  );
+
+  useEffect(() => {
+    const controller = new AbortController();
+    if (activeUnitOwnerId === undefined) {
+      void workspaceGitStore.syncTargetUnit(null, controller.signal);
+    } else {
+      void workspaceGitStore.syncTargetUnit(
+        {
+          scope: activeUnitScope,
+          ownerId: activeUnitOwnerId,
+        },
+        controller.signal,
+      );
+    }
+    return () => {
+      controller.abort();
+    };
+  }, [workspaceGitStore, activeUnitScope, activeUnitOwnerId]);
+
+  const activeStudioSessionId = studioAgentSnapshot.activeSessionId;
+  const turnGitCheckpoints = useMemo<ReadonlyMap<number, StudioTurnGitCheckpoint>>(() => {
+    const map = new Map<number, StudioTurnGitCheckpoint>();
+    if (gitSnap.status?.kind !== 'ready' || activeStudioSessionId === undefined) {
+      return map;
+    }
+    for (const commit of gitSnap.status.recentCommits) {
+      if (
+        commit.snapshotKind === 'ai-turn' &&
+        commit.studioSessionId === activeStudioSessionId &&
+        commit.studioTurn !== undefined &&
+        !map.has(commit.studioTurn)
+      ) {
+        map.set(commit.studioTurn, {
+          commitSha: commit.sha,
+          shortSha: commit.shortSha,
+          ...(commit.preTurnBaseSha !== undefined ? { preTurnBaseSha: commit.preTurnBaseSha } : {}),
+        });
+      }
+    }
+    return map;
+  }, [gitSnap.status, activeStudioSessionId]);
+
+  const handleUndoTurnGitCheckpoint = useCallback(
+    (_turn: number, preTurnBaseSha: string): void => {
+      void workspaceGitStore.restoreToCommit(preTurnBaseSha);
+    },
+    [workspaceGitStore],
+  );
 
   // Debounced 300ms real-time auto-save trigger whenever any persisted layer is dirtied
   useEffect(() => {
@@ -780,6 +944,60 @@ export function PromptLanesBoardWidget({
   const createAndPersistRootLayerRef = useRef(createAndPersistRootLayer);
   createAndPersistRootLayerRef.current = createAndPersistRootLayer;
 
+  const createOnboardingBlankCard = useCallback(async (): Promise<void> => {
+    setActionError(null);
+    setStatusNotice(null);
+    setCreatingItem(true);
+    try {
+      const [flushed, fileFlushed] = await Promise.all([
+        flushAutoSaveRef.current(),
+        filesStore.flushOpenFileSave(),
+      ]);
+      if (!flushed || !fileFlushed) {
+        return;
+      }
+      const defaultTitle = formatFluentMessage(
+        l10nRef.current,
+        'lanes-onboarding-blank-card-default-name',
+      );
+      const res = await rpc.call('workspace/createUnit', {
+        scope: 'project',
+        title: defaultTitle,
+        template: 'blank',
+      });
+      if (!res.ok) {
+        if (res.error.code === 'UNKNOWN') {
+          const fallback = await createAndPersistRootLayerRef.current(
+            'vrecipe',
+            undefined,
+            defaultTitle,
+          );
+          if (fallback !== null) {
+            onboardingCollapsedProjectIdRef.current = fallback.id;
+            studioAgentController.startNewConversation();
+            setComposerFocusNonce((prev) => prev + 1);
+          }
+          return;
+        }
+        setActionError(res.error.message);
+        return;
+      }
+      const createdLayer = res.value.layer;
+      onboardingCollapsedProjectIdRef.current = createdLayer.id;
+      store.applyCreatedRootLayer(createdLayer);
+      onLayersPersistedRef.current?.([createdLayer]);
+      onSavedLayer?.(createdLayer);
+      studioAgentController.startNewConversation();
+      setComposerFocusNonce((prev) => prev + 1);
+      void studioAgentController.refreshMediaAssets();
+    } finally {
+      setCreatingItem(false);
+    }
+  }, [rpc, store, filesStore, studioAgentController, onSavedLayer]);
+
+  const createOnboardingBlankCardRef = useRef(createOnboardingBlankCard);
+  createOnboardingBlankCardRef.current = createOnboardingBlankCard;
+
   const handleConfirmCreateTemplateProject = useCallback(
     async (input: {
       readonly title: string;
@@ -853,6 +1071,23 @@ export function PromptLanesBoardWidget({
             store.startCreateNewLayer({ kind: 'vrecipe' });
             appliedIntentKeyRef.current = intentKey;
             hydratedRef.current = true;
+            return;
+          case 'create-blank-card':
+            appliedIntentKeyRef.current = intentKey;
+            hydratedRef.current = true;
+            setStudioViewMode('agentic');
+            setAgenticTreeCollapsed(true);
+            setPendingComposerInject(undefined);
+            studioAgentController.startNewConversation();
+            setComposerFocusNonce((prev) => prev + 1);
+            void createOnboardingBlankCardRef.current();
+            return;
+          case 'open-template-picker':
+            appliedIntentKeyRef.current = intentKey;
+            hydratedRef.current = true;
+            setStudioViewMode('agentic');
+            setTemplateTargetFolder(undefined);
+            setTemplateDialogOpen(true);
             return;
           case 'edit-layer':
             if (layers.length > 0 && store.openLayerForEditing(navigationIntent.layerId)) {
@@ -943,6 +1178,7 @@ export function PromptLanesBoardWidget({
     initialRecipeId,
     intentKey,
     store,
+    studioAgentController,
   ]);
 
   // Persist workspace selection to localStorage so browser F5 refresh restores active work/focus,
@@ -1934,6 +2170,33 @@ export function PromptLanesBoardWidget({
     }
   };
 
+  const openTextFile = filesSnap.openFile.kind === 'text' ? filesSnap.openFile : undefined;
+  const unifiedAutoSaveStatus: AutoSaveStatus =
+    state.autoSaveStatus === 'error' || openTextFile?.saveStatus === 'error'
+      ? 'error'
+      : state.autoSaveStatus === 'saving' || openTextFile?.saveStatus === 'saving'
+        ? 'saving'
+        : 'saved';
+  const unifiedHasPendingDirty = state.dirtyLayerIds.length > 0 || (openTextFile?.dirty ?? false);
+  const unifiedAutoSaveError = state.autoSaveError ?? openTextFile?.saveError;
+
+  const countFiles = (nodes: readonly WorkspaceEntryNode[]): number => {
+    let total = 0;
+    for (const node of nodes) {
+      total += node.kind === 'file' ? 1 : countFiles(node.children);
+    }
+    return total;
+  };
+  const projectFileCount = countFiles(filesSnap.unitSnapshot?.tree ?? []);
+
+  const unitDiagnostics = filesSnap.unitSnapshot?.diagnostics ?? [];
+  const diagnosticCount =
+    unitDiagnostics.length +
+    (state.foldError !== undefined ? 1 : 0) +
+    (state.gateRejection !== undefined ? 1 : 0);
+  const hasDiagnosticError =
+    state.foldError !== undefined || unitDiagnostics.some((diag) => diag.severity === 'error');
+
   return (
     <div
       className="relative flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-surface-canvas"
@@ -1962,7 +2225,6 @@ export function PromptLanesBoardWidget({
         onUpdateTitle={(title) => store.updateDraftMeta({ title })}
         onUpdateKind={(kind) => store.updateDraftMeta({ kind })}
         onSelectOpeningId={setSelectedOpeningId}
-        onOpenCompilePreview={() => setCompilePreviewOpen(true)}
         hasSandboxUi={state.folded.sandboxUi !== undefined}
         onOpenFrontendPreview={() => {
           setFrontendPreviewOverride(null);
@@ -2049,8 +2311,12 @@ export function PromptLanesBoardWidget({
           projectMediaAssets={projectMediaAssets}
           layerTitles={layerTitles}
           treeCollapsed={agenticTreeCollapsed}
+          composerFocusNonce={composerFocusNonce}
           {...(pendingComposerInject !== undefined ? { pendingComposerInject } : {})}
-          onToggleTreeCollapsed={() => setAgenticTreeCollapsed((prev) => !prev)}
+          turnGitCheckpoints={turnGitCheckpoints}
+          onUndoTurnGitCheckpoint={handleUndoTurnGitCheckpoint}
+          onOpenGitHistory={() => setGitDialogOpen(true)}
+          onToggleTreeCollapsed={handleToggleAgenticTreeCollapsed}
           onSelectProject={handleOpenLayer}
           onOpenModuleLibrary={() => openCatalogPopover('library')}
           onOpenImageGen={() => setTreeImageGenOpen(true)}
@@ -2059,6 +2325,7 @@ export function PromptLanesBoardWidget({
           onOpenFileInIde={handleOpenFileInIde}
           onNavigateToMention={handleNavigateToMention}
           onInjectPrompt={handleInjectStudioPrompt}
+          onBeforeDiskFileMutation={handleBeforeDiskFileMutation}
           onOpenSettings={() => openSettings('models')}
         />
       ) : (
@@ -2114,6 +2381,7 @@ export function PromptLanesBoardWidget({
               {engineeringNavMode === 'files' ? (
                 <WorkspaceFileTreePane
                   filesStore={filesStore}
+                  onBeforeDeleteEntry={handleBeforeDiskFileMutation}
                   onOpenImageGen={() => setTreeImageGenOpen(true)}
                   onReferenceInAiChat={handleReferenceInAiChat}
                 />
@@ -2229,9 +2497,6 @@ export function PromptLanesBoardWidget({
               <WorkspaceFileEditorPane
                 filesStore={filesStore}
                 folded={state.folded}
-                {...(studioActiveProjectId !== undefined
-                  ? { projectId: studioActiveProjectId }
-                  : {})}
                 projectTitle={activeWorkDisplayTitle}
                 onOpenFullFrontendPreview={handleOpenFullFrontendPreview}
                 onReferenceInAiChat={handleReferenceInAiChat}
@@ -2253,6 +2518,9 @@ export function PromptLanesBoardWidget({
               focusedLayer={focusedBaseLayer ?? focusedEditableLayer}
               layerTitles={layerTitles}
               {...(pendingComposerInject !== undefined ? { pendingComposerInject } : {})}
+              turnGitCheckpoints={turnGitCheckpoints}
+              onUndoTurnGitCheckpoint={handleUndoTurnGitCheckpoint}
+              onOpenGitHistory={() => setGitDialogOpen(true)}
               onFocusLayer={(layerId) => {
                 store.openLayerForEditing(layerId);
               }}
@@ -2268,22 +2536,24 @@ export function PromptLanesBoardWidget({
         </div>
       )}
 
-      {/* ⑤ Unified 32px Studio Bottom Function Bar (panel toggles + live auto-save + prefix token telemetry) */}
+      {/* ⑤ Unified 3-Zone 32px Studio Bottom Bar (dock toggles + calm status telemetry + context summary) */}
       <StudioBottomBar
         studioViewMode={studioViewMode}
-        explorerOpen={explorerOpen}
         stackWorkbenchOpen={stackWorkbenchOpen}
         agenticTreeOpen={!agenticTreeCollapsed}
+        projectFileCount={projectFileCount}
         studioAgentOpen={studioAgentOpen}
         studioAgentBusy={studioAgentBusy}
-        autoSaveStatus={state.autoSaveStatus}
-        hasPendingDirty={state.dirtyLayerIds.length > 0}
-        {...(state.autoSaveError !== undefined ? { autoSaveError: state.autoSaveError } : {})}
+        autoSaveStatus={unifiedAutoSaveStatus}
+        hasPendingDirty={unifiedHasPendingDirty}
+        {...(unifiedAutoSaveError !== undefined ? { autoSaveError: unifiedAutoSaveError } : {})}
+        gitStatus={gitSnap.status}
+        diagnosticCount={diagnosticCount}
+        hasDiagnosticError={hasDiagnosticError}
         totalLayerCount={state.totalLayerCount}
         estimatedPrefixTokens={state.estimatedPrefixTokens}
-        onToggleExplorer={() => handleCatalogOpenChange(!explorerOpen)}
         onToggleStackWorkbench={() => setStackWorkbenchOpen((prev) => !prev)}
-        onToggleAgenticTree={() => setAgenticTreeCollapsed((prev) => !prev)}
+        onToggleAgenticTree={handleToggleAgenticTreeCollapsed}
         onToggleStudioAgent={() => {
           setStudioAgentOpen((prev) => {
             if (prev) {
@@ -2293,8 +2563,9 @@ export function PromptLanesBoardWidget({
           });
         }}
         onRetryAutoSave={() => {
-          void flushAutoSave();
+          void Promise.all([flushAutoSave(), filesStore.flushOpenFileSave()]);
         }}
+        onOpenWorkspaceGit={() => setGitDialogOpen(true)}
         onOpenCompilePreview={() => setCompilePreviewOpen(true)}
       />
 
@@ -2329,6 +2600,7 @@ export function PromptLanesBoardWidget({
           }
           void filesStore.refreshTree();
           void studioAgentController.refreshMediaAssets();
+          void workspaceGitStore.refreshStatus();
         }}
         onGenerated={() => {
           setTreeImageGenOpen(false);
@@ -2394,7 +2666,6 @@ export function PromptLanesBoardWidget({
           ? { surface: activeFrontendPreviewSurface }
           : {})}
         folded={state.folded}
-        {...(studioActiveProjectId !== undefined ? { projectId: studioActiveProjectId } : {})}
         targetLabel={activeWorkDisplayTitle}
         onJumpToEditor={handleJumpToEditSandboxUi}
       />
@@ -2415,6 +2686,14 @@ export function PromptLanesBoardWidget({
           }
         }}
         onSubmit={handleSaveModuleSubmit}
+      />
+
+      {/* Progressive Dual-Layer Workspace Git Version Control Dialog */}
+      <WorkspaceGitDialog
+        open={gitDialogOpen}
+        onOpenChange={setGitDialogOpen}
+        store={workspaceGitStore}
+        projectTitle={activeWorkDisplayTitle}
       />
 
       {/* Save As Copy Dialog */}

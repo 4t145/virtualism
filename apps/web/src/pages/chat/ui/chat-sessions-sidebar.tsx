@@ -1,6 +1,6 @@
 import type { SessionSummary } from '@deepseek-ai/dsh-api-remotes/client';
 import { useLocalization } from '@fluent/react';
-import type { SessionCatalogMeta, SessionId } from '@virtualism/shared';
+import { assertNever, type SessionCatalogMeta, type SessionId } from '@virtualism/shared';
 import {
   Archive,
   ArchiveRestore,
@@ -22,7 +22,16 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { type CSSProperties, type FormEvent, useEffect, useMemo, useState } from 'react';
+import {
+  type CSSProperties,
+  type FormEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { formatFluentAttribute, formatFluentMessage } from '../../../shared/i18n.ts';
 import {
   Badge,
@@ -45,6 +54,17 @@ import {
   type SessionFilterTab,
   type SessionGroupingMode,
 } from '../model/session-catalog.ts';
+import {
+  classifySidebarShortcut,
+  isKeyboardEventInEditableContext,
+  isModalDialogOpen,
+  resolveAdjacentSessionId,
+} from '../model/session-shortcuts.ts';
+
+export interface SidebarRenameRequest {
+  readonly nonce: number;
+  readonly sessionId: SessionId;
+}
 
 export interface ChatSessionsSidebarProps {
   readonly sessions: readonly SessionSummary[];
@@ -52,6 +72,8 @@ export interface ChatSessionsSidebarProps {
   readonly layerTitleById: ReadonlyMap<string, string>;
   readonly activeSessionId?: SessionId;
   readonly loadingSessions: boolean;
+  readonly focusSearchNonce?: number;
+  readonly renameRequest?: SidebarRenameRequest;
   readonly onSelectSession: (sessionId: SessionId) => void;
   readonly onNewStory: () => void;
   readonly onRefresh: () => void;
@@ -72,9 +94,12 @@ interface FloatingSessionMenuState {
   readonly left: number;
 }
 
-const MENU_WIDTH_PX = 184;
+const MENU_WIDTH_PX = 208;
 const MENU_ESTIMATED_HEIGHT_PX = 236;
 const VIEWPORT_PADDING_PX = 8;
+
+const MENU_KBD_CLASS =
+  'ml-auto shrink-0 rounded border border-border-subtle bg-surface-canvas px-1 py-0.5 font-mono text-[10px] leading-none text-fg-muted';
 
 function computeFloatingMenuPosition(trigger: HTMLElement): {
   readonly top: number;
@@ -120,6 +145,8 @@ export function ChatSessionsSidebar({
   layerTitleById,
   activeSessionId,
   loadingSessions,
+  focusSearchNonce,
+  renameRequest,
   onSelectSession,
   onNewStory,
   onRefresh,
@@ -135,6 +162,9 @@ export function ChatSessionsSidebar({
   const [collapsedClusters, setCollapsedClusters] = useState<ReadonlySet<string>>(() => new Set());
   const [openMenu, setOpenMenu] = useState<FloatingSessionMenuState | null>(null);
 
+  const [focusedSessionId, setFocusedSessionId] = useState<SessionId | undefined>(activeSessionId);
+  const [hoveredSessionId, setHoveredSessionId] = useState<SessionId | undefined>(undefined);
+
   const [renameTarget, setRenameTarget] = useState<ProjectedSessionItem | null>(null);
   const [draftTitle, setDraftTitle] = useState('');
   const [savingRename, setSavingRename] = useState(false);
@@ -142,6 +172,13 @@ export function ChatSessionsSidebar({
   const [clusterTarget, setClusterTarget] = useState<ProjectedSessionItem | null>(null);
   const [draftCluster, setDraftCluster] = useState('');
   const [savingCluster, setSavingCluster] = useState(false);
+
+  const sidebarRef = useRef<HTMLElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const rowButtonRefs = useRef<Map<SessionId, HTMLButtonElement>>(new Map());
+  const pendingFocusSessionIdRef = useRef<SessionId | null>(null);
+  const lastFocusSearchNonceRef = useRef(0);
+  const lastRenameRequestNonceRef = useRef(0);
 
   const labels = useMemo(
     () => ({
@@ -163,9 +200,32 @@ export function ChatSessionsSidebar({
         filterTab,
         groupingMode,
         searchQuery,
+        ...(activeSessionId !== undefined ? { activeSessionId } : {}),
       }),
-    [sessions, catalogMetaById, layerTitleById, labels, filterTab, groupingMode, searchQuery],
+    [
+      sessions,
+      catalogMetaById,
+      layerTitleById,
+      labels,
+      filterTab,
+      groupingMode,
+      searchQuery,
+      activeSessionId,
+    ],
   );
+
+  const orderedVisibleItems = useMemo<readonly ProjectedSessionItem[]>(() => {
+    if (groupingMode === 'timeline') {
+      return view.visibleItems;
+    }
+    const items: ProjectedSessionItem[] = [];
+    for (const group of view.groups) {
+      if (!collapsedClusters.has(group.clusterKey)) {
+        items.push(...group.items);
+      }
+    }
+    return items;
+  }, [groupingMode, view.visibleItems, view.groups, collapsedClusters]);
 
   const itemById = useMemo(() => {
     const map = new Map<SessionId, ProjectedSessionItem>();
@@ -176,6 +236,97 @@ export function ChatSessionsSidebar({
   }, [view.visibleItems]);
 
   const activeMenuItem = openMenu !== null ? itemById.get(openMenu.sessionId) : undefined;
+
+  // Keep focusedSessionId aligned with visible rows and fulfill post-archive/delete focus handoffs.
+  useEffect(() => {
+    const pendingId = pendingFocusSessionIdRef.current;
+    if (pendingId !== null) {
+      const btn = rowButtonRefs.current.get(pendingId);
+      if (btn !== undefined) {
+        pendingFocusSessionIdRef.current = null;
+        btn.focus();
+      } else if (orderedVisibleItems.length === 0) {
+        pendingFocusSessionIdRef.current = null;
+      }
+    }
+
+    setFocusedSessionId((prev) => {
+      if (prev !== undefined && orderedVisibleItems.some((item) => item.sessionId === prev)) {
+        return prev;
+      }
+      if (
+        activeSessionId !== undefined &&
+        orderedVisibleItems.some((item) => item.sessionId === activeSessionId)
+      ) {
+        return activeSessionId;
+      }
+      return orderedVisibleItems[0]?.sessionId;
+    });
+  }, [orderedVisibleItems, activeSessionId]);
+
+  // Honor parent-triggered search focus (`/` or `Mod+K`) even when the sidebar just opened.
+  useEffect(() => {
+    if (focusSearchNonce !== undefined && focusSearchNonce > lastFocusSearchNonceRef.current) {
+      lastFocusSearchNonceRef.current = focusSearchNonce;
+      searchInputRef.current?.focus();
+      searchInputRef.current?.select();
+    }
+  }, [focusSearchNonce]);
+
+  const openRenameDialog = useCallback((item: ProjectedSessionItem): void => {
+    setOpenMenu(null);
+    setRenameTarget(item);
+    setDraftTitle(item.meta?.customTitle ?? item.title);
+  }, []);
+
+  const openClusterDialog = useCallback((item: ProjectedSessionItem): void => {
+    setOpenMenu(null);
+    setClusterTarget(item);
+    setDraftCluster(item.meta?.clusterLabel ?? '');
+  }, []);
+
+  // Honor parent-triggered rename requests (`F2` when sidebar was closed or focus was on stage).
+  useEffect(() => {
+    if (renameRequest === undefined || renameRequest.nonce <= lastRenameRequestNonceRef.current) {
+      return;
+    }
+    lastRenameRequestNonceRef.current = renameRequest.nonce;
+    const direct =
+      itemById.get(renameRequest.sessionId) ??
+      view.visibleItems.find((item) => item.lineageSessionIds.includes(renameRequest.sessionId));
+    if (direct !== undefined) {
+      openRenameDialog(direct);
+      return;
+    }
+    const targetArchived = catalogMetaById[renameRequest.sessionId]?.archived === true;
+    const fallbackView = projectSessionCatalog({
+      sessions,
+      catalogMetaById,
+      layerTitleById,
+      labels,
+      filterTab: targetArchived ? 'archived' : 'active',
+      groupingMode: 'timeline',
+      searchQuery: '',
+      activeSessionId: renameRequest.sessionId,
+    });
+    const fallback = fallbackView.visibleItems.find(
+      (item) =>
+        item.sessionId === renameRequest.sessionId ||
+        item.lineageSessionIds.includes(renameRequest.sessionId),
+    );
+    if (fallback !== undefined) {
+      openRenameDialog(fallback);
+    }
+  }, [
+    renameRequest,
+    itemById,
+    view.visibleItems,
+    sessions,
+    catalogMetaById,
+    layerTitleById,
+    labels,
+    openRenameDialog,
+  ]);
 
   useEffect(() => {
     if (openMenu === null) {
@@ -207,6 +358,220 @@ export function ChatSessionsSidebar({
     };
   }, [openMenu, itemById]);
 
+  const handleToggleArchive = useCallback(
+    (item: ProjectedSessionItem): void => {
+      setOpenMenu(null);
+      const nextArchived = !item.archived;
+      const leavesCurrentTab =
+        (nextArchived && filterTab !== 'archived') || (!nextArchived && filterTab === 'archived');
+
+      if (leavesCurrentTab) {
+        const adjacentId = resolveAdjacentSessionId(orderedVisibleItems, item.sessionId);
+        setFocusedSessionId(adjacentId);
+        pendingFocusSessionIdRef.current = adjacentId ?? null;
+        if (adjacentId !== undefined) {
+          rowButtonRefs.current.get(adjacentId)?.focus();
+        }
+        const isArchivingActiveSession =
+          nextArchived &&
+          activeSessionId !== undefined &&
+          (item.sessionId === activeSessionId || item.lineageSessionIds.includes(activeSessionId));
+        if (isArchivingActiveSession) {
+          if (adjacentId !== undefined) {
+            onSelectSession(adjacentId);
+          } else {
+            onNewStory();
+          }
+        }
+      }
+
+      void onUpdateCatalogMeta(item.sessionId, { archived: nextArchived });
+    },
+    [
+      filterTab,
+      orderedVisibleItems,
+      activeSessionId,
+      onSelectSession,
+      onNewStory,
+      onUpdateCatalogMeta,
+    ],
+  );
+
+  const handleToggleBookmark = useCallback(
+    (item: ProjectedSessionItem): void => {
+      setOpenMenu(null);
+      const nextBookmarked = !item.bookmarked;
+      if (!nextBookmarked && filterTab === 'bookmarked') {
+        const adjacentId = resolveAdjacentSessionId(orderedVisibleItems, item.sessionId);
+        setFocusedSessionId(adjacentId);
+        pendingFocusSessionIdRef.current = adjacentId ?? null;
+        if (adjacentId !== undefined) {
+          rowButtonRefs.current.get(adjacentId)?.focus();
+        }
+      }
+      void onUpdateCatalogMeta(item.sessionId, { bookmarked: nextBookmarked });
+    },
+    [filterTab, orderedVisibleItems, onUpdateCatalogMeta],
+  );
+
+  const handleDeleteItem = useCallback(
+    (item: ProjectedSessionItem): void => {
+      setOpenMenu(null);
+      const adjacentId = resolveAdjacentSessionId(orderedVisibleItems, item.sessionId);
+      setFocusedSessionId(adjacentId);
+      pendingFocusSessionIdRef.current = adjacentId ?? null;
+      if (adjacentId !== undefined) {
+        rowButtonRefs.current.get(adjacentId)?.focus();
+      }
+      void onDeleteSessions(item.lineageSessionIds);
+    },
+    [orderedVisibleItems, onDeleteSessions],
+  );
+
+  const resolveKeyboardTargetItem = useCallback((): ProjectedSessionItem | undefined => {
+    const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+    const focusedRowEl =
+      activeEl instanceof Element ? activeEl.closest('[data-session-row]') : null;
+    const activeRowAttr = focusedRowEl?.getAttribute('data-session-row');
+    if (activeRowAttr !== null && activeRowAttr !== undefined) {
+      const fromActiveRow = orderedVisibleItems.find((item) => item.sessionId === activeRowAttr);
+      if (fromActiveRow !== undefined) {
+        return fromActiveRow;
+      }
+    }
+
+    if (hoveredSessionId !== undefined) {
+      const fromHover = orderedVisibleItems.find((item) => item.sessionId === hoveredSessionId);
+      if (fromHover !== undefined) {
+        return fromHover;
+      }
+    }
+
+    if (focusedSessionId !== undefined) {
+      const fromFocused = orderedVisibleItems.find((item) => item.sessionId === focusedSessionId);
+      if (fromFocused !== undefined) {
+        return fromFocused;
+      }
+    }
+
+    if (activeSessionId !== undefined) {
+      const fromActive = orderedVisibleItems.find((item) => item.sessionId === activeSessionId);
+      if (fromActive !== undefined) {
+        return fromActive;
+      }
+    }
+
+    return orderedVisibleItems[0];
+  }, [orderedVisibleItems, hoveredSessionId, focusedSessionId, activeSessionId]);
+
+  const dispatchSidebarShortcut = useCallback(
+    (event: KeyboardEvent | ReactKeyboardEvent): void => {
+      if (
+        event.defaultPrevented ||
+        renameTarget !== null ||
+        clusterTarget !== null ||
+        isModalDialogOpen()
+      ) {
+        return;
+      }
+      if (isKeyboardEventInEditableContext(event.target)) {
+        return;
+      }
+
+      const action = classifySidebarShortcut(event);
+      if (action === null) {
+        return;
+      }
+
+      const target = resolveKeyboardTargetItem();
+      if (target === undefined) {
+        return;
+      }
+
+      event.preventDefault();
+
+      switch (action.kind) {
+        case 'navigate': {
+          const currentIndex = orderedVisibleItems.findIndex(
+            (item) => item.sessionId === target.sessionId,
+          );
+          const nextIndex =
+            currentIndex < 0
+              ? action.delta > 0
+                ? 0
+                : orderedVisibleItems.length - 1
+              : Math.max(0, Math.min(orderedVisibleItems.length - 1, currentIndex + action.delta));
+          const nextItem = orderedVisibleItems[nextIndex];
+          if (nextItem !== undefined) {
+            setFocusedSessionId(nextItem.sessionId);
+            rowButtonRefs.current.get(nextItem.sessionId)?.focus();
+          }
+          break;
+        }
+        case 'rename':
+          openRenameDialog(target);
+          break;
+        case 'toggle-archive':
+          handleToggleArchive(target);
+          break;
+        case 'toggle-pin':
+          setOpenMenu(null);
+          void onUpdateCatalogMeta(target.sessionId, { pinned: !target.pinned });
+          break;
+        case 'toggle-bookmark':
+          handleToggleBookmark(target);
+          break;
+        case 'open-cluster':
+          openClusterDialog(target);
+          break;
+        case 'delete':
+          handleDeleteItem(target);
+          break;
+        default:
+          assertNever(action);
+      }
+    },
+    [
+      renameTarget,
+      clusterTarget,
+      resolveKeyboardTargetItem,
+      orderedVisibleItems,
+      openRenameDialog,
+      handleToggleArchive,
+      onUpdateCatalogMeta,
+      handleToggleBookmark,
+      openClusterDialog,
+      handleDeleteItem,
+    ],
+  );
+
+  // Support keyboard triage when hovering a row or dispatching window-level keys while a row has focus.
+  useEffect(() => {
+    const handleWindowKeyDown = (event: KeyboardEvent): void => {
+      if (event.defaultPrevented) {
+        return;
+      }
+      const sidebarEl = sidebarRef.current;
+      if (sidebarEl === null) {
+        return;
+      }
+      if (event.target instanceof Node && sidebarEl.contains(event.target)) {
+        return;
+      }
+      const focusInsideSidebar =
+        document.activeElement instanceof Node && sidebarEl.contains(document.activeElement);
+      if (!focusInsideSidebar && hoveredSessionId === undefined) {
+        return;
+      }
+      dispatchSidebarShortcut(event);
+    };
+
+    window.addEventListener('keydown', handleWindowKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleWindowKeyDown);
+    };
+  }, [hoveredSessionId, dispatchSidebarShortcut]);
+
   const toggleClusterCollapse = (clusterKey: string): void => {
     setCollapsedClusters((prev) => {
       const next = new Set(prev);
@@ -227,18 +592,6 @@ export function ChatSessionsSidebar({
       const pos = computeFloatingMenuPosition(trigger);
       return { sessionId, top: pos.top, left: pos.left };
     });
-  };
-
-  const openRenameDialog = (item: ProjectedSessionItem): void => {
-    setOpenMenu(null);
-    setRenameTarget(item);
-    setDraftTitle(item.meta?.customTitle ?? item.title);
-  };
-
-  const openClusterDialog = (item: ProjectedSessionItem): void => {
-    setOpenMenu(null);
-    setClusterTarget(item);
-    setDraftCluster(item.meta?.clusterLabel ?? '');
   };
 
   const handleRenameSubmit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
@@ -318,7 +671,10 @@ export function ChatSessionsSidebar({
   };
 
   const renderSessionRow = (item: ProjectedSessionItem, showClusterHint: boolean) => {
-    const selected = item.sessionId === activeSessionId;
+    const selected =
+      activeSessionId !== undefined &&
+      (item.sessionId === activeSessionId || item.lineageSessionIds.includes(activeSessionId));
+    const focused = focusedSessionId === item.sessionId;
     const menuOpen = openMenu?.sessionId === item.sessionId;
 
     return (
@@ -326,6 +682,12 @@ export function ChatSessionsSidebar({
         key={item.sessionId}
         data-session-row={item.sessionId}
         data-session-active={selected ? 'true' : 'false'}
+        data-session-focused={focused ? 'true' : 'false'}
+        data-session-branch-count={item.branchCount}
+        onMouseEnter={() => setHoveredSessionId(item.sessionId)}
+        onMouseLeave={() =>
+          setHoveredSessionId((prev) => (prev === item.sessionId ? undefined : prev))
+        }
         className="list-none"
       >
         <div
@@ -338,8 +700,20 @@ export function ChatSessionsSidebar({
         >
           <button
             type="button"
+            ref={(el) => {
+              if (el !== null) {
+                rowButtonRefs.current.set(item.sessionId, el);
+              } else {
+                rowButtonRefs.current.delete(item.sessionId);
+              }
+            }}
+            data-session-row-button={item.sessionId}
             aria-current={selected ? 'true' : undefined}
-            onClick={() => onSelectSession(item.sessionId)}
+            onFocus={() => setFocusedSessionId(item.sessionId)}
+            onClick={() => {
+              setFocusedSessionId(item.sessionId);
+              onSelectSession(item.sessionId);
+            }}
             className="flex min-w-0 flex-1 flex-col gap-0.5 rounded-lg px-2 py-1.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer"
           >
             <span className="flex min-w-0 items-center gap-1.5">
@@ -386,6 +760,7 @@ export function ChatSessionsSidebar({
                 })}
                 onClick={(event) => {
                   event.stopPropagation();
+                  setFocusedSessionId(item.sessionId);
                   handleToggleRowMenu(item.sessionId, event.currentTarget);
                 }}
                 className={cn(
@@ -436,7 +811,9 @@ export function ChatSessionsSidebar({
 
   return (
     <aside
+      ref={sidebarRef}
       data-chat-sessions-sidebar="true"
+      onKeyDown={dispatchSidebarShortcut}
       className="flex h-full w-72 shrink-0 flex-col border-r border-border-subtle bg-surface-panel"
     >
       {/* Header */}
@@ -494,14 +871,32 @@ export function ChatSessionsSidebar({
             aria-hidden="true"
           />
           <Input
+            ref={searchInputRef}
             data-sessions-search="true"
+            data-sessions-search-input="true"
             value={searchQuery}
             onChange={(event) => setSearchQuery(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape') {
+                event.preventDefault();
+                if (searchQuery.length > 0) {
+                  setSearchQuery('');
+                } else {
+                  event.currentTarget.blur();
+                }
+              } else if (event.key === 'ArrowDown' && orderedVisibleItems[0] !== undefined) {
+                event.preventDefault();
+                const firstItem = orderedVisibleItems[0];
+                setFocusedSessionId(firstItem.sessionId);
+                rowButtonRefs.current.get(firstItem.sessionId)?.focus();
+              }
+            }}
             placeholder={formatFluentAttribute(l10n, 'chat-sessions-search', 'placeholder')}
             aria-label={formatFluentAttribute(l10n, 'chat-sessions-search', 'aria-label')}
+            title={formatFluentAttribute(l10n, 'chat-sessions-search', 'title')}
             className="h-8 pl-8 pr-7 text-xs"
           />
-          {searchQuery.length > 0 && (
+          {searchQuery.length > 0 ? (
             <button
               type="button"
               aria-label={formatFluentAttribute(l10n, 'chat-sessions-search-clear', 'aria-label')}
@@ -510,6 +905,13 @@ export function ChatSessionsSidebar({
             >
               <X className="h-3 w-3" aria-hidden="true" />
             </button>
+          ) : (
+            <kbd
+              data-session-shortcut="search"
+              className="pointer-events-none absolute right-2 rounded border border-border-subtle bg-surface-canvas px-1 py-0.5 font-mono text-[10px] leading-none text-fg-muted"
+            >
+              {formatFluentMessage(l10n, 'chat-sessions-shortcut-search')}
+            </kbd>
           )}
         </div>
 
@@ -557,7 +959,7 @@ export function ChatSessionsSidebar({
             <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
             <span>
               {formatFluentMessage(l10n, 'chat-sessions-clear-archived', {
-                count: view.archivedSessionIds.length,
+                count: view.counts.archivedCount,
               })}
             </span>
           </Button>
@@ -632,7 +1034,7 @@ export function ChatSessionsSidebar({
           role="menu"
           data-session-menu={activeMenuItem.sessionId}
           style={menuStyle}
-          className="fixed z-50 w-46 rounded-lg border border-border-strong bg-surface-elevated p-1 text-xs shadow-lg"
+          className="fixed z-50 w-52 rounded-lg border border-border-strong bg-surface-elevated p-1 text-xs shadow-lg"
         >
           <button
             type="button"
@@ -652,12 +1054,15 @@ export function ChatSessionsSidebar({
             ) : (
               <Pin className="h-3.5 w-3.5 shrink-0 text-fg-secondary" aria-hidden="true" />
             )}
-            <span className="truncate">
+            <span className="min-w-0 flex-1 truncate">
               {formatFluentMessage(
                 l10n,
                 activeMenuItem.pinned ? 'chat-sessions-action-unpin' : 'chat-sessions-action-pin',
               )}
             </span>
+            <kbd data-session-shortcut="pin" className={MENU_KBD_CLASS}>
+              {formatFluentMessage(l10n, 'chat-sessions-shortcut-pin')}
+            </kbd>
           </button>
 
           <button
@@ -666,10 +1071,7 @@ export function ChatSessionsSidebar({
             data-session-action="bookmark"
             onClick={(event) => {
               event.stopPropagation();
-              setOpenMenu(null);
-              void onUpdateCatalogMeta(activeMenuItem.sessionId, {
-                bookmarked: !activeMenuItem.bookmarked,
-              });
+              handleToggleBookmark(activeMenuItem);
             }}
             className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-fg-primary transition-colors hover:bg-surface-panel cursor-pointer"
           >
@@ -680,7 +1082,7 @@ export function ChatSessionsSidebar({
               )}
               aria-hidden="true"
             />
-            <span className="truncate">
+            <span className="min-w-0 flex-1 truncate">
               {formatFluentMessage(
                 l10n,
                 activeMenuItem.bookmarked
@@ -688,6 +1090,9 @@ export function ChatSessionsSidebar({
                   : 'chat-sessions-action-bookmark',
               )}
             </span>
+            <kbd data-session-shortcut="bookmark" className={MENU_KBD_CLASS}>
+              {formatFluentMessage(l10n, 'chat-sessions-shortcut-bookmark')}
+            </kbd>
           </button>
 
           <button
@@ -701,9 +1106,12 @@ export function ChatSessionsSidebar({
             className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-fg-primary transition-colors hover:bg-surface-panel cursor-pointer"
           >
             <Pencil className="h-3.5 w-3.5 shrink-0 text-fg-secondary" aria-hidden="true" />
-            <span className="truncate">
+            <span className="min-w-0 flex-1 truncate">
               {formatFluentMessage(l10n, 'chat-sessions-action-rename')}
             </span>
+            <kbd data-session-shortcut="rename" className={MENU_KBD_CLASS}>
+              {formatFluentMessage(l10n, 'chat-sessions-shortcut-rename')}
+            </kbd>
           </button>
 
           <button
@@ -717,9 +1125,12 @@ export function ChatSessionsSidebar({
             className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-fg-primary transition-colors hover:bg-surface-panel cursor-pointer"
           >
             <FolderInput className="h-3.5 w-3.5 shrink-0 text-fg-secondary" aria-hidden="true" />
-            <span className="truncate">
+            <span className="min-w-0 flex-1 truncate">
               {formatFluentMessage(l10n, 'chat-sessions-action-cluster')}
             </span>
+            <kbd data-session-shortcut="cluster" className={MENU_KBD_CLASS}>
+              {formatFluentMessage(l10n, 'chat-sessions-shortcut-cluster')}
+            </kbd>
           </button>
 
           <button
@@ -728,10 +1139,7 @@ export function ChatSessionsSidebar({
             data-session-action="archive"
             onClick={(event) => {
               event.stopPropagation();
-              setOpenMenu(null);
-              void onUpdateCatalogMeta(activeMenuItem.sessionId, {
-                archived: !activeMenuItem.archived,
-              });
+              handleToggleArchive(activeMenuItem);
             }}
             className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-fg-primary transition-colors hover:bg-surface-panel cursor-pointer"
           >
@@ -743,7 +1151,7 @@ export function ChatSessionsSidebar({
             ) : (
               <Archive className="h-3.5 w-3.5 shrink-0 text-fg-secondary" aria-hidden="true" />
             )}
-            <span className="truncate">
+            <span className="min-w-0 flex-1 truncate">
               {formatFluentMessage(
                 l10n,
                 activeMenuItem.archived
@@ -751,6 +1159,9 @@ export function ChatSessionsSidebar({
                   : 'chat-sessions-action-archive',
               )}
             </span>
+            <kbd data-session-shortcut="archive" className={MENU_KBD_CLASS}>
+              {formatFluentMessage(l10n, 'chat-sessions-shortcut-archive')}
+            </kbd>
           </button>
 
           <div className="my-1 border-t border-border-subtle" />
@@ -761,15 +1172,17 @@ export function ChatSessionsSidebar({
             data-session-action="delete"
             onClick={(event) => {
               event.stopPropagation();
-              setOpenMenu(null);
-              void onDeleteSessions([activeMenuItem.sessionId]);
+              handleDeleteItem(activeMenuItem);
             }}
             className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-status-danger transition-colors hover:bg-status-danger/10 cursor-pointer"
           >
             <Trash2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span className="truncate">
+            <span className="min-w-0 flex-1 truncate">
               {formatFluentMessage(l10n, 'chat-sessions-action-delete')}
             </span>
+            <kbd data-session-shortcut="delete" className={MENU_KBD_CLASS}>
+              {formatFluentMessage(l10n, 'chat-sessions-shortcut-delete')}
+            </kbd>
           </button>
         </div>
       )}

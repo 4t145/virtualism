@@ -255,6 +255,7 @@ export interface StudioAgentControllerDeps {
   readonly onLayersMutated?: (layers: readonly PromptLayerDef[]) => void;
   readonly onLayersDeleted?: (layerIds: readonly LayerId[]) => void;
   readonly onWorkspaceMutated?: (notice: Readonly<StudioWorkspaceMutationNotice>) => void;
+  readonly onTurnSettled?: (sessionId: SessionId) => void;
   readonly onSessionChange?: (sessionId: SessionId | undefined) => void;
   readonly onProjectSessionsChange?: (byProject: Readonly<Record<string, SessionId>>) => void;
   readonly initialSessionId?: SessionId;
@@ -2101,6 +2102,7 @@ export function createStudioAgentStore(
             }
             if (frame.event.type === 'turn/end') {
               void refreshSessions();
+              deps.onTurnSettled?.(sessionId);
             }
           } else if (frame.type === 'assistant-stream') {
             const inner = frame.frame;

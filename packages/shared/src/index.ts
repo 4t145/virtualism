@@ -1,4 +1,6 @@
 export * from './a2ui.ts';
+export * from './generation-params.ts';
+export * from './git.ts';
 export * from './ids/schemas.ts';
 export * from './ids.ts';
 export * from './image-gen.ts';
@@ -8,6 +10,7 @@ export * from './manifest.ts';
 export * from './narrative-xml.ts';
 export * from './predicate.ts';
 export * from './rpc.ts';
+export * from './scenario-sync.ts';
 export * from './state.ts';
 export * from './state-merge.ts';
 export * from './studio-mentions.ts';

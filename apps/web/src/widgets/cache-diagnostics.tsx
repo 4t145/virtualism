@@ -21,8 +21,8 @@ export {
 export interface CacheDiagnosticsWidgetProps {
   readonly sessionId?: SessionId;
   readonly compact?: boolean;
-  /** Optional monotonically increasing counter (e.g., completed turns) to auto-refresh telemetry. */
-  readonly refreshKey?: number;
+  /** Optional monotonically increasing key (e.g., settled turns) to auto-refresh telemetry. */
+  readonly refreshKey?: number | string;
   readonly className?: string;
 }
 
@@ -113,7 +113,7 @@ export interface DebugObservabilityPanelProps {
   readonly activeModelLabel?: string | null;
   readonly activeToolNames?: readonly string[];
   readonly layerOrder?: readonly LayerId[];
-  readonly refreshKey?: number;
+  readonly refreshKey?: number | string;
   readonly onClose?: () => void;
   readonly className?: string;
 }

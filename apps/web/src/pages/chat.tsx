@@ -3,6 +3,7 @@ import { useLocalization } from '@fluent/react';
 import {
   type A2UISurfaceSnapshot,
   a2uiSurfaceSnapshotSchema,
+  assertNever,
   type CastActorProfile,
   type FoldedLayerComposition,
   foldLayerStack,
@@ -10,6 +11,8 @@ import {
   isTopLevelProject,
   type LayerId,
   type LayerOpeningDef,
+  type LlmGenerationParams,
+  type LlmGenerationParamsSnapshot,
   type LocalActionPayload,
   layerIdSchema,
   linearizeLayerIncludes,
@@ -21,9 +24,18 @@ import {
   type ScenarioLockPayload,
   type SessionCatalogMeta,
   type SessionId,
+  type StoryImageRegenPayload,
   type TurnEffectsPayload,
 } from '@virtualism/shared';
-import { Bug, MessageSquareText, PanelLeft, Play } from 'lucide-react';
+import {
+  Bug,
+  LayoutTemplate,
+  Loader2,
+  MessageSquareText,
+  PanelLeft,
+  Play,
+  Sparkles,
+} from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { z } from 'zod';
 import { CharacterAvatarBadge } from '../entities/character-card.ts';
@@ -33,12 +45,15 @@ import {
   createBranchNavigationStore,
   createBranchRpcAdapter,
 } from '../features/branch-navigation.ts';
+import { hasActiveGenerationParams } from '../features/request-params.ts';
 import { createSendTurnController } from '../features/send-turn.ts';
 import { isStudioAgentSessionSummary } from '../features/studio-agent.ts';
 import { formatFluentAttribute, formatFluentMessage } from '../shared/i18n.ts';
 import type {
+  RegenerateStoryImageInput,
   SelectedModelRoute,
   StoryActionOutcome,
+  StoryGeneratedImageEntry,
   StoryLocalActionInput,
   StoryRenderActions,
   StoryRenderData,
@@ -67,10 +82,25 @@ import { StoryStageWidget } from '../widgets/story-stage.tsx';
 import {
   applyOptimisticCatalogMetaPatch,
   buildCatalogMetaMap,
+  commitCatalogMetaAcrossLineage,
   markSessionsDeletedInMetaMap,
+  resolveInitialActiveSessionId,
+  resolveLineageArchivedState,
+  resolveLineageMemberIds,
   resolveNextActiveSessionIdAfterDelete,
   type SessionCatalogMetaPatch,
 } from './chat/model/session-catalog.ts';
+import {
+  classifyChatPageShortcut,
+  isKeyboardEventInEditableContext,
+  isModalDialogOpen,
+} from './chat/model/session-shortcuts.ts';
+import {
+  createInitialStageContinuity,
+  type PendingBranchContinuation,
+  resolveNextStageContinuity,
+  type StageContinuityState,
+} from './chat/model/stage-continuity.ts';
 import {
   type ChatModelCatalogSnapshot,
   ChatModelToolbar,
@@ -78,7 +108,14 @@ import {
   resolveActiveModelSelection,
   resolveEffortForModel,
 } from './chat/ui/chat-model-toolbar.tsx';
-import { ChatSessionsSidebar } from './chat/ui/chat-sessions-sidebar.tsx';
+import {
+  ChatSessionsSidebar,
+  type SidebarRenameRequest,
+} from './chat/ui/chat-sessions-sidebar.tsx';
+import {
+  PromptSyncButton,
+  type ScenarioSyncStatusSnapshot,
+} from './chat/ui/prompt-sync-button.tsx';
 
 interface PlayableStoryCardEntry {
   readonly layer: PromptLayerDef;
@@ -135,6 +172,7 @@ function buildPlayableStoryCards(
 const a2uiSurfacesMapSchema = z.record(z.string(), a2uiSurfaceSnapshotSchema);
 
 const LAUNCHER_MODEL_TARGET_KEY = '__launcher__' as const;
+const PROMPT_SYNC_FEEDBACK_MS = 2500;
 
 function parseA2UISurfaces(raw: unknown): Readonly<Record<string, A2UISurfaceSnapshot>> {
   const parsed = a2uiSurfacesMapSchema.safeParse(raw);
@@ -179,6 +217,8 @@ export function ChatPage() {
     activeSessionScopeTarget,
     setActiveSessionId,
     setActivePanel,
+    openCanvasNewBlankCard,
+    openCanvasTemplatePicker,
     openSettings,
     SessionProvider,
   } = useTavernShell();
@@ -197,7 +237,23 @@ export function ChatPage() {
     Readonly<Record<string, SelectedModelRoute>>
   >({});
   const [switchingModel, setSwitchingModel] = useState(false);
+  const [generationParams, setGenerationParams] = useState<LlmGenerationParamsSnapshot>({
+    globalDefaults: {},
+    effective: {},
+  });
+  const [savingGenerationParams, setSavingGenerationParams] = useState(false);
+  const [generationParamsError, setGenerationParamsError] = useState<string | null>(null);
+  const [turnEndNonce, setTurnEndNonce] = useState(0);
+  const [scenarioSyncStatus, setScenarioSyncStatus] = useState<ScenarioSyncStatusSnapshot | null>(
+    null,
+  );
+  const [syncingPrompt, setSyncingPrompt] = useState(false);
+  const [justSyncedPrompt, setJustSyncedPrompt] = useState(false);
+  const [scenarioSyncNonce, setScenarioSyncNonce] = useState(0);
   const [showSessions, setShowSessions] = useState(true);
+  const [focusSearchNonce, setFocusSearchNonce] = useState(0);
+  const [renameRequest, setRenameRequest] = useState<SidebarRenameRequest | undefined>(undefined);
+  const [loadingSessionSnapshot, setLoadingSessionSnapshot] = useState(false);
   const [showDebugObservability, setShowDebugObservability] = useState(false);
   const [isImmersiveStage, setIsImmersiveStage] = useState(false);
   const [isStreaming, setIsStreaming] = useState(false);
@@ -208,6 +264,10 @@ export function ChatPage() {
 
   const activeSessionIdRef = useRef(activeSessionId);
   activeSessionIdRef.current = activeSessionId;
+  const isImmersiveStageRef = useRef(isImmersiveStage);
+  isImmersiveStageRef.current = isImmersiveStage;
+  const setActiveSessionIdRef = useRef(setActiveSessionId);
+  setActiveSessionIdRef.current = setActiveSessionId;
   const sessionsRef = useRef(sessions);
   sessionsRef.current = sessions;
   const catalogMetaByIdRef = useRef(catalogMetaById);
@@ -217,11 +277,29 @@ export function ChatPage() {
   const modelCatalogRef = useRef(modelCatalog);
   modelCatalogRef.current = modelCatalog;
   const userChoseLauncherRef = useRef(false);
+  const pendingBranchContinuationRef = useRef<PendingBranchContinuation | null>(null);
   const lastAutoCollapsedSessionKeyRef = useRef<string | null>(null);
+  const justSyncedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const prevTimelineModelRef = useRef<{
     readonly sessionId: SessionId | undefined;
     readonly route: SelectedModelRoute | undefined;
   }>({ sessionId: undefined, route: undefined });
+
+  const [stageContinuity, setStageContinuity] = useState<StageContinuityState>(() =>
+    createInitialStageContinuity(activeSessionId),
+  );
+  // Synchronously align stage continuity with `activeSessionId` during render so in-tree
+  // branch transitions preserve `continuityKey` and remain StrictMode-idempotent.
+  const resolvedStageContinuity = resolveNextStageContinuity(
+    stageContinuity,
+    activeSessionId,
+    pendingBranchContinuationRef.current,
+  );
+  if (resolvedStageContinuity !== stageContinuity) {
+    setStageContinuity(resolvedStageContinuity);
+  }
+  const stageContinuityKey = resolvedStageContinuity.continuityKey;
+  const isBranchContinuation = resolvedStageContinuity.isBranchContinuation;
 
   const turnStore = useMemo(() => createTurnStreamStore(), []);
   const worldStateStore = useMemo(() => createWorldStateDiffStore(), []);
@@ -240,12 +318,28 @@ export function ChatPage() {
     () =>
       createBranchNavigationStore({
         api: createBranchRpcAdapter(rpc),
-        onSwitchSession: (nextSessionId) => {
+        onSwitchSession: (nextSessionId, sourceSessionId) => {
           userChoseLauncherRef.current = false;
-          setActiveSessionId(nextSessionId);
+          const currentSessionId = activeSessionIdRef.current;
+          const isSameSource =
+            sourceSessionId === undefined || sourceSessionId === currentSessionId;
+          if (
+            currentSessionId !== undefined &&
+            currentSessionId !== nextSessionId &&
+            isSameSource
+          ) {
+            pendingBranchContinuationRef.current = {
+              fromSessionId: currentSessionId,
+              toSessionId: nextSessionId,
+            };
+            setActiveSessionIdRef.current(nextSessionId, { preserveImmersive: true });
+          } else {
+            pendingBranchContinuationRef.current = null;
+            setActiveSessionIdRef.current(nextSessionId);
+          }
         },
       }),
-    [rpc, setActiveSessionId],
+    [rpc],
   );
 
   const timeline = useSyncExternalStore(
@@ -259,10 +353,19 @@ export function ChatPage() {
     worldStateStore.getSnapshot,
   );
 
-  const completedTurnCount = useMemo(
-    () => timeline.turns.filter((turn) => turn.turn > 0 && turn.status === 'completed').length,
+  const settledTurnCount = useMemo(
+    () =>
+      timeline.turns.filter(
+        (turn) =>
+          turn.turn > 0 &&
+          (turn.status === 'completed' ||
+            turn.status === 'error' ||
+            turn.status === 'aborted' ||
+            turn.status === 'interrupted'),
+      ).length,
     [timeline.turns],
   );
+  const diagnosticsRefreshKey = `${settledTurnCount}:${turnEndNonce}`;
 
   const playableStories = useMemo(
     () => buildPlayableStoryCards(availableLayers),
@@ -312,17 +415,15 @@ export function ChatPage() {
           }
           setSessions(storySessions);
 
-          const firstActiveSession = storySessions.find((item) => {
-            const meta = nextMetaMap[item.sessionId];
-            return meta?.deleted !== true && meta?.archived !== true;
-          });
+          const firstActiveSessionId = resolveInitialActiveSessionId(storySessions, nextMetaMap);
 
           if (
             !userChoseLauncherRef.current &&
             activeSessionIdRef.current === undefined &&
-            firstActiveSession !== undefined
+            firstActiveSessionId !== undefined
           ) {
-            setActiveSessionId(firstActiveSession.sessionId);
+            pendingBranchContinuationRef.current = null;
+            setActiveSessionId(firstActiveSessionId);
           } else if (
             activeSessionIdRef.current !== undefined &&
             nextMetaMap[activeSessionIdRef.current]?.deleted === true
@@ -336,6 +437,7 @@ export function ChatPage() {
             if (fallbackId === undefined) {
               userChoseLauncherRef.current = true;
             }
+            pendingBranchContinuationRef.current = null;
             setActiveSessionId(fallbackId);
           }
         }
@@ -355,7 +457,12 @@ export function ChatPage() {
 
   const handleUpdateCatalogMeta = useCallback(
     async (sessionId: SessionId, patch: SessionCatalogMetaPatch): Promise<void> => {
-      const previousMeta = catalogMetaByIdRef.current[sessionId];
+      const affectedIds = resolveLineageMemberIds(catalogMetaByIdRef.current, sessionId);
+      const previousById = new Map<SessionId, SessionCatalogMeta | undefined>();
+      for (const id of affectedIds) {
+        previousById.set(id, catalogMetaByIdRef.current[id]);
+      }
+
       setCatalogMetaById((prev) =>
         applyOptimisticCatalogMetaPatch(prev, sessionId, patch, Date.now()),
       );
@@ -366,17 +473,16 @@ export function ChatPage() {
       });
 
       if (res.ok) {
-        setCatalogMetaById((prev) => ({
-          ...prev,
-          [sessionId]: res.value.meta,
-        }));
+        setCatalogMetaById((prev) => commitCatalogMetaAcrossLineage(prev, res.value.meta));
       } else {
         setCatalogMetaById((prev) => {
           const next = { ...prev };
-          if (previousMeta !== undefined) {
-            next[sessionId] = previousMeta;
-          } else {
-            delete next[sessionId];
+          for (const [id, previousMeta] of previousById.entries()) {
+            if (previousMeta !== undefined) {
+              next[id] = previousMeta;
+            } else {
+              delete next[id];
+            }
           }
           return next;
         });
@@ -444,6 +550,7 @@ export function ChatPage() {
         } else {
           userChoseLauncherRef.current = false;
         }
+        pendingBranchContinuationRef.current = null;
         setActiveSessionId(nextActiveId);
       }
     },
@@ -520,6 +627,182 @@ export function ChatPage() {
     };
   }, [refreshSessions, refreshAuxiliaryCatalogs]);
 
+  useEffect(() => {
+    const controller = new AbortController();
+    setGenerationParamsError(null);
+    const loadParams = async (): Promise<void> => {
+      const res = await rpc.call(
+        'models/getGenerationParams',
+        activeSessionId !== undefined ? { sessionId: activeSessionId } : {},
+        controller.signal,
+      );
+      if (controller.signal.aborted) {
+        return;
+      }
+      if (res.ok) {
+        setGenerationParams(res.value);
+      }
+    };
+    void loadParams();
+    return () => {
+      controller.abort();
+    };
+  }, [activeSessionId, rpc]);
+
+  // Clear prompt sync badge & transient checkmark when switching to an unrelated session lineage
+  // or unmounting, while keeping the button steady across in-tree branch continuations.
+  useEffect(() => {
+    setScenarioSyncStatus(null);
+    setJustSyncedPrompt(false);
+    if (justSyncedTimerRef.current !== null) {
+      clearTimeout(justSyncedTimerRef.current);
+      justSyncedTimerRef.current = null;
+    }
+    return () => {
+      if (justSyncedTimerRef.current !== null) {
+        clearTimeout(justSyncedTimerRef.current);
+        justSyncedTimerRef.current = null;
+      }
+    };
+  }, [stageContinuityKey]);
+
+  // Auto-detect prompt/scenario drift whenever active session, workspace layers, or live scenario-lock changes.
+  useEffect(() => {
+    if (activeSessionId === undefined) {
+      return;
+    }
+    const controller = new AbortController();
+    const loadSyncStatus = async (): Promise<void> => {
+      try {
+        const res = await rpc.call(
+          'sessions/getScenarioSyncStatus',
+          { sessionId: activeSessionId },
+          controller.signal,
+        );
+        if (controller.signal.aborted || activeSessionIdRef.current !== activeSessionId) {
+          return;
+        }
+        if (res.ok) {
+          setScenarioSyncStatus(res.value);
+        } else {
+          setScenarioSyncStatus(null);
+        }
+      } catch (err: unknown) {
+        if (
+          controller.signal.aborted ||
+          (err instanceof DOMException && err.name === 'AbortError')
+        ) {
+          return;
+        }
+      }
+    };
+    void loadSyncStatus();
+    return () => {
+      controller.abort();
+    };
+  }, [activeSessionId, availableLayers, scenarioSyncNonce, rpc]);
+
+  const handleSyncScenarioPrompt = useCallback(async (): Promise<void> => {
+    const targetSessionId = activeSessionIdRef.current;
+    if (targetSessionId === undefined || syncingPrompt) {
+      return;
+    }
+    setSyncingPrompt(true);
+    setStreamError(null);
+    try {
+      const res = await rpc.call('sessions/syncScenarioPrompt', { sessionId: targetSessionId });
+      if (activeSessionIdRef.current !== targetSessionId) {
+        return;
+      }
+      if (!res.ok) {
+        setStreamError(res.error.message || res.error.code);
+        return;
+      }
+      setScenarioSyncStatus({
+        sessionId: res.value.sessionId,
+        canSync: true,
+        isOutdated: false,
+        scenarioId: res.value.scenarioId,
+        layerOrder: res.value.layerOrder,
+        lockedFingerprint: res.value.fingerprint,
+        latestFingerprint: res.value.fingerprint,
+      });
+      setJustSyncedPrompt(true);
+      if (justSyncedTimerRef.current !== null) {
+        clearTimeout(justSyncedTimerRef.current);
+      }
+      justSyncedTimerRef.current = setTimeout(() => {
+        justSyncedTimerRef.current = null;
+        setJustSyncedPrompt(false);
+      }, PROMPT_SYNC_FEEDBACK_MS);
+      void refreshAuxiliaryCatalogs();
+    } finally {
+      setSyncingPrompt(false);
+    }
+  }, [rpc, syncingPrompt, refreshAuxiliaryCatalogs]);
+
+  const handleSaveGenerationParams = useCallback(
+    async (scope: 'global' | 'session', params: LlmGenerationParams | null): Promise<boolean> => {
+      const targetSessionId = activeSessionIdRef.current;
+      if (scope === 'session' && targetSessionId === undefined) {
+        return false;
+      }
+      setSavingGenerationParams(true);
+      setGenerationParamsError(null);
+      try {
+        const res = await rpc.call('models/setGenerationParams', {
+          scope,
+          ...(targetSessionId !== undefined ? { sessionId: targetSessionId } : {}),
+          params,
+        });
+        if (!res.ok) {
+          setGenerationParamsError(res.error.message || res.error.code);
+          return false;
+        }
+        setGenerationParams(res.value);
+        return true;
+      } finally {
+        setSavingGenerationParams(false);
+      }
+    },
+    [rpc],
+  );
+
+  const handlePromoteGenerationParamsToGlobal = useCallback(
+    async (params: LlmGenerationParams): Promise<boolean> => {
+      const targetSessionId = activeSessionIdRef.current;
+      setSavingGenerationParams(true);
+      setGenerationParamsError(null);
+      try {
+        const globalRes = await rpc.call('models/setGenerationParams', {
+          scope: 'global',
+          ...(targetSessionId !== undefined ? { sessionId: targetSessionId } : {}),
+          params: hasActiveGenerationParams(params) ? params : null,
+        });
+        if (!globalRes.ok) {
+          setGenerationParamsError(globalRes.error.message || globalRes.error.code);
+          return false;
+        }
+        if (targetSessionId !== undefined) {
+          const clearSessionRes = await rpc.call('models/setGenerationParams', {
+            scope: 'session',
+            sessionId: targetSessionId,
+            params: null,
+          });
+          if (clearSessionRes.ok) {
+            setGenerationParams(clearSessionRes.value);
+            return true;
+          }
+        }
+        setGenerationParams(globalRes.value);
+        return true;
+      } finally {
+        setSavingGenerationParams(false);
+      }
+    },
+    [rpc],
+  );
+
   // Sync live session world state & A2UI surfaces into the shared slot bridge.
   useEffect(() => {
     liveSession.syncSession(activeSessionId, worldState.publicState, a2uiSurfaces);
@@ -586,6 +869,10 @@ export function ChatPage() {
     return map;
   }, [availableLayers]);
 
+  const fallbackScenarioId =
+    timeline.scenarioId ??
+    (activeSessionId !== undefined ? catalogMetaById[activeSessionId]?.scenarioId : undefined);
+
   // Live hot-sync of `sandboxUi` from current workspace layers so Studio frontend edits take effect
   // immediately on existing sessions without touching `compiledTier0` or Prefix KV Cache stability.
   const effectiveSandboxUi = useMemo<SandboxUiSurfaceDef | undefined>(() => {
@@ -603,8 +890,8 @@ export function ChatPage() {
       }
       return foldLayerStack(orderedLayers).sandboxUi;
     }
-    if (timeline.scenarioId !== undefined) {
-      const parsedScenarioLayerId = layerIdSchema.safeParse(timeline.scenarioId);
+    if (fallbackScenarioId !== undefined) {
+      const parsedScenarioLayerId = layerIdSchema.safeParse(fallbackScenarioId);
       if (parsedScenarioLayerId.success) {
         const scenarioLayer = availableLayerById.get(parsedScenarioLayerId.data);
         if (scenarioLayer !== undefined) {
@@ -613,9 +900,9 @@ export function ChatPage() {
       }
     }
     return timeline.sandboxUi;
-  }, [availableLayerById, timeline.layerOrder, timeline.scenarioId, timeline.sandboxUi]);
+  }, [availableLayerById, timeline.layerOrder, fallbackScenarioId, timeline.sandboxUi]);
 
-  // Auto-collapse the 256px left Sessions drawer once per `(sessionId, mode)` transition when
+  // Auto-collapse the 256px left Sessions drawer once per `(continuityScope, mode)` transition when
   // entering `stage` or `sidebar` sessions so the custom interface & main dialogue stay spacious.
   const activeSandboxUiMode = effectiveSandboxUi?.mode;
   useEffect(() => {
@@ -624,17 +911,18 @@ export function ChatPage() {
       return;
     }
     if (activeSandboxUiMode === 'stage' || activeSandboxUiMode === 'sidebar') {
-      const transitionKey = `${activeSessionId}:${activeSandboxUiMode}`;
+      const continuityScope = stageContinuityKey ?? activeSessionId;
+      const transitionKey = `${continuityScope}:${activeSandboxUiMode}`;
       if (lastAutoCollapsedSessionKeyRef.current !== transitionKey) {
         lastAutoCollapsedSessionKeyRef.current = transitionKey;
         setShowSessions(false);
       }
     }
-  }, [activeSessionId, activeSandboxUiMode]);
+  }, [activeSessionId, stageContinuityKey, activeSandboxUiMode]);
 
   const effectiveWorldTitle = useMemo<string | undefined>(() => {
-    if (timeline.scenarioId !== undefined) {
-      const parsedScenarioLayerId = layerIdSchema.safeParse(timeline.scenarioId);
+    if (fallbackScenarioId !== undefined) {
+      const parsedScenarioLayerId = layerIdSchema.safeParse(fallbackScenarioId);
       if (parsedScenarioLayerId.success) {
         const scenarioLayer = availableLayerById.get(parsedScenarioLayerId.data);
         const trimmedTitle = scenarioLayer?.title.trim();
@@ -644,11 +932,12 @@ export function ChatPage() {
       }
     }
     return timeline.worldTitle;
-  }, [availableLayerById, timeline.scenarioId, timeline.worldTitle]);
+  }, [availableLayerById, fallbackScenarioId, timeline.worldTitle]);
 
   const storyData = useMemo<StoryRenderData>(
     () => ({
       ...(activeSessionId !== undefined ? { sessionId: activeSessionId } : {}),
+      ...(stageContinuityKey !== undefined ? { continuityKey: stageContinuityKey } : {}),
       mode: timeline.mode,
       ...(effectiveWorldTitle !== undefined ? { worldTitle: effectiveWorldTitle } : {}),
       ...(timeline.scenarioId !== undefined ? { scenarioId: timeline.scenarioId } : {}),
@@ -663,6 +952,7 @@ export function ChatPage() {
         isStreaming,
         streamError,
         dramaXmlEnabled: timeline.dramaXmlEnabled,
+        generatedImages: timeline.generatedImages,
       },
       characters: timeline.characters,
       worldState,
@@ -672,6 +962,7 @@ export function ChatPage() {
     }),
     [
       activeSessionId,
+      stageContinuityKey,
       timeline.mode,
       effectiveWorldTitle,
       timeline.scenarioId,
@@ -681,6 +972,7 @@ export function ChatPage() {
       timeline.capabilities,
       timeline.turns,
       timeline.dramaXmlEnabled,
+      timeline.generatedImages,
       timeline.characters,
       effectiveSandboxUi,
       isStreaming,
@@ -742,6 +1034,94 @@ export function ChatPage() {
       },
       switchBranch: (turn: number, delta: -1 | 1): SessionId | undefined =>
         branchStore.switchSibling(turn, delta),
+      regenerateStoryImage: async (
+        input: Readonly<RegenerateStoryImageInput>,
+      ): Promise<StoryGeneratedImageEntry | undefined> => {
+        const targetSessionId = activeSessionIdRef.current;
+        if (targetSessionId === undefined) {
+          return undefined;
+        }
+        const res = await rpc.call('sessions/regenerateStoryImage', {
+          sessionId: targetSessionId,
+          ...(input.turn !== undefined ? { turn: input.turn } : {}),
+          targetUri: input.targetUri,
+          prompt: input.prompt,
+          ...(input.negativePrompt !== undefined ? { negativePrompt: input.negativePrompt } : {}),
+          ...(input.aspectRatio !== undefined ? { aspectRatio: input.aspectRatio } : {}),
+          ...(input.label !== undefined ? { label: input.label } : {}),
+          ...(input.actors !== undefined ? { actors: [...input.actors] } : {}),
+          ...(input.referenceAssets !== undefined
+            ? { referenceAssets: [...input.referenceAssets] }
+            : {}),
+        });
+        if (!res.ok) {
+          throw new Error(res.error.message || res.error.code);
+        }
+        const createdAtMs = Date.now();
+        const payloadActors =
+          res.value.actors !== undefined
+            ? res.value.actors
+            : input.actors !== undefined
+              ? []
+              : undefined;
+        const payloadReferenceAssets =
+          res.value.referenceAssets !== undefined
+            ? res.value.referenceAssets
+            : input.referenceAssets !== undefined
+              ? []
+              : undefined;
+        const payload: StoryImageRegenPayload = {
+          schemaVersion: 1,
+          rootUri: res.value.rootUri,
+          previousUri: res.value.previousUri,
+          uri: res.value.uri,
+          prompt: res.value.prompt,
+          ...(res.value.negativePrompt !== undefined
+            ? { negativePrompt: res.value.negativePrompt }
+            : {}),
+          aspectRatio: res.value.aspectRatio,
+          ...(res.value.label !== undefined ? { label: res.value.label } : {}),
+          ...(payloadActors !== undefined ? { actors: payloadActors } : {}),
+          ...(payloadReferenceAssets !== undefined
+            ? { referenceAssets: payloadReferenceAssets }
+            : {}),
+          routeId: res.value.routeId,
+          model: res.value.model,
+          ...(input.turn !== undefined ? { turn: input.turn } : {}),
+          createdAtMs,
+        };
+        if (activeSessionIdRef.current === targetSessionId) {
+          turnStore.applyEvent({
+            type: PLUGIN_RECORD_TYPES.imageRegen,
+            time: createdAtMs,
+            data: payload,
+          });
+          const folded = turnStore.getSnapshot().generatedImages[res.value.uri];
+          if (folded !== undefined) {
+            return folded;
+          }
+        }
+        return {
+          rootUri: res.value.rootUri,
+          uri: res.value.uri,
+          turn: input.turn ?? 0,
+          prompt: res.value.prompt,
+          ...(res.value.negativePrompt !== undefined
+            ? { negativePrompt: res.value.negativePrompt }
+            : {}),
+          aspectRatio: res.value.aspectRatio,
+          ...(res.value.label !== undefined ? { label: res.value.label } : {}),
+          ...(res.value.actors !== undefined && res.value.actors.length > 0
+            ? { actors: res.value.actors }
+            : {}),
+          ...(res.value.referenceAssets !== undefined && res.value.referenceAssets.length > 0
+            ? { referenceAssets: res.value.referenceAssets }
+            : {}),
+          routeId: res.value.routeId,
+          model: res.value.model,
+          regenCount: 1,
+        };
+      },
     }),
     [
       activeSessionId,
@@ -751,34 +1131,58 @@ export function ChatPage() {
       rpc,
       sendController,
       sendStoryTurn,
+      turnStore,
       worldStateStore,
     ],
   );
 
   // Follow the active session stream (durable events + live assistant chunks).
+  // For in-tree branch continuations (`regenerateTurn` / `editAndForkTurn` / `switchBranch`),
+  // retain the current timeline & world state across the async pre-snapshot gap so custom
+  // `sandboxUi` iframes stay mounted and swap state atomically when `snapshot` arrives.
   useEffect(() => {
-    turnStore.reset();
-    worldStateStore.reset();
-    branchStore.reset();
-    setA2UISurfaces({});
-    setIsStreaming(false);
+    if (pendingBranchContinuationRef.current?.toSessionId === activeSessionId) {
+      pendingBranchContinuationRef.current = null;
+    }
+
+    if (!isBranchContinuation) {
+      turnStore.reset();
+      worldStateStore.reset();
+      branchStore.reset();
+      setA2UISurfaces({});
+      setIsStreaming(false);
+    }
     setStreamError(null);
+    setTurnEndNonce(0);
 
     if (activeSessionId === undefined) {
+      setLoadingSessionSnapshot(false);
       liveSession.reset();
       return;
     }
 
+    if (!isBranchContinuation) {
+      setLoadingSessionSnapshot(true);
+    }
+
     const abortController = new AbortController();
     const attemptTurnStep = new Map<string, { readonly turn: number; readonly step: number }>();
+    let streamingStateEpoch = 0;
 
     const foldWorldStateEvent = (
       event: { readonly type: string; readonly data: unknown },
       commitSurfaces: (next: Readonly<Record<string, A2UISurfaceSnapshot>>) => void,
     ): void => {
       if (event.type === PLUGIN_RECORD_TYPES.scenarioLock && isScenarioLockData(event.data)) {
-        worldStateStore.initialize(event.data.initialWorldState, event.data.mergedStateContract);
-        commitSurfaces({});
+        if (event.data.preserveWorldState === true) {
+          worldStateStore.reconcileScenarioUpdate(
+            event.data.initialWorldState,
+            event.data.mergedStateContract,
+          );
+        } else {
+          worldStateStore.initialize(event.data.initialWorldState, event.data.mergedStateContract);
+          commitSurfaces({});
+        }
       } else if (event.type === PLUGIN_RECORD_TYPES.turnEffects && isTurnEffectsData(event.data)) {
         worldStateStore.applyTurnEffects(event.data);
         commitSurfaces(parseA2UISurfaces(event.data.a2uiSurfaces));
@@ -806,10 +1210,10 @@ export function ChatPage() {
           }
 
           if (frame.type === 'snapshot') {
+            setLoadingSessionSnapshot(false);
             const durableEvents = frame.records.map((rec) => rec.event);
-            turnStore.reset();
+            turnStore.replaceEvents(durableEvents);
             worldStateStore.reset();
-            turnStore.applyEvents(durableEvents);
             let snapshotSurfaces: Readonly<Record<string, A2UISurfaceSnapshot>> = {};
             for (const ev of durableEvents) {
               foldWorldStateEvent(ev, (next) => {
@@ -818,6 +1222,8 @@ export function ChatPage() {
             }
             setA2UISurfaces(snapshotSurfaces);
             const activeAttempt = frame.assistantStream?.activeAttempt;
+            streamingStateEpoch += 1;
+            const snapshotEpoch = streamingStateEpoch;
             if (activeAttempt !== undefined) {
               attemptTurnStep.set(activeAttempt.attemptId, {
                 turn: activeAttempt.turn,
@@ -867,21 +1273,54 @@ export function ChatPage() {
                 }
               }
               setIsStreaming(true);
+            } else {
+              const foldedTurns = turnStore.getSnapshot().turns;
+              const lastTurn = foldedTurns[foldedTurns.length - 1];
+              const sessionNs: unknown = Reflect.get(remote, 'session');
+              const hasStateFn =
+                typeof sessionNs === 'object' &&
+                sessionNs !== null &&
+                typeof Reflect.get(sessionNs, 'state') === 'function';
+              if (lastTurn?.status !== 'streaming' || !hasStateFn) {
+                setIsStreaming(false);
+              } else {
+                void Promise.resolve(
+                  remote.session.state({ sessionId: activeSessionId }, abortController.signal),
+                )
+                  .then((stateRes) => {
+                    if (abortController.signal.aborted || streamingStateEpoch !== snapshotEpoch) {
+                      return;
+                    }
+                    setIsStreaming(stateRes.ok ? stateRes.value.running : false);
+                  })
+                  .catch(() => {
+                    if (abortController.signal.aborted || streamingStateEpoch !== snapshotEpoch) {
+                      return;
+                    }
+                    setIsStreaming(false);
+                  });
+              }
             }
           } else if (frame.type === 'event') {
             turnStore.applyEvent(frame.event);
             foldWorldStateEvent(frame.event, (next) => {
               setA2UISurfaces(next);
             });
-            if (frame.event.type === 'turn/start') {
+            if (frame.event.type === PLUGIN_RECORD_TYPES.scenarioLock) {
+              setScenarioSyncNonce((prev) => prev + 1);
+            } else if (frame.event.type === 'turn/start') {
+              streamingStateEpoch += 1;
               setIsStreaming(true);
             } else if (frame.event.type === 'turn/end') {
+              streamingStateEpoch += 1;
               setIsStreaming(false);
+              setTurnEndNonce((prev) => prev + 1);
             }
           } else if (frame.type === 'assistant-stream') {
             const inner = frame.frame;
             if (inner.type === 'start') {
               attemptTurnStep.set(inner.attemptId, { turn: inner.turn, step: inner.step });
+              streamingStateEpoch += 1;
               setIsStreaming(true);
             } else if (inner.type === 'chunk') {
               const meta = attemptTurnStep.get(inner.attemptId);
@@ -912,6 +1351,10 @@ export function ChatPage() {
         setIsStreaming(false);
         const message = err instanceof Error ? err.message : String(err);
         setStreamError(message);
+      } finally {
+        if (!abortController.signal.aborted) {
+          setLoadingSessionSnapshot(false);
+        }
       }
     };
 
@@ -919,7 +1362,15 @@ export function ChatPage() {
     return () => {
       abortController.abort();
     };
-  }, [activeSessionId, remote, turnStore, worldStateStore, branchStore, liveSession]);
+  }, [
+    activeSessionId,
+    isBranchContinuation,
+    remote,
+    turnStore,
+    worldStateStore,
+    branchStore,
+    liveSession,
+  ]);
 
   // Clear any per-session optimistic override once a newer authoritative `model/selection`
   // or `request/header` route settles for the same active session.
@@ -1115,6 +1566,98 @@ export function ChatPage() {
     setIsImmersiveStage(immersive);
   }, []);
 
+  const handleNewStory = useCallback((): void => {
+    userChoseLauncherRef.current = true;
+    pendingBranchContinuationRef.current = null;
+    setActiveSessionId(undefined);
+  }, [setActiveSessionId]);
+
+  // Global ChatPage workspace shortcuts (`/`, `Mod+K`, `Mod+B`, `Alt+N`, `F2`, `Alt+Shift+A`).
+  useEffect(() => {
+    const handleWindowKeyDown = (event: KeyboardEvent): void => {
+      if (event.defaultPrevented || isModalDialogOpen()) {
+        return;
+      }
+      const isEditable = isKeyboardEventInEditableContext(event.target);
+      const action = classifyChatPageShortcut(event, { isEditable });
+      if (action === null) {
+        return;
+      }
+
+      switch (action.kind) {
+        case 'focus-search':
+          if (isImmersiveStageRef.current) {
+            return;
+          }
+          event.preventDefault();
+          setShowSessions(true);
+          setFocusSearchNonce((prev) => prev + 1);
+          break;
+        case 'toggle-sidebar':
+          if (isImmersiveStageRef.current) {
+            return;
+          }
+          event.preventDefault();
+          setShowSessions((prev) => !prev);
+          break;
+        case 'new-story':
+          event.preventDefault();
+          handleNewStory();
+          break;
+        case 'rename-active': {
+          const targetSessionId = activeSessionIdRef.current;
+          if (targetSessionId === undefined || isImmersiveStageRef.current) {
+            return;
+          }
+          event.preventDefault();
+          setShowSessions(true);
+          setRenameRequest((prev) => ({
+            nonce: (prev?.nonce ?? 0) + 1,
+            sessionId: targetSessionId,
+          }));
+          break;
+        }
+        case 'toggle-archive-active': {
+          const targetSessionId = activeSessionIdRef.current;
+          if (targetSessionId === undefined) {
+            return;
+          }
+          event.preventDefault();
+          const currentMetaMap = catalogMetaByIdRef.current;
+          const nextArchived = !resolveLineageArchivedState(currentMetaMap, targetSessionId);
+          if (nextArchived) {
+            const affectedIds = resolveLineageMemberIds(currentMetaMap, targetSessionId);
+            const nextActiveId = resolveNextActiveSessionIdAfterDelete(
+              targetSessionId,
+              affectedIds,
+              sessionsRef.current,
+              currentMetaMap,
+            );
+            const nextIsArchived =
+              nextActiveId !== undefined &&
+              resolveLineageArchivedState(currentMetaMap, nextActiveId);
+            if (nextActiveId !== undefined && !nextIsArchived) {
+              userChoseLauncherRef.current = false;
+              pendingBranchContinuationRef.current = null;
+              setActiveSessionIdRef.current(nextActiveId);
+            } else {
+              handleNewStory();
+            }
+          }
+          void handleUpdateCatalogMeta(targetSessionId, { archived: nextArchived });
+          break;
+        }
+        default:
+          assertNever(action);
+      }
+    };
+
+    window.addEventListener('keydown', handleWindowKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleWindowKeyDown);
+    };
+  }, [handleNewStory, handleUpdateCatalogMeta]);
+
   const handleLaunchStory = async (
     entry: Readonly<PlayableStoryCardEntry>,
     openingId?: string,
@@ -1130,6 +1673,7 @@ export function ChatPage() {
       });
       if (res.ok) {
         userChoseLauncherRef.current = false;
+        pendingBranchContinuationRef.current = null;
         setActiveSessionId(res.value.sessionId);
         await refreshSessions();
       }
@@ -1146,6 +1690,7 @@ export function ChatPage() {
       });
       if (res.ok) {
         userChoseLauncherRef.current = false;
+        pendingBranchContinuationRef.current = null;
         setActiveSessionId(res.value.sessionId);
         await refreshSessions();
       }
@@ -1162,8 +1707,49 @@ export function ChatPage() {
       onSelectModel={handleSelectModel}
       onSelectEffort={handleSelectThinkingEffort}
       onOpenModelSettings={() => openSettings('models')}
+      requestParams={{
+        scope: activeSessionId !== undefined ? 'session' : 'global',
+        globalDefaults: generationParams.globalDefaults,
+        ...(generationParams.sessionOverrides !== undefined
+          ? { sessionOverrides: generationParams.sessionOverrides }
+          : {}),
+        effective: generationParams.effective,
+        saving: savingGenerationParams,
+        errorMessage: generationParamsError,
+        onSaveParams: handleSaveGenerationParams,
+        ...(activeSessionId !== undefined
+          ? { onPromoteToGlobal: handlePromoteGenerationParamsToGlobal }
+          : {}),
+      }}
     />
   );
+
+  const sessionLoadingIndicator = (
+    <div
+      data-chat-session-loading="true"
+      role="status"
+      aria-live="polite"
+      className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-6 py-12 text-center text-fg-secondary"
+    >
+      <Loader2 className="h-6 w-6 animate-spin text-accent-primary" aria-hidden="true" />
+      <p className="text-sm text-fg-secondary">
+        {formatFluentMessage(l10n, 'chat-page-session-loading')}
+      </p>
+    </div>
+  );
+
+  const showInitialBootLoading =
+    !userChoseLauncherRef.current &&
+    loadingSessions &&
+    sessions.length === 0 &&
+    activeSessionId === undefined &&
+    playableStories.length === 0;
+
+  const showSessionSnapshotLoading =
+    activeSessionId !== undefined &&
+    loadingSessionSnapshot &&
+    timeline.turns.length === 0 &&
+    effectiveSandboxUi === undefined;
 
   const storyLauncherContent = (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-surface-canvas">
@@ -1186,213 +1772,275 @@ export function ChatPage() {
         <div className="flex items-center gap-2">{modelToolbar}</div>
       </header>
 
-      <div className="min-h-0 flex-1 overflow-y-auto">
-        <div data-theater-story-launcher="true" className="mx-auto max-w-4xl space-y-5 p-6">
-          {/* Calm Header */}
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div className="space-y-1">
-              <h1 className="text-xl font-semibold tracking-tight text-fg-primary">
-                {formatFluentMessage(l10n, 'chat-theater-launcher-title')}
-              </h1>
-              <p className="text-sm text-fg-secondary">
-                {formatFluentMessage(l10n, 'chat-theater-launcher-subtitle')}
-              </p>
-            </div>
-
-            <Button
-              variant="ghost"
-              size="sm"
-              data-theater-goto-studio="true"
-              className="text-fg-secondary hover:text-fg-primary"
-              onClick={() => setActivePanel('canvas')}
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+        {showInitialBootLoading ? (
+          sessionLoadingIndicator
+        ) : (
+          <div
+            data-theater-story-launcher="true"
+            className="mx-auto w-full max-w-4xl space-y-6 p-6"
+          >
+            {/* Prominent New-User Onboarding Hero Card */}
+            <section
+              data-theater-create-card-hero="true"
+              className="rounded-2xl border border-accent-primary/45 bg-surface-panel p-5 shadow-xs"
             >
-              <span>{formatFluentMessage(l10n, 'chat-theater-goto-studio')}</span>
-            </Button>
-          </div>
+              <div className="flex flex-col gap-4 sm:flex-row sm:items-start">
+                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-accent-primary/15 text-accent-primary ring-1 ring-inset ring-accent-primary/25">
+                  <Sparkles className="h-5 w-5" aria-hidden="true" />
+                </div>
+                <div className="min-w-0 flex-1 space-y-3">
+                  <div className="space-y-1">
+                    <h1 className="text-lg font-semibold tracking-tight text-fg-primary">
+                      {formatFluentMessage(l10n, 'chat-theater-create-card-title')}
+                    </h1>
+                    <p className="text-sm leading-relaxed text-fg-secondary">
+                      {formatFluentMessage(l10n, 'chat-theater-create-card-desc')}
+                    </p>
+                  </div>
 
-          {/* Optional Single-Row #Tag Filter Pills */}
-          {storyTags.length > 0 && (
-            <div data-theater-tag-bar="true" className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                data-theater-tag="all"
-                aria-pressed={selectedTag === null}
-                onClick={() => setSelectedTag(null)}
-                className={cn(
-                  'rounded-full border px-3 py-1 text-xs transition-colors cursor-pointer',
-                  selectedTag === null
-                    ? 'border-accent-primary bg-accent-primary/15 font-medium text-accent-primary'
-                    : 'border-border-subtle bg-surface-panel text-fg-secondary hover:border-border-strong hover:text-fg-primary',
-                )}
-              >
-                {formatFluentMessage(l10n, 'chat-theater-tag-all')}
-              </button>
-              {storyTags.map((entry) => {
-                const active = selectedTag === entry.tag;
-                return (
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <Button
+                      type="button"
+                      variant="default"
+                      size="default"
+                      data-theater-create-story-card="true"
+                      onClick={() => {
+                        if (openCanvasNewBlankCard !== undefined) {
+                          openCanvasNewBlankCard();
+                        } else {
+                          setActivePanel('canvas');
+                        }
+                      }}
+                    >
+                      <Sparkles className="h-4 w-4 shrink-0" aria-hidden="true" />
+                      <span>{formatFluentMessage(l10n, 'chat-theater-create-card-cta')}</span>
+                    </Button>
+
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="default"
+                      data-theater-open-templates="true"
+                      onClick={() => {
+                        if (openCanvasTemplatePicker !== undefined) {
+                          openCanvasTemplatePicker();
+                        } else {
+                          setActivePanel('canvas');
+                        }
+                      }}
+                    >
+                      <LayoutTemplate className="h-4 w-4 shrink-0" aria-hidden="true" />
+                      <span>{formatFluentMessage(l10n, 'chat-theater-open-templates-cta')}</span>
+                    </Button>
+
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      data-theater-goto-studio="true"
+                      className="text-fg-secondary hover:text-fg-primary"
+                      onClick={() => setActivePanel('canvas')}
+                    >
+                      <span>{formatFluentMessage(l10n, 'chat-theater-goto-studio')}</span>
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <section className="space-y-4">
+              <h2 className="text-sm font-semibold tracking-tight text-fg-primary">
+                {formatFluentMessage(l10n, 'chat-theater-playable-heading')}
+              </h2>
+
+              {/* Optional Single-Row #Tag Filter Pills */}
+              {storyTags.length > 0 && (
+                <div data-theater-tag-bar="true" className="flex flex-wrap items-center gap-1.5">
                   <button
-                    key={entry.tag}
                     type="button"
-                    data-theater-tag={entry.tag}
-                    aria-pressed={active}
-                    onClick={() =>
-                      setSelectedTag((prev) => (prev === entry.tag ? null : entry.tag))
-                    }
+                    data-theater-tag="all"
+                    aria-pressed={selectedTag === null}
+                    onClick={() => setSelectedTag(null)}
                     className={cn(
                       'rounded-full border px-3 py-1 text-xs transition-colors cursor-pointer',
-                      active
+                      selectedTag === null
                         ? 'border-accent-primary bg-accent-primary/15 font-medium text-accent-primary'
                         : 'border-border-subtle bg-surface-panel text-fg-secondary hover:border-border-strong hover:text-fg-primary',
                     )}
                   >
-                    {formatFluentMessage(l10n, 'chat-theater-tag-item', { tag: entry.tag })}
+                    {formatFluentMessage(l10n, 'chat-theater-tag-all')}
                   </button>
-                );
-              })}
-            </div>
-          )}
+                  {storyTags.map((entry) => {
+                    const active = selectedTag === entry.tag;
+                    return (
+                      <button
+                        key={entry.tag}
+                        type="button"
+                        data-theater-tag={entry.tag}
+                        aria-pressed={active}
+                        onClick={() =>
+                          setSelectedTag((prev) => (prev === entry.tag ? null : entry.tag))
+                        }
+                        className={cn(
+                          'rounded-full border px-3 py-1 text-xs transition-colors cursor-pointer',
+                          active
+                            ? 'border-accent-primary bg-accent-primary/15 font-medium text-accent-primary'
+                            : 'border-border-subtle bg-surface-panel text-fg-secondary hover:border-border-strong hover:text-fg-primary',
+                        )}
+                      >
+                        {formatFluentMessage(l10n, 'chat-theater-tag-item', { tag: entry.tag })}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
 
-          {/* Pure Playable Story Cards + Pure Native Chat */}
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {visibleStories.map((entry) => {
-              const { layer, actors, openings, summaryProse, tags } = entry;
-              const currentOpeningId = selectedOpenings[layer.id] ?? openings[0]?.id ?? '';
-              const isLaunching = launchingId === layer.id;
+              {/* Pure Playable Story Cards + Pure Native Chat */}
+              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                {visibleStories.map((entry) => {
+                  const { layer, actors, openings, summaryProse, tags } = entry;
+                  const currentOpeningId = selectedOpenings[layer.id] ?? openings[0]?.id ?? '';
+                  const isLaunching = launchingId === layer.id;
 
-              return (
+                  return (
+                    <Card
+                      key={layer.id}
+                      data-theater-story-card={layer.id}
+                      className="flex flex-col justify-between transition-colors hover:border-border-strong"
+                    >
+                      <CardHeader className="pb-2">
+                        <div className="flex items-center gap-3">
+                          {actors.length > 0 && (
+                            <div className="flex shrink-0 -space-x-2">
+                              {actors.slice(0, 3).map((actor) => (
+                                <CharacterAvatarBadge
+                                  key={actor.id}
+                                  character={actor}
+                                  alt={formatFluentMessage(l10n, 'narrative-avatar-alt', {
+                                    name: actor.name,
+                                  })}
+                                  size="md"
+                                />
+                              ))}
+                            </div>
+                          )}
+                          <CardTitle className="line-clamp-2 text-base leading-snug">
+                            {layer.title}
+                          </CardTitle>
+                        </div>
+                      </CardHeader>
+
+                      <CardContent className="space-y-3">
+                        {summaryProse !== undefined && (
+                          <p className="line-clamp-2 text-xs leading-relaxed text-fg-secondary">
+                            {summaryProse}
+                          </p>
+                        )}
+
+                        {tags.length > 0 && (
+                          <p className="truncate text-[11px] text-fg-muted">
+                            {tags
+                              .map((tag) =>
+                                formatFluentMessage(l10n, 'chat-theater-tag-item', { tag }),
+                              )
+                              .join(' · ')}
+                          </p>
+                        )}
+
+                        {openings.length > 1 && (
+                          <Select
+                            value={currentOpeningId}
+                            onValueChange={(val) =>
+                              setSelectedOpenings((prev) => ({ ...prev, [layer.id]: val }))
+                            }
+                          >
+                            <SelectTrigger
+                              aria-label={formatFluentMessage(l10n, 'chat-theater-opening-aria')}
+                              className="h-8 text-xs"
+                            >
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {openings.map((opening) => (
+                                <SelectItem key={opening.id} value={opening.id}>
+                                  {opening.title}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        )}
+                      </CardContent>
+
+                      <CardFooter className="pt-2">
+                        <Button
+                          variant="default"
+                          size="sm"
+                          className="w-full"
+                          data-theater-start-story={layer.id}
+                          disabled={launchingId !== null}
+                          onClick={() => {
+                            void handleLaunchStory(entry, currentOpeningId || undefined);
+                          }}
+                        >
+                          <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>
+                            {isLaunching
+                              ? formatFluentMessage(l10n, 'chat-page-launching-scenario')
+                              : formatFluentMessage(l10n, 'chat-theater-start-story')}
+                          </span>
+                        </Button>
+                      </CardFooter>
+                    </Card>
+                  );
+                })}
+
+                {/* Pure Native Chat Card */}
                 <Card
-                  key={layer.id}
-                  data-theater-story-card={layer.id}
-                  className="flex flex-col justify-between transition-colors hover:border-border-strong"
+                  data-theater-pure-chat-card="true"
+                  className="flex flex-col justify-between border-dashed transition-colors hover:border-border-strong"
                 >
                   <CardHeader className="pb-2">
-                    <div className="flex items-center gap-3">
-                      {actors.length > 0 && (
-                        <div className="flex shrink-0 -space-x-2">
-                          {actors.slice(0, 3).map((actor) => (
-                            <CharacterAvatarBadge
-                              key={actor.id}
-                              character={actor}
-                              alt={formatFluentMessage(l10n, 'narrative-avatar-alt', {
-                                name: actor.name,
-                              })}
-                              size="md"
-                            />
-                          ))}
-                        </div>
-                      )}
-                      <CardTitle className="line-clamp-2 text-base leading-snug">
-                        {layer.title}
+                    <div className="flex items-center gap-2.5">
+                      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-surface-elevated text-fg-secondary">
+                        <MessageSquareText className="h-4 w-4" aria-hidden="true" />
+                      </span>
+                      <CardTitle className="text-base leading-snug">
+                        {formatFluentMessage(l10n, 'chat-theater-pure-chat-title')}
                       </CardTitle>
                     </div>
                   </CardHeader>
 
-                  <CardContent className="space-y-3">
-                    {summaryProse !== undefined && (
-                      <p className="line-clamp-2 text-xs leading-relaxed text-fg-secondary">
-                        {summaryProse}
-                      </p>
-                    )}
-
-                    {tags.length > 0 && (
-                      <p className="truncate text-[11px] text-fg-muted">
-                        {tags
-                          .map((tag) => formatFluentMessage(l10n, 'chat-theater-tag-item', { tag }))
-                          .join(' · ')}
-                      </p>
-                    )}
-
-                    {openings.length > 1 && (
-                      <Select
-                        value={currentOpeningId}
-                        onValueChange={(val) =>
-                          setSelectedOpenings((prev) => ({ ...prev, [layer.id]: val }))
-                        }
-                      >
-                        <SelectTrigger
-                          aria-label={formatFluentMessage(l10n, 'chat-theater-opening-aria')}
-                          className="h-8 text-xs"
-                        >
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {openings.map((opening) => (
-                            <SelectItem key={opening.id} value={opening.id}>
-                              {opening.title}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    )}
+                  <CardContent>
+                    <p className="line-clamp-2 text-xs leading-relaxed text-fg-secondary">
+                      {formatFluentMessage(l10n, 'chat-theater-pure-chat-desc')}
+                    </p>
                   </CardContent>
 
                   <CardFooter className="pt-2">
                     <Button
-                      variant="default"
+                      variant="secondary"
                       size="sm"
                       className="w-full"
-                      data-theater-start-story={layer.id}
+                      data-theater-start-pure-chat="true"
                       disabled={launchingId !== null}
                       onClick={() => {
-                        void handleLaunchStory(entry, currentOpeningId || undefined);
+                        void handleLaunchPureChat();
                       }}
                     >
                       <Play className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>
-                        {isLaunching
+                        {launchingId === 'pure-chat'
                           ? formatFluentMessage(l10n, 'chat-page-launching-scenario')
-                          : formatFluentMessage(l10n, 'chat-theater-start-story')}
+                          : formatFluentMessage(l10n, 'chat-theater-start-pure-chat')}
                       </span>
                     </Button>
                   </CardFooter>
                 </Card>
-              );
-            })}
-
-            {/* Pure Native Chat Card */}
-            <Card
-              data-theater-pure-chat-card="true"
-              className="flex flex-col justify-between border-dashed transition-colors hover:border-border-strong"
-            >
-              <CardHeader className="pb-2">
-                <div className="flex items-center gap-2.5">
-                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-surface-elevated text-fg-secondary">
-                    <MessageSquareText className="h-4 w-4" aria-hidden="true" />
-                  </span>
-                  <CardTitle className="text-base leading-snug">
-                    {formatFluentMessage(l10n, 'chat-theater-pure-chat-title')}
-                  </CardTitle>
-                </div>
-              </CardHeader>
-
-              <CardContent>
-                <p className="line-clamp-2 text-xs leading-relaxed text-fg-secondary">
-                  {formatFluentMessage(l10n, 'chat-theater-pure-chat-desc')}
-                </p>
-              </CardContent>
-
-              <CardFooter className="pt-2">
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  className="w-full"
-                  data-theater-start-pure-chat="true"
-                  disabled={launchingId !== null}
-                  onClick={() => {
-                    void handleLaunchPureChat();
-                  }}
-                >
-                  <Play className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>
-                    {launchingId === 'pure-chat'
-                      ? formatFluentMessage(l10n, 'chat-page-launching-scenario')
-                      : formatFluentMessage(l10n, 'chat-theater-start-pure-chat')}
-                  </span>
-                </Button>
-              </CardFooter>
-            </Card>
+              </div>
+            </section>
           </div>
-        </div>
+        )}
       </div>
     </div>
   );
@@ -1403,16 +2051,22 @@ export function ChatPage() {
         data={storyData}
         actions={storyActions}
         onImmersiveChange={handleImmersiveChange}
+        onOpenDebug={() => setShowDebugObservability(true)}
         {...(timeline.activeToolNames !== undefined
           ? { activeToolCount: timeline.activeToolNames.length }
           : {})}
         parts={{
-          conversationStream: (
+          conversationStream: showSessionSnapshotLoading ? (
+            sessionLoadingIndicator
+          ) : (
             <ChatConversationStream
               {...(activeSessionId !== undefined ? { sessionId: activeSessionId } : {})}
               timeline={timeline}
               branchStore={branchStore}
               isStreaming={isStreaming}
+              {...(storyActions.regenerateStoryImage !== undefined
+                ? { onRegenerateImage: storyActions.regenerateStoryImage }
+                : {})}
             />
           ),
           composer: (
@@ -1438,6 +2092,31 @@ export function ChatPage() {
           >
             <PanelLeft className="h-4 w-4" aria-hidden="true" />
           </Button>
+        }
+        promptSyncControls={
+          <PromptSyncButton
+            status={scenarioSyncStatus}
+            syncing={syncingPrompt}
+            justSynced={justSyncedPrompt}
+            disabled={false}
+            isStreaming={isStreaming}
+            onSync={() => {
+              void handleSyncScenarioPrompt();
+            }}
+          />
+        }
+        immersivePromptSyncControls={
+          <PromptSyncButton
+            status={scenarioSyncStatus}
+            syncing={syncingPrompt}
+            justSynced={justSyncedPrompt}
+            disabled={false}
+            isStreaming={isStreaming}
+            immersive={true}
+            onSync={() => {
+              void handleSyncScenarioPrompt();
+            }}
+          />
         }
         modelControls={modelToolbar}
         shellControls={
@@ -1470,7 +2149,7 @@ export function ChatPage() {
             ? { activeToolNames: timeline.activeToolNames }
             : {})}
           {...(timeline.layerOrder !== undefined ? { layerOrder: timeline.layerOrder } : {})}
-          refreshKey={completedTurnCount}
+          refreshKey={diagnosticsRefreshKey}
           onClose={() => setShowDebugObservability(false)}
         />
       )}
@@ -1486,14 +2165,14 @@ export function ChatPage() {
           layerTitleById={layerTitleById}
           {...(activeSessionId !== undefined ? { activeSessionId } : {})}
           loadingSessions={loadingSessions}
+          focusSearchNonce={focusSearchNonce}
+          {...(renameRequest !== undefined ? { renameRequest } : {})}
           onSelectSession={(sessionId) => {
             userChoseLauncherRef.current = false;
+            pendingBranchContinuationRef.current = null;
             setActiveSessionId(sessionId);
           }}
-          onNewStory={() => {
-            userChoseLauncherRef.current = true;
-            setActiveSessionId(undefined);
-          }}
+          onNewStory={handleNewStory}
           onRefresh={() => {
             void refreshSessions();
             void refreshAuxiliaryCatalogs();

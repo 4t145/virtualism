@@ -52,6 +52,18 @@ export {
   VIRTUALISM_STUDIO_SESSION_PROJECTION_KEY,
 } from './studio-agent/model/studio-agent-store.ts';
 export {
+  classifyStudioToolCategory,
+  isStandaloneStudioToolCall,
+  partitionStudioToolCalls,
+  STUDIO_TOOL_CATEGORY_ORDER,
+  type StudioToolCallGroupSegment,
+  type StudioToolCallGroupSummary,
+  type StudioToolCallSegment,
+  type StudioToolCallStandaloneSegment,
+  type StudioToolCategory,
+  type StudioToolCategoryCount,
+} from './studio-agent/model/tool-call-groups.ts';
+export {
   AssetMentionPopover,
   type AssetMentionPopoverProps,
 } from './studio-agent/ui/asset-mention-popover.tsx';
@@ -60,4 +72,5 @@ export {
   type StudioAgentComposerInject,
   StudioAgentPane,
   type StudioAgentPaneProps,
+  type StudioTurnGitCheckpoint,
 } from './studio-agent/ui/studio-agent-pane.tsx';

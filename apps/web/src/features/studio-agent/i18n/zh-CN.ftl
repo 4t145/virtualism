@@ -18,25 +18,16 @@ studio-agent-context-project = 当前项目：{ $title }
 studio-agent-context-focused = 当前图层：{ $title }
 studio-agent-context-none = 未选中项目
 
-studio-agent-empty-title = 工坊 AI 助手
-studio-agent-empty-desc = 读写当前项目的提示词、触发词条、状态字段、沙箱脚本与自定义前端界面。输入 @ 可按分类引用项目元素或媒体文件。
-
-studio-agent-quick-full-stage-chip = 生成全屏自定义界面
-studio-agent-quick-full-stage-prompt-upgrade = 基于 { $project } 的状态字段与规则，将 { $ui } 升级为全屏自定义界面（mode: "stage"），集成对话流（snap.turns）、主输入框（sendPrompt / cancelTurn / regenerateTurn）与交互面板。
-studio-agent-quick-full-stage-prompt = 基于 { $target } 的状态字段与规则，设计全屏自定义界面（mode: "stage"），集成对话流（snap.turns）、主输入框（sendPrompt / cancelTurn / regenerateTurn）与交互面板。
-studio-agent-quick-full-stage-prompt-generic = 基于当前项目的状态字段与规则，设计全屏自定义界面（mode: "stage"），集成对话流（snap.turns）、主输入框（sendPrompt / cancelTurn / regenerateTurn）与交互面板。
-
-studio-agent-starter-stage-label = 设计全屏自定义界面
-studio-agent-starter-stage-prompt = 基于 { $target } 的状态字段设计响应式全屏自定义前端界面（mode: "stage"），接入 window.Virtualism 状态与操作。
-studio-agent-starter-stage-prompt-generic = 为当前项目设计响应式全屏自定义前端界面（mode: "stage"），接入 window.Virtualism 状态与操作。
-
-studio-agent-starter-expand-label = 完善提示词、触发词与状态配置
-studio-agent-starter-expand-prompt = 读取 { $target } 的结构，补充常驻提示词、触发词条、状态字段与角色配置。
-studio-agent-starter-expand-prompt-generic = 检查工作区项目结构，补充常驻提示词、触发词条、状态字段与角色配置。
-
-studio-agent-starter-mechanic-label = 编写并测试沙箱规则脚本
-studio-agent-starter-mechanic-prompt = 为 { $target } 编写使用 ctx.dice.roll 的沙箱规则脚本，并在写入后用沙箱工具测试验证。
-studio-agent-starter-mechanic-prompt-generic = 为当前项目编写使用 ctx.dice.roll 的沙箱规则脚本，并在写入后用沙箱工具测试验证。
+studio-agent-empty-title = 想做一个什么样的故事？直接用你的话告诉我
+studio-agent-empty-desc = 无需懂编程或提示词格式，也不用先填表格。随便聊一个念头即可开始，你可以说说：
+studio-agent-guide-world-title = 题材与角色
+studio-agent-guide-world-desc = 世界背景、主角身份，核心角色的性格外貌与关系（可点下方图片按钮附上人设参考图）
+studio-agent-guide-opening-title = 开局第一幕
+studio-agent-guide-opening-desc = 玩家刚进入故事时身处什么场景、正在发生什么事
+studio-agent-guide-mechanics-title = 互动与数值机制
+studio-agent-guide-mechanics-desc = 是否需要好感度、理智值、背包、手机系统或检定规则
+studio-agent-guide-ui-title = 专属界面风格
+studio-agent-guide-ui-desc = 想要沉浸对话小说排版，还是定制全屏互动界面（如手机终端、古风书卷、控制面板）
 
 studio-agent-tool-list-files = 列出工作区文件
 studio-agent-tool-read-file = 读取项目文件
@@ -82,7 +73,7 @@ studio-agent-activity-executing-image = 正在调用生图模型绘制素材…
 studio-agent-activity-streaming-reply = AI 正在输出回复（{ $chars } 字）…
 
 studio-agent-input =
-    .placeholder = 输入指令，使用 @ 引用提示词/状态/角色/前端/素材，Enter 发送…
+    .placeholder = 用自己的话描述你想做的故事、角色或专属界面（可上传参考图，输入 @ 引用元素，Enter 发送）…
     .aria-label = 向 AI 助手输入指令
 
 studio-agent-mention-btn = 引用元素
@@ -92,6 +83,7 @@ studio-agent-upload-media-btn = 上传媒体
     .aria-label = 上传图片或音频文件
     .title = 上传图片或音频到 CAS 存储
 studio-agent-uploading-media = 上传中…
+studio-agent-uploading-media-progress = 正在上传附件（{ $current }/{ $total }）…
 studio-agent-drop-hint = 松开以上传图片或音频文件并插入引用
 studio-agent-unsupported-file = 仅支持上传 PNG、JPEG、WebP、GIF、SVG 图片或音频文件。
 studio-agent-send-btn = 发送
@@ -156,3 +148,17 @@ studio-agent-user-mention-layer-aria = 查看图层 { $id }
 studio-agent-tool-show-diff-btn = 查看改动详情
 studio-agent-tool-hide-diff-btn = 收起改动详情
 studio-agent-tool-open-file-visual = 在右侧画布查看
+studio-agent-tool-group-running = 正在执行工具操作（{ $done }/{ $total }）
+studio-agent-tool-group-settled = 已执行 { $count } 项工具操作
+studio-agent-tool-cat-read = 读取 { $count }
+studio-agent-tool-cat-search = 搜索 { $count }
+studio-agent-tool-cat-edit = 编辑 { $count }
+studio-agent-tool-cat-delete = 删除 { $count }
+studio-agent-tool-cat-validate = 校验 { $count }
+studio-agent-tool-cat-image = 生图 { $count }
+studio-agent-tool-cat-create = 创建 { $count }
+studio-agent-tool-cat-other = 其他 { $count }
+
+studio-agent-turn-git-checkpoint = 已自动创建版本快照（{ $sha }）
+studio-agent-turn-git-undo-btn = 撤回本轮修改
+studio-agent-turn-git-history-btn = 版本历史

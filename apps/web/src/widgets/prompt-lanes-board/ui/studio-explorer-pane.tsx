@@ -15,6 +15,7 @@ import {
 } from '@virtualism/shared';
 import {
   AtSign,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -74,6 +75,7 @@ import {
 } from '../model/folder-tags.ts';
 import { wouldCreateIncludeCycle } from '../model/geometric-matrix.ts';
 import type { ActiveLayerEditorState, StudioStackFocus } from '../model/layer-algebra-store.ts';
+import { resolveTreeEntryShortcut } from '../model/tree-shortcuts.ts';
 import { readPersistedWorkspace, writePersistedWorkspace } from '../model/workspace-persistence.ts';
 import { AiReferenceButton } from './ai-reference-button.tsx';
 import { type FolderMoveTarget, MoveFolderDialog } from './move-folder-dialog.tsx';
@@ -224,6 +226,8 @@ interface ExplorerLocalChildRowProps {
   readonly isActiveLocal: boolean;
   readonly menuStyle: Readonly<CSSProperties> | undefined;
   readonly busy: boolean;
+  readonly isDeleteArmed: boolean;
+  readonly onArmDeleteLayer: (layerId: LayerId | null) => void;
   readonly onOpenProjectLocalLayer: (projectId: LayerId, localLayerId: LayerId) => void;
   readonly onToggleMenu: (layerId: LayerId, triggerEl: HTMLElement, kind: FloatingMenuKind) => void;
   readonly onCloseMenu: () => void;
@@ -240,6 +244,8 @@ function ExplorerLocalChildRow({
   isActiveLocal,
   menuStyle,
   busy,
+  isDeleteArmed,
+  onArmDeleteLayer,
   onOpenProjectLocalLayer,
   onToggleMenu,
   onCloseMenu,
@@ -264,12 +270,23 @@ function ExplorerLocalChildRow({
       data-explorer-owner-project={projectId}
       className="relative"
     >
-      <div
+      <section
+        aria-label={displayTitle}
+        onKeyDown={(event) => {
+          if (busy || resolveTreeEntryShortcut(event) !== 'delete') {
+            return;
+          }
+          event.preventDefault();
+          event.stopPropagation();
+          onArmDeleteLayer(layer.id);
+        }}
         className={cn(
           'group relative flex min-h-[26px] items-center gap-0.5 rounded-md pr-0.5 text-[11px] transition-colors',
-          isActiveLocal
-            ? 'bg-accent-primary/15 font-medium text-fg-primary ring-1 ring-inset ring-accent-primary/35'
-            : 'text-fg-secondary hover:bg-surface-elevated/80 hover:text-fg-primary',
+          isDeleteArmed
+            ? 'bg-status-danger/10 font-medium text-fg-primary ring-1 ring-inset ring-status-danger/30'
+            : isActiveLocal
+              ? 'bg-accent-primary/15 font-medium text-fg-primary ring-1 ring-inset ring-accent-primary/35'
+              : 'text-fg-secondary hover:bg-surface-elevated/80 hover:text-fg-primary',
         )}
       >
         {isActiveLocal && (
@@ -299,141 +316,244 @@ function ExplorerLocalChildRow({
           <span className="min-w-0 flex-1 truncate">{displayTitle}</span>
         </button>
 
-        {onReferenceInAiChat !== undefined && (
-          <AiReferenceButton
-            mention={localMention}
-            onReference={onReferenceInAiChat}
-            className="h-5 w-5 opacity-45 hover:bg-surface-canvas group-hover:opacity-100 focus-visible:opacity-100"
-          />
-        )}
-
-        <div data-explorer-popover-root="true" className="relative shrink-0">
-          <button
-            type="button"
-            data-explorer-file-menu={layer.id}
-            aria-expanded={menuOpen}
-            aria-label={formatFluentAttribute(l10n, 'lanes-explorer-file-menu-aria', 'aria-label', {
-              title: displayTitle,
-            })}
-            title={formatFluentAttribute(l10n, 'lanes-explorer-file-menu-aria', 'title', {
-              title: displayTitle,
-            })}
-            onClick={(event) => {
-              event.stopPropagation();
-              onToggleMenu(layer.id, event.currentTarget, 'local');
+        {isDeleteArmed ? (
+          <ExplorerDeleteConfirmActions
+            layerId={layer.id}
+            title={displayTitle}
+            busy={busy}
+            onConfirm={() => {
+              onArmDeleteLayer(null);
+              void onDeleteLayer(layer);
             }}
-            className={cn(
-              'flex h-5 w-5 items-center justify-center rounded text-fg-muted transition-opacity hover:bg-surface-canvas hover:text-fg-primary cursor-pointer',
-              menuOpen
-                ? 'bg-surface-canvas text-fg-primary opacity-100'
-                : 'opacity-45 group-hover:opacity-100 focus-visible:opacity-100',
+            onCancel={() => onArmDeleteLayer(null)}
+          />
+        ) : (
+          <>
+            {onReferenceInAiChat !== undefined && (
+              <AiReferenceButton
+                mention={localMention}
+                onReference={onReferenceInAiChat}
+                className="h-5 w-5 opacity-45 hover:bg-surface-canvas group-hover:opacity-100 focus-visible:opacity-100"
+              />
             )}
-          >
-            <MoreHorizontal className="h-3 w-3" aria-hidden="true" />
-          </button>
 
-          {menuOpen && (
-            <div
-              role="menu"
-              data-explorer-file-popover={layer.id}
-              style={menuStyle}
-              className="fixed z-50 w-44 rounded-lg border border-border-strong bg-surface-panel p-1 text-xs shadow-lg"
-            >
-              {onReferenceInAiChat !== undefined && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  data-file-action-reference-ai={layer.id}
-                  onClick={() => {
-                    onCloseMenu();
-                    onReferenceInAiChat(localMention);
-                  }}
-                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-fg-primary transition-colors hover:bg-surface-elevated cursor-pointer"
+            <div data-explorer-popover-root="true" className="relative shrink-0">
+              <button
+                type="button"
+                data-explorer-file-menu={layer.id}
+                aria-expanded={menuOpen}
+                aria-label={formatFluentAttribute(
+                  l10n,
+                  'lanes-explorer-file-menu-aria',
+                  'aria-label',
+                  {
+                    title: displayTitle,
+                  },
+                )}
+                title={formatFluentAttribute(l10n, 'lanes-explorer-file-menu-aria', 'title', {
+                  title: displayTitle,
+                })}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onToggleMenu(layer.id, event.currentTarget, 'local');
+                }}
+                className={cn(
+                  'flex h-5 w-5 items-center justify-center rounded text-fg-muted transition-opacity hover:bg-surface-canvas hover:text-fg-primary cursor-pointer',
+                  menuOpen
+                    ? 'bg-surface-canvas text-fg-primary opacity-100'
+                    : 'opacity-45 group-hover:opacity-100 focus-visible:opacity-100',
+                )}
+              >
+                <MoreHorizontal className="h-3 w-3" aria-hidden="true" />
+              </button>
+
+              {menuOpen && (
+                <div
+                  role="menu"
+                  data-explorer-file-popover={layer.id}
+                  style={menuStyle}
+                  className="fixed z-50 w-44 rounded-lg border border-border-strong bg-surface-panel p-1 text-xs shadow-lg"
                 >
-                  <AtSign className="h-3.5 w-3.5 shrink-0 text-accent-primary" aria-hidden="true" />
-                  <span className="truncate">
-                    {formatFluentMessage(l10n, 'common-action-reference-in-ai')}
-                  </span>
-                </button>
+                  {onReferenceInAiChat !== undefined && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-file-action-reference-ai={layer.id}
+                      onClick={() => {
+                        onCloseMenu();
+                        onReferenceInAiChat(localMention);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-fg-primary transition-colors hover:bg-surface-elevated cursor-pointer"
+                    >
+                      <AtSign
+                        className="h-3.5 w-3.5 shrink-0 text-accent-primary"
+                        aria-hidden="true"
+                      />
+                      <span className="truncate">
+                        {formatFluentMessage(l10n, 'common-action-reference-in-ai')}
+                      </span>
+                    </button>
+                  )}
+
+                  {onSaveLocalAsModule !== undefined && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-file-action-save-local-module={layer.id}
+                      onClick={() => {
+                        onCloseMenu();
+                        onSaveLocalAsModule(projectId, layer);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-fg-primary transition-colors hover:bg-surface-elevated cursor-pointer"
+                    >
+                      <PackagePlus
+                        className="h-3.5 w-3.5 shrink-0 text-accent-primary"
+                        aria-hidden="true"
+                      />
+                      <span className="truncate">
+                        {formatFluentMessage(l10n, 'lanes-explorer-action-save-local-module')}
+                      </span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-file-action-publish-local={layer.id}
+                    onClick={() => {
+                      onCloseMenu();
+                      void onPublishLocalToLibrary(layer.id);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-fg-primary transition-colors hover:bg-surface-elevated cursor-pointer"
+                  >
+                    <Share2
+                      className="h-3.5 w-3.5 shrink-0 text-accent-primary"
+                      aria-hidden="true"
+                    />
+                    <span className="truncate">
+                      {formatFluentMessage(l10n, 'lanes-local-publish-to-library-btn')}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-file-action-export={layer.id}
+                    data-export-format="vlayer"
+                    onClick={() => {
+                      onCloseMenu();
+                      void onExportLayer(layer.id, 'vlayer');
+                    }}
+                    className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-fg-primary transition-colors hover:bg-surface-elevated cursor-pointer"
+                  >
+                    <Download
+                      className="h-3.5 w-3.5 shrink-0 text-fg-secondary"
+                      aria-hidden="true"
+                    />
+                    <span className="truncate">
+                      {formatFluentMessage(l10n, 'lanes-explorer-action-export-vlayer')}
+                    </span>
+                  </button>
+
+                  <div className="my-1 border-t border-border-subtle" />
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-file-action-delete={layer.id}
+                    disabled={busy}
+                    onClick={() => {
+                      onCloseMenu();
+                      void onDeleteLayer(layer);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-status-danger transition-colors hover:bg-status-danger/10 disabled:opacity-45 cursor-pointer"
+                  >
+                    <Trash2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span className="min-w-0 flex-1 truncate">
+                      {formatFluentMessage(l10n, 'common-action-delete')}
+                    </span>
+                    <ShortcutKbd messageId="lanes-shortcut-key-delete" />
+                  </button>
+                </div>
               )}
-
-              {onSaveLocalAsModule !== undefined && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  data-file-action-save-local-module={layer.id}
-                  onClick={() => {
-                    onCloseMenu();
-                    onSaveLocalAsModule(projectId, layer);
-                  }}
-                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-fg-primary transition-colors hover:bg-surface-elevated cursor-pointer"
-                >
-                  <PackagePlus
-                    className="h-3.5 w-3.5 shrink-0 text-accent-primary"
-                    aria-hidden="true"
-                  />
-                  <span className="truncate">
-                    {formatFluentMessage(l10n, 'lanes-explorer-action-save-local-module')}
-                  </span>
-                </button>
-              )}
-
-              <button
-                type="button"
-                role="menuitem"
-                data-file-action-publish-local={layer.id}
-                onClick={() => {
-                  onCloseMenu();
-                  void onPublishLocalToLibrary(layer.id);
-                }}
-                className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-fg-primary transition-colors hover:bg-surface-elevated cursor-pointer"
-              >
-                <Share2 className="h-3.5 w-3.5 shrink-0 text-accent-primary" aria-hidden="true" />
-                <span className="truncate">
-                  {formatFluentMessage(l10n, 'lanes-local-publish-to-library-btn')}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                role="menuitem"
-                data-file-action-export={layer.id}
-                data-export-format="vlayer"
-                onClick={() => {
-                  onCloseMenu();
-                  void onExportLayer(layer.id, 'vlayer');
-                }}
-                className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-fg-primary transition-colors hover:bg-surface-elevated cursor-pointer"
-              >
-                <Download className="h-3.5 w-3.5 shrink-0 text-fg-secondary" aria-hidden="true" />
-                <span className="truncate">
-                  {formatFluentMessage(l10n, 'lanes-explorer-action-export-vlayer')}
-                </span>
-              </button>
-
-              <div className="my-1 border-t border-border-subtle" />
-
-              <button
-                type="button"
-                role="menuitem"
-                data-file-action-delete={layer.id}
-                disabled={busy}
-                onClick={() => {
-                  onCloseMenu();
-                  void onDeleteLayer(layer);
-                }}
-                className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-status-danger transition-colors hover:bg-status-danger/10 disabled:opacity-45 cursor-pointer"
-              >
-                <Trash2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span className="truncate">
-                  {formatFluentMessage(l10n, 'common-action-delete')}
-                </span>
-              </button>
             </div>
-          )}
-        </div>
-      </div>
+          </>
+        )}
+      </section>
     </li>
+  );
+}
+
+function ShortcutKbd({ messageId }: { readonly messageId: string }) {
+  const { l10n } = useLocalization();
+  return (
+    <kbd className="shrink-0 rounded border border-border-subtle bg-surface-canvas px-1 font-mono text-[10px] leading-4 text-fg-muted">
+      {formatFluentMessage(l10n, messageId)}
+    </kbd>
+  );
+}
+
+interface ExplorerDeleteConfirmActionsProps {
+  readonly layerId: LayerId;
+  readonly title: string;
+  readonly busy: boolean;
+  readonly onConfirm: () => void;
+  readonly onCancel: () => void;
+}
+
+/** Inline 2-step confirmation shown after `Delete` arms a focused explorer layer row. */
+function ExplorerDeleteConfirmActions({
+  layerId,
+  title,
+  busy,
+  onConfirm,
+  onCancel,
+}: ExplorerDeleteConfirmActionsProps) {
+  const { l10n } = useLocalization();
+  return (
+    <div className="flex shrink-0 items-center gap-0.5">
+      <button
+        type="button"
+        disabled={busy}
+        data-explorer-confirm-delete={layerId}
+        aria-label={formatFluentAttribute(
+          l10n,
+          'lanes-explorer-confirm-delete-aria',
+          'aria-label',
+          {
+            title,
+          },
+        )}
+        title={formatFluentAttribute(l10n, 'lanes-explorer-confirm-delete-aria', 'title', {
+          title,
+        })}
+        onClick={(event) => {
+          event.stopPropagation();
+          onConfirm();
+        }}
+        className="inline-flex h-5 w-5 items-center justify-center rounded bg-status-danger/15 text-status-danger transition-colors hover:bg-status-danger/25 disabled:opacity-60 cursor-pointer"
+      >
+        {busy ? (
+          <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+        ) : (
+          <Check className="h-3 w-3" aria-hidden="true" />
+        )}
+      </button>
+      <button
+        type="button"
+        disabled={busy}
+        data-explorer-cancel-delete={layerId}
+        aria-label={formatFluentAttribute(l10n, 'lanes-ws-cancel-delete-aria', 'aria-label')}
+        title={formatFluentAttribute(l10n, 'lanes-ws-cancel-delete-aria', 'title')}
+        onClick={(event) => {
+          event.stopPropagation();
+          onCancel();
+        }}
+        className="inline-flex h-5 w-5 items-center justify-center rounded text-fg-muted transition-colors hover:bg-surface-canvas hover:text-fg-primary disabled:opacity-60 cursor-pointer"
+      >
+        <X className="h-3 w-3" aria-hidden="true" />
+      </button>
+    </div>
   );
 }
 
@@ -449,6 +569,8 @@ interface ExplorerFileRowProps {
   readonly canAddAsBase: boolean;
   readonly openFileMenu: FloatingMenuState | null;
   readonly deletingLayerId: LayerId | null;
+  readonly pendingDeleteLayerId: LayerId | null;
+  readonly onArmDeleteLayer: (layerId: LayerId | null) => void;
   readonly isDragging: boolean;
   readonly onToggleCollapse: (key: string) => void;
   readonly onOpenLayer: (layerId: LayerId) => void;
@@ -481,6 +603,8 @@ function ExplorerFileRow({
   canAddAsBase,
   openFileMenu,
   deletingLayerId,
+  pendingDeleteLayerId,
+  onArmDeleteLayer,
   isDragging,
   onToggleCollapse,
   onOpenLayer,
@@ -518,6 +642,7 @@ function ExplorerFileRow({
   const menuStyle = openFileMenu?.layerId === layer.id ? openFileMenu.style : undefined;
   const menuOpen = menuStyle !== undefined;
   const busy = deletingLayerId === layer.id;
+  const isDeleteArmed = pendingDeleteLayerId === layer.id;
   const hasLocalChildren = isProject && localChildren.length > 0;
   const childrenCollapseKey = `project-children:${layer.id}`;
   const childrenExpanded = isFiltering || !collapsedPaths.has(childrenCollapseKey);
@@ -542,13 +667,23 @@ function ExplorerFileRow({
         onDragEnd={() => {
           onLayerDragEnd();
         }}
+        onKeyDown={(event) => {
+          if (busy || resolveTreeEntryShortcut(event) !== 'delete') {
+            return;
+          }
+          event.preventDefault();
+          event.stopPropagation();
+          onArmDeleteLayer(layer.id);
+        }}
         className={cn(
           'group relative flex min-h-[28px] items-center gap-0.5 rounded-md pr-0.5 text-xs transition-colors',
-          isDirectlyFocused
-            ? 'bg-accent-primary/15 font-medium text-fg-primary ring-1 ring-inset ring-accent-primary/35'
-            : isRootActive
-              ? 'bg-surface-elevated/90 font-medium text-fg-primary'
-              : 'text-fg-secondary hover:bg-surface-elevated/80 hover:text-fg-primary',
+          isDeleteArmed
+            ? 'bg-status-danger/10 font-medium text-fg-primary ring-1 ring-inset ring-status-danger/30'
+            : isDirectlyFocused
+              ? 'bg-accent-primary/15 font-medium text-fg-primary ring-1 ring-inset ring-accent-primary/35'
+              : isRootActive
+                ? 'bg-surface-elevated/90 font-medium text-fg-primary'
+                : 'text-fg-secondary hover:bg-surface-elevated/80 hover:text-fg-primary',
           isDragging && 'opacity-50',
         )}
       >
@@ -623,290 +758,310 @@ function ExplorerFileRow({
           )}
         </button>
 
-        <div className="flex shrink-0 items-center gap-0.5">
-          {onReferenceInAiChat !== undefined && (
-            <AiReferenceButton
-              mention={rowMention}
-              onReference={onReferenceInAiChat}
-              className="h-5 w-5 opacity-45 hover:bg-surface-canvas group-hover:opacity-100 focus-visible:opacity-100"
-            />
-          )}
+        {isDeleteArmed ? (
+          <ExplorerDeleteConfirmActions
+            layerId={layer.id}
+            title={displayTitle}
+            busy={busy}
+            onConfirm={() => {
+              onArmDeleteLayer(null);
+              void onDeleteLayer(layer);
+            }}
+            onCancel={() => onArmDeleteLayer(null)}
+          />
+        ) : (
+          <div className="flex shrink-0 items-center gap-0.5">
+            {onReferenceInAiChat !== undefined && (
+              <AiReferenceButton
+                mention={rowMention}
+                onReference={onReferenceInAiChat}
+                className="h-5 w-5 opacity-45 hover:bg-surface-canvas group-hover:opacity-100 focus-visible:opacity-100"
+              />
+            )}
 
-          {isProject && (
-            <button
-              type="button"
-              data-quick-new-local={layer.id}
-              aria-label={formatFluentAttribute(
-                l10n,
-                'lanes-explorer-quick-new-local-aria',
-                'aria-label',
-                { title: displayTitle },
-              )}
-              title={formatFluentAttribute(l10n, 'lanes-explorer-quick-new-local-aria', 'title', {
-                title: displayTitle,
-              })}
-              onClick={(event) => {
-                event.stopPropagation();
-                void onCreateLocalLayerForProject(layer.id);
-              }}
-              className="flex h-5 w-5 items-center justify-center rounded text-fg-muted opacity-0 transition-opacity hover:bg-surface-canvas hover:text-accent-primary group-hover:opacity-100 focus-visible:opacity-100 cursor-pointer"
-            >
-              <Plus className="h-3 w-3" aria-hidden="true" />
-            </button>
-          )}
-
-          {!isProject && canAddAsBase && (
-            <button
-              type="button"
-              data-quick-add-base={layer.id}
-              aria-label={formatFluentAttribute(
-                l10n,
-                'lanes-explorer-quick-add-base-aria',
-                'aria-label',
-                { title: displayTitle },
-              )}
-              title={formatFluentAttribute(l10n, 'lanes-explorer-quick-add-base-aria', 'title', {
-                title: displayTitle,
-              })}
-              onClick={(event) => {
-                event.stopPropagation();
-                onAddBaseLayer(layer.id);
-              }}
-              className="flex h-5 w-5 items-center justify-center rounded text-fg-muted opacity-0 transition-opacity hover:bg-surface-canvas hover:text-accent-primary group-hover:opacity-100 focus-visible:opacity-100 cursor-pointer"
-            >
-              <Plus className="h-3 w-3" aria-hidden="true" />
-            </button>
-          )}
-
-          <div data-explorer-popover-root="true" className="relative shrink-0">
-            <button
-              type="button"
-              data-explorer-file-menu={layer.id}
-              aria-expanded={menuOpen}
-              aria-label={formatFluentAttribute(
-                l10n,
-                'lanes-explorer-file-menu-aria',
-                'aria-label',
-                { title: displayTitle },
-              )}
-              title={formatFluentAttribute(l10n, 'lanes-explorer-file-menu-aria', 'title', {
-                title: displayTitle,
-              })}
-              onClick={(event) => {
-                event.stopPropagation();
-                onToggleMenu(layer.id, event.currentTarget, 'root');
-              }}
-              className={cn(
-                'flex h-5 w-5 items-center justify-center rounded text-fg-muted transition-opacity hover:bg-surface-canvas hover:text-fg-primary cursor-pointer',
-                menuOpen
-                  ? 'bg-surface-canvas text-fg-primary opacity-100'
-                  : 'opacity-45 group-hover:opacity-100 focus-visible:opacity-100',
-              )}
-            >
-              <MoreHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
-            </button>
-
-            {menuOpen && (
-              <div
-                role="menu"
-                data-explorer-file-popover={layer.id}
-                style={menuStyle}
-                className="fixed z-50 w-48 rounded-lg border border-border-strong bg-surface-panel p-1 text-xs shadow-lg"
+            {isProject && (
+              <button
+                type="button"
+                data-quick-new-local={layer.id}
+                aria-label={formatFluentAttribute(
+                  l10n,
+                  'lanes-explorer-quick-new-local-aria',
+                  'aria-label',
+                  { title: displayTitle },
+                )}
+                title={formatFluentAttribute(l10n, 'lanes-explorer-quick-new-local-aria', 'title', {
+                  title: displayTitle,
+                })}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  void onCreateLocalLayerForProject(layer.id);
+                }}
+                className="flex h-5 w-5 items-center justify-center rounded text-fg-muted opacity-0 transition-opacity hover:bg-surface-canvas hover:text-accent-primary group-hover:opacity-100 focus-visible:opacity-100 cursor-pointer"
               >
-                {onReferenceInAiChat !== undefined && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    data-file-action-reference-ai={layer.id}
-                    onClick={() => {
-                      onCloseMenu();
-                      onReferenceInAiChat(rowMention);
-                    }}
-                    className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-fg-primary transition-colors hover:bg-surface-elevated cursor-pointer"
-                  >
-                    <AtSign
-                      className="h-3.5 w-3.5 shrink-0 text-accent-primary"
-                      aria-hidden="true"
-                    />
-                    <span className="truncate">
-                      {formatFluentMessage(l10n, 'common-action-reference-in-ai')}
-                    </span>
-                  </button>
-                )}
+                <Plus className="h-3 w-3" aria-hidden="true" />
+              </button>
+            )}
 
-                {isProject && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    data-file-action-new-local={layer.id}
-                    onClick={() => {
-                      onCloseMenu();
-                      void onCreateLocalLayerForProject(layer.id);
-                    }}
-                    className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-fg-primary transition-colors hover:bg-surface-elevated cursor-pointer"
-                  >
-                    <FilePlus2
-                      className="h-3.5 w-3.5 shrink-0 text-accent-primary"
-                      aria-hidden="true"
-                    />
-                    <span className="truncate">
-                      {formatFluentMessage(l10n, 'lanes-explorer-action-new-local')}
-                    </span>
-                  </button>
+            {!isProject && canAddAsBase && (
+              <button
+                type="button"
+                data-quick-add-base={layer.id}
+                aria-label={formatFluentAttribute(
+                  l10n,
+                  'lanes-explorer-quick-add-base-aria',
+                  'aria-label',
+                  { title: displayTitle },
                 )}
+                title={formatFluentAttribute(l10n, 'lanes-explorer-quick-add-base-aria', 'title', {
+                  title: displayTitle,
+                })}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onAddBaseLayer(layer.id);
+                }}
+                className="flex h-5 w-5 items-center justify-center rounded text-fg-muted opacity-0 transition-opacity hover:bg-surface-canvas hover:text-accent-primary group-hover:opacity-100 focus-visible:opacity-100 cursor-pointer"
+              >
+                <Plus className="h-3 w-3" aria-hidden="true" />
+              </button>
+            )}
 
-                {isProject && onSaveLayerAsModule !== undefined && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    data-file-action-save-as-module={layer.id}
-                    onClick={() => {
-                      onCloseMenu();
-                      onSaveLayerAsModule(layer);
-                    }}
-                    className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-fg-primary transition-colors hover:bg-surface-elevated cursor-pointer"
-                  >
-                    <PackagePlus
-                      className="h-3.5 w-3.5 shrink-0 text-accent-primary"
-                      aria-hidden="true"
-                    />
-                    <span className="truncate">
-                      {formatFluentMessage(l10n, 'lanes-explorer-action-save-as-module')}
-                    </span>
-                  </button>
+            <div data-explorer-popover-root="true" className="relative shrink-0">
+              <button
+                type="button"
+                data-explorer-file-menu={layer.id}
+                aria-expanded={menuOpen}
+                aria-label={formatFluentAttribute(
+                  l10n,
+                  'lanes-explorer-file-menu-aria',
+                  'aria-label',
+                  { title: displayTitle },
                 )}
+                title={formatFluentAttribute(l10n, 'lanes-explorer-file-menu-aria', 'title', {
+                  title: displayTitle,
+                })}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onToggleMenu(layer.id, event.currentTarget, 'root');
+                }}
+                className={cn(
+                  'flex h-5 w-5 items-center justify-center rounded text-fg-muted transition-opacity hover:bg-surface-canvas hover:text-fg-primary cursor-pointer',
+                  menuOpen
+                    ? 'bg-surface-canvas text-fg-primary opacity-100'
+                    : 'opacity-45 group-hover:opacity-100 focus-visible:opacity-100',
+                )}
+              >
+                <MoreHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
 
-                <button
-                  type="button"
-                  role="menuitem"
-                  data-file-action-add-base={layer.id}
-                  disabled={!canAddAsBase}
-                  onClick={() => {
-                    onAddBaseLayer(layer.id);
-                    onCloseMenu();
-                  }}
-                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-fg-primary transition-colors hover:bg-surface-elevated disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
+              {menuOpen && (
+                <div
+                  role="menu"
+                  data-explorer-file-popover={layer.id}
+                  style={menuStyle}
+                  className="fixed z-50 w-48 rounded-lg border border-border-strong bg-surface-panel p-1 text-xs shadow-lg"
                 >
-                  <Layers className="h-3.5 w-3.5 shrink-0 text-accent-primary" aria-hidden="true" />
-                  <span className="truncate">
-                    {formatFluentMessage(
-                      l10n,
-                      isProject
-                        ? 'lanes-explorer-action-add-project-base'
-                        : 'lanes-explorer-action-add-base',
-                    )}
-                  </span>
-                </button>
+                  {onReferenceInAiChat !== undefined && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-file-action-reference-ai={layer.id}
+                      onClick={() => {
+                        onCloseMenu();
+                        onReferenceInAiChat(rowMention);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-fg-primary transition-colors hover:bg-surface-elevated cursor-pointer"
+                    >
+                      <AtSign
+                        className="h-3.5 w-3.5 shrink-0 text-accent-primary"
+                        aria-hidden="true"
+                      />
+                      <span className="truncate">
+                        {formatFluentMessage(l10n, 'common-action-reference-in-ai')}
+                      </span>
+                    </button>
+                  )}
 
-                {!isProject && (
+                  {isProject && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-file-action-new-local={layer.id}
+                      onClick={() => {
+                        onCloseMenu();
+                        void onCreateLocalLayerForProject(layer.id);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-fg-primary transition-colors hover:bg-surface-elevated cursor-pointer"
+                    >
+                      <FilePlus2
+                        className="h-3.5 w-3.5 shrink-0 text-accent-primary"
+                        aria-hidden="true"
+                      />
+                      <span className="truncate">
+                        {formatFluentMessage(l10n, 'lanes-explorer-action-new-local')}
+                      </span>
+                    </button>
+                  )}
+
+                  {isProject && onSaveLayerAsModule !== undefined && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-file-action-save-as-module={layer.id}
+                      onClick={() => {
+                        onCloseMenu();
+                        onSaveLayerAsModule(layer);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-fg-primary transition-colors hover:bg-surface-elevated cursor-pointer"
+                    >
+                      <PackagePlus
+                        className="h-3.5 w-3.5 shrink-0 text-accent-primary"
+                        aria-hidden="true"
+                      />
+                      <span className="truncate">
+                        {formatFluentMessage(l10n, 'lanes-explorer-action-save-as-module')}
+                      </span>
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     role="menuitem"
-                    data-file-action-fork-local={layer.id}
-                    disabled={!activeProjectRoot}
+                    data-file-action-add-base={layer.id}
+                    disabled={!canAddAsBase}
                     onClick={() => {
+                      onAddBaseLayer(layer.id);
                       onCloseMenu();
-                      void onForkIntoCurrentProject(layer.id);
                     }}
                     className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-fg-primary transition-colors hover:bg-surface-elevated disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
                   >
-                    <CopyPlus
+                    <Layers
                       className="h-3.5 w-3.5 shrink-0 text-accent-primary"
                       aria-hidden="true"
                     />
                     <span className="truncate">
-                      {formatFluentMessage(l10n, 'lanes-explorer-action-fork-local')}
+                      {formatFluentMessage(
+                        l10n,
+                        isProject
+                          ? 'lanes-explorer-action-add-project-base'
+                          : 'lanes-explorer-action-add-base',
+                      )}
                     </span>
                   </button>
-                )}
 
-                <button
-                  type="button"
-                  role="menuitem"
-                  data-file-action-move={layer.id}
-                  onClick={() => {
-                    onRequestMove(layer);
-                    onCloseMenu();
-                  }}
-                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-fg-primary transition-colors hover:bg-surface-elevated cursor-pointer"
-                >
-                  <FolderInput
-                    className="h-3.5 w-3.5 shrink-0 text-fg-secondary"
-                    aria-hidden="true"
-                  />
-                  <span className="truncate">
-                    {formatFluentMessage(l10n, 'lanes-explorer-action-move')}
-                  </span>
-                </button>
+                  {!isProject && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-file-action-fork-local={layer.id}
+                      disabled={!activeProjectRoot}
+                      onClick={() => {
+                        onCloseMenu();
+                        void onForkIntoCurrentProject(layer.id);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-fg-primary transition-colors hover:bg-surface-elevated disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
+                    >
+                      <CopyPlus
+                        className="h-3.5 w-3.5 shrink-0 text-accent-primary"
+                        aria-hidden="true"
+                      />
+                      <span className="truncate">
+                        {formatFluentMessage(l10n, 'lanes-explorer-action-fork-local')}
+                      </span>
+                    </button>
+                  )}
 
-                <button
-                  type="button"
-                  role="menuitem"
-                  data-file-action-export={layer.id}
-                  data-export-format={kind}
-                  onClick={() => {
-                    onCloseMenu();
-                    void onExportLayer(layer.id, kind);
-                  }}
-                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-fg-primary transition-colors hover:bg-surface-elevated cursor-pointer"
-                >
-                  <Download className="h-3.5 w-3.5 shrink-0 text-fg-secondary" aria-hidden="true" />
-                  <span className="truncate">
-                    {formatFluentMessage(
-                      l10n,
-                      isProject
-                        ? 'lanes-explorer-action-export-vrecipe'
-                        : 'lanes-explorer-action-export-vlayer',
-                    )}
-                  </span>
-                </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-file-action-move={layer.id}
+                    onClick={() => {
+                      onRequestMove(layer);
+                      onCloseMenu();
+                    }}
+                    className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-fg-primary transition-colors hover:bg-surface-elevated cursor-pointer"
+                  >
+                    <FolderInput
+                      className="h-3.5 w-3.5 shrink-0 text-fg-secondary"
+                      aria-hidden="true"
+                    />
+                    <span className="truncate">
+                      {formatFluentMessage(l10n, 'lanes-explorer-action-move')}
+                    </span>
+                  </button>
 
-                <button
-                  type="button"
-                  role="menuitem"
-                  data-file-action-poster={layer.id}
-                  onClick={() => {
-                    onCloseMenu();
-                    void onExportLayer(layer.id, 'polyglot-poster');
-                  }}
-                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-fg-primary transition-colors hover:bg-surface-elevated cursor-pointer"
-                >
-                  <ImageIcon
-                    className="h-3.5 w-3.5 shrink-0 text-fg-secondary"
-                    aria-hidden="true"
-                  />
-                  <span className="truncate">
-                    {formatFluentMessage(l10n, 'lanes-explorer-action-export-poster')}
-                  </span>
-                </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-file-action-export={layer.id}
+                    data-export-format={kind}
+                    onClick={() => {
+                      onCloseMenu();
+                      void onExportLayer(layer.id, kind);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-fg-primary transition-colors hover:bg-surface-elevated cursor-pointer"
+                  >
+                    <Download
+                      className="h-3.5 w-3.5 shrink-0 text-fg-secondary"
+                      aria-hidden="true"
+                    />
+                    <span className="truncate">
+                      {formatFluentMessage(
+                        l10n,
+                        isProject
+                          ? 'lanes-explorer-action-export-vrecipe'
+                          : 'lanes-explorer-action-export-vlayer',
+                      )}
+                    </span>
+                  </button>
 
-                <div className="my-1 border-t border-border-subtle" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-file-action-poster={layer.id}
+                    onClick={() => {
+                      onCloseMenu();
+                      void onExportLayer(layer.id, 'polyglot-poster');
+                    }}
+                    className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-fg-primary transition-colors hover:bg-surface-elevated cursor-pointer"
+                  >
+                    <ImageIcon
+                      className="h-3.5 w-3.5 shrink-0 text-fg-secondary"
+                      aria-hidden="true"
+                    />
+                    <span className="truncate">
+                      {formatFluentMessage(l10n, 'lanes-explorer-action-export-poster')}
+                    </span>
+                  </button>
 
-                <button
-                  type="button"
-                  role="menuitem"
-                  data-file-action-delete={layer.id}
-                  disabled={busy}
-                  onClick={() => {
-                    onCloseMenu();
-                    void onDeleteLayer(layer);
-                  }}
-                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-status-danger transition-colors hover:bg-status-danger/10 disabled:opacity-45 cursor-pointer"
-                >
-                  <Trash2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  <span className="truncate">
-                    {formatFluentMessage(
-                      l10n,
-                      isProject
-                        ? 'lanes-explorer-action-delete-project'
-                        : 'lanes-explorer-action-delete-module',
-                    )}
-                  </span>
-                </button>
-              </div>
-            )}
+                  <div className="my-1 border-t border-border-subtle" />
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-file-action-delete={layer.id}
+                    disabled={busy}
+                    onClick={() => {
+                      onCloseMenu();
+                      void onDeleteLayer(layer);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-status-danger transition-colors hover:bg-status-danger/10 disabled:opacity-45 cursor-pointer"
+                  >
+                    <Trash2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span className="min-w-0 flex-1 truncate">
+                      {formatFluentMessage(
+                        l10n,
+                        isProject
+                          ? 'lanes-explorer-action-delete-project'
+                          : 'lanes-explorer-action-delete-module',
+                      )}
+                    </span>
+                    <ShortcutKbd messageId="lanes-shortcut-key-delete" />
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
-        </div>
+        )}
       </section>
 
       {/* Nested Project-Local Layers directly beneath their owning Project */}
@@ -925,6 +1080,8 @@ function ExplorerFileRow({
               }
               menuStyle={openFileMenu?.layerId === localLayer.id ? openFileMenu.style : undefined}
               busy={deletingLayerId === localLayer.id}
+              isDeleteArmed={pendingDeleteLayerId === localLayer.id}
+              onArmDeleteLayer={onArmDeleteLayer}
               onOpenProjectLocalLayer={onOpenProjectLocalLayer}
               onToggleMenu={onToggleMenu}
               onCloseMenu={onCloseMenu}
@@ -954,6 +1111,8 @@ interface ExplorerFolderBranchProps {
   readonly focus: StudioStackFocus;
   readonly openFileMenu: FloatingMenuState | null;
   readonly deletingLayerId: LayerId | null;
+  readonly pendingDeleteLayerId: LayerId | null;
+  readonly onArmDeleteLayer: (layerId: LayerId | null) => void;
   readonly creatingItem: boolean;
   readonly draggingLayer: DraggingExplorerLayer | null;
   readonly canAddBaseCheck: (layerId: LayerId) => boolean;
@@ -999,6 +1158,8 @@ function ExplorerFolderBranch({
   focus,
   openFileMenu,
   deletingLayerId,
+  pendingDeleteLayerId,
+  onArmDeleteLayer,
   creatingItem,
   draggingLayer,
   canAddBaseCheck,
@@ -1049,6 +1210,19 @@ function ExplorerFolderBranch({
         aria-label={node.path}
         data-explorer-folder-row={node.path}
         data-folder-drop-active={isDropTarget ? 'true' : undefined}
+        onKeyDown={(event) => {
+          const shortcut = resolveTreeEntryShortcut(event);
+          if (shortcut === null || (shortcut === 'delete' && !isEmptyLeafFolder)) {
+            return;
+          }
+          event.preventDefault();
+          event.stopPropagation();
+          if (shortcut === 'rename') {
+            onRenameFolder(node);
+          } else {
+            onDeleteEmptyFolder(node.path);
+          }
+        }}
         onDragOver={(event) => {
           if (!isAcceptingLayerDrag(event)) {
             return;
@@ -1253,6 +1427,8 @@ function ExplorerFolderBranch({
               focus={focus}
               openFileMenu={openFileMenu}
               deletingLayerId={deletingLayerId}
+              pendingDeleteLayerId={pendingDeleteLayerId}
+              onArmDeleteLayer={onArmDeleteLayer}
               creatingItem={creatingItem}
               draggingLayer={draggingLayer}
               canAddBaseCheck={canAddBaseCheck}
@@ -1296,6 +1472,8 @@ function ExplorerFolderBranch({
               canAddAsBase={canAddBaseCheck(layer.id)}
               openFileMenu={openFileMenu}
               deletingLayerId={deletingLayerId}
+              pendingDeleteLayerId={pendingDeleteLayerId}
+              onArmDeleteLayer={onArmDeleteLayer}
               isDragging={draggingLayer?.layerId === layer.id}
               onToggleCollapse={onToggleCollapse}
               onOpenLayer={onOpenLayer}
@@ -1378,6 +1556,26 @@ export function StudioExplorerPane({
   const [importMenuOpen, setImportMenuOpen] = useState(false);
   const [openFileMenu, setOpenFileMenu] = useState<FloatingMenuState | null>(null);
   const [urlImportOpen, setUrlImportOpen] = useState(false);
+  const [pendingDeleteLayerId, setPendingDeleteLayerId] = useState<LayerId | null>(null);
+  const onArmDeleteLayer = (layerId: LayerId | null): void => {
+    setOpenFileMenu(null);
+    setPendingDeleteLayerId(layerId);
+  };
+
+  useEffect(() => {
+    if (pendingDeleteLayerId === null) {
+      return undefined;
+    }
+    const handleKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') {
+        setPendingDeleteLayerId(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [pendingDeleteLayerId]);
 
   const [activeTab, setActiveTab] = useState<ExplorerSectionKind>(
     () =>
@@ -2434,6 +2632,8 @@ export function StudioExplorerPane({
                       focus={focus}
                       openFileMenu={openFileMenu}
                       deletingLayerId={deletingLayerId}
+                      pendingDeleteLayerId={pendingDeleteLayerId}
+                      onArmDeleteLayer={onArmDeleteLayer}
                       creatingItem={creatingItem}
                       draggingLayer={draggingLayer}
                       canAddBaseCheck={canAddBaseCheck}
@@ -2482,6 +2682,8 @@ export function StudioExplorerPane({
                       canAddAsBase={canAddBaseCheck(project.id)}
                       openFileMenu={openFileMenu}
                       deletingLayerId={deletingLayerId}
+                      pendingDeleteLayerId={pendingDeleteLayerId}
+                      onArmDeleteLayer={onArmDeleteLayer}
                       isDragging={draggingLayer?.layerId === project.id}
                       onToggleCollapse={handleToggleCollapse}
                       onOpenLayer={onOpenLayer}
@@ -2543,6 +2745,8 @@ export function StudioExplorerPane({
                       focus={focus}
                       openFileMenu={openFileMenu}
                       deletingLayerId={deletingLayerId}
+                      pendingDeleteLayerId={pendingDeleteLayerId}
+                      onArmDeleteLayer={onArmDeleteLayer}
                       creatingItem={creatingItem}
                       draggingLayer={draggingLayer}
                       canAddBaseCheck={canAddBaseCheck}
@@ -2591,6 +2795,8 @@ export function StudioExplorerPane({
                       canAddAsBase={canAddBaseCheck(layer.id)}
                       openFileMenu={openFileMenu}
                       deletingLayerId={deletingLayerId}
+                      pendingDeleteLayerId={pendingDeleteLayerId}
+                      onArmDeleteLayer={onArmDeleteLayer}
                       isDragging={draggingLayer?.layerId === layer.id}
                       onToggleCollapse={handleToggleCollapse}
                       onOpenLayer={onOpenLayer}

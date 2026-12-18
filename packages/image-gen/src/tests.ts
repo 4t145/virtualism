@@ -20,11 +20,12 @@ import {
   AUTO_IMAGE_ROUTE_ID,
   DomainError,
   isPlainObject,
+  MAX_IMAGE_GEN_PROMPT_GUIDE_LENGTH,
   parseCasAssetUri,
   parseLayerId,
   VIRTUALISM_RPC_SCHEMAS,
 } from '@virtualism/shared';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import * as imageGenPlugin from './index.ts';
 import {
   aspectRatioToDashScopeSize,
@@ -217,6 +218,102 @@ describe('@virtualism/image-gen store, credentials, and auto route resolution', 
       await expect(service.setDefaultRoute('nonexistent-route')).rejects.toMatchObject({
         code: 'IMAGE_GEN_ROUTE_NOT_FOUND',
       });
+    });
+  });
+
+  it('persists, round-trips, updates, and clears multi-kilobyte Markdown promptGuide strings in SQLite', async () => {
+    await withHarness(async ({ ctx, db, assets }) => {
+      const service = new VirtualismImageGenService(ctx, { db, assets, env: {} });
+
+      const largeMarkdownGuide = [
+        '# Model Prompt Writing Guide',
+        '',
+        '## Layout & Subject Ordering',
+        ...Array.from(
+          { length: 180 },
+          (_, idx) =>
+            `- Rule ${idx + 1}: Specify camera framing, lighting cues, and concise scene tags (<tag_${idx + 1}> & palette).`,
+        ),
+      ].join('\n');
+      expect(largeMarkdownGuide.length).toBeGreaterThan(12_000);
+
+      // 1. Save custom route with multi-kilobyte Markdown promptGuide (with surrounding whitespace)
+      const afterCreate = await service.saveRoute({
+        id: 'guided-local-model',
+        label: 'Guided Local Model',
+        protocol: 'comfyui',
+        enabled: true,
+        baseUrl: 'http://127.0.0.1:8188',
+        model: 'guided-checkpoint.safetensors',
+        promptGuide: `\n  ${largeMarkdownGuide}\n  `,
+      });
+      const createdRoute = afterCreate.routes.find((r) => r.route.id === 'guided-local-model');
+      expect(createdRoute?.route.promptGuide).toBe(largeMarkdownGuide);
+
+      // Verify SQLite round-trip via fresh getConfig & direct store lookup
+      const fetched = await service.getConfig();
+      const fetchedRoute = fetched.routes.find((r) => r.route.id === 'guided-local-model');
+      expect(fetchedRoute?.route.promptGuide).toBe(largeMarkdownGuide);
+      expect(service.store.getRoute('guided-local-model')?.route.promptGuide).toBe(
+        largeMarkdownGuide,
+      );
+
+      // 2. Update promptGuide to a revised specification
+      const updatedGuide = '# Revised Specification\n\n- Open with medium and lighting style.';
+      const afterUpdate = await service.saveRoute({
+        id: 'guided-local-model',
+        label: 'Guided Local Model',
+        protocol: 'comfyui',
+        enabled: true,
+        baseUrl: 'http://127.0.0.1:8188',
+        model: 'guided-checkpoint.safetensors',
+        promptGuide: updatedGuide,
+      });
+      expect(
+        afterUpdate.routes.find((r) => r.route.id === 'guided-local-model')?.route.promptGuide,
+      ).toBe(updatedGuide);
+
+      // 3. Clear promptGuide by omitting it (promptGuide: undefined)
+      const afterClear = await service.saveRoute({
+        id: 'guided-local-model',
+        label: 'Guided Local Model',
+        protocol: 'comfyui',
+        enabled: true,
+        baseUrl: 'http://127.0.0.1:8188',
+        model: 'guided-checkpoint.safetensors',
+      });
+      const clearedRoute = afterClear.routes.find((r) => r.route.id === 'guided-local-model');
+      expect(clearedRoute?.route.promptGuide).toBeUndefined();
+      expect(Object.hasOwn(clearedRoute?.route ?? {}, 'promptGuide')).toBe(false);
+
+      // 4. Clearing with whitespace-only string also omits promptGuide cleanly
+      const afterWhitespace = await service.saveRoute({
+        id: 'guided-local-model',
+        label: 'Guided Local Model',
+        protocol: 'comfyui',
+        enabled: true,
+        baseUrl: 'http://127.0.0.1:8188',
+        model: 'guided-checkpoint.safetensors',
+        promptGuide: '   \n\t  ',
+      });
+      const whitespaceRoute = afterWhitespace.routes.find(
+        (r) => r.route.id === 'guided-local-model',
+      );
+      expect(whitespaceRoute?.route.promptGuide).toBeUndefined();
+      expect(Object.hasOwn(whitespaceRoute?.route ?? {}, 'promptGuide')).toBe(false);
+
+      // 5. Oversized promptGuide is rejected with INVALID_IMAGE_ROUTE
+      await expect(
+        service.saveRoute({
+          id: 'guided-local-model',
+          label: 'Guided Local Model',
+          protocol: 'comfyui',
+          enabled: true,
+          baseUrl: 'http://127.0.0.1:8188',
+          model: 'guided-checkpoint.safetensors',
+          promptGuide: 'a'.repeat(MAX_IMAGE_GEN_PROMPT_GUIDE_LENGTH + 1),
+        }),
+      ).rejects.toMatchObject({ code: 'INVALID_IMAGE_ROUTE' });
     });
   });
 
@@ -844,6 +941,234 @@ describe('@virtualism/image-gen all 5 protocol adapters + CAS + cancellation', (
         expect(Object.hasOwn(encodeNode['inputs'], 'images.image_2')).toBe(false);
       }
     });
+  });
+
+  it('Family 4b (comfyui) & Family 3 (dashscope-async): omit default poll timeout, honor AbortSignal, and enforce opt-in positive pollTimeoutMs', async () => {
+    let simulatedNow = 1_700_000_000_000;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => simulatedNow);
+
+    try {
+      let comfyPolls = 0;
+      let comfyMode: 'long-succeed' | 'never-finish' = 'long-succeed';
+      let clockStepMs = 60_000;
+      let abortAfterPolls: {
+        readonly count: number;
+        readonly controller: AbortController;
+      } | null = null;
+
+      const comfyFetch: typeof fetch = async (input) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        if (url === 'http://127.0.0.1:8188/prompt') {
+          comfyPolls = 0;
+          return jsonResponse({ prompt_id: 'comfy-long-job' });
+        }
+        if (url === 'http://127.0.0.1:8188/history/comfy-long-job') {
+          comfyPolls += 1;
+          simulatedNow += clockStepMs;
+          if (abortAfterPolls !== null && comfyPolls >= abortAfterPolls.count) {
+            abortAfterPolls.controller.abort(new DOMException('Stopped by user', 'AbortError'));
+          }
+          if (comfyMode === 'long-succeed' && comfyPolls >= 12) {
+            return jsonResponse({
+              'comfy-long-job': {
+                outputs: {
+                  '9': {
+                    images: [{ filename: 'LongJob_00001_.png', subfolder: '', type: 'output' }],
+                  },
+                },
+              },
+            });
+          }
+          return jsonResponse({});
+        }
+        if (url.startsWith('http://127.0.0.1:8188/view?')) {
+          return binaryResponse(createPngBytesWithTag(31), 'image/png');
+        }
+        return new Response('Not Found', { status: 404 });
+      };
+
+      await withHarness(async ({ ctx, db, assets }) => {
+        const unboundedService = new VirtualismImageGenService(ctx, {
+          db,
+          assets,
+          pollIntervalMs: 1,
+          fetchImpl: comfyFetch,
+        });
+
+        await unboundedService.saveRoute({
+          id: 'local-comfyui',
+          label: 'Local ComfyUI',
+          protocol: 'comfyui',
+          enabled: true,
+          baseUrl: 'http://127.0.0.1:8188',
+          model: 'moss_image_sft_bf16.safetensors',
+        });
+
+        // (a1) Without pollTimeoutMs, ComfyUI polls across 12 minutes of simulated wall-clock time cleanly
+        const longResult = await unboundedService.generate({
+          prompt: 'Heavy 28-step local workflow',
+          routeId: 'local-comfyui',
+        });
+        expect(comfyPolls).toBe(12);
+        expect(longResult.asset.mimeType).toBe('image/png');
+
+        // (a2) Non-positive route extraParams.pollTimeoutMs (0) also keeps polling unbounded
+        await unboundedService.saveRoute({
+          id: 'local-comfyui',
+          label: 'Local ComfyUI',
+          protocol: 'comfyui',
+          enabled: true,
+          baseUrl: 'http://127.0.0.1:8188',
+          model: 'moss_image_sft_bf16.safetensors',
+          extraParams: { pollTimeoutMs: 0 },
+        });
+        await unboundedService.generate({
+          prompt: 'Explicitly disabled timeout workflow',
+          routeId: 'local-comfyui',
+        });
+        expect(comfyPolls).toBe(12);
+
+        // (a3) Without pollTimeoutMs, cooperative AbortSignal still cancels immediately
+        comfyMode = 'never-finish';
+        const abortController = new AbortController();
+        abortAfterPolls = { count: 10, controller: abortController };
+        let caughtAbort: unknown;
+        try {
+          await unboundedService.generate(
+            { prompt: 'User stops long queue wait', routeId: 'local-comfyui' },
+            abortController.signal,
+          );
+        } catch (err) {
+          caughtAbort = err;
+        }
+        expect(comfyPolls).toBe(10);
+        expect(caughtAbort).toBeInstanceOf(DOMException);
+        if (caughtAbort instanceof DOMException) {
+          expect(caughtAbort.name).toBe('AbortError');
+        }
+        abortAfterPolls = null;
+
+        // (b2) Opt-in positive pollTimeoutMs via route.extraParams.pollTimeoutMs fires IMAGE_GEN_TIMEOUT deterministically
+        clockStepMs = 60;
+        await unboundedService.saveRoute({
+          id: 'local-comfyui',
+          label: 'Local ComfyUI',
+          protocol: 'comfyui',
+          enabled: true,
+          baseUrl: 'http://127.0.0.1:8188',
+          model: 'moss_image_sft_bf16.safetensors',
+          extraParams: { pollTimeoutMs: 100 },
+        });
+        await expect(
+          unboundedService.generate({
+            prompt: 'Bounded via route extraParams',
+            routeId: 'local-comfyui',
+          }),
+        ).rejects.toSatisfy(
+          (err: unknown) => err instanceof DomainError && err.code === 'IMAGE_GEN_TIMEOUT',
+        );
+        expect(comfyPolls).toBe(2);
+      });
+
+      // (b1) Opt-in positive pollTimeoutMs via service options fires IMAGE_GEN_TIMEOUT deterministically
+      await withHarness(async ({ ctx, db, assets }) => {
+        clockStepMs = 60;
+        const timedService = new VirtualismImageGenService(ctx, {
+          db,
+          assets,
+          pollIntervalMs: 1,
+          pollTimeoutMs: 100,
+          fetchImpl: comfyFetch,
+        });
+        await timedService.saveRoute({
+          id: 'local-comfyui',
+          label: 'Local ComfyUI',
+          protocol: 'comfyui',
+          enabled: true,
+          baseUrl: 'http://127.0.0.1:8188',
+          model: 'moss_image_sft_bf16.safetensors',
+        });
+        await expect(
+          timedService.generate({
+            prompt: 'Bounded via service options',
+            routeId: 'local-comfyui',
+          }),
+        ).rejects.toSatisfy(
+          (err: unknown) => err instanceof DomainError && err.code === 'IMAGE_GEN_TIMEOUT',
+        );
+        expect(comfyPolls).toBe(2);
+      });
+
+      // (c) DashScope async shares the same default-unbounded + opt-in positive pollTimeoutMs contract
+      await withHarness(async ({ ctx, db, assets }) => {
+        let dashPolls = 0;
+        let dashMode: 'long-succeed' | 'never-finish' = 'long-succeed';
+        const dashService = new VirtualismImageGenService(ctx, {
+          db,
+          assets,
+          env: { DASHSCOPE_API_KEY: 'sk-dash-timeout-test' },
+          pollIntervalMs: 1,
+          fetchImpl: async (input) => {
+            const url =
+              typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+            if (url.endsWith('/api/v1/services/aigc/text2image/image-synthesis')) {
+              dashPolls = 0;
+              return jsonResponse({ output: { task_id: 'dash-long-job' } });
+            }
+            if (url.endsWith('/api/v1/tasks/dash-long-job')) {
+              dashPolls += 1;
+              simulatedNow += clockStepMs;
+              if (dashMode === 'long-succeed' && dashPolls >= 10) {
+                return jsonResponse({
+                  output: {
+                    task_status: 'SUCCEEDED',
+                    results: [{ url: 'https://oss.dashscope.example/long-result.png' }],
+                  },
+                });
+              }
+              return jsonResponse({ output: { task_status: 'RUNNING' } });
+            }
+            if (url === 'https://oss.dashscope.example/long-result.png') {
+              return binaryResponse(createPngBytesWithTag(32), 'image/png');
+            }
+            return new Response('Not Found', { status: 404 });
+          },
+        });
+
+        clockStepMs = 60_000;
+        const dashLongOut = await dashService.generate({
+          prompt: 'Queued DashScope job',
+          routeId: 'dashscope-wanx',
+        });
+        expect(dashPolls).toBe(10);
+        expect(dashLongOut.asset.mimeType).toBe('image/png');
+
+        dashMode = 'never-finish';
+        clockStepMs = 60;
+        await dashService.saveRoute({
+          id: 'dashscope-wanx',
+          label: 'Alibaba DashScope Wanx',
+          protocol: 'dashscope-async',
+          enabled: true,
+          baseUrl: 'https://dashscope.aliyuncs.com',
+          model: 'wanx2.1-t2i-turbo',
+          apiKeyEnv: 'DASHSCOPE_API_KEY',
+          extraParams: { pollTimeoutMs: 100 },
+        });
+        await expect(
+          dashService.generate({
+            prompt: 'Timed DashScope job',
+            routeId: 'dashscope-wanx',
+          }),
+        ).rejects.toSatisfy(
+          (err: unknown) => err instanceof DomainError && err.code === 'IMAGE_GEN_TIMEOUT',
+        );
+        expect(dashPolls).toBe(2);
+      });
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 
   it('rejects missing CAS reference assets and supports reversible Cordis plugin + RPC + custom adapter lifecycle', async () => {

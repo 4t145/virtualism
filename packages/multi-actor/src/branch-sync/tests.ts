@@ -311,6 +311,14 @@ describe('multi-actor room branch-sync', () => {
       reason: { kind: 'completed' },
     }).seq;
 
+    // Simulate an in-place prompt sync appended after Turn 2 (post Turn-1 checkpoint!):
+    // forking at Turn 2 must carry Elena's latest synced prompt onto the forked actor child.
+    appendPluginRecord(elenaSession, PLUGIN_RECORD_TYPES.scenarioLock, {
+      ...elenaLock.payload,
+      compiledTier0: `${elenaLock.payload.compiledTier0}\nELENA_SYNCED_V2_DIRECTIVE`,
+      preserveWorldState: true,
+    });
+
     const marcusChildId = SessionId('actor-marcus-orig');
     const marcusData = createForkableData(marcusChildId);
     dataById.set(marcusChildId, marcusData);
@@ -454,6 +462,8 @@ describe('multi-actor room branch-sync', () => {
 
       const forkedElenaLock = ctx.virtualismPrompts.scenarioStateOf(forkedElenaSession);
       expect(forkedElenaLock?.roomParentSessionId).toBe(forkedRoomId);
+      expect(forkedElenaLock?.preserveWorldState).toBe(true);
+      expect(forkedElenaLock?.compiledTier0).toContain('ELENA_SYNCED_V2_DIRECTIVE');
 
       // Forking at Turn 1 yields empty maps with zero actor forks!
       const turn1Checkpoint = readRoomCheckpointBeforeTurn(parentRoomData.snapshotEvents(), 1);

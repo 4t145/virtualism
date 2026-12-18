@@ -22,6 +22,7 @@ export interface SpeechBubbleProps {
   readonly avatar?: ReactNode;
   readonly headerBadge?: ReactNode;
   readonly trailing?: ReactNode;
+  readonly children?: ReactNode;
   readonly className?: string;
 }
 
@@ -53,6 +54,7 @@ export function SpeechBubble({
   avatar,
   headerBadge,
   trailing,
+  children,
   className,
 }: SpeechBubbleProps) {
   const { l10n } = useLocalization();
@@ -107,7 +109,7 @@ export function SpeechBubble({
         </>
       }
     >
-      <SafeMarkdown content={segment.markdown} />
+      {children ?? <SafeMarkdown content={segment.markdown} />}
     </AIMessageBubble>
   );
 }

@@ -2,8 +2,6 @@ import { useLocalization } from '@fluent/react';
 import {
   type AssetUri,
   assertNever,
-  type LayerId,
-  layerIdSchema,
   readImageGenCapability,
   type SandboxUiLayoutMode,
 } from '@virtualism/shared';
@@ -44,8 +42,14 @@ export interface StoryStageWidgetProps {
   readonly leadingControls?: ReactNode;
   /** Top-bar model & thinking effort controls rendered immediately ahead of view switching buttons. */
   readonly modelControls?: ReactNode;
+  /** Optional top-bar prompt version sync control (visible across Classic and Custom Stage headers). */
+  readonly promptSyncControls?: ReactNode;
+  /** Optional prompt version sync control rendered inside the immersive fullscreen floating bar. */
+  readonly immersivePromptSyncControls?: ReactNode;
   /** Far-right host workspace controls (e.g. Debug Observability toggle). */
   readonly shellControls?: ReactNode;
+  /** Optional callback opening the Debug Observability drawer from stage alert quick actions. */
+  readonly onOpenDebug?: () => void;
   /** Invoked whenever immersive fullscreen stage state changes (and reset to `false` on unmount). */
   readonly onImmersiveChange?: (immersive: boolean) => void;
   readonly className?: string;
@@ -103,7 +107,10 @@ export function StoryStageWidget({
   parts,
   leadingControls,
   modelControls,
+  promptSyncControls,
+  immersivePromptSyncControls,
   shellControls,
+  onOpenDebug,
   onImmersiveChange,
   className,
 }: StoryStageWidgetProps) {
@@ -114,15 +121,6 @@ export function StoryStageWidget({
   const imageGenCap = useMemo(() => readImageGenCapability(data.capabilities), [data.capabilities]);
   const isImageGenEnabled =
     imageGenCap.enabled || (data.activeToolNames?.includes('generate_image') ?? false);
-  const stageProjectId = useMemo<LayerId | undefined>(() => {
-    if (data.scenarioId !== undefined) {
-      const parsed = layerIdSchema.safeParse(data.scenarioId);
-      if (parsed.success) {
-        return parsed.data;
-      }
-    }
-    return data.layerOrder?.[data.layerOrder.length - 1];
-  }, [data.scenarioId, data.layerOrder]);
 
   const handleSandboxGenerateImage = useCallback(
     async (input: Readonly<SandboxGenerateImageInput>): Promise<{ readonly uri: AssetUri }> => {
@@ -131,6 +129,8 @@ export function StoryStageWidget({
           ? `${imageGenCap.stylePrompt}\n\n${input.prompt}`
           : input.prompt;
       const aspectRatio = input.aspectRatio ?? imageGenCap.defaultAspectRatio;
+      // Intentionally omit `projectId` so runtime custom-stage renders stay in CAS rather than
+      // polluting the authored project's `assets/` directory.
       const res = await rpc.call('imageGen/generate', {
         prompt: mergedPrompt,
         ...(input.negativePrompt !== undefined ? { negativePrompt: input.negativePrompt } : {}),
@@ -140,7 +140,6 @@ export function StoryStageWidget({
           : {}),
         ...(imageGenCap.routeId !== undefined ? { routeId: imageGenCap.routeId } : {}),
         ...(input.label !== undefined ? { label: input.label } : {}),
-        ...(stageProjectId !== undefined ? { projectId: stageProjectId } : {}),
         tags: ['sandbox-stage'],
       });
       if (!res.ok) {
@@ -148,21 +147,16 @@ export function StoryStageWidget({
       }
       return { uri: res.value.asset.uri };
     },
-    [
-      rpc,
-      stageProjectId,
-      imageGenCap.stylePrompt,
-      imageGenCap.defaultAspectRatio,
-      imageGenCap.routeId,
-    ],
+    [rpc, imageGenCap.stylePrompt, imageGenCap.defaultAspectRatio, imageGenCap.routeId],
   );
 
   const pluginResolved = storyUI.resolveRenderer(data);
   const effectiveSandboxUiMode: SandboxUiLayoutMode | undefined =
     data.sandboxUi !== undefined ? (data.sandboxUi.mode ?? 'hud') : undefined;
   const hasPluginRenderer = pluginResolved.isCustomOverride;
+  const stageScopeSession = data.continuityKey ?? data.sessionId;
   const scopeKey = buildStageScopeKey({
-    ...(data.sessionId !== undefined ? { sessionId: data.sessionId } : {}),
+    ...(stageScopeSession !== undefined ? { sessionId: stageScopeSession } : {}),
     ...(effectiveSandboxUiMode !== undefined ? { sandboxUiMode: effectiveSandboxUiMode } : {}),
     ...(hasPluginRenderer ? { pluginRendererId: pluginResolved.id } : {}),
   });
@@ -260,7 +254,11 @@ export function StoryStageWidget({
       )}
     >
       {isImmersiveStageActive ? (
-        <div data-immersive-floating-bar="true" className="absolute top-3 right-3 z-30">
+        <div
+          data-immersive-floating-bar="true"
+          className="absolute top-3 right-3 z-30 flex items-center gap-1.5"
+        >
+          {immersivePromptSyncControls}
           <button
             type="button"
             data-exit-immersive-stage="true"
@@ -302,6 +300,7 @@ export function StoryStageWidget({
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
+            {promptSyncControls}
             {modelControls}
             {resolvedView.controls.showReturnToProject && (
               <Button
@@ -380,6 +379,10 @@ export function StoryStageWidget({
             hideStageChrome={true}
             immersiveStage={isImmersiveStageActive}
             {...(isImageGenEnabled ? { onGenerateImage: handleSandboxGenerateImage } : {})}
+            {...(actions.regenerateStoryImage !== undefined
+              ? { onRegenerateImage: actions.regenerateStoryImage }
+              : {})}
+            {...(onOpenDebug !== undefined ? { onOpenDebug } : {})}
             onEscape={() => dispatchStageEvent({ type: 'EXIT_IMMERSIVE' })}
             onToggleStageClassic={() => {
               dispatchStageEvent({

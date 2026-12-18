@@ -208,7 +208,8 @@ export async function forkMultiActorRoomChildren(
         );
       }
 
-      latestLock = findLatestScenarioLock(observedActor.events.slice(0, checkpointSeq + 1));
+      // Carry forward any post-checkpoint in-place prompt sync lock appended after `checkpointSeq`.
+      latestLock = findLatestScenarioLock(observedActor.events);
       const actorCwd = observedActor.header?.cwd;
       forkedData = await observedActor.data.fork(newActorChildId, {
         at: checkpointSeq,
@@ -232,6 +233,7 @@ export async function forkMultiActorRoomChildren(
         ? {
             ...latestLock,
             roomParentSessionId: input.forkedRoomSession.id,
+            preserveWorldState: true,
           }
         : undefined;
 

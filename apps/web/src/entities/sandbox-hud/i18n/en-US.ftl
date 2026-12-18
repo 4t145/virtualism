@@ -9,3 +9,4 @@ sandbox-hud-collapse =
 sandbox-hud-expand =
     .aria-label = Expand custom UI
     .title = Expand
+sandbox-hud-loading = Loading interactive interface…
